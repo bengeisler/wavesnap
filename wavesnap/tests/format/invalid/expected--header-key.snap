@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: expected a header key like `source: …`, or `---` ending the header
+ --> expected--header-key.wave:3:1
+  |
+3 | Source: x
+  | ^

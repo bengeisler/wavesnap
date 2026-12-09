@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: signal `b`: unsigned int must have 1..=127 bits, got 128
+ --> invalid-kind.wave:5:10
+  |
+5 | signal b int u128
+  |          ^^^^^^^^

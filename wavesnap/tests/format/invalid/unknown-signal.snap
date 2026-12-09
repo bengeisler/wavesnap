@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: unknown signal `c`
+  --> unknown-signal.wave:11:3
+   |
+11 |   c=0
+   |   ^

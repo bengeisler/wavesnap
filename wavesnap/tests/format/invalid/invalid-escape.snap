@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: invalid escape, expected one of \" \\ \n \t \r \u{<hex>}
+ --> invalid-escape.wave:3:11
+  |
+3 | source: "a\qb"
+  |           ^^

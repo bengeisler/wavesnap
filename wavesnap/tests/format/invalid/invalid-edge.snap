@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: `delay`: rise and fall need a bool signal, `n` is int
+ --> invalid-edge.wave:7:7
+  |
+7 | ruler delay a:rise n:rise
+  |       ^^^^^^^^^^^^^^^^^^^

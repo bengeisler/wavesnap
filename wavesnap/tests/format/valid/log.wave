@@ -1,0 +1,17 @@
+---
+version: 3
+description: "a log: entries at ticks with and without changes"
+time-unit: cycle
+period: 100ms
+---
+signal pump.on bool
+
+@0
+  pump.on=0
+@2
+  * set plant.enable = 1, was 0
+@3
+  pump.on=1
+  * raised warning alarms.dry-run: Pump "-M1" running dry
+  * ack alarms: 1 changed
+end @5

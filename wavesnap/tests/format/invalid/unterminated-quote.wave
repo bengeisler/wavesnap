@@ -1,0 +1,13 @@
+---
+version: 1
+source: "abc
+time-unit: tick
+---
+signal a bool
+signal b int u8
+signal e enum Idle Run
+signal r real prec=2
+
+@0
+  a=0
+end @1

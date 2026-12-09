@@ -1,0 +1,19 @@
+---
+source: crates/wavesnap/src/render/term.rs
+expression: "diff(&old, &new, &compute_diff(&old, &new), &opts(60))"
+---
+a    accepted 300 ┤
+              200 ┤
+              100 ┤
+                7 ┤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀
+     new      300 ┤    ⡏⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉
+              200 ┤    ⡇
+              100 ┤    ⡇
+                7 ┤⣀⣀⣀⣀⡇
+                       ━━━━━━━━━━━━
+
+gone removed    1 ┤
+                0 ┤
+                  └┬───┬───┬───┬───
+tick               0   1   2   3
+a: kind int u8 → int u16

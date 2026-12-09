@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: unknown parameter `color`
+ --> unknown-param.wave:5:15
+  |
+5 | signal a bool color=red
+  |               ^^^^^

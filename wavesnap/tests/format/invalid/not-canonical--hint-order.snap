@@ -1,0 +1,9 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: not in canonical form (the way wavesnap writes it)
+ --> not-canonical--hint-order.wave:5:1
+  |
+5 | signal r real unit=bar prec=2
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: expected `signal r real prec=2 unit=bar`

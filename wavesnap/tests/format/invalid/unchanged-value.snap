@@ -1,0 +1,9 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: `a` already has this value; files store changes only
+  --> unchanged-value.wave:13:3
+   |
+13 |   a=0
+   |   ^^^
+   = help: remove this line, or accept a fresh snapshot

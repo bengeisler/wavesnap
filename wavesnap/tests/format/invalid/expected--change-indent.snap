@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: expected `@<tick>`, `  <path>=<value>` (two spaces), `  * <log entry>` or `end @<tick>`
+  --> expected--change-indent.wave:11:1
+   |
+11 |  a=0
+   | ^

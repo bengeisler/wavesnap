@@ -1,0 +1,15 @@
+---
+source: crates/wavesnap/src/render/term.rs
+expression: "waveform(&rec.finish(), &opts(60))"
+---
+flow.linear 100000 ┤                  ⡏⠉⠉⠉⠉⠉
+             50000 ┤                  ⡇
+                   │                  ⡇
+                 0 ┤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡖⠒⠒⠃
+
+flow.symlog 100000 ┤               ⣀⣀⣀⡏⠉⠉⠉⠉⠉
+              1000 ┤            ⡤⠤⠤⠇
+               100 ┤         ⡖⠒⠒⠃
+                 0 ┤⣀⣀⣀⡤⠤⠤⠏⠉⠉⠁
+                   └┬────┬────┬────┬────┬───
+tick                0    5    10   15   20

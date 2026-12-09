@@ -1,0 +1,23 @@
+[package]
+name = "cargo-wavesnap"
+version = "0.1.0"
+description = "Review and render wavesnap waveform snapshots"
+keywords = ["snapshot", "testing", "waveform", "cargo-subcommand"]
+categories = ["development-tools::testing", "development-tools::cargo-plugins"]
+edition.workspace = true
+license.workspace = true
+readme = "../README.md"
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+clap.workspace = true
+console = { version = "0.16.6", default-features = false, features = ["std"] }
+ratatui = "0.30.2"
+wavesnap = { version = "0.1.0", path = "../wavesnap" }
+
+[dev-dependencies]
+insta = "1.49.0"
+
+[lints]
+workspace = true

@@ -1,0 +1,10 @@
+---
+version: 1
+time-unit: tick
+---
+signal a bool
+marker start a:rise
+
+@0
+  a=0
+end @1

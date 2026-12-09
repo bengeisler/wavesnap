@@ -1,0 +1,13 @@
+---
+source: crates/wavesnap/src/runtime.rs
+expression: outcome.report(&opts)
+---
+no accepted waveform snapshot `startup` (tests/pump.rs:12)
+  new: not written (WAVESNAP_UPDATE=no or CI)
+
+pump.on 1 ┤                    ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒
+        0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃
+          └┬───┬───┬───┬───┬───┬───┬───┬───
+tick       0   1   2   3   4   5   6   7
+
+to accept: rerun with WAVESNAP_UPDATE=always

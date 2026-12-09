@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: invalid header key "-x": must match [a-z0-9][a-z0-9-]* and not be reserved
+ --> invalid-key.wave:4:1
+  |
+4 | -x: 1
+  | ^^

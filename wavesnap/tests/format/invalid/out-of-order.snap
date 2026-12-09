@@ -1,0 +1,9 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: `a` must come before `b`
+  --> out-of-order.wave:12:3
+   |
+12 |   a=0
+   |   ^
+   = help: changes within a tick are listed in declaration order

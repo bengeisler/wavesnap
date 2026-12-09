@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: invalid int width `u300`, expected `u1`..`u127` or `i1`..`i128`
+ --> invalid-param--int-width.wave:5:14
+  |
+5 | signal b int u300
+  |              ^^^^

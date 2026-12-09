@@ -1,0 +1,26 @@
+[package]
+name = "wavesnap"
+version = "0.1.0"
+description = "Waveform snapshot testing"
+keywords = ["snapshot", "testing", "waveform"]
+categories = ["development-tools::testing"]
+edition.workspace = true
+license.workspace = true
+readme = "../README.md"
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+datatest-stable = "0.3.3"
+insta = "1.49.0"
+proptest = "1.11.0"
+
+[lints]
+workspace = true
+
+# Corpus tests: one test per file in tests/format/, see tests/format.rs.
+[[test]]
+name = "format"
+harness = false

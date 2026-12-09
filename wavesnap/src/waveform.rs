@@ -1,0 +1,365 @@
+//! Immutable waveform data.
+//!
+//! [`Waveform`] is the read-only result. The crate-private [`builder`] is the only way to create
+//! one, and owns all invariants.
+
+#[cfg(test)]
+pub(crate) mod arbitrary;
+pub(crate) mod builder;
+
+use std::collections::HashSet;
+
+use crate::annotation::{Annotation, AnnotationKind, Edge};
+use crate::signal::{Kind, SignalDecl, SignalId};
+use crate::time::{Tick, Timebase};
+use crate::value::{UNDEFINED, Value};
+
+/// Recorded signals over time. Built by [`Recorder`](crate::Recorder), or parsed from a
+/// snapshot file.
+///
+/// A waveform covers the ticks `[0, end)`. Each signal has a declaration ([`SignalDecl`]) and a
+/// [`Trace`] of change points, both in declaration order.
+///
+/// # Canonical form
+///
+/// Every waveform satisfies these invariants, so one signal history has exactly one
+/// representation and derived `==` compares histories:
+///
+/// - signal paths are unique, and no path is also a group of another (`a` and `a.b`)
+/// - kinds are valid ([`Kind`](crate::Kind) limits, [`MAX_PREC`](crate::MAX_PREC))
+/// - per trace: ticks strictly increasing, all before `end`
+/// - per trace: no value equals its predecessor; the first change is not `Undefined`
+///   (every signal implicitly starts [`Value::Undefined`] at tick 0)
+/// - every value fits its signal's kind
+///
+/// ```
+/// use wavesnap::{Recorder, Tick, Timebase, Value};
+///
+/// let mut rec = Recorder::new(Timebase::ticks());
+/// let on = rec.bool("pump.on");
+/// for t in 0..6 {
+///     rec.tick(t);
+///     rec.set(on, (2..4).contains(&t)); // high at ticks 2 and 3
+/// }
+/// let waveform = rec.finish();
+///
+/// assert_eq!(waveform.end(), Tick(6));
+/// assert_eq!(
+///     waveform.trace(on.id()).changes(),
+///     [
+///         (Tick(0), Value::Bool(false)),
+///         (Tick(2), Value::Bool(true)),
+///         (Tick(4), Value::Bool(false)),
+///     ],
+/// );
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waveform {
+    timebase: Timebase,
+    end: Tick,
+    signals: Vec<SignalDecl>,
+    traces: Vec<Trace>,
+    description: Option<Box<str>>,
+    annotations: Vec<Annotation>,
+    log: Vec<LogEntry>,
+}
+
+/// A log entry: what happened at a tick, see [`Waveform::log`].
+pub type LogEntry = (Tick, Box<str>);
+
+/// The change points of one signal: `(tick, new value)`, strictly increasing ticks.
+///
+/// Between change points the value holds (sample-and-hold). Before the first change point it is
+/// [`Value::Undefined`].
+///
+/// ```
+/// use wavesnap::{Recorder, Tick, Timebase, Value};
+///
+/// let mut rec = Recorder::new(Timebase::ticks());
+/// let level = rec.int::<u8>("tank.level");
+/// rec.tick(2);
+/// rec.set(level, 10);
+/// rec.tick(5);
+/// rec.set(level, 20);
+/// let waveform = rec.finish();
+/// let trace = waveform.trace(level.id());
+///
+/// assert_eq!(trace.changes(), [(Tick(2), Value::Int(10)), (Tick(5), Value::Int(20))]);
+/// assert_eq!(trace.value_at(Tick(1)), &Value::Undefined);
+/// assert_eq!(trace.value_at(Tick(4)), &Value::Int(10));
+/// assert_eq!(trace.value_at(Tick(5)), &Value::Int(20));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Trace {
+    changes: Vec<(Tick, Value)>,
+}
+
+impl Trace {
+    /// Change points, strictly increasing ticks.
+    #[must_use]
+    pub fn changes(&self) -> &[(Tick, Value)] {
+        &self.changes
+    }
+
+    /// The value at `tick` (sample-and-hold). Binary search, `O(log n)`.
+    ///
+    /// Ticks at or after the waveform's end return the last value.
+    #[must_use]
+    pub fn value_at(&self, tick: Tick) -> &Value {
+        let i = self.changes.partition_point(|(t, _)| *t <= tick);
+        if i == 0 {
+            &UNDEFINED
+        } else {
+            &self.changes[i - 1].1
+        }
+    }
+}
+
+impl Waveform {
+    /// How ticks map to real time. Display only.
+    #[must_use]
+    pub fn timebase(&self) -> Timebase {
+        self.timebase
+    }
+
+    /// Exclusive end: the waveform covers `[0, end)`.
+    ///
+    /// Stored explicitly, so a quiet stretch after the last change still counts: a waveform that
+    /// ends at tick 100 differs from one ending at tick 50, even with identical changes.
+    #[must_use]
+    pub fn end(&self) -> Tick {
+        self.end
+    }
+
+    /// What the waveform shows, in one line. Set with
+    /// [`Recorder::describe`](crate::Recorder::describe).
+    #[must_use]
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    /// Markers and rulers, in declaration order.
+    pub(crate) fn annotations(&self) -> &[Annotation] {
+        &self.annotations
+    }
+
+    /// What happened, as text at ticks, such as alarms and operator commands: in order, ticks
+    /// never decreasing, several per tick possible. Added with
+    /// [`Recorder::log`](crate::Recorder::log).
+    ///
+    /// ```
+    /// use wavesnap::{Recorder, Tick, Timebase};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// rec.tick(3);
+    /// rec.log("raised alarms.overflow");
+    /// rec.log("set params.limit = 7, was 5");
+    /// let w = rec.finish();
+    /// assert_eq!(w.log()[1], (Tick(3), "set params.limit = 7, was 5".into()));
+    /// ```
+    #[must_use]
+    pub fn log(&self) -> &[LogEntry] {
+        &self.log
+    }
+
+    /// Signal declarations in declaration order. Index `i` belongs to `SignalId` with index `i`.
+    #[must_use]
+    pub fn signals(&self) -> &[SignalDecl] {
+        &self.signals
+    }
+
+    /// Ids of all signals in declaration order.
+    ///
+    /// ```
+    /// use wavesnap::{Recorder, Timebase};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// rec.bool("a");
+    /// rec.bool("b");
+    /// let waveform = rec.finish();
+    ///
+    /// let paths: Vec<_> = waveform.ids().map(|id| waveform.decl(id).path.to_string()).collect();
+    /// assert_eq!(paths, ["a", "b"]);
+    /// ```
+    pub fn ids(&self) -> impl Iterator<Item = SignalId> + use<> {
+        (0..self.signals.len()).map(SignalId::from_index)
+    }
+
+    /// Declaration of a signal.
+    ///
+    /// # Panics
+    /// If `id` does not belong to this waveform.
+    #[must_use]
+    pub fn decl(&self, id: SignalId) -> &SignalDecl {
+        &self.signals[id.index()]
+    }
+
+    /// Change points of a signal.
+    ///
+    /// # Panics
+    /// If `id` does not belong to this waveform.
+    #[must_use]
+    pub fn trace(&self, id: SignalId) -> &Trace {
+        &self.traces[id.index()]
+    }
+
+    /// Finds a signal by path. Linear search.
+    ///
+    /// ```
+    /// use wavesnap::{Recorder, Timebase};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// let on = rec.bool("pump.on");
+    /// let waveform = rec.finish();
+    /// assert_eq!(waveform.lookup("pump.on"), Some(on.id()));
+    /// assert_eq!(waveform.lookup("pump"), None); // groups are not signals
+    /// ```
+    #[must_use]
+    pub fn lookup(&self, path: &str) -> Option<SignalId> {
+        self.signals
+            .iter()
+            .position(|d| d.path.as_str() == path)
+            .map(SignalId::from_index)
+    }
+
+    /// The value of a signal at `tick`. Shorthand for `self.trace(id).value_at(tick)`.
+    ///
+    /// # Panics
+    /// If `id` does not belong to this waveform.
+    #[must_use]
+    pub fn value_at(&self, id: SignalId, tick: Tick) -> &Value {
+        self.trace(id).value_at(tick)
+    }
+
+    /// Re-verifies every invariant listed under [canonical form](Waveform#canonical-form).
+    ///
+    /// Independent of the builder's logic on purpose: it checks the result, not the steps. Used
+    /// by every test, by a `debug_assert!` in the builder's `finish`, by the parser and the fuzz
+    /// target. Returns a message naming the signal and tick of the first violation.
+    pub(crate) fn check_invariants(&self) -> Result<(), String> {
+        if self.signals.len() != self.traces.len() {
+            return Err(format!(
+                "{} signals but {} traces",
+                self.signals.len(),
+                self.traces.len()
+            ));
+        }
+        let mut paths = HashSet::new();
+        for decl in &self.signals {
+            decl.kind
+                .validate()
+                .map_err(|e| format!("{}: {e}", decl.path))?;
+            if !paths.insert(decl.path.as_str()) {
+                return Err(format!("{}: duplicate path", decl.path));
+            }
+        }
+        for decl in &self.signals {
+            if let Some(group) = decl.path.groups().find(|g| paths.contains(g)) {
+                return Err(format!(
+                    "{}: {group} is both a signal and a group",
+                    decl.path
+                ));
+            }
+        }
+        for (decl, trace) in self.signals.iter().zip(&self.traces) {
+            let mut prev_value = &UNDEFINED;
+            let mut prev_tick = None;
+            for (tick, value) in &trace.changes {
+                if prev_tick.is_some_and(|p| *tick <= p) {
+                    return Err(format!("{}: ticks not increasing at {tick}", decl.path));
+                }
+                if *tick >= self.end {
+                    return Err(format!(
+                        "{}: change at {tick} not before end {}",
+                        decl.path, self.end
+                    ));
+                }
+                if value == prev_value {
+                    return Err(format!("{}: repeated value at {tick}", decl.path));
+                }
+                value
+                    .check_fits(&decl.kind)
+                    .map_err(|e| format!("{}: {e} at {tick}", decl.path))?;
+                prev_value = value;
+                prev_tick = Some(*tick);
+            }
+        }
+        let mut prev_log = Tick(0);
+        for (tick, text) in &self.log {
+            if *tick < prev_log || *tick >= self.end {
+                return Err(format!(
+                    "log entry {text:?} at {tick}: out of order or not before end"
+                ));
+            }
+            prev_log = *tick;
+        }
+        for a in &self.annotations {
+            let triggers = match &a.kind {
+                AnnotationKind::Marker(t) => vec![t],
+                AnnotationKind::Ruler(from, to) => vec![from, to],
+            };
+            for t in triggers {
+                let decl = self
+                    .signals
+                    .get(t.id.index())
+                    .ok_or_else(|| format!("{}: unknown signal", a.label))?;
+                let fits = match &t.edge {
+                    Edge::Rise | Edge::Fall => decl.kind == Kind::Bool,
+                    Edge::Change => true,
+                    Edge::Becomes(v) => !v.is_undefined() && v.check_fits(&decl.kind).is_ok(),
+                };
+                if !fits {
+                    return Err(format!("{}: edge doesn't fit {}", a.label, decl.path));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Recorder;
+
+    /// A valid waveform of 3 ticks with `log` in place of its log.
+    fn with_log(log: &[(u64, &str)]) -> Waveform {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.tick(2);
+        let mut w = rec.finish();
+        w.log = log.iter().map(|(t, s)| (Tick(*t), (*s).into())).collect();
+        w
+    }
+
+    #[test]
+    fn log_entries_are_in_order_and_before_the_end() {
+        assert_eq!(
+            with_log(&[(0, "a"), (2, "b"), (2, "c")]).check_invariants(),
+            Ok(())
+        );
+        assert!(
+            with_log(&[(2, "a"), (1, "b")]).check_invariants().is_err(),
+            "out of order"
+        );
+        assert!(
+            with_log(&[(3, "a")]).check_invariants().is_err(),
+            "at the end"
+        );
+    }
+
+    #[test]
+    fn edges_never_become_undefined() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let on = rec.bool("on");
+        rec.set(on, true);
+        let mut w = rec.finish();
+        let marker = |edge| Annotation {
+            label: "m".into(),
+            kind: AnnotationKind::Marker(crate::annotation::Trigger { id: on.id(), edge }),
+        };
+        w.annotations = vec![marker(Edge::Becomes(Value::Bool(false)))];
+        assert_eq!(w.check_invariants(), Ok(()));
+        w.annotations = vec![marker(Edge::Becomes(Value::Undefined))];
+        assert!(w.check_invariants().is_err());
+    }
+}

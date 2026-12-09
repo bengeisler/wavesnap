@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: unterminated quoted value
+ --> unterminated-quote.wave:3:9
+  |
+3 | source: "abc
+  |         ^^^^

@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: missing newline at end of file
+  --> missing-final-newline.wave:12:7
+   |
+12 | end @1
+   |       ^

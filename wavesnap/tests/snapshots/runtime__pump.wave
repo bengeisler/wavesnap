@@ -1,0 +1,15 @@
+---
+version: 1
+source: crates/wavesnap/tests/runtime.rs:17
+time-unit: tick
+---
+signal pump.on bool
+signal pump.state enum Idle Run
+
+@0
+  pump.on=0
+  pump.state=Idle
+@3
+  pump.on=1
+  pump.state=Run
+end @10

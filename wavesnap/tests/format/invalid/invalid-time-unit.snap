@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: unknown time unit `second`, expected `tick` or `cycle`
+ --> invalid-time-unit.wave:3:12
+  |
+3 | time-unit: second
+  |            ^^^^^^

@@ -1,0 +1,7 @@
+target/
+
+# Snapshots pending review: insta's and wavesnap's
+*.snap.new
+*.wave.new
+*.svg.new
+*.diff.svg

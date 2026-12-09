@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: tick @0 has no changes or log entries
+  --> empty-tick.wave:10:1
+   |
+10 | @0
+   | ^^

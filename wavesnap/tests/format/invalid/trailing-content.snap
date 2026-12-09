@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: unexpected content after `end`
+  --> trailing-content.wave:13:1
+   |
+13 | @2
+   | ^^

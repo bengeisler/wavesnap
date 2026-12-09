@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: file format version 4 is from a newer wavesnap; this one reads up to version 3, please upgrade
+ --> unsupported-version.wave:2:10
+  |
+2 | version: 4
+  |          ^

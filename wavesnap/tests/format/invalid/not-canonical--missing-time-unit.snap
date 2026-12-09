@@ -1,0 +1,9 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: not in canonical form (the way wavesnap writes it)
+ --> not-canonical--missing-time-unit.wave:3:1
+  |
+3 | ---
+  | ^^^
+  = help: expected `time-unit: tick`

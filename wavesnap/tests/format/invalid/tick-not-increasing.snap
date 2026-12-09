@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: tick @1 must be after the previous tick @2
+  --> tick-not-increasing.wave:12:1
+   |
+12 | @1
+   | ^^

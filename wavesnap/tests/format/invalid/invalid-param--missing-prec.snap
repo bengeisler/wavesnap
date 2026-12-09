@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: `real` needs `prec=<decimal places>`
+ --> invalid-param--missing-prec.wave:5:10
+  |
+5 | signal r real
+  |          ^^^^

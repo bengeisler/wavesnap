@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: signal `a.b` conflicts with `a`: a signal can't also be a group
+ --> path-conflict.wave:6:8
+  |
+6 | signal a.b bool
+  |        ^^^

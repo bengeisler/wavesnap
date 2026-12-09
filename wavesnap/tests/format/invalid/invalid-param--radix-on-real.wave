@@ -1,0 +1,7 @@
+---
+version: 1
+time-unit: tick
+---
+signal r real prec=2 radix=hex
+
+end @1

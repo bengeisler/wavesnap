@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: invalid file format version, expected `1` to `3`
+ --> invalid-version.wave:2:10
+  |
+2 | version: one
+  |          ^^^

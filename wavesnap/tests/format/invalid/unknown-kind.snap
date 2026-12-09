@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: unknown signal kind `float`, expected bool, int, enum, real or text
+ --> unknown-kind.wave:5:10
+  |
+5 | signal f float
+  |          ^^^^^

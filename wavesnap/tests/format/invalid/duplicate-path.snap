@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: signal `a` is already declared
+ --> duplicate-path.wave:6:8
+  |
+6 | signal a bool
+  |        ^

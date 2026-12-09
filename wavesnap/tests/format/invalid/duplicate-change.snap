@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: `a` changes twice in one tick
+  --> duplicate-change.wave:12:3
+   |
+12 |   a=1
+   |   ^

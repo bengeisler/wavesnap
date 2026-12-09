@@ -1,0 +1,7 @@
+---
+version: 1
+time-unit: tick
+---
+signal b int u300
+
+end @1

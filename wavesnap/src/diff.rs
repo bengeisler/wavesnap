@@ -1,0 +1,802 @@
+//! Comparing two waveforms: [`diff`]. The rules are documented on [`diff`].
+
+use crate::format::write::annotation_line;
+use std::collections::HashMap;
+use std::ops::Range;
+
+use crate::signal::{CompareHint, DisplayHint, Kind, SignalDecl, SignalId, SignalPath};
+use crate::time::{Tick, Timebase};
+use crate::value::{UNDEFINED, Value};
+use crate::waveform::{LogEntry, Trace, Waveform};
+
+/// Compares an accepted waveform (`old`) with a new one.
+///
+/// # When two waveforms differ
+///
+/// A snapshot test fails exactly when writing the new waveform would change the snapshot file,
+/// header excluded, with two exceptions that make comparisons semantic rather than textual:
+///
+/// - **Reals within tolerance are equal.** `|old − new| ≤ tolerance`, with the tolerance taken
+///   from `new` (in a test, `new` comes from the test code, which is the authority).
+/// - **Enum label lists are not compared**, only values, by label. The list records labels in
+///   first-seen order, so it can differ without any value differing.
+///
+/// Everything else that changes the file is a difference:
+///
+/// | Difference | Reported as |
+/// |---|---|
+/// | values | [`Change::Changed`] with the [`spans`](Change::Changed::spans) where they differ |
+/// | a signal's kind (`int u8` → `int u16`, `prec=2` → `prec=3`) | [`Change::Changed`] with [`kind`](Change::Changed::kind) |
+/// | a signal only in one waveform | [`Change::Added`], [`Change::Removed`] |
+/// | `end` | [`Diff::end`] |
+/// | log entries | [`Diff::log`] |
+/// | hints, timebase, signal order | [`Diff::notes`] |
+///
+/// Values are compared on `[0, min(old end, new end))`; beyond that, only one waveform has data
+/// and [`Diff::end`] reports it. When a kind changes, values are still compared where that
+/// means something: ints numerically, reals by exact value across precisions, enums by label.
+/// Values of different categories (a bool and a text) are never equal, but `x` always equals `x`.
+///
+/// The diff holds no values; renderers read them from the two waveforms. Computing it merges
+/// change points and never walks ticks, so huge tick numbers cost nothing.
+///
+/// # Example
+///
+/// ```
+/// use wavesnap::{Change, Recorder, Tick, Timebase, diff};
+///
+/// fn record(start: u64) -> wavesnap::Waveform {
+///     let mut rec = Recorder::new(Timebase::ticks());
+///     let on = rec.bool("pump.on");
+///     for t in 0..10 {
+///         rec.tick(t);
+///         rec.set(on, t >= start);
+///     }
+///     rec.finish()
+/// }
+///
+/// // Same waveform: no differences.
+/// assert!(diff(&record(3), &record(3)).is_empty());
+///
+/// // The pump now starts at tick 5 instead of 3: `pump.on` differs during ticks 3 and 4.
+/// let d = diff(&record(3), &record(5));
+/// assert_eq!(d.signals.len(), 1);
+/// assert_eq!(d.signals[0].path.as_str(), "pump.on");
+/// let Change::Changed { kind, spans } = &d.signals[0].change else { panic!() };
+/// assert_eq!(*kind, None);
+/// assert_eq!(*spans, [Tick(3)..Tick(5)]);
+/// ```
+#[must_use]
+pub fn diff(old: &Waveform, new: &Waveform) -> Diff {
+    let old_ids = ids_by_path(old);
+    let new_ids = ids_by_path(new);
+    let limit = old.end().min(new.end());
+
+    // Removed signals keep their old position: each goes right after the last preceding old
+    // signal that still exists (slot = that signal's new index + 1; slot 0 = before all).
+    let mut removed: Vec<Vec<SignalDiff>> = vec![Vec::new(); new.signals().len() + 1];
+    let mut slot = 0;
+    for decl in old.signals() {
+        match new_ids.get(decl.path.as_str()) {
+            Some(id) => slot = id.index() + 1,
+            None => removed[slot].push(SignalDiff {
+                path: decl.path.clone(),
+                change: Change::Removed,
+            }),
+        }
+    }
+
+    let mut signals = std::mem::take(&mut removed[0]);
+    let mut hint_notes = Vec::new();
+    for new_id in new.ids() {
+        let nd = new.decl(new_id);
+        match old_ids.get(nd.path.as_str()) {
+            None => signals.push(SignalDiff {
+                path: nd.path.clone(),
+                change: Change::Added,
+            }),
+            Some(&old_id) => {
+                let od = old.decl(old_id);
+                let kind =
+                    (!same_kind(&od.kind, &nd.kind)).then(|| (od.kind.clone(), nd.kind.clone()));
+                let spans = spans(old.trace(old_id), od, new.trace(new_id), nd, limit);
+                if kind.is_some() || !spans.is_empty() {
+                    signals.push(SignalDiff {
+                        path: nd.path.clone(),
+                        change: Change::Changed { kind, spans },
+                    });
+                }
+                if od.display != nd.display || od.compare != nd.compare {
+                    hint_notes.push(Note::Hints {
+                        path: nd.path.clone(),
+                        display: (od.display.clone(), nd.display.clone()),
+                        compare: (od.compare, nd.compare),
+                    });
+                }
+            }
+        }
+        signals.append(&mut removed[new_id.index() + 1]);
+    }
+
+    let mut notes = Vec::new();
+    if old.timebase() != new.timebase() {
+        notes.push(Note::Timebase {
+            old: old.timebase(),
+            new: new.timebase(),
+        });
+    }
+    let common = |w: &Waveform, other: &HashMap<&str, SignalId>| -> Vec<SignalPath> {
+        w.signals()
+            .iter()
+            .filter(|d| other.contains_key(d.path.as_str()))
+            .map(|d| d.path.clone())
+            .collect()
+    };
+    if common(old, &new_ids) != common(new, &old_ids) {
+        notes.push(Note::SignalOrder);
+    }
+    notes.append(&mut hint_notes);
+    if old.description() != new.description() {
+        notes.push(Note::Description {
+            old: old.description().map(str::to_owned),
+            new: new.description().map(str::to_owned),
+        });
+    }
+    let lines = |w: &Waveform| -> Vec<String> {
+        w.annotations()
+            .iter()
+            .map(|a| annotation_line(w, a))
+            .collect()
+    };
+    let (old_lines, new_lines) = (lines(old), lines(new));
+    if old_lines != new_lines {
+        let only = |a: &[String], b: &[String]| -> Vec<String> {
+            a.iter().filter(|l| !b.contains(l)).cloned().collect()
+        };
+        notes.push(Note::Annotations {
+            removed: only(&old_lines, &new_lines),
+            added: only(&new_lines, &old_lines),
+        });
+    }
+
+    let log = (only(old.log(), new.log()), only(new.log(), old.log()));
+    if log.0.is_empty() && log.1.is_empty() && old.log() != new.log() {
+        notes.push(Note::LogOrder);
+    }
+    Diff {
+        signals,
+        end: (old.end() != new.end()).then_some((old.end(), new.end())),
+        log,
+        notes,
+    }
+}
+
+/// The entries of `a` that `b` lacks, counting repeats: `b` having an entry once matches it
+/// once.
+fn only(a: &[LogEntry], b: &[LogEntry]) -> Vec<LogEntry> {
+    let mut rest: Vec<&LogEntry> = b.iter().collect();
+    a.iter()
+        .filter(|entry| match rest.iter().position(|r| r == entry) {
+            Some(i) => {
+                rest.swap_remove(i);
+                false
+            }
+            None => true,
+        })
+        .cloned()
+        .collect()
+}
+
+/// The differences between two waveforms, see [`diff`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Diff {
+    /// Signals that differ, in `new`'s declaration order; removed signals at their old
+    /// position. Unchanged signals are not listed.
+    pub signals: Vec<SignalDiff>,
+    /// `(old end, new end)` if the ends differ.
+    pub end: Option<(Tick, Tick)>,
+    /// `(removed, added)` log entries: those only in the old, and only in the new waveform.
+    /// Entries that only changed their order within a tick are a [`Note::LogOrder`].
+    pub log: (Vec<LogEntry>, Vec<LogEntry>),
+    /// Differences that only change how the waveform is shown. They still fail a test, because
+    /// the snapshot file would change; notes say why.
+    pub notes: Vec<Note>,
+}
+
+impl Diff {
+    /// Whether there are no differences, i.e. a snapshot test passes.
+    ///
+    /// ```
+    /// use wavesnap::{Recorder, Timebase, diff};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// let level = rec.real("tank.level", 2);
+    /// rec.tolerance(level, 0.05);
+    /// rec.set(level, 1.00);
+    /// let old = rec.finish();
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// let level = rec.real("tank.level", 2);
+    /// rec.tolerance(level, 0.05);
+    /// rec.set(level, 1.04); // within tolerance
+    /// let new = rec.finish();
+    ///
+    /// assert!(diff(&old, &new).is_empty());
+    /// ```
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.signals.is_empty()
+            && self.end.is_none()
+            && self.log.0.is_empty()
+            && self.log.1.is_empty()
+            && self.notes.is_empty()
+    }
+}
+
+/// How one signal differs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SignalDiff {
+    /// The signal's path, in both waveforms.
+    pub path: SignalPath,
+    /// What changed.
+    pub change: Change,
+}
+
+/// What changed about a signal.
+///
+/// ```
+/// use wavesnap::{Change, Kind, Recorder, Timebase, diff};
+///
+/// let mut rec = Recorder::new(Timebase::ticks());
+/// let level = rec.int::<u8>("level");
+/// rec.set(level, 7);
+/// let old = rec.finish();
+///
+/// let mut rec = Recorder::new(Timebase::ticks());
+/// let level = rec.int::<u16>("level"); // wider, same value
+/// rec.set(level, 7);
+/// rec.bool("on");
+/// let new = rec.finish();
+///
+/// let d = diff(&old, &new);
+/// let changes: Vec<_> = d.signals.iter().map(|s| (s.path.as_str(), &s.change)).collect();
+/// let u = |bits| Kind::Int { signed: false, bits };
+/// assert_eq!(changes, [
+///     ("level", &Change::Changed { kind: Some((u(8), u(16))), spans: vec![] }),
+///     ("on", &Change::Added),
+/// ]);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Change {
+    /// Only in the new waveform.
+    Added,
+    /// Only in the old waveform.
+    Removed,
+    /// In both, with a different kind or different values.
+    Changed {
+        /// `(old, new)` if the kind changed. Enum label lists are not compared.
+        kind: Option<(Kind, Kind)>,
+        /// The longest stretches of ticks where the values differ, sorted and not touching.
+        spans: Vec<Range<Tick>>,
+    },
+}
+
+/// A difference that changes the snapshot file but not the values.
+///
+/// ```
+/// use wavesnap::{Note, Recorder, Timebase, diff};
+///
+/// let mut rec = Recorder::new(Timebase::ticks());
+/// rec.real("p", 2);
+/// let old = rec.finish();
+///
+/// let mut rec = Recorder::new(Timebase::ticks());
+/// let p = rec.real("p", 2);
+/// rec.unit(p, "bar");
+/// let new = rec.finish();
+///
+/// let d = diff(&old, &new);
+/// assert!(!d.is_empty());
+/// let [Note::Hints { path, display, .. }] = d.notes.as_slice() else { panic!() };
+/// assert_eq!(path.as_str(), "p");
+/// assert_eq!(display.1.unit.as_deref(), Some("bar"));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Note {
+    /// The timebase changed.
+    Timebase {
+        /// Before.
+        old: Timebase,
+        /// After.
+        new: Timebase,
+    },
+    /// Signals present in both waveforms are declared in a different order.
+    SignalOrder,
+    /// A signal's display or compare hints changed.
+    Hints {
+        /// The signal.
+        path: SignalPath,
+        /// `(old, new)` display hints.
+        display: (DisplayHint, DisplayHint),
+        /// `(old, new)` compare hints.
+        compare: (CompareHint, CompareHint),
+    },
+    /// The description changed.
+    Description {
+        /// Before.
+        old: Option<String>,
+        /// After.
+        new: Option<String>,
+    },
+    /// Markers or rulers changed: the lines only in the old and only in the new file.
+    Annotations {
+        /// Removed `marker`/`ruler` lines.
+        removed: Vec<String>,
+        /// Added `marker`/`ruler` lines.
+        added: Vec<String>,
+    },
+    /// The same log entries, in another order within a tick.
+    LogOrder,
+}
+
+fn ids_by_path(w: &Waveform) -> HashMap<&str, SignalId> {
+    w.ids().map(|id| (w.decl(id).path.as_str(), id)).collect()
+}
+
+/// Kinds are the same if equal, ignoring enum label lists.
+fn same_kind(old: &Kind, new: &Kind) -> bool {
+    matches!((old, new), (Kind::Enum { .. }, Kind::Enum { .. })) || old == new
+}
+
+/// Merges the change points of both traces and collects the stretches before `limit` where the
+/// values differ. Between two consecutive change points (of either trace) both values are
+/// constant, so one comparison per stretch suffices.
+fn spans(
+    old: &Trace,
+    od: &SignalDecl,
+    new: &Trace,
+    nd: &SignalDecl,
+    limit: Tick,
+) -> Vec<Range<Tick>> {
+    let (old_changes, new_changes) = (old.changes(), new.changes());
+    let (mut oi, mut ni) = (0, 0);
+    let (mut old_value, mut new_value) = (&UNDEFINED, &UNDEFINED);
+    let mut out: Vec<Range<Tick>> = Vec::new();
+    let mut t = Tick(0);
+    while t < limit {
+        while let Some((_, v)) = old_changes.get(oi).filter(|(tick, _)| *tick <= t) {
+            old_value = v;
+            oi += 1;
+        }
+        while let Some((_, v)) = new_changes.get(ni).filter(|(tick, _)| *tick <= t) {
+            new_value = v;
+            ni += 1;
+        }
+        let next = [old_changes.get(oi), new_changes.get(ni)]
+            .into_iter()
+            .flatten()
+            .map(|(tick, _)| *tick)
+            .min()
+            .map_or(limit, |n| n.min(limit));
+        if !same_value(old_value, od, new_value, nd) {
+            match out.last_mut() {
+                Some(span) if span.end == t => span.end = next,
+                _ => out.push(t..next),
+            }
+        }
+        t = next;
+    }
+    out
+}
+
+/// Value equality as described on [`diff`].
+fn same_value(old: &Value, od: &SignalDecl, new: &Value, nd: &SignalDecl) -> bool {
+    match (old, new) {
+        (Value::Undefined, Value::Undefined) => true,
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::Int(a), Value::Int(b)) => a == b,
+        (Value::Text(a), Value::Text(b)) => a == b,
+        (Value::Enum(a), Value::Enum(b)) => label(od, *a) == label(nd, *b),
+        (Value::Real(a), Value::Real(b)) => {
+            let (Kind::Real { prec: pa }, Kind::Real { prec: pb }) = (&od.kind, &nd.kind) else {
+                unreachable!("waveform invariant: real values only on real signals")
+            };
+            reals_close(*a, *pa, *b, *pb, nd.compare.tolerance)
+        }
+        _ => false,
+    }
+}
+
+fn label(decl: &SignalDecl, index: u32) -> &str {
+    let Kind::Enum { variants } = &decl.kind else {
+        unreachable!("waveform invariant: enum values only on enum signals")
+    };
+    &variants[index as usize]
+}
+
+/// `|a − b| ≤ tolerance`, exact: `a` at precision `pa`, `b` and `tolerance` at `pb`. Both are
+/// scaled to the finer precision in `i128` (`i64::MAX × 10⁹` fits).
+fn reals_close(a: i64, pa: u8, b: i64, pb: u8, tolerance: i64) -> bool {
+    let p = pa.max(pb);
+    let scale = |v: i64, from: u8| i128::from(v) * 10i128.pow(u32::from(p - from));
+    (scale(a, pa) - scale(b, pb)).abs() <= scale(tolerance, pb)
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::format::Snapshot;
+    use crate::waveform::arbitrary;
+    use crate::{Radix, Recorder};
+
+    #[test]
+    fn reals_across_precisions() {
+        assert!(reals_close(150, 2, 15, 1, 0)); // 1.50 = 1.5
+        assert!(!reals_close(151, 2, 15, 1, 0));
+        assert!(reals_close(151, 2, 15, 1, 1)); // tolerance 0.1 at prec 1
+        assert!(reals_close(i64::MIN, 0, i64::MIN, 0, 0));
+        assert!(!reals_close(i64::MAX, 0, i64::MIN, 9, i64::MAX));
+    }
+
+    #[test]
+    fn removed_signals_keep_their_position() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        for path in ["a", "b", "c", "d"] {
+            rec.bool(path);
+        }
+        let old = rec.finish();
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.bool("x");
+        rec.bool("c");
+        let new = rec.finish();
+        let d = diff(&old, &new);
+        let order: Vec<_> = d
+            .signals
+            .iter()
+            .map(|s| (s.path.as_str(), s.change.clone()))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("a", Change::Removed),
+                ("b", Change::Removed),
+                ("x", Change::Added),
+                ("d", Change::Removed), // after `c`, its old predecessor (unchanged, not listed)
+            ]
+        );
+    }
+
+    #[test]
+    fn notes() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.bool("a");
+        rec.int::<u8>("b");
+        let old = rec.finish();
+        let mut rec = Recorder::new(Timebase::cycles(std::time::Duration::from_millis(1)));
+        let b = rec.int::<u8>("b");
+        rec.bool("a");
+        rec.radix(b, Radix::Hex);
+        let new = rec.finish();
+        let d = diff(&old, &new);
+        assert_eq!(d.signals, []);
+        assert!(matches!(
+            d.notes.as_slice(),
+            [Note::Timebase { .. }, Note::SignalOrder, Note::Hints { .. }]
+        ));
+    }
+
+    #[test]
+    fn kind_change_across_categories_differs_except_undefined() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let s = rec.bool("s");
+        rec.tick(2);
+        rec.set(s, true);
+        rec.tick(5);
+        let old = rec.finish();
+        let mut rec = Recorder::new(Timebase::ticks());
+        let s = rec.text("s");
+        rec.tick(2);
+        rec.set(s, "1");
+        rec.tick(5);
+        let new = rec.finish();
+        let d = diff(&old, &new);
+        let Change::Changed { kind, spans } = &d.signals[0].change else {
+            panic!("{d:?}")
+        };
+        assert_eq!(*kind, Some((Kind::Bool, Kind::Text)));
+        assert_eq!(*spans, [Tick(2)..Tick(6)]);
+    }
+
+    #[test]
+    fn enums_compare_by_label() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let s = rec.enumeration("s", ["Idle", "Run"]);
+        rec.set(s, "Run");
+        let old = rec.finish();
+        let mut rec = Recorder::new(Timebase::ticks());
+        let s = rec.enumeration("s", ["Run", "Fault", "Idle"]);
+        rec.set(s, "Run");
+        let new = rec.finish();
+        assert!(diff(&old, &new).is_empty());
+    }
+
+    #[test]
+    fn different_end() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let on = rec.bool("on");
+        rec.set(on, true);
+        rec.tick(9);
+        let old = rec.finish();
+        let mut rec = Recorder::new(Timebase::ticks());
+        let on = rec.bool("on");
+        rec.set(on, true);
+        rec.tick(4);
+        rec.set(on, false);
+        let new = rec.finish();
+        let d = diff(&old, &new);
+        assert_eq!(d.end, Some((Tick(10), Tick(5))));
+        let Change::Changed { spans, .. } = &d.signals[0].change else {
+            panic!("{d:?}")
+        };
+        assert_eq!(*spans, [Tick(4)..Tick(5)]); // compared up to the shorter end only
+    }
+
+    /// The body of a snapshot file: everything after the header.
+    fn body(w: &Waveform) -> String {
+        let text = Snapshot::new(w.clone()).to_string();
+        let start = text[4..].find("---\n").unwrap() + 8;
+        text[start..].to_owned()
+    }
+
+    /// The header lines that come from the waveform (`time-unit`, `period`).
+    fn timebase_lines(w: &Waveform) -> Vec<String> {
+        Snapshot::new(w.clone())
+            .to_string()
+            .lines()
+            .filter(|l| l.starts_with("time-unit:") || l.starts_with("period:"))
+            .map(String::from)
+            .collect()
+    }
+
+    fn without_tolerance(w: &Waveform) -> Waveform {
+        let mut signals = w.signals().to_vec();
+        for s in &mut signals {
+            s.compare.tolerance = 0;
+        }
+        let traces: Vec<_> = w.ids().map(|id| w.trace(id).changes().to_vec()).collect();
+        arbitrary::build(w.timebase(), signals, &traces, w.end())
+    }
+
+    /// Value at `t` by brute force, for the reference implementation.
+    fn values_differ(old: &Waveform, new: &Waveform, path: &str, t: Tick) -> bool {
+        let (o, n) = (old.lookup(path).unwrap(), new.lookup(path).unwrap());
+        !same_value(
+            old.value_at(o, t),
+            old.decl(o),
+            new.value_at(n, t),
+            new.decl(n),
+        )
+    }
+
+    /// One change that leaves the values alone.
+    #[derive(Debug, Clone, Copy)]
+    enum Tweak {
+        /// Ints one bit wider (`u127` → `i128`), reals one decimal finer with values rescaled:
+        /// a kind change with equal values.
+        Widen,
+        Unit,
+        Radix,
+        Timebase,
+        LaterEnd,
+        ReverseOrder,
+    }
+
+    /// `w` with `tweak` applied to every signal it fits; `None` if nothing changed.
+    fn tweaked(w: &Waveform, tweak: Tweak) -> Option<Waveform> {
+        let mut signals = w.signals().to_vec();
+        let mut traces: Vec<Vec<(Tick, Value)>> =
+            w.ids().map(|id| w.trace(id).changes().to_vec()).collect();
+        let (mut timebase, mut end) = (w.timebase(), w.end());
+        match tweak {
+            Tweak::Widen => {
+                for (decl, trace) in signals.iter_mut().zip(&mut traces) {
+                    match &mut decl.kind {
+                        Kind::Int { signed, bits } => {
+                            (*signed, *bits) = if *bits == 127 {
+                                (true, 128)
+                            } else {
+                                (*signed, *bits + 1)
+                            };
+                        }
+                        Kind::Real { prec } => {
+                            *prec += 1;
+                            for (_, v) in trace.iter_mut() {
+                                if let Value::Real(r) = v {
+                                    *r = r.checked_mul(10)?;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Tweak::Unit => {
+                for decl in &mut signals {
+                    decl.display.unit = if decl.display.unit.is_some() {
+                        None
+                    } else {
+                        Some("kPa".into())
+                    };
+                }
+            }
+            Tweak::Radix => {
+                for decl in &mut signals {
+                    if matches!(decl.kind, Kind::Int { .. }) {
+                        decl.display.radix = if decl.display.radix == Radix::Hex {
+                            Radix::Dec
+                        } else {
+                            Radix::Hex
+                        };
+                    }
+                }
+            }
+            Tweak::Timebase => {
+                timebase = if timebase == Timebase::ticks() {
+                    Timebase::cycles(std::time::Duration::from_millis(10))
+                } else {
+                    Timebase::ticks()
+                };
+            }
+            Tweak::LaterEnd => end = Tick(end.0 + 1),
+            Tweak::ReverseOrder => {
+                signals.reverse();
+                traces.reverse();
+            }
+        }
+        let tweaked = arbitrary::build(timebase, signals, &traces, end);
+        (tweaked != *w).then_some(tweaked)
+    }
+
+    /// A pair of waveforms that are often similar: the second is the first, the first with one
+    /// value replaced, the first with one [`Tweak`], or an unrelated waveform.
+    fn pair() -> impl Strategy<Value = (Waveform, Waveform)> {
+        let tweak = prop_oneof![
+            Just(Tweak::Widen),
+            Just(Tweak::Unit),
+            Just(Tweak::Radix),
+            Just(Tweak::Timebase),
+            Just(Tweak::LaterEnd),
+            Just(Tweak::ReverseOrder),
+        ];
+        prop_oneof![
+            arbitrary::waveform().prop_map(|w| (w.clone(), w)),
+            (arbitrary::waveform(), tweak).prop_filter_map("tweak changed nothing", |(w, t)| {
+                tweaked(&w, t).map(|t| (w, t))
+            }),
+            arbitrary::waveform_with_one_change()
+                .prop_map(|(w, id, i, v)| { (w.clone(), arbitrary::replace_value(&w, id, i, v)) }),
+            (arbitrary::waveform(), arbitrary::waveform()),
+        ]
+    }
+
+    /// A waveform of 10 ticks with `entries` logged.
+    fn logged(entries: &[(u64, &str)]) -> Waveform {
+        let mut rec = Recorder::new(Timebase::ticks());
+        for (tick, text) in entries {
+            rec.tick(*tick);
+            rec.log(text);
+        }
+        rec.tick(9);
+        rec.finish()
+    }
+
+    #[test]
+    fn log_entries_differ_by_tick_text_and_count() {
+        let old = logged(&[(1, "a"), (2, "b"), (2, "b"), (3, "c")]);
+        assert!(diff(&old, &old).is_empty());
+        let new = logged(&[(1, "a"), (2, "b"), (4, "c"), (5, "d")]);
+        let d = diff(&old, &new);
+        let entries = |v: &[(Tick, Box<str>)]| -> Vec<(u64, String)> {
+            v.iter().map(|(t, s)| (t.0, s.to_string())).collect()
+        };
+        assert_eq!(entries(&d.log.0), [(2, "b".into()), (3, "c".into())]);
+        assert_eq!(entries(&d.log.1), [(4, "c".into()), (5, "d".into())]);
+        assert!(d.signals.is_empty() && d.notes.is_empty() && !d.is_empty());
+    }
+
+    #[test]
+    fn reordered_log_entries_are_a_note() {
+        let d = diff(
+            &logged(&[(1, "a"), (1, "b")]),
+            &logged(&[(1, "b"), (1, "a")]),
+        );
+        assert_eq!((d.log.0.len(), d.log.1.len()), (0, 0));
+        assert_eq!(d.notes, [Note::LogOrder]);
+        assert!(!d.is_empty());
+        let removed = diff(&logged(&[(1, "a")]), &logged(&[]));
+        assert_eq!((removed.log.0.len(), removed.log.1.len()), (1, 0));
+        assert!(!removed.is_empty());
+    }
+
+    proptest! {
+        #[test]
+        fn identical_waveforms_have_no_diff(w in arbitrary::waveform()) {
+            prop_assert!(diff(&w, &w).is_empty());
+        }
+
+        /// Swapping old and new swaps added/removed and keeps the spans (with equal tolerances).
+        #[test]
+        fn symmetric((a, b) in pair()) {
+            let (a, b) = (without_tolerance(&a), without_tolerance(&b));
+            let ab = diff(&a, &b);
+            let ba = diff(&b, &a);
+            let flip = |c: &Change| match c {
+                Change::Added => Change::Removed,
+                Change::Removed => Change::Added,
+                Change::Changed { kind, spans } => Change::Changed {
+                    kind: kind.clone().map(|(o, n)| (n, o)),
+                    spans: spans.clone(),
+                },
+            };
+            let mut forward: Vec<_> = ab.signals.iter().map(|s| (s.path.clone(), flip(&s.change))).collect();
+            let mut backward: Vec<_> = ba.signals.iter().map(|s| (s.path.clone(), s.change.clone())).collect();
+            forward.sort_by(|x, y| x.0.cmp(&y.0));
+            backward.sort_by(|x, y| x.0.cmp(&y.0));
+            prop_assert_eq!(forward, backward);
+            prop_assert_eq!(ab.end.map(|(o, n)| (n, o)), ba.end);
+        }
+
+        /// Spans agree with comparing values tick by tick. Values only change at change points,
+        /// so checking the ticks around every change point and every span edge (and the first
+        /// and last tick) is as good as checking every tick, also for ticks around 10¹².
+        #[test]
+        fn spans_match_brute_force((a, b) in pair()) {
+            let limit = a.end().min(b.end());
+            let d = diff(&a, &b);
+            for decl in b.signals() {
+                let path = decl.path.as_str();
+                let Some(old_id) = a.lookup(path) else {
+                    continue;
+                };
+                let new_id = b.lookup(path).unwrap();
+                let spans = d.signals.iter().find(|s| s.path.as_str() == path).map_or(&[][..], |s| match &s.change {
+                    Change::Changed { spans, .. } => spans.as_slice(),
+                    _ => &[],
+                });
+                let edges = a.trace(old_id).changes().iter().chain(b.trace(new_id).changes()).map(|(t, _)| *t)
+                    .chain(spans.iter().flat_map(|s| [s.start, s.end]))
+                    .chain([Tick(0), limit]);
+                let mut probes: Vec<Tick> = edges
+                    .flat_map(|t| [t.0.saturating_sub(1), t.0])
+                    .filter(|&t| t < limit.0)
+                    .map(Tick)
+                    .collect();
+                probes.sort();
+                probes.dedup();
+                for t in probes {
+                    let in_span = spans.iter().any(|s| s.contains(&t));
+                    prop_assert_eq!(in_span, values_differ(&a, &b, path, t), "{} at {}", path, t);
+                }
+                prop_assert!(spans.iter().all(|s| s.start < s.end && s.end <= limit), "{:?}", spans);
+                for pair in spans.windows(2) {
+                    prop_assert!(pair[0].end < pair[1].start, "spans touch: {:?}", spans);
+                }
+            }
+        }
+
+        /// The fail rule: without tolerances (and with fixed enum label lists, as in these
+        /// strategies), a diff is empty exactly when the files are equal apart from the header.
+        #[test]
+        fn empty_iff_file_unchanged((a, b) in pair()) {
+            let (a, b) = (without_tolerance(&a), without_tolerance(&b));
+            let same_file = body(&a) == body(&b) && timebase_lines(&a) == timebase_lines(&b);
+            prop_assert_eq!(diff(&a, &b).is_empty(), same_file);
+        }
+    }
+}

@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: signal `b`: int value 256 out of range 0..=255
+  --> value-out-of-range.wave:11:5
+   |
+11 |   b=256
+   |     ^^^

@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: `scale` only applies to int and real signals
+ --> invalid-param--scale-on-bool.wave:5:15
+  |
+5 | signal a bool scale=symlog
+  |               ^^^^^

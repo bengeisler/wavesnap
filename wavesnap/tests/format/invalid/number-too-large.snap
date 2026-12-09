@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: number too large
+  --> number-too-large.wave:10:2
+   |
+10 | @99999999999999999999
+   |  ^^^^^^^^^^^^^^^^^^^^

@@ -1,0 +1,10 @@
+---
+version: 3
+time-unit: tick
+---
+signal a bool
+
+@0
+  a=1
+  *  starts with a space
+end @1

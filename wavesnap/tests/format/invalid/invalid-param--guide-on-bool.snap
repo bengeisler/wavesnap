@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: `guide` only applies to int and real signals
+ --> invalid-param--guide-on-bool.wave:5:15
+  |
+5 | signal a bool guide=b
+  |               ^^^^^

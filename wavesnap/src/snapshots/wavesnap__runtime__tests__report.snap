@@ -1,0 +1,18 @@
+---
+source: crates/wavesnap/src/runtime.rs
+expression: outcome.report(&opts)
+---
+waveform snapshot `startup` differs (tests/pump.rs:12)
+  accepted: tests/snapshots/pump__startup.wave
+  new:      tests/snapshots/pump__startup.wave.new
+  image:    tests/snapshots/pump__startup.diff.svg
+
+pump.on accepted 1 ┤         ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒
+                 0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃
+        new      1 ┤               ⡖⠒⠒⠒⠒⠒⠒⠒⠒
+                 0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃
+                             ━━━━━━
+                   └┬──┬──┬──┬──┬──┬──┬──┬──
+tick                0  1  2  3  4  5  6  7
+
+review with `cargo wavesnap review`, or accept all by rerunning with WAVESNAP_UPDATE=always

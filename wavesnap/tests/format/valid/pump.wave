@@ -1,0 +1,21 @@
+---
+version: 1
+source: tests/pump.rs:42
+time-unit: cycle
+period: 10ms
+---
+signal pump.on bool
+signal pump.level int u8 radix=hex
+signal pump.pressure real prec=2 unit=bar tol=0.05
+signal pump.state enum Idle Run
+
+@0
+  pump.on=0
+  pump.level=0
+  pump.pressure=0.00
+  pump.state=Idle
+@3
+  pump.on=1
+  pump.pressure=1.50
+  pump.state=Run
+end @10

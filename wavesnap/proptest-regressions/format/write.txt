@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 2b3eb870bc9ececdf0016230552de179048d9ced7d5a9f3e7d0485758912f530 # shrinks to (w, signal, index, value) = (Waveform { timebase: Timebase { unit: Tick, period: None }, end: Tick(1), signals: [SignalDecl { path: SignalPath("sig0"), kind: Bool, display: DisplayHint { radix: Dec, unit: None, scale: Linear }, compare: CompareHint { tolerance: 0 } }], traces: [Trace { changes: [(Tick(0), Bool(false))] }], description: None, annotations: [Annotation { label: "start", kind: Marker(Trigger { id: SignalId(0), edge: Rise }) }] }, SignalId(0), 0, Bool(true))
+cc 30d34e8ec2434cb6a27341c0431451957d5a234bd377daedc569aaa110f1e903 # shrinks to snapshot = Snapshot { header: Header { source: None, expression: None, extra: [] }, waveform: Waveform { timebase: Timebase { unit: Tick, period: None }, end: Tick(0), signals: [SignalDecl { path: SignalPath("sig0"), kind: Bool, display: DisplayHint { radix: Dec, unit: None, scale: Linear }, compare: CompareHint { tolerance: 0 } }], traces: [Trace { changes: [] }], description: None, annotations: [Annotation { label: "start", kind: Marker(Trigger { id: SignalId(0), edge: Rise }) }] } }

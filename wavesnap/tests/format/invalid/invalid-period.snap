@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: invalid period `10min`, expected a whole number with unit s, ms, us or ns, like `10ms`
+ --> invalid-period.wave:4:9
+  |
+4 | period: 10min
+  |         ^^^^^

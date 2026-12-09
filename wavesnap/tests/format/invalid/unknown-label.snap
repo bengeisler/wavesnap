@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: `Stop` is not a variant of enum `e`
+  --> unknown-label.wave:11:5
+   |
+11 |   e=Stop
+   |     ^^^^

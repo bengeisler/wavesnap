@@ -1,0 +1,9 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: not in canonical form (the way wavesnap writes it)
+  --> not-canonical--unneeded-quotes.wave:11:1
+   |
+11 |   e="Idle"
+   | ^^^^^^^^^^
+   = help: expected `  e=Idle`

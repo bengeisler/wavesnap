@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: invalid value for `a`, expected `0`, `1` or `x`
+  --> invalid-value.wave:11:5
+   |
+11 |   a=2
+   |     ^

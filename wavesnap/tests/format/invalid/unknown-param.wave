@@ -1,0 +1,9 @@
+---
+version: 1
+time-unit: tick
+---
+signal a bool color=red
+
+@0
+  a=0
+end @1

@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: expected `---` starting the header
+ --> expected--header-start.wave:1:1
+  |
+1 | signal a bool
+  | ^^^^^^^^^^^^^

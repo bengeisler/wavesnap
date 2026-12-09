@@ -1,0 +1,9 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: not in canonical form (the way wavesnap writes it)
+  --> not-canonical--leading-zero.wave:11:1
+   |
+11 |   b=007
+   | ^^^^^^^
+   = help: expected `  b=7`

@@ -1,0 +1,371 @@
+//! Proptest strategies for arbitrary waveforms and snapshots. Test-only.
+//!
+//! Waveforms are built through the [`WaveformBuilder`], so invariants hold by construction and
+//! shrinking yields minimal waveforms. Value domains are small and biased toward edge cases:
+//! values that need quoting, `x`, empty text, extreme ints and reals, huge ticks.
+
+use std::time::Duration;
+
+use proptest::collection::vec;
+use proptest::prelude::*;
+use proptest::sample::Index;
+
+use super::Waveform;
+use super::builder::{SetOutcome, WaveformBuilder};
+use crate::annotation::{Annotation, AnnotationKind, Edge, Trigger};
+use crate::format::{Header, Snapshot};
+use crate::signal::{Interpolation, Kind, Radix, Scale, SignalDecl, SignalId, SignalPath};
+use crate::time::{Tick, Timebase};
+use crate::value::Value;
+
+const LABELS: [&str; 4] = ["Idle", "Run", "x", "a b"];
+
+fn kind() -> impl Strategy<Value = Kind> {
+    prop_oneof![
+        Just(Kind::Bool),
+        Just(Kind::Int {
+            signed: true,
+            bits: 8
+        }),
+        Just(Kind::Int {
+            signed: false,
+            bits: 127
+        }),
+        Just(Kind::Enum {
+            variants: LABELS.iter().map(|&l| l.into()).collect()
+        }),
+        Just(Kind::Real { prec: 2 }),
+        Just(Kind::Real { prec: 0 }),
+        Just(Kind::Text),
+    ]
+}
+
+/// All values a signal of `kind` takes in these strategies.
+pub(crate) fn domain(kind: &Kind) -> Vec<Value> {
+    let mut values = vec![Value::Undefined];
+    match kind {
+        Kind::Bool => values.extend([Value::Bool(false), Value::Bool(true)]),
+        Kind::Int { signed: true, .. } => {
+            values.extend([-128, 0, 127].map(Value::Int));
+        }
+        Kind::Int { signed: false, .. } => {
+            values.extend([0, 1, i128::MAX].map(Value::Int));
+        }
+        Kind::Enum { variants } => {
+            values.extend((0..u32::try_from(variants.len()).unwrap()).map(Value::Enum));
+        }
+        Kind::Real { .. } => values.extend([-5, 0, 150, i64::MIN].map(Value::Real)),
+        Kind::Text => values.extend(
+            ["", "x", "a b", "Störung", "q\"\\", "line\nbreak"].map(|s| Value::Text(s.into())),
+        ),
+    }
+    values
+}
+
+fn timebase() -> impl Strategy<Value = Timebase> {
+    prop_oneof![
+        Just(Timebase::ticks()),
+        Just(Timebase::cycles(Duration::from_millis(10))),
+        Just(Timebase::cycles(Duration::from_micros(1500))),
+    ]
+}
+
+/// A declaration for signal `i`: every other one inside group `grp`, random hints.
+fn decl(
+    i: usize,
+    kind: Kind,
+    unit: Option<&str>,
+    (hex, symlog, tolerance, linear): (bool, bool, bool, bool),
+) -> SignalDecl {
+    let path = if i % 2 == 0 {
+        format!("sig{i}")
+    } else {
+        format!("grp.sig{i}")
+    };
+    let mut decl = SignalDecl::new(SignalPath::new(&path).unwrap(), kind);
+    decl.display.unit = unit.map(Into::into);
+    if hex && matches!(decl.kind, Kind::Int { .. }) {
+        decl.display.radix = Radix::Hex;
+    }
+    if symlog && matches!(decl.kind, Kind::Int { .. } | Kind::Real { .. }) {
+        decl.display.scale = Scale::SymLog;
+    }
+    if linear && matches!(decl.kind, Kind::Int { .. } | Kind::Real { .. }) {
+        decl.display.interpolation = Interpolation::Linear;
+        // Also a guide; the target may not exist or fit, which renderers tolerate.
+        decl.display.guide = Some(SignalPath::new("sig0").unwrap());
+    }
+    if tolerance && matches!(decl.kind, Kind::Real { .. }) {
+        decl.compare.tolerance = 5;
+    }
+    decl
+}
+
+/// Builds a waveform from declarations and canonical per-signal change lists.
+pub(crate) fn build(
+    timebase: Timebase,
+    decls: Vec<SignalDecl>,
+    traces: &[Vec<(Tick, Value)>],
+    end: Tick,
+) -> Waveform {
+    build_with(timebase, decls, traces, end, |_| {})
+}
+
+/// [`build`], with `extra` adding a description and annotations before finishing.
+fn build_with(
+    timebase: Timebase,
+    decls: Vec<SignalDecl>,
+    traces: &[Vec<(Tick, Value)>],
+    end: Tick,
+    extra: impl FnOnce(&mut WaveformBuilder),
+) -> Waveform {
+    let mut b = WaveformBuilder::new(timebase);
+    let ids: Vec<SignalId> = decls.into_iter().map(|d| b.declare(d).unwrap()).collect();
+    let mut all: Vec<(Tick, usize, &Value)> = traces
+        .iter()
+        .enumerate()
+        .flat_map(|(i, t)| t.iter().map(move |(tick, v)| (*tick, i, v)))
+        .collect();
+    all.sort_by_key(|(tick, i, _)| (*tick, *i));
+    for (tick, i, value) in all {
+        b.advance(tick).unwrap();
+        assert_eq!(b.set(ids[i], value.clone()), Ok(SetOutcome::Changed));
+    }
+    extra(&mut b);
+    b.finish(end).unwrap()
+}
+
+/// Turns raw `(gap, value)` lists into canonical change lists: strictly increasing ticks
+/// starting at `base`, no value equal to its predecessor.
+fn canonical(base: u64, raw: Vec<(u64, Value)>) -> Vec<(Tick, Value)> {
+    let mut out: Vec<(Tick, Value)> = Vec::new();
+    let mut tick = None;
+    for (gap, value) in raw {
+        let prev = out.last().map_or(&Value::Undefined, |(_, v)| v);
+        if *prev == value {
+            continue;
+        }
+        let t = match tick {
+            None => base + gap,
+            Some(t) => t + gap.max(1),
+        };
+        tick = Some(t);
+        out.push((Tick(t), value));
+    }
+    out
+}
+
+/// An edge fitting `kind`, picked by `pick`: rise, fall or change for bools; change or becoming
+/// a defined value of the domain otherwise.
+fn edge(kind: &Kind, pick: Index) -> Edge {
+    let mut options = match kind {
+        Kind::Bool => vec![Edge::Rise, Edge::Fall, Edge::Change],
+        _ => vec![Edge::Change],
+    };
+    options.extend(
+        domain(kind)
+            .into_iter()
+            .filter(|v| !v.is_undefined())
+            .map(Edge::Becomes),
+    );
+    pick.get(&options).clone()
+}
+
+/// Arbitrary waveforms with 0–4 signals of every kind, a description and markers and rulers on
+/// them.
+pub(crate) fn waveform() -> impl Strategy<Value = Waveform> {
+    let annotation = (
+        prop::sample::select(vec!["start", "a b", "x", ""]),
+        any::<bool>(),
+        [
+            any::<Index>(),
+            any::<Index>(),
+            any::<Index>(),
+            any::<Index>(),
+        ],
+    );
+    (
+        plain_waveform(),
+        prop::option::of(prop::sample::select(vec![
+            "what it shows",
+            "x",
+            "line\nbreak",
+        ])),
+        vec(annotation, 0..3),
+        vec(
+            (
+                0..3u64,
+                prop::sample::select(vec!["x", "raised alarms.a: \"quoted\" = 1", "é ü"]),
+            ),
+            0..4,
+        ),
+    )
+        .prop_map(|(w, description, annotations, log)| {
+            let traces: Vec<_> = w.ids().map(|id| w.trace(id).changes().to_vec()).collect();
+            build_with(w.timebase(), w.signals().to_vec(), &traces, w.end(), |b| {
+                if let Some(d) = description {
+                    b.describe(d);
+                }
+                if let Some(last) = w.end().0.checked_sub(1) {
+                    for (gap, text) in log {
+                        let tick = (b.cursor().0 + gap).min(last);
+                        b.advance(Tick(tick)).unwrap();
+                        b.log(text).unwrap();
+                    }
+                }
+                if w.signals().is_empty() {
+                    return;
+                }
+                let ids: Vec<SignalId> = w.ids().collect();
+                for (label, ruler, [s1, e1, s2, e2]) in annotations {
+                    let trigger = |s: Index, e: Index| {
+                        let id = *s.get(&ids);
+                        Trigger {
+                            id,
+                            edge: edge(&w.decl(id).kind, e),
+                        }
+                    };
+                    let kind = if ruler {
+                        AnnotationKind::Ruler(trigger(s1, e1), trigger(s2, e2))
+                    } else {
+                        AnnotationKind::Marker(trigger(s1, e1))
+                    };
+                    b.annotate(Annotation {
+                        label: label.into(),
+                        kind,
+                    })
+                    .unwrap();
+                }
+            })
+        })
+}
+
+/// Arbitrary waveforms with 0–4 signals of every kind, without description and annotations.
+fn plain_waveform() -> impl Strategy<Value = Waveform> {
+    let signal = (
+        kind(),
+        prop::option::of(prop::sample::select(vec!["bar", "m s", ""])),
+        (any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>()),
+    );
+    (
+        vec(signal, 0..5),
+        timebase(),
+        prop::sample::select(vec![0u64, 1_000_000_000_000]),
+        0u64..3,
+    )
+        .prop_flat_map(|(signals, timebase, base, extra)| {
+            let traces: Vec<_> = signals
+                .iter()
+                .map(|(k, ..)| vec((0u64..3, prop::sample::select(domain(k))), 0..6))
+                .collect();
+            (
+                Just(signals),
+                traces,
+                Just(timebase),
+                Just(base),
+                Just(extra),
+            )
+        })
+        .prop_map(|(signals, raw, timebase, base, extra)| {
+            let decls: Vec<_> = signals
+                .into_iter()
+                .enumerate()
+                .map(|(i, (k, unit, flags))| decl(i, k, unit, flags))
+                .collect();
+            let traces: Vec<_> = raw.into_iter().map(|r| canonical(base, r)).collect();
+            let last = traces
+                .iter()
+                .filter_map(|t| t.last())
+                .map(|(t, _)| t.0)
+                .max();
+            let end = last.map_or(0, |t| t + 1) + extra;
+            build(timebase, decls, &traces, Tick(end))
+        })
+}
+
+fn header() -> impl Strategy<Value = Header> {
+    let text = || {
+        prop::option::of(prop::sample::select(vec![
+            "tests/a.rs:1",
+            "a b",
+            "line\nbreak",
+        ]))
+    };
+    let extra = vec(
+        (
+            prop::sample::select(vec!["ticket", "zeta-1"]),
+            prop::sample::select(vec!["GH-12", "", "x"]),
+        ),
+        0..3,
+    );
+    (text(), text(), extra).prop_map(|(source, expression, extra)| {
+        let mut h = Header::default();
+        h.source = source.map(Into::into);
+        h.expression = expression.map(Into::into);
+        for (k, v) in extra {
+            h.insert_extra(k, v).unwrap();
+        }
+        h
+    })
+}
+
+/// Arbitrary snapshots: arbitrary header + arbitrary waveform.
+pub(crate) fn snapshot() -> impl Strategy<Value = Snapshot> {
+    (header(), waveform()).prop_map(|(header, waveform)| Snapshot { header, waveform })
+}
+
+/// A waveform plus one change point to replace: `(waveform, signal, change index, new value)`.
+/// The new value differs from the old one and from both neighbors, so the change stays a single
+/// change point.
+pub(crate) fn waveform_with_one_change() -> impl Strategy<Value = (Waveform, SignalId, usize, Value)>
+{
+    (waveform(), any::<Index>(), any::<Index>()).prop_filter_map(
+        "needs a change point with an alternative value",
+        |(w, pick_change, pick_value)| {
+            let candidates: Vec<(SignalId, usize)> = w
+                .ids()
+                .flat_map(|id| (0..w.trace(id).changes().len()).map(move |i| (id, i)))
+                .collect();
+            if candidates.is_empty() {
+                return None;
+            }
+            let (id, index) = *pick_change.get(&candidates);
+            let changes = w.trace(id).changes();
+            let prev = if index == 0 {
+                &Value::Undefined
+            } else {
+                &changes[index - 1].1
+            };
+            let next = changes.get(index + 1).map(|(_, v)| v);
+            let current = &changes[index].1;
+            let options: Vec<Value> = domain(&w.decl(id).kind)
+                .into_iter()
+                .filter(|v| v != prev && v != current && Some(v) != next)
+                .collect();
+            if options.is_empty() {
+                return None;
+            }
+            let value = pick_value.get(&options).clone();
+            Some((w, id, index, value))
+        },
+    )
+}
+
+/// `w` with the value of one change point replaced.
+pub(crate) fn replace_value(w: &Waveform, id: SignalId, index: usize, value: Value) -> Waveform {
+    let mut traces: Vec<Vec<(Tick, Value)>> =
+        w.ids().map(|i| w.trace(i).changes().to_vec()).collect();
+    traces[id.index()][index].1 = value;
+    build_with(w.timebase(), w.signals().to_vec(), &traces, w.end(), |b| {
+        if let Some(d) = w.description() {
+            b.describe(d);
+        }
+        for a in w.annotations() {
+            b.annotate(a.clone()).unwrap();
+        }
+        for (tick, text) in w.log() {
+            b.advance(*tick).unwrap();
+            b.log(text).unwrap();
+        }
+    })
+}

@@ -1,0 +1,7 @@
+---
+version: 1
+time-unit: tick
+---
+signal r real
+
+end @1

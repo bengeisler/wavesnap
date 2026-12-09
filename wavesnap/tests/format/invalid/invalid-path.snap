@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: invalid signal path: path has an empty segment
+ --> invalid-path.wave:5:8
+  |
+5 | signal a..b bool
+  |        ^^^^

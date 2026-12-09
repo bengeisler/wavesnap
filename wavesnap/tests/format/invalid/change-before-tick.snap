@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: change before the first `@<tick>` line
+  --> change-before-tick.wave:10:1
+   |
+10 |   a=0
+   | ^^^^^

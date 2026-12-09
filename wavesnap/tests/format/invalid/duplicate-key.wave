@@ -1,0 +1,14 @@
+---
+version: 1
+source: a.rs:1
+source: b.rs:2
+time-unit: tick
+---
+signal a bool
+signal b int u8
+signal e enum Idle Run
+signal r real prec=2
+
+@0
+  a=0
+end @1

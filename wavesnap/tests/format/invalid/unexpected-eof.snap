@@ -1,0 +1,8 @@
+---
+source: crates/wavesnap/tests/format.rs
+---
+error: unexpected end of file, expected `---` ending the header
+ --> unexpected-eof.wave:4:1
+  |
+4 |
+  | ^
