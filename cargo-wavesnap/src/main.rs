@@ -36,7 +36,7 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand};
 use wavesnap::render::{TermOptions, terminal, terminal_diff};
 
-use crate::pending::{Pending, find, load, matching, workspace_root};
+use crate::pending::{Pending, Problem, find, load, matching, workspace_root};
 
 /// Invoked as `cargo wavesnap ...`: cargo passes `wavesnap` as the first argument.
 #[derive(Parser)]
@@ -135,18 +135,18 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             );
             Ok(ExitCode::SUCCESS)
         }
-        Command::Accept { filter } => resolve(
+        Command::Accept { filter } => Ok(resolve(
             &pending_in(&root())?,
             filter.as_deref(),
             "accepted",
-            Pending::accept,
-        ),
-        Command::Reject { filter } => resolve(
+            |p| p.accept(None),
+        )),
+        Command::Reject { filter } => Ok(resolve(
             &pending_in(&root())?,
             filter.as_deref(),
             "rejected",
             Pending::reject,
-        ),
+        )),
         Command::Report { output, open } => {
             let root = root();
             let pending = pending_in(&root)?;
@@ -186,13 +186,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
     }
 }
 
-/// Accepts or rejects the pending snapshots matching `filter`.
+/// Accepts or rejects the pending snapshots matching `filter`. One that fails doesn't stop the
+/// others.
 fn resolve(
     all: &[Pending],
     filter: Option<&str>,
     done: &str,
-    action: fn(&Pending) -> io::Result<()>,
-) -> Result<ExitCode, String> {
+    action: fn(&Pending) -> Result<(), Problem>,
+) -> ExitCode {
     let selected = matching(all.to_vec(), filter);
     if selected.is_empty() {
         println!(
@@ -200,11 +201,17 @@ fn resolve(
             filter.map_or(String::new(), |f| format!(" match `{f}`"))
         );
     }
+    let mut code = ExitCode::SUCCESS;
     for p in &selected {
-        action(p).map_err(|e| format!("{}: {e}", p.shown))?;
-        println!("{done} {}", p.shown);
+        match action(p) {
+            Ok(()) => println!("{done} {}", p.shown),
+            Err(e) => {
+                eprintln!("error: {}: {e}", p.shown);
+                code = ExitCode::from(2);
+            }
+        }
     }
-    Ok(ExitCode::SUCCESS)
+    code
 }
 
 /// One line per pending snapshot, plus how to review them.

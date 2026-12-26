@@ -1,6 +1,6 @@
 //! Pending snapshots: `*.wave.new` files written by failing tests, waiting for review.
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -8,6 +8,40 @@ use std::process::Command;
 
 use wavesnap::format::Snapshot;
 use wavesnap::render::{TermOptions, terminal, terminal_diff};
+
+/// Why a pending snapshot was not accepted or rejected.
+#[derive(Debug)]
+pub(crate) enum Problem {
+    /// Its `.wave.new` file no longer exists: a test run removed it, or someone else decided.
+    Gone,
+    /// The file is not the one that was shown.
+    Changed,
+    /// The file is not a valid snapshot; contains the parser's report.
+    Invalid(String),
+    /// A file operation failed. The snapshot is still pending.
+    Io(io::Error),
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Problem::Gone => f.write_str("no longer pending"),
+            Problem::Changed => f.write_str("changed on disk, review it again"),
+            Problem::Invalid(report) => write!(f, "not a valid snapshot\n{report}"),
+            Problem::Io(e) => e.fmt(f),
+        }
+    }
+}
+
+impl From<io::Error> for Problem {
+    fn from(e: io::Error) -> Self {
+        if e.kind() == io::ErrorKind::NotFound {
+            Problem::Gone
+        } else {
+            Problem::Io(e)
+        }
+    }
+}
 
 /// One `.wave.new` file and the accepted snapshot it would replace.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,26 +76,38 @@ impl Pending {
     }
 
     /// Replaces the accepted snapshot and its image with the pending ones; removes the diff
-    /// image.
-    pub(crate) fn accept(&self) -> io::Result<()> {
-        fs::rename(&self.new, &self.accepted)?;
-        if self.pending_image().exists() {
-            fs::rename(self.pending_image(), self.image())?;
+    /// image. Only valid snapshots are accepted, and with `seen` only that file content.
+    ///
+    /// The `.wave.new` file is moved last: whatever fails before leaves the snapshot pending.
+    pub(crate) fn accept(&self, seen: Option<&str>) -> Result<(), Problem> {
+        let text = fs::read_to_string(&self.new)?;
+        if seen.is_some_and(|seen| seen != text) {
+            return Err(Problem::Changed);
         }
-        remove_if_exists(&self.diff_image())
+        parse(&text, &self.shown_new()).map_err(Problem::Invalid)?;
+        remove_if_exists(&self.diff_image()).map_err(Problem::Io)?;
+        if self.pending_image().exists() {
+            fs::rename(self.pending_image(), self.image()).map_err(Problem::Io)?;
+        }
+        Ok(fs::rename(&self.new, &self.accepted)?)
     }
 
-    /// Deletes the pending snapshot and its images.
-    pub(crate) fn reject(&self) -> io::Result<()> {
-        fs::remove_file(&self.new)?;
-        remove_if_exists(&self.pending_image())?;
-        remove_if_exists(&self.diff_image())
+    /// Deletes the pending snapshot and its images, the `.wave.new` file last.
+    pub(crate) fn reject(&self) -> Result<(), Problem> {
+        remove_if_exists(&self.diff_image()).map_err(Problem::Io)?;
+        remove_if_exists(&self.pending_image()).map_err(Problem::Io)?;
+        Ok(fs::remove_file(&self.new)?)
+    }
+
+    /// The pending file's name for messages.
+    pub(crate) fn shown_new(&self) -> String {
+        format!("{}.new", self.shown)
     }
 
     /// What `review` shows: path, status, source, and the drawing (the
     /// diff to the accepted snapshot, or the whole waveform if it is new).
     pub(crate) fn describe(&self, opts: &TermOptions) -> Result<String, String> {
-        let new = load(&self.new, &format!("{}.new", self.shown))?;
+        let new = load(&self.new, &self.shown_new())?;
         let mut out = format!("{} ({})\n", self.shown, self.status());
         if let Some(source) = &new.header.source {
             writeln!(out, "source: {source}").expect("writing to a String");
@@ -101,7 +147,16 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
 
 /// Reads and parses a snapshot file; errors are ready to print (`shown` names the file).
 pub(crate) fn load(path: &Path, shown: &str) -> Result<Snapshot, String> {
-    let text = fs::read_to_string(path).map_err(|e| format!("can't read `{shown}`: {e}"))?;
+    parse(&read(path, shown)?, shown)
+}
+
+/// Reads a file; errors are ready to print (`shown` names the file).
+pub(crate) fn read(path: &Path, shown: &str) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|e| format!("can't read `{shown}`: {e}"))
+}
+
+/// Parses a snapshot; errors are ready to print (`shown` names the file).
+pub(crate) fn parse(text: &str, shown: &str) -> Result<Snapshot, String> {
     text.parse::<Snapshot>()
         .map_err(|e| e.with_path(shown).to_string())
 }
@@ -176,7 +231,20 @@ pub(crate) fn workspace_root() -> PathBuf {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use wavesnap::{Recorder, Timebase};
+
     use super::*;
+
+    /// A snapshot file: a pump that is on from tick `start` of 6.
+    pub(crate) fn snapshot(start: u64) -> String {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let on = rec.bool("pump.on");
+        for t in 0..6 {
+            rec.tick(t);
+            rec.set(on, t >= start);
+        }
+        Snapshot::new(rec.finish()).to_string()
+    }
 
     /// A fresh directory per test, removed on drop.
     pub(crate) struct TempDir(pub(crate) PathBuf);
@@ -252,7 +320,7 @@ pub(crate) mod tests {
     #[test]
     fn images_move_with_the_snapshot() {
         let dir = TempDir::new("images");
-        dir.write("s/a.wave.new", "new a");
+        dir.write("s/a.wave.new", &snapshot(1));
         dir.write("s/a.svg.new", "image a");
         dir.write("s/a.diff.svg", "diff a");
         dir.write("s/b.wave.new", "new b");
@@ -260,7 +328,7 @@ pub(crate) mod tests {
         dir.write("s/b.diff.svg", "diff b");
         let found = find(&dir.0).unwrap();
         assert_eq!(found.len(), 2, "images are not pending snapshots");
-        found[0].accept().unwrap();
+        found[0].accept(None).unwrap();
         found[1].reject().unwrap();
         let mut files: Vec<_> = fs::read_dir(dir.0.join("s"))
             .unwrap()
@@ -277,14 +345,50 @@ pub(crate) mod tests {
     #[test]
     fn accept_and_reject() {
         let dir = TempDir::new("accept");
-        dir.write("s/a.wave.new", "new a");
-        dir.write("s/a.wave", "old a");
+        dir.write("s/a.wave.new", &snapshot(3));
+        dir.write("s/a.wave", &snapshot(2));
         dir.write("s/b.wave.new", "new b");
         let found = find(&dir.0).unwrap();
-        found[0].accept().unwrap();
+        found[0].accept(Some(&snapshot(3))).unwrap();
         found[1].reject().unwrap();
-        assert_eq!(fs::read_to_string(dir.0.join("s/a.wave")).unwrap(), "new a");
+        assert_eq!(
+            fs::read_to_string(dir.0.join("s/a.wave")).unwrap(),
+            snapshot(3)
+        );
         assert!(!dir.0.join("s/b.wave").exists() && !dir.0.join("s/b.wave.new").exists());
         assert_eq!(find(&dir.0).unwrap(), []);
+    }
+
+    #[test]
+    fn only_valid_and_seen_content_is_accepted() {
+        let dir = TempDir::new("refuse");
+        dir.write("s/a.wave", &snapshot(2));
+        dir.write("s/a.wave.new", "garbage\n");
+        let a = find(&dir.0).unwrap().remove(0);
+        assert!(matches!(a.accept(None), Err(Problem::Invalid(_))));
+        dir.write("s/a.wave.new", &snapshot(4));
+        let seen = snapshot(3);
+        assert!(matches!(a.accept(Some(&seen)), Err(Problem::Changed)));
+        let accepted = || fs::read_to_string(dir.0.join("s/a.wave")).unwrap();
+        assert_eq!(accepted(), snapshot(2), "untouched");
+
+        a.accept(Some(&snapshot(4))).unwrap();
+        assert_eq!(accepted(), snapshot(4));
+        assert!(matches!(a.accept(None), Err(Problem::Gone)));
+        assert!(matches!(a.reject(), Err(Problem::Gone)));
+    }
+
+    #[test]
+    fn a_failed_accept_can_be_retried() {
+        let dir = TempDir::new("retry");
+        dir.write("s/a.wave.new", &snapshot(1));
+        dir.write("s/a.svg.new", "image");
+        dir.write("s/a.svg/in-the-way", "");
+        let a = find(&dir.0).unwrap().remove(0);
+        assert!(matches!(a.accept(None), Err(Problem::Io(_))));
+        assert_eq!(find(&dir.0).unwrap().len(), 1, "still pending");
+        fs::remove_dir_all(dir.0.join("s/a.svg")).unwrap();
+        a.accept(None).unwrap();
+        assert!(dir.0.join("s/a.wave").exists() && dir.0.join("s/a.svg").is_file());
     }
 }
