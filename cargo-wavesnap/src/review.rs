@@ -148,10 +148,7 @@ mod tests {
     fn run(dir: &TempDir, answers: &mut impl Answers) -> (Summary, String) {
         let pending = find(&dir.0).unwrap();
         let mut out = Vec::new();
-        let opts = TermOptions {
-            width: 60,
-            ..TermOptions::default()
-        };
+        let opts = TermOptions::default().width(60);
         let summary = review(&pending, answers, &mut out, &opts).unwrap();
         (summary, String::from_utf8(out).unwrap())
     }

@@ -230,14 +230,12 @@ impl App {
 
     /// The terminal options for a drawing `width` columns wide.
     fn options(&self, width: usize) -> TermOptions {
-        TermOptions {
-            width,
-            color: true,
-            range: self.range.clone(),
-            context: self.context,
-            overlay: self.overlay,
-            ..TermOptions::default()
-        }
+        TermOptions::default()
+            .width(width)
+            .color(true)
+            .range(self.range.clone())
+            .context(self.context)
+            .overlay(self.overlay)
     }
 
     pub(crate) fn handle(&mut self, key: Key) {
