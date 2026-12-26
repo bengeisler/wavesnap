@@ -10,6 +10,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
@@ -27,3 +30,24 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo doc --workspace --no-deps
+      # What `cargo publish` would upload builds on its own.
+      - run: cargo package --workspace
+
+  msrv:
+    name: Minimum Rust version (${{ matrix.package }}, ${{ matrix.rust }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep in sync with `rust-version` in the manifests and with the README.
+        include:
+          - { package: wavesnap, rust: "1.85" }
+          - { package: cargo-wavesnap, rust: "1.88" }
+    env:
+      # Wins over rust-toolchain.toml.
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install ${{ matrix.rust }} --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check -p ${{ matrix.package }} --locked
