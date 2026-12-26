@@ -9,7 +9,7 @@
 //! | `cargo wavesnap pending` | list pending snapshots (`new` or `changed`) |
 //! | `cargo wavesnap review` | interactive review: list, diff, time cursor, zoom (keys: `?`, see the `tui` module) |
 //! | `cargo wavesnap review --plain` | one diff at a time, press `a`ccept `r`eject `s`kip `q`uit (`A`/`R`/`S`: all remaining); also when piped |
-//! | `cargo wavesnap accept [FILTER]` | accept all pending snapshots whose path contains `FILTER` |
+//! | `cargo wavesnap accept [FILTER]` | accept all pending snapshots whose path contains `FILTER` (a whole path selects just that one) |
 //! | `cargo wavesnap reject [FILTER]` | delete them instead |
 //! | `cargo wavesnap report [--open]` | write an HTML page with all pending snapshots (images, `.wave` diffs, commands) to `target/wavesnap/report.html` |
 //! | `cargo wavesnap show FILE` | draw a snapshot file |
@@ -22,7 +22,7 @@
 //! `target` and hidden directories. Drawings fit the terminal width (`COLUMNS` overrides it)
 //! and use colors on a terminal (`NO_COLOR`, `CLICOLOR_FORCE`).
 //!
-//! Exit codes: 0 success, 1 tests failed or `diff` found differences, 2 error.
+//! Exit codes: 0 success, 1 `diff` found differences, 2 error.
 
 mod pending;
 mod report;
@@ -233,20 +233,24 @@ fn open_in_browser(path: &std::path::Path) -> Result<(), String> {
     } else {
         std::process::Command::new("xdg-open")
     };
-    command
+    let status = command
         .arg(path)
         .status()
-        .map_err(|e| format!("can't open `{}`: {e}", path.display()))
-        .map(|_| ())
+        .map_err(|e| format!("can't open `{}`: {e}", path.display()))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("can't open `{}`: {status}", path.display()))
+    }
 }
 
 /// Terminal options for stdout; the width is the terminal's unless `COLUMNS` is set.
 fn term_options() -> TermOptions {
     let mut opts = TermOptions::from_env_for(&io::stdout());
-    if std::env::var_os("COLUMNS").is_none() {
-        if let Some((_, width)) = console::Term::stdout().size_checked() {
-            opts.width = usize::from(width);
-        }
+    if std::env::var_os("COLUMNS").is_none()
+        && let Some((_, width)) = console::Term::stdout().size_checked()
+    {
+        opts.width = usize::from(width);
     }
     opts
 }
