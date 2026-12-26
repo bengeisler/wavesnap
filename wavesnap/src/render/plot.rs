@@ -6,7 +6,8 @@
 //!   one level per value for bools, enum variants and texts. It also holds the labels and, for
 //!   long texts, the `#n` legend. Accepted and new share one axis if they are of one category.
 
-use std::collections::HashMap;
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::layout::Column;
@@ -19,12 +20,22 @@ use crate::time::{Tick, Timebase};
 use crate::value::{Value, format_fixed};
 use crate::waveform::Waveform;
 
-/// Widest y label; longer labels are cut with `…` (numbers switch to `1.7e38` instead).
+/// Widest y label; renderers cut longer enum and text labels. Longer decimal numbers switch to
+/// `1.7e38`, if that still tells the labels of an axis apart.
 const MAX_Y_LABEL: usize = 16;
-/// Longest number label before switching to scientific notation.
-const MAX_NUMBER_LABEL: usize = 10;
+/// Longest hex or binary label: 16 digits, so all of `u64` in hex. Longer binary numbers are
+/// written in hex.
+const MAX_RADIX_LABEL: usize = 18;
+/// Longest decimal written in full where shorter forms look alike: all 64-bit values.
+const MAX_EXACT_LABEL: usize = 21;
 /// Texts up to this length label the y-axis directly; longer ones get `#n` and a legend.
 const MAX_TEXT_LABEL: usize = 12;
+/// Most labelled levels of a discrete axis; with more levels, only every n-th has a label.
+const MAX_LEVEL_LABELS: usize = 64;
+/// Most entries of a text legend.
+const MAX_LEGEND: usize = 32;
+/// Guides with more values than this are curves, not limits: their values get no labels.
+const MAX_GUIDE_LABELS: usize = 16;
 
 /// What a signal's y-axis shows. Sides of different categories never share an axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,7 +272,7 @@ fn lanes(w: &Waveform, old: Option<&Waveform>, labels: &TimeLabels) -> Vec<Lane>
                 }
             };
             Lane {
-                label: a.label.to_string(),
+                label: one_line(&a.label),
                 items,
             }
         })
@@ -310,7 +321,7 @@ impl<'a> Picture<'a> {
         let tracks = attach_guides(w, tracks);
         let labels = TimeLabels::new(w.timebase(), w.end());
         Picture {
-            description: w.description().map(str::to_owned),
+            description: w.description().map(one_line),
             lanes: lanes(w, None, &labels),
             tracks,
             spans: Vec::new(),
@@ -402,7 +413,7 @@ impl<'a> Picture<'a> {
             .unwrap_or(Tick(0));
         let full = Tick(0)..old.end().max(new.end());
         Picture {
-            description: new.description().map(str::to_owned),
+            description: new.description().map(one_line),
             lanes: lanes(new, Some(old), &TimeLabels::new(new.timebase(), full.end)),
             tracks,
             spans,
@@ -475,16 +486,76 @@ fn with_context<'a>(
     out
 }
 
+/// An int or real value, exactly: `units / 10^prec`. Differences are computed before converting
+/// to `f64`, so neighbouring values stay apart even beyond 2^53.
+#[derive(Debug, Clone, Copy)]
+struct Number {
+    units: i128,
+    prec: u8,
+}
+
+impl Number {
+    /// `value` as a number, if it is an int or real.
+    fn of(decl: &SignalDecl, value: &Value) -> Option<Self> {
+        match (value, &decl.kind) {
+            (Value::Int(i), _) => Some(Number { units: *i, prec: 0 }),
+            (Value::Real(v), Kind::Real { prec }) => Some(Number {
+                units: i128::from(*v),
+                prec: *prec,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The units at `prec` decimals (at least the number's own); `None` if they don't fit.
+    fn units_at(self, prec: u8) -> Option<i128> {
+        self.units
+            .checked_mul(10i128.pow(u32::from(prec - self.prec)))
+    }
+
+    #[allow(clippy::cast_precision_loss, reason = "plot positions only")]
+    fn to_f64(self) -> f64 {
+        self.units as f64 / 10f64.powi(i32::from(self.prec))
+    }
+
+    /// Both numbers in units of the finer precision.
+    fn aligned(self, other: Self) -> Option<(i128, i128, u8)> {
+        let prec = self.prec.max(other.prec);
+        Some((self.units_at(prec)?, other.units_at(prec)?, prec))
+    }
+
+    fn compare(self, other: Self) -> Ordering {
+        match self.aligned(other) {
+            Some((a, b, _)) => a.cmp(&b),
+            None => self.to_f64().total_cmp(&other.to_f64()),
+        }
+    }
+
+    #[allow(clippy::cast_precision_loss, reason = "plot positions only")]
+    fn minus(self, other: Self) -> f64 {
+        match self.aligned(other) {
+            Some((a, b, prec)) => {
+                let distance = a.abs_diff(b) as f64 / 10f64.powi(i32::from(prec));
+                if a < b { -distance } else { distance }
+            }
+            None => self.to_f64() - other.to_f64(),
+        }
+    }
+}
+
 /// A y-axis: how values map to positions, and the labels to show.
 pub(super) struct YAxis {
-    /// Positions of the bottom and top of the axis.
+    /// Positions of the bottom and top of the axis. Linear axes start at 0.
     pub(super) low: f64,
     pub(super) high: f64,
     /// Continuous axes only.
     scale: Scale,
+    /// Linear axes: the smallest value, at position 0.
+    origin: Option<Number>,
     /// Discrete axes: the level of each value key (see [`discrete_key`]).
     levels: Option<HashMap<String, usize>>,
-    /// Labels at positions; on discrete axes one per level, bottom to top.
+    /// Labels at positions, in full; see [`label_width`](Self::label_width). On discrete axes
+    /// one per level (or every n-th), bottom to top.
     pub(super) ticks: Vec<(f64, String)>,
     /// How many of `ticks` (at the start) label the ends of a continuous axis.
     ends: usize,
@@ -501,18 +572,20 @@ impl YAxis {
         let last = sides.last().expect("at least one side");
         match last.category() {
             Category::Number => Self::numeric(sides, last.decl()),
-            Category::Bool => Self::discrete(&["0".into(), "1".into()], false),
+            Category::Bool => Self::discrete(&["0", "1"], false),
             Category::Enum => {
-                let mut names: Vec<String> = Vec::new();
-                for side in sides.iter().rev() {
-                    if let Kind::Enum { variants } = &side.decl().kind {
-                        for v in variants {
-                            if !names.iter().any(|n| **n == **v) {
-                                names.push(v.to_string());
-                            }
-                        }
-                    }
-                }
+                let mut known = HashSet::new();
+                let names: Vec<&str> = sides
+                    .iter()
+                    .rev()
+                    .filter_map(|side| match &side.decl().kind {
+                        Kind::Enum { variants } => Some(variants),
+                        _ => None,
+                    })
+                    .flatten()
+                    .map(|v| &**v)
+                    .filter(|v| known.insert(*v))
+                    .collect();
                 Self::discrete(&names, false)
             }
             Category::Text => {
@@ -531,12 +604,12 @@ impl YAxis {
                     })
                     .collect();
                 seen.sort_by_key(|(t, i, _)| (*t, *i));
-                let mut names: Vec<String> = Vec::new();
-                for (_, _, text) in seen {
-                    if !names.iter().any(|n| n == text) {
-                        names.push(text.to_owned());
-                    }
-                }
+                let mut known = HashSet::new();
+                let names: Vec<&str> = seen
+                    .into_iter()
+                    .map(|(_, _, text)| text)
+                    .filter(|text| known.insert(*text))
+                    .collect();
                 let numbered = names.iter().any(|n| n.chars().count() > MAX_TEXT_LABEL);
                 Self::discrete(&names, numbered)
             }
@@ -548,83 +621,118 @@ impl YAxis {
     /// (the new side's) decides the scale and how labels are written.
     fn numeric(sides: &[Side], decl: &SignalDecl) -> Self {
         let scale = decl.display.scale;
-        let mut ends = 0;
-        let mut low: Option<(f64, String)> = None;
-        let mut high: Option<(f64, String)> = None;
+        let mut axis = YAxis {
+            low: 0.0,
+            high: 0.0,
+            scale,
+            origin: None,
+            levels: None,
+            ticks: Vec::new(),
+            ends: 0,
+            guides: 0,
+            legend: Vec::new(),
+        };
+        // The smallest and largest number, with the value as recorded for its label.
+        let mut ends: Option<[(Number, &SignalDecl, &Value); 2]> = None;
         for side in sides {
             for (_, value) in side.w.trace(side.id).changes() {
-                let Some(x) = number(side.decl(), value) else {
+                let Some(x) = Number::of(side.decl(), value) else {
                     continue;
                 };
-                if low.as_ref().is_none_or(|(l, _)| x < *l) {
-                    low = Some((x, number_label(side.decl(), value, x)));
+                let this = (x, side.decl(), value);
+                let [low, high] = ends.get_or_insert([this, this]);
+                if x.compare(low.0) == Ordering::Less {
+                    *low = this;
                 }
-                if high.as_ref().is_none_or(|(h, _)| x > *h) {
-                    high = Some((x, number_label(side.decl(), value, x)));
+                if x.compare(high.0) == Ordering::Greater {
+                    *high = this;
                 }
             }
         }
-        let (low, high, ticks) = match (low, high) {
-            (Some((low, bottom)), Some((high, top))) => {
-                let (low, high) = (transform(low, scale), transform(high, scale));
-                let mut ticks = if high > low {
-                    vec![(low, bottom), (high, top)]
-                } else {
-                    vec![(high, top)]
-                };
-                ends = ticks.len();
-                match scale {
-                    Scale::SymLog => ticks.extend(decades(low, high)),
-                    Scale::Linear => ticks.extend(round_ticks(decl, low, high)),
-                }
-                (low, high, ticks)
-            }
-            _ => (0.0, 0.0, Vec::new()),
+        let Some([low, high]) = ends else {
+            return axis;
         };
-        YAxis {
-            low,
-            high,
-            scale,
-            levels: None,
-            ticks,
-            ends,
-            guides: 0,
-            legend: Vec::new(),
+        if scale == Scale::Linear {
+            axis.origin = Some(low.0);
+        }
+        (axis.low, axis.high) = (axis.place(low.0), axis.place(high.0));
+        let mut values = vec![(axis.high, high.1, high.2.clone())];
+        if axis.high > axis.low {
+            values.insert(0, (axis.low, low.1, low.2.clone()));
+        }
+        axis.ends = values.len();
+        if scale == Scale::Linear {
+            for value in round_values(decl, low.0, high.0) {
+                let x = Number::of(decl, &value).expect("an int or real");
+                values.push((axis.place(x), decl, value));
+            }
+        }
+        axis.ticks = number_labels(&values);
+        if scale == Scale::SymLog {
+            axis.ticks.extend(decades(axis.low, axis.high));
+        }
+        axis
+    }
+
+    /// The position of a number on a continuous axis.
+    fn place(&self, x: Number) -> f64 {
+        match (self.scale, self.origin) {
+            (Scale::Linear, Some(origin)) => x.minus(origin),
+            (scale, _) => transform(x.to_f64(), scale),
         }
     }
 
     /// Bools, enums, texts: one level per name, `0..n` bottom to top.
-    fn discrete(names: &[String], numbered: bool) -> Self {
-        #[allow(clippy::cast_precision_loss, reason = "a few levels")]
-        let high = names.len().saturating_sub(1) as f64;
+    fn discrete(names: &[&str], numbered: bool) -> Self {
+        let written = |name: &str| {
+            let mut out = String::new();
+            write_escaped(&mut out, name).expect("writing to a String");
+            out
+        };
         let mut legend = Vec::new();
+        if numbered {
+            let entries = names.iter().enumerate().take(MAX_LEGEND);
+            legend.extend(entries.map(|(i, name)| format!("#{i} {}", written(name))));
+            if names.len() > MAX_LEGEND {
+                legend.push(format!("and {} more texts", names.len() - MAX_LEGEND));
+            }
+        }
+        #[allow(clippy::cast_precision_loss, reason = "level numbers are small")]
+        let position = |level: usize| level as f64;
+        let every = names.len().div_ceil(MAX_LEVEL_LABELS).max(1);
         let ticks = names
             .iter()
             .enumerate()
+            .step_by(every)
             .map(|(i, name)| {
-                let text = if numbered {
-                    let mut entry = format!("#{i} ");
-                    write_escaped(&mut entry, name).expect("writing to a String");
-                    legend.push(entry);
+                let label = if numbered {
                     format!("#{i}")
                 } else {
-                    let mut label = String::new();
-                    write_escaped(&mut label, name).expect("writing to a String");
-                    truncate(&label, MAX_Y_LABEL, '…')
+                    written(name)
                 };
-                #[allow(clippy::cast_precision_loss, reason = "a few levels")]
-                (i as f64, text)
+                (position(i), label)
             })
             .collect();
         YAxis {
             low: 0.0,
-            high,
+            high: position(names.len().saturating_sub(1)),
             scale: Scale::Linear,
-            levels: Some(names.iter().cloned().zip(0..).collect()),
+            origin: None,
+            levels: Some(names.iter().map(|n| (*n).to_owned()).zip(0..).collect()),
             ticks,
             ends: 0,
             guides: 0,
             legend,
+        }
+    }
+
+    /// The widest label to show; renderers cut longer ones. Numbers are never cut: they would be
+    /// misread.
+    pub(super) fn label_width(&self) -> usize {
+        if self.levels.is_some() {
+            MAX_Y_LABEL
+        } else {
+            usize::MAX
         }
     }
 
@@ -633,8 +741,6 @@ impl YAxis {
         self.levels.is_none() && self.high <= self.low
     }
 
-    /// The labels in the order to place them when not all fit: the ends of a continuous axis
-    /// first (the smallest and largest value always keep their label), then top-down.
     /// Labels in the order renderers place them, skipping those too close to placed ones: guide
     /// values (what a reader checks against), then the ends, then the round values in between,
     /// each from the top.
@@ -654,36 +760,38 @@ impl YAxis {
     }
 
     /// Labels the values of `guides` on a number axis (other than the ends), replacing round
-    /// values at the same position.
+    /// values at the same position. More than [`MAX_GUIDE_LABELS`] values get no labels.
     fn label_guides(&mut self, guides: &[Side]) {
         if self.levels.is_some() {
             return;
         }
-        let mut labels: Vec<(f64, String)> = Vec::new();
+        let mut taken: HashSet<u64> = self.ticks[..self.ends]
+            .iter()
+            .map(|(p, _)| p.to_bits())
+            .collect();
+        let mut values = Vec::new();
         for guide in guides {
             for (_, value) in guide.w.trace(guide.id).changes() {
-                let Some(x) = number(guide.decl(), value) else {
+                let Some(x) = Number::of(guide.decl(), value) else {
                     continue;
                 };
-                let position = transform(x, self.scale);
-                let taken = self.ticks[..self.ends]
-                    .iter()
-                    .chain(&labels)
-                    .any(|(p, _)| (p - position).abs() < 1e-9);
-                if !taken {
-                    labels.push((position, number_label(guide.decl(), value, x)));
+                let position = self.place(x);
+                if taken.insert(position.to_bits()) {
+                    values.push((position, guide.decl(), value.clone()));
+                    if values.len() > MAX_GUIDE_LABELS {
+                        return;
+                    }
                 }
             }
         }
-        let rounds: Vec<(f64, String)> = self.ticks[self.ends..]
-            .iter()
-            .filter(|(p, _)| labels.iter().all(|(l, _)| (l - p).abs() > 1e-9))
-            .cloned()
-            .collect();
-        self.guides = labels.len();
-        self.ticks.truncate(self.ends);
-        self.ticks.extend(labels);
-        self.ticks.extend(rounds);
+        let rounds = self.ticks.split_off(self.ends);
+        self.guides = values.len();
+        self.ticks.extend(number_labels(&values));
+        self.ticks.extend(
+            rounds
+                .into_iter()
+                .filter(|(p, _)| !taken.contains(&p.to_bits())),
+        );
     }
 
     /// Whether guide values are labelled; such plots get more height, so the labels fit.
@@ -700,7 +808,7 @@ impl YAxis {
     #[allow(clippy::cast_precision_loss, reason = "a few levels")]
     pub(super) fn position(&self, decl: &SignalDecl, value: &Value) -> Option<f64> {
         match &self.levels {
-            None => number(decl, value).map(|x| transform(x, self.scale)),
+            None => Number::of(decl, value).map(|x| self.place(x)),
             Some(levels) => discrete_key(decl, value)
                 .and_then(|key| levels.get(&key))
                 .map(|&level| level as f64),
@@ -727,58 +835,92 @@ fn discrete_key(decl: &SignalDecl, value: &Value) -> Option<String> {
     }
 }
 
-/// A number label: the value as shown elsewhere, or `1.7e38` if that is too long.
-fn number_label(decl: &SignalDecl, value: &Value, x: f64) -> String {
-    let text = value_text(decl, value);
-    if text.chars().count() <= MAX_NUMBER_LABEL {
-        text
-    } else {
-        format!("{x:.1e}")
+/// Labels for the values of one axis, at their positions: as shown elsewhere if that is short
+/// enough, binary numbers otherwise in hex. Longer ones become `1.7e38`, with as many digits as it
+/// takes to tell the labels apart; if 6 digits don't, 64-bit numbers are written in full.
+fn number_labels(values: &[(f64, &SignalDecl, Value)]) -> Vec<(f64, String)> {
+    let is_binary = |decl: &SignalDecl| decl.display.radix == Radix::Bin;
+    let mut full: Vec<String> = values.iter().map(|(_, d, v)| value_text(d, v)).collect();
+    let too_long = values
+        .iter()
+        .zip(&full)
+        .any(|((_, d, _), text)| is_binary(d) && text.len() > MAX_RADIX_LABEL);
+    if too_long {
+        for ((_, decl, value), text) in values.iter().zip(&mut full) {
+            if let (Value::Int(i), true) = (value, is_binary(decl)) {
+                *text = int_text(*i, Radix::Hex);
+            }
+        }
     }
+    let scientific = |digits: usize| -> Vec<String> {
+        values
+            .iter()
+            .zip(&full)
+            .map(|((_, decl, value), text)| {
+                let max = match decl.display.radix {
+                    Radix::Dec => MAX_Y_LABEL,
+                    _ => MAX_RADIX_LABEL,
+                };
+                match Number::of(decl, value) {
+                    Some(x) if text.len() > max => format!("{:.digits$e}", x.to_f64()),
+                    _ => text.clone(),
+                }
+            })
+            .collect()
+    };
+    let distinct = |labels: &Vec<String>| {
+        let mut seen = HashSet::new();
+        labels.iter().all(|l| seen.insert(l.as_str()))
+    };
+    let labels = match (1..=6).map(scientific).find(distinct) {
+        Some(labels) => labels,
+        None if full.iter().all(|l| l.len() <= MAX_EXACT_LABEL) => full,
+        None => scientific(1),
+    };
+    values.iter().map(|(p, ..)| *p).zip(labels).collect()
 }
 
-/// Labels at round values (1, 2, 5 × 10ⁿ apart, or powers of two for hex and binary ints; about
-/// 4 steps over the range) strictly between
-/// `low` and `high`, not closer than half a step to either end. Ints get integer steps, reals
-/// steps of at least one unit of their last decimal.
+/// Round values (1, 2, 5 × 10ⁿ apart, or powers of two for hex and binary ints; about 4 steps
+/// over the range) strictly between `low` and `high`, not closer than half a step to either end.
+/// Ints get integer steps, reals steps of at least one unit of their last decimal.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
-    reason = "a few labels on a display axis"
+    clippy::cast_sign_loss,
+    reason = "the float only picks the size of a step"
 )]
-fn round_ticks(decl: &SignalDecl, low: f64, high: f64) -> Vec<(f64, String)> {
-    let finest = match decl.kind {
-        Kind::Real { prec } => 10f64.powi(-i32::from(prec)),
-        _ => 1.0,
+fn round_values(decl: &SignalDecl, low: Number, high: Number) -> Vec<Value> {
+    let own = match decl.kind {
+        Kind::Real { prec } => prec,
+        _ => 0,
     };
-    let raw = ((high - low) / 4.0).max(finest);
+    // Everything in units of the finest precision involved, so all steps are exact.
+    let prec = own.max(low.prec).max(high.prec);
+    let (Some(low), Some(high)) = (low.units_at(prec), high.units_at(prec)) else {
+        return Vec::new();
+    };
+    let finest = 10i128.pow(u32::from(prec - own));
+    let raw = (high.abs_diff(low) as f64 / 4.0).max(finest as f64);
     let step = if matches!(decl.kind, Kind::Int { .. }) && decl.display.radix != Radix::Dec {
         // Hex and binary: powers of two, so labels are round in that radix.
-        2f64.powf(raw.log2().ceil())
+        1i128.checked_shl(raw.log2().ceil() as u32)
     } else {
-        let base = 10f64.powf(raw.log10().floor());
-        [1.0, 2.0, 5.0, 10.0]
-            .into_iter()
-            .map(|m| m * base)
-            .find(|s| *s >= raw * 0.999)
-            .unwrap_or(10.0 * base)
-            .max(finest)
+        (0..=38)
+            .flat_map(|exponent| [1, 2, 5].map(|m| 10i128.pow(exponent).checked_mul(m)))
+            .find(|s| s.is_none_or(|s| s as f64 >= raw * 0.999))
+            .flatten()
     };
-    let (first, last) = ((low / step).ceil() as i64, (high / step).floor() as i64);
-    if last - first > 20 {
+    let Some(step) = step.filter(|s| *s > 0) else {
         return Vec::new();
-    }
-    (first..=last)
-        .map(|k| k as f64 * step)
-        .filter(|x| x - low >= step / 2.0 && high - x >= step / 2.0)
-        .map(|x| {
-            let value = match decl.kind {
-                Kind::Real { prec } => {
-                    Value::Real((x * 10f64.powi(i32::from(prec))).round() as i64)
-                }
-                _ => Value::Int(x.round() as i128),
-            };
-            (x, number_label(decl, &value, x))
+    };
+    let first = low.div_euclid(step) + i128::from(low.rem_euclid(step) > 0);
+    let half = step.unsigned_abs().div_ceil(2);
+    std::iter::successors(first.checked_mul(step), |x| x.checked_add(step))
+        .take_while(|x| *x <= high)
+        .filter(|x| x.abs_diff(low) >= half && x.abs_diff(high) >= half)
+        .filter_map(|x| match decl.kind {
+            Kind::Real { .. } => i64::try_from(x / finest).ok().map(Value::Real),
+            _ => Some(Value::Int(x / finest)),
         })
         .collect()
 }
@@ -805,16 +947,6 @@ fn decades(low: f64, high: f64) -> Vec<(f64, String)> {
     ticks
 }
 
-/// A defined int or real value as a number; display only, so `f64` precision is fine.
-#[allow(clippy::cast_precision_loss, reason = "plot positions only")]
-fn number(decl: &SignalDecl, value: &Value) -> Option<f64> {
-    match (value, &decl.kind) {
-        (Value::Int(i), _) => Some(*i as f64),
-        (Value::Real(v), Kind::Real { prec }) => Some(*v as f64 / 10f64.powi(i32::from(*prec))),
-        _ => None,
-    }
-}
-
 /// Position on a continuous axis. Symlog: linear within ±1, log10 beyond.
 fn transform(x: f64, scale: Scale) -> f64 {
     match scale {
@@ -823,7 +955,6 @@ fn transform(x: f64, scale: Scale) -> f64 {
     }
 }
 
-/// Whether a column shows a tick inside one of `spans`.
 /// Whether a plot sample starts in `column`: the first column of a tick or of a folded stretch.
 pub(super) fn starts_sample(column: &Column) -> bool {
     matches!(
@@ -840,6 +971,29 @@ pub(super) fn column_of(columns: &[Column], tick: Tick) -> Option<usize> {
     })
 }
 
+/// The first and last column of a ruler's measurement, each with whether that end is really
+/// there: an end outside the shown ticks is at the edge. `None` if no part is shown.
+pub(super) fn visible_span(
+    columns: &[Column],
+    range: &Range<Tick>,
+) -> Option<((usize, bool), (usize, bool))> {
+    let start_of = |c: &Column| match c {
+        Column::Tick { tick, .. } => *tick,
+        Column::Gap { range, .. } => range.start,
+    };
+    let (first, last) = (start_of(columns.first()?), start_of(columns.last()?));
+    let start = column_of(columns, range.start);
+    let end = column_of(columns, range.end);
+    if (start.is_none() && range.start > last) || (end.is_none() && range.end < first) {
+        return None;
+    }
+    Some((
+        (start.unwrap_or(0), start.is_some()),
+        (end.unwrap_or(columns.len() - 1), end.is_some()),
+    ))
+}
+
+/// Whether a column shows a tick inside one of `spans`.
 pub(super) fn column_in(column: &Column, spans: &[Range<Tick>]) -> bool {
     match column {
         Column::Tick { tick, .. } => spans.iter().any(|s| s.contains(tick)),
@@ -862,6 +1016,19 @@ pub(super) fn nice_step(min: u64) -> u64 {
     }
 }
 
+/// `text` on one line, without control characters: line breaks and tabs become spaces, others
+/// `�`. The recorder rejects them, but snapshot files may contain them, and a terminal would
+/// execute them.
+pub(super) fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' | '\r' | '\t' => ' ',
+            c if c.is_control() => char::REPLACEMENT_CHARACTER,
+            c => c,
+        })
+        .collect()
+}
+
 /// `text` cut to at most `width` chars, ending in `ellipsis` if cut.
 pub(super) fn truncate(text: &str, width: usize, ellipsis: char) -> String {
     if text.chars().count() <= width {
@@ -875,22 +1042,24 @@ pub(super) fn truncate(text: &str, width: usize, ellipsis: char) -> String {
     }
 }
 
+fn int_text(i: i128, radix: Radix) -> String {
+    let sign = if i < 0 { "-" } else { "" };
+    match radix {
+        Radix::Dec => i.to_string(),
+        Radix::Hex => format!("{sign}0x{:x}", i.unsigned_abs()),
+        Radix::Bin => format!("{sign}0b{:b}", i.unsigned_abs()),
+    }
+}
+
 /// A value as text: ints in the signal's radix, reals with their precision, text quoted like in
 /// snapshot files when needed.
 pub(crate) fn value_text(decl: &SignalDecl, value: &Value) -> String {
     match value {
         Value::Undefined => "x".to_owned(),
         Value::Bool(b) => u8::from(*b).to_string(),
-        Value::Int(i) => {
-            let sign = if *i < 0 { "-" } else { "" };
-            match decl.display.radix {
-                Radix::Dec => i.to_string(),
-                Radix::Hex => format!("{sign}0x{:x}", i.unsigned_abs()),
-                Radix::Bin => format!("{sign}0b{:b}", i.unsigned_abs()),
-            }
-        }
+        Value::Int(i) => int_text(*i, decl.display.radix),
         Value::Enum(index) => match &decl.kind {
-            Kind::Enum { variants } => variants[*index as usize].to_string(),
+            Kind::Enum { variants } => one_line(&variants[*index as usize]),
             _ => unreachable!("waveform invariant: enum values only on enum signals"),
         },
         Value::Real(v) => match decl.kind {
@@ -908,7 +1077,7 @@ pub(crate) fn value_text(decl: &SignalDecl, value: &Value) -> String {
 /// The path, plus the unit in brackets.
 fn label(decl: &SignalDecl) -> String {
     match &decl.display.unit {
-        Some(unit) => format!("{} [{unit}]", decl.path),
+        Some(unit) => format!("{} [{}]", decl.path, one_line(unit)),
         None => decl.path.to_string(),
     }
 }
@@ -922,12 +1091,12 @@ fn kind_text(kind: &Kind) -> String {
     }
 }
 
-/// `tick`, or `cycle (10ms)`.
 /// A log entry with its time: `27.6 s  raised …`, or `138 cycles  raised …` without a period.
 fn log_line(labels: &TimeLabels, tick: Tick, text: &str) -> String {
     format!("{}  {text}", labels.length(tick.0))
 }
 
+/// `tick`, or `cycle (10ms)`.
 pub(super) fn timebase_text(tb: Timebase) -> String {
     match tb.period {
         Some(p) => format!("{} ({})", tb.unit.as_str(), format_duration(p)),
@@ -945,7 +1114,7 @@ pub(super) struct TimeLabels {
 
 impl TimeLabels {
     /// The unit is the largest of s, ms, us and ns that `end` spans at least 10 times, so labels
-    /// are short and mostly whole.
+    /// are short and mostly whole. Beyond 10³⁸ ns, ticks are labelled instead.
     pub(super) fn new(timebase: Timebase, end: Tick) -> Self {
         const UNITS: [(&str, u128); 4] = [
             ("s", 1_000_000_000),
@@ -953,8 +1122,10 @@ impl TimeLabels {
             ("us", 1_000),
             ("ns", 1),
         ];
-        let unit = timebase.period.map(|p| {
-            let span = p.as_nanos() * u128::from(end.0);
+        let span = timebase
+            .period
+            .and_then(|p| p.as_nanos().checked_mul(u128::from(end.0)));
+        let unit = span.map(|span| {
             UNITS
                 .into_iter()
                 .find(|&(_, scale)| span >= 10 * scale)
@@ -1059,7 +1230,7 @@ fn note_text(note: &Note, old: &Waveform, new: &Waveform) -> String {
             format!("{path}: hints {} → {}", hints(old), hints(new))
         }
         Note::Description { old, new } => {
-            let text = |d: &Option<String>| d.clone().unwrap_or_else(|| "none".into());
+            let text = |d: &Option<String>| d.as_deref().map_or_else(|| "none".into(), one_line);
             format!("description: {} → {}", text(old), text(new))
         }
         Note::LogOrder => "log entries reordered".to_owned(),
@@ -1195,8 +1366,8 @@ mod tests {
         let axis = &picture.tracks[0].axes()[0];
         assert_eq!(
             (axis.low, axis.high),
-            (1.0, 5.0),
-            "the axis covers the guide"
+            (0.0, 4.0),
+            "the axis covers the guide, from 1 to 5"
         );
         assert_eq!(axis.legend, ["guides: limit"]);
     }
@@ -1378,6 +1549,157 @@ mod tests {
             ["0x0", "0x40", "0x80", "0xc0", "0x100"]
         );
         assert_eq!(labels(&[5, 5], false), ["5"]);
+    }
+
+    /// The axis of an int signal with these values, labels bottom to top.
+    fn int_axis<T>(values: &[T], radix: Radix) -> (YAxis, Vec<String>)
+    where
+        T: crate::IntType + Copy + for<'a> crate::SignalType<Arg<'a> = T>,
+    {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let id = rec.int::<T>("n");
+        rec.radix(id, radix);
+        for (t, v) in (0u64..).zip(values) {
+            rec.tick(t);
+            rec.set(id, *v);
+        }
+        let w = rec.finish();
+        let axis = YAxis::new(&[Side { w: &w, id: id.id() }]);
+        let mut ticks = axis.ticks.clone();
+        ticks.sort_by(|a, b| a.0.total_cmp(&b.0));
+        (axis, ticks.into_iter().map(|(_, l)| l).collect())
+    }
+
+    #[test]
+    fn neighbouring_large_ints_stay_apart() {
+        let big = 1u64 << 60;
+        let (axis, labels) = int_axis(&[big, big + 1], Radix::Dec);
+        assert!(!axis.is_flat());
+        assert_eq!((axis.low, axis.high), (0.0, 1.0));
+        assert_eq!(labels, ["1152921504606846976", "1152921504606846977"]);
+        let (axis, _) = int_axis(&[i128::MIN, i128::MAX], Radix::Dec);
+        assert!(axis.high.is_finite() && !axis.is_flat());
+        assert!(
+            !int_axis(&[i64::MAX - 100, i64::MAX], Radix::Dec)
+                .0
+                .is_flat()
+        );
+    }
+
+    #[test]
+    fn long_numbers_keep_what_tells_them_apart() {
+        let timestamps = [1_760_000_000_000u64, 1_760_000_000_100];
+        assert_eq!(
+            int_axis(&timestamps, Radix::Dec).1,
+            ["1760000000000", "1760000000050", "1760000000100"]
+        );
+        // 17 digits and more: scientific, with more digits if one is not enough.
+        assert_eq!(
+            int_axis(&[0, 10u64.pow(18)], Radix::Dec).1,
+            ["0", "5.0e17", "1.0e18"]
+        );
+        assert_eq!(
+            int_axis(
+                &[10u64.pow(18), 10u64.pow(18) + 4 * 10u64.pow(15)],
+                Radix::Dec
+            )
+            .1,
+            ["1.000e18", "1.001e18", "1.002e18", "1.003e18", "1.004e18"]
+        );
+        // 128-bit numbers would take too much room.
+        assert_eq!(
+            int_axis(&[i128::MAX - 1, i128::MAX], Radix::Dec).1,
+            ["1.7e38", "1.7e38"]
+        );
+        // Hex and binary numbers stay exact.
+        assert_eq!(
+            int_axis(&[0, u16::MAX], Radix::Bin).1.last().unwrap(),
+            "0b1111111111111111"
+        );
+        assert_eq!(
+            int_axis(&[0, u64::MAX], Radix::Hex).1.last().unwrap(),
+            "0xffffffffffffffff"
+        );
+        assert_eq!(
+            int_axis(&[0, u32::MAX], Radix::Bin).1,
+            [
+                "0x0",
+                "0x40000000",
+                "0x80000000",
+                "0xc0000000",
+                "0xffffffff"
+            ]
+        );
+    }
+
+    #[test]
+    fn many_texts_are_summed_up() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let long = rec.text("long");
+        let short = rec.text("short");
+        for t in 0..1000 {
+            rec.tick(t);
+            rec.set(long, &format!("a rather long message {t}"));
+            rec.set(short, &format!("t{t}"));
+        }
+        let w = rec.finish();
+        let axis = YAxis::new(&[Side {
+            w: &w,
+            id: long.id(),
+        }]);
+        assert_eq!(axis.level_count(), Some(1000), "each has its position");
+        assert_eq!(axis.legend.len(), MAX_LEGEND + 1);
+        assert_eq!(axis.legend.last().unwrap(), "and 968 more texts");
+        for id in [long.id(), short.id()] {
+            let axis = YAxis::new(&[Side { w: &w, id }]);
+            assert!(axis.ticks.len() <= MAX_LEVEL_LABELS, "{}", axis.ticks.len());
+        }
+    }
+
+    #[test]
+    fn a_guide_that_keeps_changing_is_not_labelled() {
+        let labels = |changes: u64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let value = rec.int::<u32>("value");
+            let guide = rec.int::<u32>("guide");
+            rec.guide(guide, value);
+            rec.set(value, 0);
+            for t in 0..changes {
+                rec.tick(t);
+                rec.set(guide, u32::try_from(t).unwrap() + 1);
+            }
+            let w = rec.finish();
+            Picture::of_waveform(&w).tracks[0].axes()[0].guides
+        };
+        assert_eq!(labels(5), 4, "the largest is the end of the axis");
+        assert_eq!(labels(1000), 0);
+    }
+
+    #[test]
+    fn endless_time_is_labelled_in_ticks() {
+        use std::time::Duration;
+
+        let timebase = Timebase::cycles(Duration::MAX);
+        let labels = TimeLabels::new(timebase, Tick(100_000_000_000));
+        assert_eq!(labels.label(Tick(7)), "7");
+        assert_eq!(labels.length(7), "7 cycles");
+    }
+
+    #[test]
+    fn spans_are_cut_to_the_shown_ticks() {
+        let columns: Vec<Column> = (10..20)
+            .map(|t| Column::Tick {
+                tick: Tick(t),
+                first: true,
+            })
+            .collect();
+        let visible = |a, b| visible_span(&columns, &(Tick(a)..Tick(b)));
+        assert_eq!(visible(12, 15), Some(((2, true), (5, true))));
+        assert_eq!(visible(5, 15), Some(((0, false), (5, true))));
+        assert_eq!(visible(12, 30), Some(((2, true), (9, false))));
+        assert_eq!(visible(5, 30), Some(((0, false), (9, false))));
+        assert_eq!(visible(0, 9), None);
+        assert_eq!(visible(20, 30), None);
     }
 
     #[test]

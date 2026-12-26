@@ -13,7 +13,7 @@ use std::ops::Range;
 use super::layout::{Axis, Column, Piece};
 use super::plot::{
     LaneItem, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, nice_step,
-    starts_sample,
+    starts_sample, truncate, visible_span,
 };
 use crate::diff::Diff;
 use crate::signal::Interpolation;
@@ -33,6 +33,10 @@ const PLOT_WIDTH: f64 = 800.0;
 const NUMBER_HEIGHT: f64 = 56.0;
 const LEVEL_GAP: f64 = 16.0;
 const MAX_DISCRETE_HEIGHT: f64 = 128.0;
+/// Widest track and lane label, in characters; longer ones are cut.
+const MAX_LABEL: usize = 32;
+/// Characters per line that free text (description, notes) has at least.
+const MIN_TEXT: usize = 40;
 /// Space above and below a plot inside its track, and between tracks.
 const PAD: f64 = 8.0;
 /// Y labels closer than this to the previous one are left out.
@@ -175,20 +179,17 @@ fn draw(picture: &Picture, legend: bool) -> String {
 
     let label_chars = tracks
         .iter()
-        .map(|(t, _)| t.label.chars().count().min(32))
-        .chain(
-            picture
-                .lanes
-                .iter()
-                .map(|l| l.label.chars().count().min(32)),
-        )
+        .map(|(t, _)| &t.label)
+        .chain(picture.lanes.iter().map(|l| &l.label))
+        .map(|l| l.chars().count().min(MAX_LABEL))
         .max()
         .unwrap_or(0)
         .max(picture.time_labels().caption().chars().count());
     let y_label_chars = tracks
         .iter()
-        .flat_map(|(_, specs)| specs.iter().flat_map(|s| s.axis.ticks.iter()))
-        .map(|(_, l)| l.chars().count())
+        .flat_map(|(_, specs)| specs)
+        .flat_map(|s| s.axis.ticks.iter().map(|t| (t, s.axis.label_width())))
+        .map(|((_, label), max)| label.chars().count().min(max))
         .max()
         .unwrap_or(0);
     let plot_x = MARGIN + label_chars as f64 * CHAR + 16.0 + y_label_chars as f64 * CHAR + 8.0;
@@ -206,13 +207,18 @@ fn draw(picture: &Picture, legend: bool) -> String {
         round1(PLOT_WIDTH / columns.len() as f64)
     };
     let plot_width = column_width * columns.len() as f64;
-    let width = plot_x + plot_width + MARGIN;
+    let mut width = plot_x + plot_width + MARGIN;
+    if columns.is_empty() {
+        width = width.max(2.0 * MARGIN + MIN_TEXT as f64 * CHAR);
+    }
 
     let mut body = String::new();
     let mut y = MARGIN;
     if let Some(description) = &picture.description {
-        text(&mut body, MARGIN, y + FONT, "", description);
-        y += FONT + PAD;
+        for line in wrap(description, chars_between(MARGIN, width)) {
+            text(&mut body, MARGIN, y + FONT, "", &line);
+            y += FONT + PAD;
+        }
     }
     if legend {
         write_legend(&mut body, plot_x, y);
@@ -222,6 +228,7 @@ fn draw(picture: &Picture, legend: bool) -> String {
         columns: &columns,
         column_width,
         plot_x,
+        width,
     };
     let mut guides = Vec::new();
     for lane in &picture.lanes {
@@ -248,12 +255,9 @@ fn draw(picture: &Picture, legend: bool) -> String {
         );
     }
     y = time_axis(&mut body, &axis, &columns, column_width, plot_x, y, picture);
-    for line in window_note(&axis)
-        .into_iter()
-        .chain(picture.details.iter().cloned())
-    {
-        y += FONT + 4.0;
-        text(&mut body, MARGIN, y, "muted", &line);
+    let notes = window_note(&axis);
+    for note in notes.iter().chain(&picture.details) {
+        y = wrapped(&mut body, MARGIN, y, width, 4.0, note);
     }
     let height = y + MARGIN;
 
@@ -278,7 +282,8 @@ fn draw(picture: &Picture, legend: bool) -> String {
 }
 
 /// A lane at `y`: its label, and a triangle per marker or a bracket with its length per ruler
-/// measurement. Adds the x of every marked tick to `guides`.
+/// measurement (left out where it would cover the previous one). A bracket goes to the edge of the
+/// plot, open, if its end isn't shown. Adds the x of every marked tick to `guides`.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 fn draw_lane(
     body: &mut String,
@@ -289,7 +294,16 @@ fn draw_lane(
 ) {
     let x_of =
         |tick| column_of(frame.columns, tick).map(|i| frame.plot_x + i as f64 * frame.column_width);
-    text(body, MARGIN, y + FONT * 1.2, "muted", &lane.label);
+    text_cut(
+        body,
+        MARGIN,
+        y + FONT * 1.2,
+        "muted",
+        &lane.label,
+        MAX_LABEL,
+    );
+    let right = frame.plot_x + frame.columns.len() as f64 * frame.column_width;
+    let mut free = f64::NEG_INFINITY;
     let bottom = y + LANE_HEIGHT - 2.0;
     for item in &lane.items {
         match item {
@@ -307,27 +321,45 @@ fn draw_lane(
                 guides.push(x);
             }
             LaneItem::Span(range, length) => {
-                let (Some(x1), Some(x2)) = (x_of(range.start), x_of(range.end)) else {
+                let Some(((_, starts), (_, ends))) = visible_span(frame.columns, range) else {
                     continue;
                 };
+                let (x1, x2) = (
+                    x_of(range.start).unwrap_or(frame.plot_x),
+                    x_of(range.end).unwrap_or(right),
+                );
                 let mid = bottom - 3.0;
+                let end = |x: f64| format!("M{} {}V{}", n(x), n(mid - 4.0), n(mid + 3.0));
                 let _ = write!(
                     body,
-                    r#"<path class="ruler" d="M{x1} {top}V{bottom}M{x1} {mid}H{x2}M{x2} {top}V{bottom}"/>"#,
-                    x1 = n(x1),
-                    x2 = n(x2),
-                    top = n(mid - 4.0),
-                    bottom = n(mid + 3.0),
+                    r#"<path class="ruler" d="{}M{} {mid}H{}{}"/>"#,
+                    if starts { end(x1) } else { String::new() },
+                    n(x1),
+                    n(x2),
+                    if ends { end(x2) } else { String::new() },
                     mid = n(mid),
                 );
+                guides.extend(
+                    [(x1, starts), (x2, ends)]
+                        .iter()
+                        .filter(|e| e.1)
+                        .map(|e| e.0),
+                );
+                let half = length.chars().count() as f64 * CHAR / 2.0;
+                let center = f64::midpoint(x1, x2)
+                    .min(right - half)
+                    .max(frame.plot_x + half);
+                if center - half < free {
+                    continue;
+                }
+                free = center + half + CHAR;
                 let _ = write!(
                     body,
                     r#"<text x="{}" y="{}" text-anchor="middle">{}</text>"#,
-                    n(f64::midpoint(x1, x2)),
+                    n(center),
                     n(mid - 6.0),
                     escape(length),
                 );
-                guides.extend([x1, x2]);
             }
         }
     }
@@ -338,6 +370,8 @@ struct Frame<'a> {
     columns: &'a [Column],
     column_width: f64,
     plot_x: f64,
+    /// Of the whole image.
+    width: f64,
 }
 
 /// One plot at `y`: track label (if given) and caption, shaded differences, grid lines with y
@@ -354,12 +388,13 @@ fn draw_plot(
         columns,
         column_width,
         plot_x,
+        width,
     } = *frame;
     let plot_width = column_width * columns.len() as f64;
     let height = plot_height(&spec.axis);
     let top = y + PAD;
     if let Some(label) = label {
-        text(body, MARGIN, top + FONT * 0.8, "", label);
+        text_cut(body, MARGIN, top + FONT * 0.8, "", label, MAX_LABEL);
     }
     if let Some(caption) = spec.caption {
         text(body, MARGIN, top + FONT * 1.9, "muted", caption);
@@ -394,7 +429,7 @@ fn draw_plot(
                 r#"<text class="muted" x="{}" y="{}" text-anchor="end">{}</text>"#,
                 n(plot_x - 6.0),
                 n(ty + FONT * 0.35),
-                escape(tick_label),
+                cut(tick_label, spec.axis.label_width()),
             );
             placed.push(ty);
         }
@@ -417,8 +452,7 @@ fn draw_plot(
     }
     let mut y = y + height + 2.0 * PAD;
     for entry in &spec.axis.legend {
-        y += FONT + 2.0;
-        text(body, plot_x, y, "muted", entry);
+        y = wrapped(body, plot_x, y, width, 2.0, entry);
     }
     y
 }
@@ -556,8 +590,20 @@ fn time_axis(
     for (i, column) in columns.iter().enumerate() {
         let x = plot_x + i as f64 * column_width;
         match column {
-            Column::Gap { index: 1, .. } => {
+            Column::Gap { index: 1, .. } if x + column_width / 2.0 >= free - CHAR => {
                 text(body, x + column_width / 2.0, y + FONT + 4.0, "muted", "⋯");
+            }
+            // A number is in the way: on the axis line instead, as in the terminal.
+            Column::Gap { index: 1, .. } => {
+                let x = x + column_width / 2.0;
+                let _ = write!(
+                    body,
+                    r#"<rect x="{}" y="{}" width="{}" height="4" fill="var(--ws-bg)"/>"#,
+                    n(x),
+                    n(y - 2.0),
+                    n(CHAR),
+                );
+                text(body, x, y + FONT * 0.35, "muted", "⋯");
             }
             Column::Tick { tick, first: true }
                 if x >= free && (tick.0 % step == 0 || piece_starts.contains(tick)) =>
@@ -623,7 +669,67 @@ fn window_note(axis: &Axis) -> Option<String> {
     })
 }
 
+/// How many characters fit between `x` and the right margin of an image `width` wide.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a few hundred characters"
+)]
+fn chars_between(x: f64, width: f64) -> usize {
+    (((width - MARGIN - x) / CHAR) as usize).max(MIN_TEXT / 2)
+}
+
+/// Where line `i` of a wrapped text starts: continuation lines are indented.
+fn continued(x: f64, i: usize) -> f64 {
+    if i == 0 { x } else { x + 2.0 * CHAR }
+}
+
+/// A muted text from `x` to the right margin of an image `width` wide, below `y`, with `gap`
+/// between lines. Returns the baseline of its last line.
+fn wrapped(body: &mut String, x: f64, mut y: f64, width: f64, gap: f64, content: &str) -> f64 {
+    let indent = 2;
+    for (i, line) in wrap(content, chars_between(x, width) - indent)
+        .iter()
+        .enumerate()
+    {
+        y += FONT + gap;
+        text(body, continued(x, i), y, "muted", line);
+    }
+    y
+}
+
+/// `text` in lines of at most `width` chars, broken at spaces, or anywhere in longer words.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut rest: Vec<char> = text.chars().collect();
+    while rest.len() > width {
+        let space = rest[..=width].iter().rposition(|c| *c == ' ');
+        let (end, next) = match space {
+            Some(i) if i > 0 => (i, i + 1),
+            _ => (width, width),
+        };
+        lines.push(rest[..end].iter().collect());
+        rest.drain(..next);
+    }
+    lines.push(rest.into_iter().collect());
+    lines
+}
+
+/// Escaped content of a text element, cut to `width` chars; the full text is then its tooltip.
+fn cut(content: &str, width: usize) -> String {
+    let shown = truncate(content, width, '…');
+    if shown == content {
+        escape(content)
+    } else {
+        format!("<title>{}</title>{}", escape(content), escape(&shown))
+    }
+}
+
 fn text(body: &mut String, x: f64, y: f64, class: &str, content: &str) {
+    text_cut(body, x, y, class, content, usize::MAX);
+}
+
+fn text_cut(body: &mut String, x: f64, y: f64, class: &str, content: &str, width: usize) {
     let class = if class.is_empty() {
         String::new()
     } else {
@@ -634,7 +740,7 @@ fn text(body: &mut String, x: f64, y: f64, class: &str, content: &str) {
         r#"<text{class} x="{}" y="{}">{}</text>"#,
         n(x),
         n(y),
-        escape(content)
+        cut(content, width)
     );
 }
 
@@ -654,7 +760,7 @@ fn round1(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }
 
-/// XML text and attribute escaping.
+/// XML text and attribute escaping. Characters XML doesn't allow become `�`.
 fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -663,7 +769,9 @@ fn escape(s: &str) -> String {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
-            c if c.is_control() => out.push('\u{fffd}'),
+            c if c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}') => {
+                out.push(char::REPLACEMENT_CHARACTER);
+            }
             c => out.push(c),
         }
     }
@@ -710,6 +818,141 @@ mod tests {
             }
         }
         rec.finish()
+    }
+
+    /// All text elements: x, text-anchor, and what is shown.
+    fn texts(svg: &str) -> Vec<(f64, bool, String)> {
+        svg.split("<text")
+            .skip(1)
+            .map(|t| {
+                let (attributes, rest) = t.split_once('>').unwrap();
+                let content = rest.split_once("</text>").unwrap().0;
+                let shown = content.rsplit("</title>").next().unwrap();
+                let x = attributes.split_once(" x=\"").unwrap().1;
+                let x = x.split_once('"').unwrap().0.parse().unwrap();
+                let shown = shown.replace("&quot;", "\"");
+                (x, attributes.contains("text-anchor"), shown)
+            })
+            .collect()
+    }
+
+    fn image_width(svg: &str) -> f64 {
+        let rest = svg.split_once(" width=\"").unwrap().1;
+        rest.split_once('"').unwrap().0.parse().unwrap()
+    }
+
+    #[test]
+    fn long_texts_stay_inside_the_image() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let words = "a pump that starts and stops ".repeat(12);
+        rec.describe(words.trim());
+        let path = "plant.section_one.pump_station.main_pump.discharge_pressure";
+        let p = rec.bool(path);
+        let note = rec.text("note");
+        rec.set(p, true);
+        rec.set(note, &words);
+        rec.log(&"x".repeat(500));
+        let w = rec.finish();
+        let svg = waveform(&w);
+        assert_well_formed(&svg);
+        #[allow(clippy::cast_precision_loss, reason = "short texts")]
+        for (x, anchored, shown) in texts(&svg) {
+            let end = x + shown.chars().count() as f64 * CHAR;
+            assert!(anchored || end <= image_width(&svg), "{shown:?} at {x}");
+        }
+        assert!(
+            svg.contains(&format!(
+                "<title>{path}</title>plant.section_one.pump_station.…<"
+            )),
+            "{svg}"
+        );
+        // Without any tick there is no plot, but still room for text.
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.describe("nothing but a description");
+        assert!(image_width(&waveform(&rec.finish())) > 200.0);
+    }
+
+    #[test]
+    fn wrapping() {
+        assert_eq!(wrap("one two three", 20), ["one two three"]);
+        assert_eq!(wrap("one two three", 7), ["one two", "three"]);
+        assert_eq!(wrap("one two three", 6), ["one", "two", "three"]);
+        assert_eq!(wrap("abcdefgh", 3), ["abc", "def", "gh"]);
+        assert_eq!(wrap("", 3), [""]);
+    }
+
+    #[test]
+    fn characters_not_allowed_in_xml_are_replaced() {
+        assert_eq!(
+            escape("a\u{fffe}b\u{ffff}c\u{1}"),
+            "a\u{fffd}b\u{fffd}c\u{fffd}"
+        );
+    }
+
+    #[test]
+    fn rulers_are_cut_at_the_edge_and_lengths_dont_overlap() {
+        // Changes on every tick: the first 400 are shown. `on` rises every 10 ticks, `late` is
+        // on from tick 395 to 450.
+        let mut rec = Recorder::new(Timebase::ticks());
+        let (on, late) = (rec.bool("on"), rec.bool("late"));
+        let clock = rec.bool("clock");
+        rec.ruler(
+            "late",
+            crate::Event::rise("late"),
+            crate::Event::fall("late"),
+        );
+        rec.ruler("on", crate::Event::rise("on"), crate::Event::rise("on"));
+        for t in 0..600 {
+            rec.tick(t);
+            rec.set(clock, t % 2 == 0);
+            rec.set(on, t % 10 > 4);
+            rec.set(late, (395..450).contains(&t));
+        }
+        let svg = waveform(&rec.finish());
+        let lengths: Vec<_> = texts(&svg)
+            .into_iter()
+            .filter(|(_, _, s)| s.ends_with(" ticks"))
+            .collect();
+        assert_eq!(lengths[0].2, "55 ticks", "one end is not shown");
+        assert!(lengths[0].0 < image_width(&svg) - MARGIN);
+        for pair in lengths[1..].windows(2) {
+            assert!(pair[1].0 - pair[0].0 >= 8.0 * CHAR, "{pair:?}");
+        }
+    }
+
+    #[test]
+    fn folds_dont_cover_numbers() {
+        // Many short pulses, far apart: many folds, each next to a number.
+        let mut rec = Recorder::new(Timebase::ticks());
+        let on = rec.bool("on");
+        for i in 0..30 {
+            rec.tick(i * 1000);
+            rec.set(on, true);
+            rec.tick(i * 1000 + 1);
+            rec.set(on, false);
+        }
+        let svg = waveform(&rec.finish());
+        let axis: Vec<_> = svg
+            .split("<text")
+            .skip(1)
+            .filter(|t| t.contains(">⋯<") || t.contains("000</text>"))
+            .collect();
+        let row = |t: &str| {
+            t.split_once(" y=\"")
+                .unwrap()
+                .1
+                .split_once('"')
+                .unwrap()
+                .0
+                .to_owned()
+        };
+        let numbers: Vec<&&str> = axis.iter().filter(|t| t.contains("000<")).collect();
+        let folds: Vec<&&str> = axis.iter().filter(|t| t.contains('⋯')).collect();
+        assert!(folds.len() >= 29 && !numbers.is_empty());
+        assert!(
+            folds.iter().any(|f| row(f) != row(numbers[0])),
+            "some moved to the axis line"
+        );
     }
 
     /// Crude well-formedness: every opened element is closed, quotes balance.
