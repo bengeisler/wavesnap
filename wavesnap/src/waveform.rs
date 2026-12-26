@@ -23,14 +23,18 @@ use crate::value::{UNDEFINED, Value};
 /// # Canonical form
 ///
 /// Every waveform satisfies these invariants, so one signal history has exactly one
-/// representation and derived `==` compares histories:
+/// representation:
 ///
 /// - signal paths are unique, and no path is also a group of another (`a` and `a.b`)
 /// - kinds are valid ([`Kind`](crate::Kind) limits, [`MAX_PREC`](crate::MAX_PREC))
 /// - per trace: ticks strictly increasing, all before `end`
 /// - per trace: no value equals its predecessor; the first change is not `Undefined`
 ///   (every signal implicitly starts [`Value::Undefined`] at tick 0)
-/// - every value fits its signal's kind
+/// - every value fits its signal's kind, and so do its hints and the events of markers and rulers
+/// - log entries are in order, all before `end`
+///
+/// `==` compares everything, including hints and the order of enum labels. For what a snapshot
+/// test compares, see [`diff()`](crate::diff()).
 ///
 /// ```
 /// use wavesnap::{Recorder, Tick, Timebase, Value};
@@ -65,7 +69,14 @@ pub struct Waveform {
 }
 
 /// A log entry: what happened at a tick, see [`Waveform::log`].
-pub type LogEntry = (Tick, Box<str>);
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct LogEntry {
+    /// When.
+    pub tick: Tick,
+    /// What; one line.
+    pub text: Box<str>,
+}
 
 /// The change points of one signal: `(tick, new value)`, strictly increasing ticks.
 ///
@@ -116,7 +127,7 @@ impl Trace {
 }
 
 impl Waveform {
-    /// How ticks map to real time. Display only.
+    /// How ticks map to real time.
     #[must_use]
     pub fn timebase(&self) -> Timebase {
         self.timebase
@@ -155,7 +166,8 @@ impl Waveform {
     /// rec.log("raised alarms.overflow");
     /// rec.log("set params.limit = 7, was 5");
     /// let w = rec.finish();
-    /// assert_eq!(w.log()[1], (Tick(3), "set params.limit = 7, was 5".into()));
+    /// assert_eq!(w.log()[1].tick, Tick(3));
+    /// assert_eq!(&*w.log()[1].text, "set params.limit = 7, was 5");
     /// ```
     #[must_use]
     pub fn log(&self) -> &[LogEntry] {
@@ -233,9 +245,10 @@ impl Waveform {
 
     /// Re-verifies every invariant listed under [canonical form](Waveform#canonical-form).
     ///
-    /// Independent of the builder's logic on purpose: it checks the result, not the steps. Used
-    /// by every test, by a `debug_assert!` in the builder's `finish`, by the parser and the fuzz
-    /// target. Returns a message naming the signal and tick of the first violation.
+    /// Independent of the builder's logic on purpose: it checks the result, not the steps. Called
+    /// by a `debug_assert!` in the builder's `finish`, so by every test, for recorded and parsed
+    /// waveforms alike, and by the fuzz target. Returns a message naming the signal and tick of the
+    /// first violation.
     pub(crate) fn check_invariants(&self) -> Result<(), String> {
         if self.signals.len() != self.traces.len() {
             return Err(format!(
@@ -248,6 +261,8 @@ impl Waveform {
         for decl in &self.signals {
             decl.kind
                 .validate()
+                .map_err(|e| format!("{}: {e}", decl.path))?;
+            decl.check_hints()
                 .map_err(|e| format!("{}: {e}", decl.path))?;
             if !paths.insert(decl.path.as_str()) {
                 return Err(format!("{}: duplicate path", decl.path));
@@ -285,7 +300,7 @@ impl Waveform {
             }
         }
         let mut prev_log = Tick(0);
-        for (tick, text) in &self.log {
+        for LogEntry { tick, text } in &self.log {
             if *tick < prev_log || *tick >= self.end {
                 return Err(format!(
                     "log entry {text:?} at {tick}: out of order or not before end"
@@ -327,7 +342,13 @@ mod tests {
         let mut rec = Recorder::new(Timebase::ticks());
         rec.tick(2);
         let mut w = rec.finish();
-        w.log = log.iter().map(|(t, s)| (Tick(*t), (*s).into())).collect();
+        w.log = log
+            .iter()
+            .map(|(t, s)| LogEntry {
+                tick: Tick(*t),
+                text: (*s).into(),
+            })
+            .collect();
         w
     }
 

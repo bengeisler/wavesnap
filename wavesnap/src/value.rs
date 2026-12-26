@@ -1,6 +1,7 @@
 //! Signal values and fixed-point conversion.
 //!
-//! [`quantize`] is the only float arithmetic in the crate: after recording, reals are integers.
+//! [`quantize`] is where floats end: from recording to comparing, reals are integers. Only drawing
+//! uses floats again, for positions.
 
 use std::fmt;
 
@@ -30,6 +31,7 @@ use crate::signal::Kind;
 /// assert_eq!(waveform.value_at(state.id(), Tick(1)), &Value::Enum(1));
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum Value {
     /// No known value: before the first sample, `None`, a fault.
     #[default]
@@ -61,13 +63,13 @@ impl Value {
         }
     }
 
-    /// Checks that this value is valid for `kind`: matching variant, int within the width's
-    /// range, enum index within the variant list. `Undefined` fits every kind.
     /// Whether this is [`Value::Undefined`].
     pub(crate) fn is_undefined(&self) -> bool {
         matches!(self, Value::Undefined)
     }
 
+    /// Checks that this value is valid for `kind`: matching variant, int within the width's
+    /// range, enum index within the variant list. `Undefined` fits every kind.
     pub(crate) fn check_fits(&self, kind: &Kind) -> Result<(), ValueError> {
         match (kind, self) {
             (_, Value::Undefined)
@@ -205,17 +207,28 @@ pub(crate) fn format_fixed(value: i64, prec: u8) -> String {
     format!("{sign}{}.{:0width$}", abs / scale, abs % scale)
 }
 
-/// The value `text` denotes for `kind`, written as in a snapshot file (unquoted); `None` if it
-/// doesn't. Enum labels must already be declared.
+/// The value `text` denotes for `kind`; `None` if it doesn't. Accepts what snapshot files contain
+/// (unquoted) and what `Display` prints for the Rust value: `true` and `false`, and reals with
+/// fewer decimals than `prec`. Enum labels must already be declared.
 pub(crate) fn value_from_text(kind: &Kind, text: &str) -> Option<Value> {
     match kind {
         Kind::Bool => match text {
-            "0" => Some(Value::Bool(false)),
-            "1" => Some(Value::Bool(true)),
+            "0" | "false" => Some(Value::Bool(false)),
+            "1" | "true" => Some(Value::Bool(true)),
             _ => None,
         },
         Kind::Int { .. } => text.parse().ok().map(Value::Int),
-        Kind::Real { prec } => parse_fixed(text, *prec).map(Value::Real),
+        Kind::Real { prec } => {
+            let decimals = text.split_once('.').map_or(0, |(_, d)| d.len());
+            let missing = usize::from(*prec).checked_sub(decimals)?;
+            let point = if decimals == 0 && missing > 0 {
+                "."
+            } else {
+                ""
+            };
+            let padded = format!("{text}{point}{}", "0".repeat(missing));
+            parse_fixed(&padded, *prec).map(Value::Real)
+        }
         Kind::Enum { variants } => variants
             .iter()
             .position(|v| **v == *text)
@@ -252,6 +265,26 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    #[test]
+    fn values_from_text() {
+        let real = |text| value_from_text(&Kind::Real { prec: 2 }, text);
+        for text in ["1.50", "1.5"] {
+            assert_eq!(real(text), Some(Value::Real(150)), "{text}");
+        }
+        assert_eq!(real("-2"), Some(Value::Real(-200)));
+        for text in ["1.505", "1.", "", ".5", "1.5.0", "NaN"] {
+            assert_eq!(real(text), None, "{text}");
+        }
+        assert_eq!(
+            value_from_text(&Kind::Real { prec: 0 }, "7"),
+            Some(Value::Real(7))
+        );
+        assert_eq!(
+            value_from_text(&Kind::Bool, "true"),
+            Some(Value::Bool(true))
+        );
+    }
 
     #[test]
     fn int_ranges() {

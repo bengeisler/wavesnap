@@ -14,7 +14,7 @@ use crate::waveform::{LogEntry, Trace, Waveform};
 /// # When two waveforms differ
 ///
 /// A snapshot test fails exactly when writing the new waveform would change the snapshot file,
-/// header excluded, with two exceptions that make comparisons semantic rather than textual:
+/// its metadata ([`Header`](crate::format::Header)) excluded, with two exceptions that make comparisons semantic rather than textual:
 ///
 /// - **Reals within tolerance are equal.** `|old − new| ≤ tolerance`, with the tolerance taken
 ///   from `new` (in a test, `new` comes from the test code, which is the authority).
@@ -29,8 +29,8 @@ use crate::waveform::{LogEntry, Trace, Waveform};
 /// | a signal's kind (`int u8` → `int u16`, `prec=2` → `prec=3`) | [`Change::Changed`] with [`kind`](Change::Changed::kind) |
 /// | a signal only in one waveform | [`Change::Added`], [`Change::Removed`] |
 /// | `end` | [`Diff::end`] |
-/// | log entries | [`Diff::log`] |
-/// | hints, timebase, signal order | [`Diff::notes`] |
+/// | log entries | [`Diff::log_removed`], [`Diff::log_added`] |
+/// | hints, timebase, description, markers and rulers, order of signals or log entries | [`Diff::notes`] |
 ///
 /// Values are compared on `[0, min(old end, new end))`; beyond that, only one waveform has data
 /// and [`Diff::end`] reports it. When a kind changes, values are still compared where that
@@ -62,7 +62,7 @@ use crate::waveform::{LogEntry, Trace, Waveform};
 /// let d = diff(&record(3), &record(5));
 /// assert_eq!(d.signals.len(), 1);
 /// assert_eq!(d.signals[0].path.as_str(), "pump.on");
-/// let Change::Changed { kind, spans } = &d.signals[0].change else { panic!() };
+/// let Change::Changed { kind, spans, .. } = &d.signals[0].change else { panic!() };
 /// assert_eq!(*kind, None);
 /// assert_eq!(*spans, [Tick(3)..Tick(5)]);
 /// ```
@@ -159,14 +159,19 @@ pub fn diff(old: &Waveform, new: &Waveform) -> Diff {
         });
     }
 
-    let log = (only(old.log(), new.log()), only(new.log(), old.log()));
-    if log.0.is_empty() && log.1.is_empty() && old.log() != new.log() {
-        notes.push(Note::LogOrder);
+    let (mut log_removed, mut log_added) = (Vec::new(), Vec::new());
+    if old.log() != new.log() {
+        log_removed = only(old.log(), new.log());
+        log_added = only(new.log(), old.log());
+        if log_removed.is_empty() && log_added.is_empty() {
+            notes.push(Note::LogOrder);
+        }
     }
     Diff {
         signals,
         end: (old.end() != new.end()).then_some((old.end(), new.end())),
-        log,
+        log_removed,
+        log_added,
         notes,
     }
 }
@@ -174,14 +179,17 @@ pub fn diff(old: &Waveform, new: &Waveform) -> Diff {
 /// The entries of `a` that `b` lacks, counting repeats: `b` having an entry once matches it
 /// once.
 fn only(a: &[LogEntry], b: &[LogEntry]) -> Vec<LogEntry> {
-    let mut rest: Vec<&LogEntry> = b.iter().collect();
+    let mut rest: HashMap<&LogEntry, usize> = HashMap::new();
+    for entry in b {
+        *rest.entry(entry).or_default() += 1;
+    }
     a.iter()
-        .filter(|entry| match rest.iter().position(|r| r == entry) {
-            Some(i) => {
-                rest.swap_remove(i);
+        .filter(|entry| match rest.get_mut(entry) {
+            Some(n) if *n > 0 => {
+                *n -= 1;
                 false
             }
-            None => true,
+            _ => true,
         })
         .cloned()
         .collect()
@@ -196,9 +204,11 @@ pub struct Diff {
     pub signals: Vec<SignalDiff>,
     /// `(old end, new end)` if the ends differ.
     pub end: Option<(Tick, Tick)>,
-    /// `(removed, added)` log entries: those only in the old, and only in the new waveform.
-    /// Entries that only changed their order within a tick are a [`Note::LogOrder`].
-    pub log: (Vec<LogEntry>, Vec<LogEntry>),
+    /// Log entries only in the old waveform. Entries that only changed their order within a tick
+    /// are a [`Note::LogOrder`].
+    pub log_removed: Vec<LogEntry>,
+    /// Log entries only in the new waveform.
+    pub log_added: Vec<LogEntry>,
     /// Differences that only change how the waveform is shown. They still fail a test, because
     /// the snapshot file would change; notes say why.
     pub notes: Vec<Note>,
@@ -228,8 +238,8 @@ impl Diff {
     pub fn is_empty(&self) -> bool {
         self.signals.is_empty()
             && self.end.is_none()
-            && self.log.0.is_empty()
-            && self.log.1.is_empty()
+            && self.log_removed.is_empty()
+            && self.log_added.is_empty()
             && self.notes.is_empty()
     }
 }
@@ -261,12 +271,12 @@ pub struct SignalDiff {
 /// let new = rec.finish();
 ///
 /// let d = diff(&old, &new);
-/// let changes: Vec<_> = d.signals.iter().map(|s| (s.path.as_str(), &s.change)).collect();
+/// let [level, on] = d.signals.as_slice() else { panic!() };
+/// let Change::Changed { kind, spans, .. } = &level.change else { panic!() };
 /// let u = |bits| Kind::Int { signed: false, bits };
-/// assert_eq!(changes, [
-///     ("level", &Change::Changed { kind: Some((u(8), u(16))), spans: vec![] }),
-///     ("on", &Change::Added),
-/// ]);
+/// assert_eq!(*kind, Some((u(8), u(16))));
+/// assert!(spans.is_empty());
+/// assert_eq!((on.path.as_str(), &on.change), ("on", &Change::Added));
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -276,6 +286,7 @@ pub enum Change {
     /// Only in the old waveform.
     Removed,
     /// In both, with a different kind or different values.
+    #[non_exhaustive]
     Changed {
         /// `(old, new)` if the kind changed. Enum label lists are not compared.
         kind: Option<(Kind, Kind)>,
@@ -308,6 +319,7 @@ pub enum Change {
 #[non_exhaustive]
 pub enum Note {
     /// The timebase changed.
+    #[non_exhaustive]
     Timebase {
         /// Before.
         old: Timebase,
@@ -317,6 +329,7 @@ pub enum Note {
     /// Signals present in both waveforms are declared in a different order.
     SignalOrder,
     /// A signal's display or compare hints changed.
+    #[non_exhaustive]
     Hints {
         /// The signal.
         path: SignalPath,
@@ -326,6 +339,7 @@ pub enum Note {
         compare: (CompareHint, CompareHint),
     },
     /// The description changed.
+    #[non_exhaustive]
     Description {
         /// Before.
         old: Option<String>,
@@ -333,6 +347,7 @@ pub enum Note {
         new: Option<String>,
     },
     /// Markers or rulers changed: the lines only in the old and only in the new file.
+    #[non_exhaustive]
     Annotations {
         /// Removed `marker`/`ruler` lines.
         removed: Vec<String>,
@@ -554,12 +569,16 @@ mod tests {
         text[start..].to_owned()
     }
 
-    /// The header lines that come from the waveform (`time-unit`, `period`).
-    fn timebase_lines(w: &Waveform) -> Vec<String> {
+    /// The header lines that come from the waveform.
+    fn waveform_header(w: &Waveform) -> Vec<String> {
         Snapshot::new(w.clone())
             .to_string()
             .lines()
-            .filter(|l| l.starts_with("time-unit:") || l.starts_with("period:"))
+            .filter(|l| {
+                ["description:", "time-unit:", "period:"]
+                    .iter()
+                    .any(|key| l.starts_with(key))
+            })
             .map(String::from)
             .collect()
     }
@@ -570,7 +589,9 @@ mod tests {
             s.compare.tolerance = 0;
         }
         let traces: Vec<_> = w.ids().map(|id| w.trace(id).changes().to_vec()).collect();
-        arbitrary::build(w.timebase(), signals, &traces, w.end())
+        arbitrary::build_with(w.timebase(), signals, &traces, w.end(), |b| {
+            arbitrary::copy_extras(w, b);
+        })
     }
 
     /// Value at `t` by brute force, for the reference implementation.
@@ -659,7 +680,13 @@ mod tests {
                 traces.reverse();
             }
         }
-        let tweaked = arbitrary::build(timebase, signals, &traces, end);
+        // Markers and rulers refer to signals by position and hold values of their kind.
+        let keep_extras = !matches!(tweak, Tweak::Widen | Tweak::ReverseOrder);
+        let tweaked = arbitrary::build_with(timebase, signals, &traces, end, |b| {
+            if keep_extras {
+                arbitrary::copy_extras(w, b);
+            }
+        });
         (tweaked != *w).then_some(tweaked)
     }
 
@@ -702,12 +729,30 @@ mod tests {
         assert!(diff(&old, &old).is_empty());
         let new = logged(&[(1, "a"), (2, "b"), (4, "c"), (5, "d")]);
         let d = diff(&old, &new);
-        let entries = |v: &[(Tick, Box<str>)]| -> Vec<(u64, String)> {
-            v.iter().map(|(t, s)| (t.0, s.to_string())).collect()
+        let entries = |v: &[LogEntry]| -> Vec<(u64, String)> {
+            v.iter().map(|e| (e.tick.0, e.text.to_string())).collect()
         };
-        assert_eq!(entries(&d.log.0), [(2, "b".into()), (3, "c".into())]);
-        assert_eq!(entries(&d.log.1), [(4, "c".into()), (5, "d".into())]);
+        assert_eq!(entries(&d.log_removed), [(2, "b".into()), (3, "c".into())]);
+        assert_eq!(entries(&d.log_added), [(4, "c".into()), (5, "d".into())]);
         assert!(d.signals.is_empty() && d.notes.is_empty() && !d.is_empty());
+    }
+
+    /// Comparing logs must not take quadratic time: with 200,000 entries this would run for
+    /// minutes.
+    #[test]
+    fn long_logs() {
+        let entries: Vec<(u64, String)> = (0..200_000).map(|t| (t, format!("entry {t}"))).collect();
+        let log = |entries: &[(u64, String)]| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            for (tick, text) in entries {
+                rec.tick(*tick);
+                rec.log(text);
+            }
+            rec.tick(200_000);
+            rec.finish()
+        };
+        let d = diff(&log(&entries), &log(&entries[1..]));
+        assert_eq!((d.log_removed.len(), d.log_added.len()), (1, 0));
     }
 
     #[test]
@@ -716,11 +761,11 @@ mod tests {
             &logged(&[(1, "a"), (1, "b")]),
             &logged(&[(1, "b"), (1, "a")]),
         );
-        assert_eq!((d.log.0.len(), d.log.1.len()), (0, 0));
+        assert_eq!((d.log_removed.len(), d.log_added.len()), (0, 0));
         assert_eq!(d.notes, [Note::LogOrder]);
         assert!(!d.is_empty());
         let removed = diff(&logged(&[(1, "a")]), &logged(&[]));
-        assert_eq!((removed.log.0.len(), removed.log.1.len()), (1, 0));
+        assert_eq!((removed.log_removed.len(), removed.log_added.len()), (1, 0));
         assert!(!removed.is_empty());
     }
 
@@ -795,7 +840,7 @@ mod tests {
         #[test]
         fn empty_iff_file_unchanged((a, b) in pair()) {
             let (a, b) = (without_tolerance(&a), without_tolerance(&b));
-            let same_file = body(&a) == body(&b) && timebase_lines(&a) == timebase_lines(&b);
+            let same_file = body(&a) == body(&b) && waveform_header(&a) == waveform_header(&b);
             prop_assert_eq!(diff(&a, &b).is_empty(), same_file);
         }
     }

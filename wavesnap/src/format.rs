@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! ---
-//! version: 2
+//! version: 3
 //! source: tests/pump.rs:42
 //! description: "pump starts after 3 cycles"
 //! time-unit: cycle
@@ -59,9 +59,10 @@
 //! | real | `signal <path> real prec=<n>` |
 //! | text | `signal <path> text` |
 //!
-//! Optional hints follow, each only when not default: `unit=<text>`, `radix=hex|bin` (ints),
-//! `scale=symlog` (ints and reals), `tol=<decimal>` (reals). Hints are informational echoes;
-//! comparisons take them from the test.
+//! Optional hints follow in this order, each only when not default: `unit=<text>`,
+//! `radix=hex|bin` (ints), `scale=symlog`, `interp=linear`, `guide=<path>` (ints and reals),
+//! `tol=<decimal>` (reals). They repeat what the test says: a comparison uses the tolerance of the
+//! test, not the one in the file. A changed hint still counts as a difference, as the file changes.
 //!
 //! # Markers and rulers
 //!
@@ -282,8 +283,8 @@ pub struct Header {
 }
 
 impl Header {
-    /// Extra `key: value` pairs, in insertion order. Unknown keys of parsed files end up here, so
-    /// files written by newer versions keep them.
+    /// Extra `key: value` pairs, in insertion order. Unknown keys of parsed files end up here if
+    /// they come after the known ones, where extra keys are written.
     #[must_use]
     pub fn extra(&self) -> &[(String, String)] {
         &self.extra

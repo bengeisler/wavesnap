@@ -111,8 +111,9 @@ pub(crate) fn build(
     build_with(timebase, decls, traces, end, |_| {})
 }
 
-/// [`build`], with `extra` adding a description and annotations before finishing.
-fn build_with(
+/// [`build`], with `extra` adding a description, annotations and log entries before finishing. It
+/// starts at tick 0, as log entries may come before the last change.
+pub(crate) fn build_with(
     timebase: Timebase,
     decls: Vec<SignalDecl>,
     traces: &[Vec<(Tick, Value)>],
@@ -357,15 +358,21 @@ pub(crate) fn replace_value(w: &Waveform, id: SignalId, index: usize, value: Val
         w.ids().map(|i| w.trace(i).changes().to_vec()).collect();
     traces[id.index()][index].1 = value;
     build_with(w.timebase(), w.signals().to_vec(), &traces, w.end(), |b| {
-        if let Some(d) = w.description() {
-            b.describe(d);
-        }
-        for a in w.annotations() {
-            b.annotate(a.clone()).unwrap();
-        }
-        for (tick, text) in w.log() {
-            b.advance(*tick).unwrap();
-            b.log(text).unwrap();
-        }
+        copy_extras(w, b);
     })
+}
+
+/// Gives the waveform in `b` the description, markers, rulers and log of `w`, which must have the
+/// same signals in the same order.
+pub(crate) fn copy_extras(w: &Waveform, b: &mut WaveformBuilder) {
+    if let Some(d) = w.description() {
+        b.describe(d);
+    }
+    for a in w.annotations() {
+        b.annotate(a.clone()).unwrap();
+    }
+    for entry in w.log() {
+        b.advance(entry.tick).unwrap();
+        b.log(&entry.text).unwrap();
+    }
 }

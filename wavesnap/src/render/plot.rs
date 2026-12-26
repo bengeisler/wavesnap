@@ -320,7 +320,7 @@ impl<'a> Picture<'a> {
             details: w
                 .log()
                 .iter()
-                .map(|(tick, text)| log_line(&labels, *tick, text))
+                .map(|e| log_line(&labels, e.tick, &e.text))
                 .collect(),
         }
     }
@@ -385,10 +385,10 @@ impl<'a> Picture<'a> {
             details.push(format!("end: {from} → {to}"));
         }
         let labels = TimeLabels::new(new.timebase(), old.end().max(new.end()));
-        let (removed, added) = &diff.log;
+        let (removed, added) = (&diff.log_removed, &diff.log_added);
         for (sign, entries) in [("-", removed), ("+", added)] {
-            for (tick, text) in entries {
-                details.push(format!("log {sign} {}", log_line(&labels, *tick, text)));
+            for e in entries {
+                details.push(format!("log {sign} {}", log_line(&labels, e.tick, &e.text)));
             }
         }
         for note in &diff.notes {
