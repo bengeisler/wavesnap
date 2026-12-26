@@ -58,7 +58,7 @@ impl Pending {
         remove_if_exists(&self.diff_image())
     }
 
-    /// What `review` and `pending --verbose` show: path, status, source, and the drawing (the
+    /// What `review` shows: path, status, source, and the drawing (the
     /// diff to the accepted snapshot, or the whole waveform if it is new).
     pub(crate) fn describe(&self, opts: &TermOptions) -> Result<String, String> {
         let new = load(&self.new, &format!("{}.new", self.shown))?;
@@ -141,10 +141,20 @@ pub(crate) fn find(root: &Path) -> io::Result<Vec<Pending>> {
     Ok(found)
 }
 
-/// Those of `all` whose path contains `filter` (all if `None`).
+/// Those of `all` whose path contains `filter` (all if `None`). A filter that is the whole path
+/// of one snapshot selects only that one, even if other paths contain it: `tests/snapshots/a.wave`
+/// doesn't select `crates/b/tests/snapshots/a.wave`.
 pub(crate) fn matching(all: Vec<Pending>, filter: Option<&str>) -> Vec<Pending> {
+    let Some(filter) = filter else { return all };
+    let exact = all.iter().any(|p| p.shown == filter);
     all.into_iter()
-        .filter(|p| filter.is_none_or(|f| p.shown.contains(f)))
+        .filter(|p| {
+            if exact {
+                p.shown == filter
+            } else {
+                p.shown.contains(filter)
+            }
+        })
         .collect()
 }
 
@@ -221,6 +231,22 @@ pub(crate) mod tests {
         );
         let only_a = matching(found, Some("a__"));
         assert_eq!(only_a.len(), 1);
+    }
+
+    #[test]
+    fn a_whole_path_selects_only_that_snapshot() {
+        let dir = TempDir::new("exact");
+        dir.write("s/a.wave.new", "");
+        dir.write("crates/b/s/a.wave.new", "");
+        let found = find(&dir.0).unwrap();
+        let selected = |filter| {
+            matching(found.clone(), Some(filter))
+                .into_iter()
+                .map(|p| p.shown)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(selected("s/a.wave"), ["s/a.wave"]);
+        assert_eq!(selected("a.wave"), ["crates/b/s/a.wave", "s/a.wave"]);
     }
 
     #[test]
