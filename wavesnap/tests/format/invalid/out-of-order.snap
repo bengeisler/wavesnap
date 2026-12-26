@@ -1,5 +1,5 @@
 ---
-source: crates/wavesnap/tests/format.rs
+source: wavesnap/tests/format.rs
 ---
 error: `a` must come before `b`
   --> out-of-order.wave:12:3

@@ -1,5 +1,5 @@
 ---
-source: crates/wavesnap/tests/format.rs
+source: wavesnap/tests/format.rs
 ---
 error: log entry " starts with a space": must not be empty, start or end with whitespace, or contain control characters
  --> invalid-log.wave:9:5

@@ -1,5 +1,5 @@
 ---
-source: crates/wavesnap/src/render/term.rs
+source: wavesnap/src/render/term.rs
 expression: "waveform(&pump(500, Some(2000), 5000), &opts(80))"
 ---
 pump.on                     1 ┤       ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒

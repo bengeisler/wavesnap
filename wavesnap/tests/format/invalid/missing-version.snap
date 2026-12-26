@@ -1,5 +1,5 @@
 ---
-source: crates/wavesnap/tests/format.rs
+source: wavesnap/tests/format.rs
 ---
 error: the header must start with the file format `version`
  --> missing-version.wave:2:1
