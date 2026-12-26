@@ -19,22 +19,27 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  RUSTDOCFLAGS: -D warnings
 
 jobs:
   check:
     name: Format, clippy, tests, docs
     runs-on: ubuntu-latest
+    env:
+      # Fails on the lints of cargo, rustc, clippy and rustdoc alike.
+      CARGO_BUILD_WARNINGS: deny
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # Cargo reports unused dependencies only without --all-targets.
+      - run: cargo check --workspace
+      - run: cargo clippy --workspace --all-targets
       - run: cargo test --workspace
       - run: cargo doc --workspace --no-deps
-      # What `cargo publish` would upload builds on its own.
-      - run: cargo package --workspace
+      # What `cargo publish` would upload builds on its own. In a directory that isn't cached:
+      # cargo would reuse an older build of wavesnap with the same version.
+      - run: cargo package --workspace --target-dir "$RUNNER_TEMP/package"
 
   msrv:
     name: Minimum Rust version (${{ matrix.package }}, ${{ matrix.rust }})
