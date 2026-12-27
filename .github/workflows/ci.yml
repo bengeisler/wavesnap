@@ -37,9 +37,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets
       - run: cargo test --workspace
       - run: cargo doc --workspace --no-deps
-      # What `cargo publish` would upload builds on its own. In a directory that isn't cached:
-      # cargo would reuse an older build of wavesnap with the same version.
-      - run: cargo package --workspace --target-dir "$RUNNER_TEMP/package"
+      # What `cargo publish` would upload builds on its own. In a new directory: cargo would
+      # reuse an older copy of wavesnap with the same version.
+      - run: cargo package --workspace --target-dir "$(mktemp -d)"
 
   msrv:
     name: Minimum Rust version (${{ matrix.package }}, ${{ matrix.rust }})
