@@ -28,7 +28,7 @@ jobs:
       # Fails on the lints of cargo, rustc, clippy and rustdoc alike.
       CARGO_BUILD_WARNINGS: deny
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
@@ -55,7 +55,7 @@ jobs:
       # Wins over rust-toolchain.toml.
       RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install ${{ matrix.rust }} --profile minimal
       - uses: Swatinem/rust-cache@v2
       - run: cargo check -p ${{ matrix.package }} --locked
@@ -64,7 +64,7 @@ jobs:
     name: Security advisories, licenses, sources
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Configured in deny.toml.
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
