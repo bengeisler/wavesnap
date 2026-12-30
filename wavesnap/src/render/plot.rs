@@ -12,7 +12,7 @@ use std::ops::Range;
 
 use super::layout::Column;
 use crate::annotation::{AnnotationKind, measure, occurrences, resolve};
-use crate::diff::{Change, Diff, Note};
+use crate::diff::{Change, Diff};
 use crate::format::escape::write_escaped;
 use crate::format::write::format_duration;
 use crate::recording::Recording;
@@ -318,7 +318,7 @@ pub(super) struct Picture<'a> {
     /// Where a window starts (minus context): the first difference.
     pub(super) focus: Tick,
     pub(super) timebase: Timebase,
-    /// Lines below the drawing: what is not shown, kind changes, end, notes, the legend.
+    /// Lines below the drawing: what is not shown, the log, the legend.
     pub(super) details: Vec<String>,
 }
 
@@ -352,8 +352,8 @@ impl<'a> Picture<'a> {
         }
     }
 
-    /// The differing signals of `diff(old, new)`, plus details for everything else: all of them,
-    /// also those that `view` doesn't show. With `context`, the signals that don't differ too, if
+    /// The differing signals of `diff(old, new)`: all of them, also those that
+    /// `view` doesn't show. With `context`, the signals that don't differ too, if
     /// the view shows them. The order is that of the view, then that of `new` (removed signals after
     /// the signal that preceded them).
     pub(super) fn of_diff(
@@ -365,7 +365,6 @@ impl<'a> Picture<'a> {
     ) -> Self {
         let mut tracks: Vec<(String, Track)> = Vec::new();
         let mut spans: Vec<Range<Tick>> = Vec::new();
-        let mut details = Vec::new();
         for signal in &diff.signals {
             let path = signal.path.as_str();
             let track = match (
@@ -375,29 +374,8 @@ impl<'a> Picture<'a> {
             ) {
                 (Change::Removed, Some(o), _) => Track::of(o, Role::Removed),
                 (Change::Added, _, Some(n)) => Track::of(n, Role::Added),
-                (
-                    Change::Changed {
-                        kind,
-                        unit,
-                        spans: s,
-                    },
-                    Some(o),
-                    Some(n),
-                ) => {
+                (Change::Changed { spans: s, .. }, Some(o), Some(n)) => {
                     spans.extend(s.iter().cloned());
-                    if let Some((from, to)) = kind {
-                        details.push(format!(
-                            "{path}: kind {} → {}",
-                            kind_text(from),
-                            kind_text(to)
-                        ));
-                    }
-                    if let Some((from, to)) = unit {
-                        let text = |unit: &Option<Box<str>>| {
-                            unit.as_deref().map_or_else(|| "none".to_owned(), quoted)
-                        };
-                        details.push(format!("{path}: unit {} → {}", text(from), text(to)));
-                    }
                     Track {
                         path: n.decl().path.to_string(),
                         label: label(n.decl()),
@@ -425,26 +403,13 @@ impl<'a> Picture<'a> {
             tracks.sort_by_key(|t| rank.get(t.path.as_str()).copied().unwrap_or(usize::MAX));
         }
         let tracks = attach_guides(new, view, tracks);
-        if let Some((from, to)) = diff.end {
-            details.push(format!("end: {from} → {to}"));
-        }
         let labels = TimeLabels::new(new.timebase(), old.end().max(new.end()));
-        let (removed, added) = (&diff.log_removed, &diff.log_added);
-        for (sign, entries) in [("-", removed), ("+", added)] {
-            for e in entries {
-                details.push(format!("log {sign} {}", log_line(&labels, e.tick, &e.text)));
-            }
-        }
-        for note in &diff.notes {
-            details.push(note_text(note));
-        }
         let focus = spans
             .iter()
             .map(|s| s.start)
             .min()
             .or(diff.end.map(|(a, b)| a.min(b)))
             .unwrap_or(Tick(0));
-        details.extend(legend(view));
         let full = Tick(0)..old.end().max(new.end());
         Picture {
             title: view.title.as_deref().map(str::to_owned),
@@ -454,7 +419,7 @@ impl<'a> Picture<'a> {
             full,
             focus,
             timebase: new.timebase(),
-            details,
+            details: legend(view).collect(),
         }
     }
 
@@ -1150,7 +1115,7 @@ fn label(decl: &SignalDecl) -> String {
 }
 
 /// `int u8`, `real prec=2`, `enum`, …
-fn kind_text(kind: &Kind) -> String {
+pub(crate) fn kind_text(kind: &Kind) -> String {
     match kind {
         Kind::Int { signed, bits } => format!("int {}{bits}", if *signed { 'i' } else { 'u' }),
         Kind::Real { prec } => format!("real prec={prec}"),
@@ -1164,7 +1129,7 @@ fn log_line(labels: &TimeLabels, tick: Tick, text: &str) -> String {
 }
 
 /// `tick`, or `cycle (10ms)`.
-pub(super) fn timebase_text(tb: Timebase) -> String {
+pub(crate) fn timebase_text(tb: Timebase) -> String {
     match tb.period {
         Some(p) => format!("{} ({})", tb.unit.as_str(), format_duration(p)),
         None => tb.unit.as_str().to_owned(),
@@ -1173,7 +1138,7 @@ pub(super) fn timebase_text(tb: Timebase) -> String {
 
 /// Labels of the time axis: tick numbers, or the time in one unit if the tick period is known.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct TimeLabels {
+pub(crate) struct TimeLabels {
     timebase: Timebase,
     /// Unit name and nanoseconds per unit, if the period is known.
     unit: Option<(&'static str, u128)>,
@@ -1182,7 +1147,7 @@ pub(super) struct TimeLabels {
 impl TimeLabels {
     /// The unit is the largest of s, ms, us and ns that `end` spans at least 10 times, so labels
     /// are short and mostly whole. Beyond 10³⁸ ns, ticks are labelled instead.
-    pub(super) fn new(timebase: Timebase, end: Tick) -> Self {
+    pub(crate) fn new(timebase: Timebase, end: Tick) -> Self {
         const UNITS: [(&str, u128); 4] = [
             ("s", 1_000_000_000),
             ("ms", 1_000_000),
@@ -1216,8 +1181,16 @@ impl TimeLabels {
         format!("{whole}.{}", frac.trim_end_matches('0'))
     }
 
+    /// A point in time: `50 ms`, or `cycle 5` without a period.
+    pub(crate) fn point(&self, tick: Tick) -> String {
+        match self.unit {
+            Some((unit, _)) => format!("{} {unit}", self.label(tick)),
+            None => format!("{} {}", self.timebase.unit.as_str(), tick.0),
+        }
+    }
+
     /// A distance of `ticks`: `50 ms`, or `5 cycles` without a period.
-    pub(super) fn length(&self, ticks: u64) -> String {
+    pub(crate) fn length(&self, ticks: u64) -> String {
         if let Some((unit, _)) = self.unit {
             return format!("{} {unit}", self.label(Tick(ticks)));
         }
@@ -1239,19 +1212,6 @@ impl TimeLabels {
             ),
             _ => self.timebase.unit.as_str().to_owned(),
         }
-    }
-}
-
-fn note_text(note: &Note) -> String {
-    match note {
-        Note::Timebase { old, new } => {
-            format!(
-                "timebase: {} → {}",
-                timebase_text(*old),
-                timebase_text(*new)
-            )
-        }
-        Note::LogOrder => "log entries reordered".to_owned(),
     }
 }
 
@@ -1350,22 +1310,6 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_unit_is_named() {
-        let record = |unit| {
-            let mut rec = Recorder::new(Timebase::ticks());
-            let n = rec.int::<u8>("n");
-            if let Some(unit) = unit {
-                rec.unit(n, unit);
-            }
-            rec.finish()
-        };
-        let (old, new) = (record(None), record(Some("bar")));
-        let d = diff(&old, &new);
-        let picture = Picture::of_diff(&old, &new, &d, &View::default(), false);
-        assert_eq!(picture.details, ["n: unit none → bar"]);
-    }
-
-    #[test]
     fn log_entries_are_listed_with_their_time() {
         let record = |text: &str| {
             let mut rec = Recorder::new(Timebase::cycles(std::time::Duration::from_millis(100)));
@@ -1381,15 +1325,11 @@ mod tests {
             Picture::of_recording(&old, &View::default()).details,
             ["2.5 s  raised alarms.a"]
         );
+        // In a diff, the change list has what differs.
         let new = record("raised alarms.b");
         let d = diff(&old, &new);
-        assert_eq!(
-            Picture::of_diff(&old, &new, &d, &View::default(), false).details,
-            [
-                "log - 2.5 s  raised alarms.a",
-                "log + 2.5 s  raised alarms.b"
-            ]
-        );
+        let picture = Picture::of_diff(&old, &new, &d, &View::default(), false);
+        assert_eq!(picture.details, [] as [&str; 0]);
         let mut rec = Recorder::new(Timebase::ticks());
         rec.tick(3);
         rec.log("x");
@@ -1397,8 +1337,6 @@ mod tests {
             Picture::of_recording(&rec.finish(), &View::default()).details,
             ["3 ticks  x"]
         );
-        let note = note_text(&Note::LogOrder);
-        assert_eq!(note, "log entries reordered");
     }
 
     /// `value` (1) and `limit` (5), and a view with `limit` as a guide for `target`.

@@ -86,23 +86,14 @@ fn decl(i: usize, kind: Kind, unit: Option<&str>, tolerance: bool) -> SignalDecl
     decl
 }
 
-/// Builds a recording from declarations and canonical per-signal change lists.
+/// Builds a recording from declarations, canonical per-signal change lists, and log entries with ticks
+/// that never decrease.
 pub(crate) fn build(
     timebase: Timebase,
     decls: Vec<SignalDecl>,
     traces: &[Vec<(Tick, Value)>],
+    log: &[(Tick, String)],
     end: Tick,
-) -> Recording {
-    build_with(timebase, decls, traces, end, |_| {})
-}
-
-/// [`build`], with `extra` adding log entries before finishing.
-pub(crate) fn build_with(
-    timebase: Timebase,
-    decls: Vec<SignalDecl>,
-    traces: &[Vec<(Tick, Value)>],
-    end: Tick,
-    extra: impl FnOnce(&mut RecordingBuilder),
 ) -> Recording {
     let mut b = RecordingBuilder::new(timebase);
     let ids: Vec<SignalId> = decls.into_iter().map(|d| b.declare(d).unwrap()).collect();
@@ -112,12 +103,33 @@ pub(crate) fn build_with(
         .flat_map(|(i, t)| t.iter().map(move |(tick, v)| (*tick, i, v)))
         .collect();
     all.sort_by_key(|(tick, i, _)| (*tick, *i));
+    let mut log = log.iter().peekable();
+    let mut log_before = |b: &mut RecordingBuilder, limit: Option<Tick>| {
+        while let Some((tick, text)) = log.next_if(|(t, _)| limit.is_none_or(|limit| *t < limit)) {
+            b.advance(*tick).unwrap();
+            b.log(text).unwrap();
+        }
+    };
     for (tick, i, value) in all {
+        log_before(&mut b, Some(tick));
         b.advance(tick).unwrap();
         assert_eq!(b.set(ids[i], value.clone()), Ok(SetOutcome::Changed));
     }
-    extra(&mut b);
+    log_before(&mut b, None);
     b.finish(end).unwrap()
+}
+
+/// The parts of a recording, for [`build`].
+pub(crate) fn traces(w: &Recording) -> Vec<Vec<(Tick, Value)>> {
+    w.ids().map(|id| w.trace(id).changes().to_vec()).collect()
+}
+
+/// The parts of a recording, for [`build`].
+pub(crate) fn log(w: &Recording) -> Vec<(Tick, String)> {
+    w.log()
+        .iter()
+        .map(|e| (e.tick, e.text.to_string()))
+        .collect()
 }
 
 /// Turns raw `(gap, value)` lists into canonical change lists: strictly increasing ticks
@@ -163,29 +175,30 @@ fn edge(path: &str, kind: &Kind, pick: Index) -> Edge {
     pick.get(&options).clone()
 }
 
-/// Arbitrary recordings with 0–4 signals of every kind and log entries.
+/// Arbitrary recordings with 0–4 signals of every kind and log entries: before, between, at and after
+/// the changes, and several at one tick.
 pub(crate) fn recording() -> impl Strategy<Value = Recording> {
+    let text = prop::sample::select(vec!["x", "raised alarms.a: \"quoted\" = 1", "é ü"]);
     (
         plain_recording(),
-        vec(
-            (
-                0..3u64,
-                prop::sample::select(vec!["x", "raised alarms.a: \"quoted\" = 1", "é ü"]),
-            ),
-            0..4,
-        ),
+        vec((any::<Index>(), 0..2u64, text), 0..4),
     )
-        .prop_map(|(w, log)| {
-            let traces: Vec<_> = w.ids().map(|id| w.trace(id).changes().to_vec()).collect();
-            build_with(w.timebase(), w.signals().to_vec(), &traces, w.end(), |b| {
-                if let Some(last) = w.end().0.checked_sub(1) {
-                    for (gap, text) in log {
-                        let tick = (b.cursor().0 + gap).min(last);
-                        b.advance(Tick(tick)).unwrap();
-                        b.log(text).unwrap();
-                    }
-                }
-            })
+        .prop_map(|(w, entries)| {
+            let Some(last) = w.end().0.checked_sub(1) else {
+                return w;
+            };
+            let traces = traces(&w);
+            let mut ticks: Vec<u64> = traces.iter().flatten().map(|(t, _)| t.0).collect();
+            ticks.extend([0, last]);
+            let mut log: Vec<(Tick, String)> = entries
+                .into_iter()
+                .map(|(near, gap, text)| {
+                    let tick = (near.get(&ticks) + gap).min(last);
+                    (Tick(tick), text.to_owned())
+                })
+                .collect();
+            log.sort_by_key(|(tick, _)| *tick);
+            build(w.timebase(), w.signals().to_vec(), &traces, &log, w.end())
         })
 }
 
@@ -295,7 +308,7 @@ fn plain_recording() -> impl Strategy<Value = Recording> {
                 .map(|(t, _)| t.0)
                 .max();
             let end = last.map_or(0, |t| t + 1) + extra;
-            build(timebase, decls, &traces, Tick(end))
+            build(timebase, decls, &traces, &[], Tick(end))
         })
 }
 
@@ -369,18 +382,13 @@ pub(crate) fn recording_with_one_change()
 
 /// `w` with the value of one change point replaced.
 pub(crate) fn replace_value(w: &Recording, id: SignalId, index: usize, value: Value) -> Recording {
-    let mut traces: Vec<Vec<(Tick, Value)>> =
-        w.ids().map(|i| w.trace(i).changes().to_vec()).collect();
+    let mut traces = traces(w);
     traces[id.index()][index].1 = value;
-    build_with(w.timebase(), w.signals().to_vec(), &traces, w.end(), |b| {
-        copy_extras(w, b);
-    })
-}
-
-/// Gives the recording in `b` the log of `w`.
-pub(crate) fn copy_extras(w: &Recording, b: &mut RecordingBuilder) {
-    for entry in w.log() {
-        b.advance(entry.tick).unwrap();
-        b.log(&entry.text).unwrap();
-    }
+    build(
+        w.timebase(),
+        w.signals().to_vec(),
+        &traces,
+        &log(w),
+        w.end(),
+    )
 }

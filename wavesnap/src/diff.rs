@@ -275,14 +275,14 @@ fn ids_by_path(w: &Recording) -> HashMap<&str, SignalId> {
 }
 
 /// Kinds are the same if equal, ignoring enum label lists.
-fn same_kind(old: &Kind, new: &Kind) -> bool {
+pub(crate) fn same_kind(old: &Kind, new: &Kind) -> bool {
     matches!((old, new), (Kind::Enum { .. }, Kind::Enum { .. })) || old == new
 }
 
 /// Merges the change points of both traces and collects the stretches before `limit` where the
 /// values differ. Between two consecutive change points (of either trace) both values are
 /// constant, so one comparison per stretch suffices.
-fn spans(
+pub(crate) fn spans(
     old: &Trace,
     od: &SignalDecl,
     new: &Trace,
@@ -321,7 +321,7 @@ fn spans(
 }
 
 /// Value equality as described on [`diff`].
-fn same_value(old: &Value, od: &SignalDecl, new: &Value, nd: &SignalDecl) -> bool {
+pub(crate) fn same_value(old: &Value, od: &SignalDecl, new: &Value, nd: &SignalDecl) -> bool {
     match (old, new) {
         (Value::Undefined, Value::Undefined) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
@@ -510,10 +510,8 @@ mod tests {
         for s in &mut signals {
             s.tolerance = 0;
         }
-        let traces: Vec<_> = w.ids().map(|id| w.trace(id).changes().to_vec()).collect();
-        arbitrary::build_with(w.timebase(), signals, &traces, w.end(), |b| {
-            arbitrary::copy_extras(w, b);
-        })
+        let (traces, log) = (arbitrary::traces(w), arbitrary::log(w));
+        arbitrary::build(w.timebase(), signals, &traces, &log, w.end())
     }
 
     /// Value at `t` by brute force, for the reference implementation.
@@ -542,8 +540,7 @@ mod tests {
     /// `w` with `tweak` applied to every signal it fits; `None` if nothing changed.
     fn tweaked(w: &Recording, tweak: Tweak) -> Option<Recording> {
         let mut signals = w.signals().to_vec();
-        let mut traces: Vec<Vec<(Tick, Value)>> =
-            w.ids().map(|id| w.trace(id).changes().to_vec()).collect();
+        let mut traces = arbitrary::traces(w);
         let (mut timebase, mut end) = (w.timebase(), w.end());
         match tweak {
             Tweak::Widen => {
@@ -590,9 +587,7 @@ mod tests {
                 traces.reverse();
             }
         }
-        let tweaked = arbitrary::build_with(timebase, signals, &traces, end, |b| {
-            arbitrary::copy_extras(w, b);
-        });
+        let tweaked = arbitrary::build(timebase, signals, &traces, &arbitrary::log(w), end);
         (tweaked != *w).then_some(tweaked)
     }
 

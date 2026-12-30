@@ -2,6 +2,10 @@
 source: wavesnap/src/render/term.rs
 expression: "diff(&old, &new, &compute_diff(&old, &new), &opts(60))"
 ---
+signal gone: gone
+a: kind int u8 → int u16
+a: now 300 at tick 1
+
 a    accepted 300 ┤
               200 ┤
               100 ┤
@@ -16,4 +20,3 @@ gone removed    1 ┤
                 0 ┤
                   └┬───┬───┬───┬───
 tick               0   1   2   3
-a: kind int u8 → int u16

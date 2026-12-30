@@ -4,7 +4,9 @@ expression: "screen(&mut app, 110, 30)"
 ---
  pending    │ s/a.wave (changed)
 • chg a.wave│
-• new b.wave│pump.level          100 ┤              ⣀⡏⠉⠉⣀⡏⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉
+• new b.wave│4 ticks later: pump.level from tick 11; pump.on from tick 10
+            │
+            │pump.level          100 ┤              ⣀⡏⠉⠉⣀⡏⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉
             │                     50 ┤             ⡤⠇  ⡤⠇
             │                        │            ⡖⠃  ⡖⠃
             │                      0 ┤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡏⠁
@@ -13,8 +15,6 @@ expression: "screen(&mut app, 110, 30)"
             │pump.on               1 ┤          ⡖⠒⠒⠒⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒
             │                      0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃
             │                                   ━━━━
-            │
-            │
             │
             │
             │

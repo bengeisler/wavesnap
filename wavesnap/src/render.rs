@@ -44,10 +44,9 @@
 //!   change in any shown signal) are folded to `⋯` on the axis, and if that's not enough, a
 //!   window around the first difference is shown. A tick never gets less than one column, so
 //!   no short pulse can vanish.
-//! - **Diffs:** only differing signals. Accepted and new plot one above the other (tags
-//!   `accepted`/`new`) on a shared y-axis, `━` under the ticks where they differ; with colors,
-//!   both in one plot (accepted dim, new red where it differs). Below: kind changes, a different
-//!   end, differing log entries, and other differences.
+//! - **Diffs:** the [change list](crate::changes()), then the differing signals. Accepted and new plot
+//!   one above the other (tags `accepted`/`new`) on a shared y-axis, `━` under the ticks where they
+//!   differ; with colors, both in one plot (accepted dim, new red where it differs).
 //! - **Log entries** of a plain view are listed below the axis, with their time.
 //!
 //! Control characters (a snapshot file may contain them) are never printed: line breaks become
@@ -56,7 +55,7 @@
 
 mod layout;
 mod plot;
-pub(crate) use plot::value_text;
+pub(crate) use plot::{TimeLabels, kind_text, timebase_text, value_text};
 mod svg;
 mod term;
 
@@ -100,11 +99,14 @@ pub struct TermOptions {
     /// Diffs with [`color`](Self::color): accepted and new in one plot. Otherwise, and without
     /// colors, one above the other.
     pub overlay: bool,
+    /// Diffs: how many lines of the [change list](crate::changes()) to show. If there are more, the last
+    /// one tells how many. With 0, the list isn't made.
+    pub max_changes: usize,
 }
 
 impl Default for TermOptions {
     /// 100 columns, no colors, Unicode, plots 4 rows high, all ticks, only differing signals,
-    /// overlay.
+    /// overlay, 20 changes.
     fn default() -> Self {
         Self {
             width: 100,
@@ -114,6 +116,7 @@ impl Default for TermOptions {
             range: None,
             context: false,
             overlay: true,
+            max_changes: 20,
         }
     }
 }
@@ -193,6 +196,13 @@ impl TermOptions {
         self
     }
 
+    /// Sets [`max_changes`](Self#structfield.max_changes); `usize::MAX` shows all.
+    #[must_use]
+    pub fn max_changes(mut self, max_changes: usize) -> Self {
+        self.max_changes = max_changes;
+        self
+    }
+
     /// Sets [`range`](Self#structfield.range): a range of ticks, or `None` for all.
     ///
     /// ```
@@ -265,7 +275,7 @@ pub fn terminal(recording: &Recording, view: &View, opts: &TermOptions) -> Strin
 /// Draws the differences between an accepted recording (`old`) and a new one; `diff` must be
 /// [`diff(old, new)`](crate::diff()).
 ///
-/// Without colors, each differing signal shows the accepted and the new plot one above the
+/// First comes the [change list](crate::changes()). Without colors, each differing signal shows the accepted and the new plot one above the
 /// other, with `━` under the differing ticks. With [`TermOptions::color`], both are drawn in one
 /// plot: accepted dim, new on top, red where it differs.
 ///
@@ -291,6 +301,8 @@ pub fn terminal(recording: &Recording, view: &View, opts: &TermOptions) -> Strin
 /// let opts = TermOptions::default().width(60).plot_rows(3);
 /// let text = terminal_diff(&old, &new, &diff(&old, &new), &View::default(), &opts);
 /// assert_eq!(text.lines().collect::<Vec<_>>(), [
+///     "2 ticks later: pump.on from tick 3; pump.level from tick 4; pump.state from tick 3",
+///     "",
 ///     "pump.on    accepted    1 ┤      ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
 ///     "                       0 ┤⠒⠒⠒⠒⠒⠒⠃",
 ///     "           new         1 ┤          ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
@@ -327,7 +339,7 @@ pub fn terminal_diff(
 
 /// A terminal drawing in parts, for interactive views that scroll the plots but keep the time
 /// axis in place, or that mark a time cursor. [`terminal`] and [`terminal_diff`] print it
-/// whole: title, lanes, plots, axis, notes.
+/// whole: changes, title, lanes, plots, axis, notes.
 ///
 /// ```
 /// use wavesnap::render::{TermOptions, draw};
@@ -355,7 +367,9 @@ pub fn terminal_diff(
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Drawing {
-    /// The title of the view, above everything else.
+    /// What changed, from [`changes`](crate::changes()), above everything else. Empty in plain views.
+    pub changes: Vec<String>,
+    /// The title of the view.
     pub title: Option<String>,
     /// One line per marker or ruler, above the plots, aligned with them.
     pub lanes: Vec<String>,
@@ -366,8 +380,7 @@ pub struct Drawing {
     pub signals: Vec<(String, Range<usize>)>,
     /// The time axis below the plots: marks, and tick numbers with the time unit.
     pub axis: Vec<String>,
-    /// Lines below the axis: what is not shown, log entries (in diffs, the differing ones), kind
-    /// changes, a different end, other differences, the legend.
+    /// Lines below the axis: what is not shown, the log (not in diffs), the legend.
     pub notes: Vec<String>,
     /// The character column where plots start (after labels, tags and y labels).
     pub plot_x: usize,
@@ -380,8 +393,15 @@ pub struct Drawing {
 }
 
 impl std::fmt::Display for Drawing {
-    /// Title, lanes, plots, axis and notes, one line each.
+    /// The changes and a blank line, then title, lanes, plots, axis and notes, one line each.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for change in &self.changes {
+            writeln!(f, "{change}")?;
+        }
+        let more = !self.plots.is_empty() || !self.notes.is_empty();
+        if more && !self.changes.is_empty() {
+            writeln!(f)?;
+        }
         let lines = self.title.iter().chain(&self.lanes).chain(&self.plots);
         for line in lines.chain(&self.axis).chain(&self.notes) {
             writeln!(f, "{line}")?;

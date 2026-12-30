@@ -52,7 +52,8 @@
 //! - **Reals** are fixed-point numbers. Floats are rounded once, when recorded (half to even,
 //!   based on the exact binary value), so comparisons and files are exact and platform-independent.
 //! - A [`Recording`] is immutable and always **canonical**: the same signal history always has
-//!   exactly one representation. [`diff()`] compares two recordings the way a snapshot test does.
+//!   exactly one representation. [`diff()`] compares two recordings the way a snapshot test does,
+//!   and [`changes()`] says in words what changed.
 //! - A [`View`] says how a recording is shown: a [`Plot`] of some or all signals, with a title,
 //!   scales, markers and a legend.
 //!
@@ -121,6 +122,7 @@
 #![warn(missing_docs)]
 
 mod annotation;
+mod changes;
 mod diff;
 #[cfg(any(doc, doctest))]
 pub mod examples;
@@ -135,6 +137,7 @@ mod value;
 mod view;
 
 pub use annotation::Edge;
+pub use changes::{Changes, changes};
 pub use diff::{Change, Diff, Note, SignalDiff, diff};
 #[doc(hidden)]
 pub use record::autoref as __private;

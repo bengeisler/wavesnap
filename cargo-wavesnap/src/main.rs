@@ -185,7 +185,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     &new.recording,
                     &diff,
                     &View::default(),
-                    &opts
+                    &opts.max_changes(usize::MAX)
                 )
             );
             Ok(ExitCode::FAILURE)

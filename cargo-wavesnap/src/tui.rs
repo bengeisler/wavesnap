@@ -69,6 +69,8 @@ pub(crate) enum State {
 struct Loaded {
     new: Recording,
     old: Option<(Recording, Diff)>,
+    /// What changed, all of it.
+    changes: Vec<String>,
     source: Option<String>,
 }
 
@@ -96,7 +98,11 @@ impl Entry {
                 let diff = wavesnap::diff(&old, &new.recording);
                 Some((old, diff))
             };
+            let changes = old.as_ref().map_or_else(Vec::new, |(old, _)| {
+                wavesnap::changes(old, &new.recording).lines().to_vec()
+            });
             Ok(Loaded {
+                changes,
                 source: new.header.source.clone(),
                 new: new.recording,
                 old,
@@ -236,6 +242,7 @@ impl App {
             .range(self.range.clone())
             .context(self.context)
             .overlay(self.overlay)
+            .max_changes(0)
     }
 
     pub(crate) fn handle(&mut self, key: Key) {
@@ -683,16 +690,19 @@ fn render_detail(app: &mut App, frame: &mut Frame, area: Rect) {
         }
     };
     let source = loaded.source.clone().unwrap_or_default();
+    let room = usize::from(inner.height / 4).max(3);
+    let changes = notes_that_fit(&loaded.changes, room);
     let is_diff = loaded.old.is_some();
     let Some(drawing) = draw_selected(app, usize::from(inner.width).saturating_sub(1)) else {
         return;
     };
     let readout = readout(app, &drawing);
 
-    let notes = notes_that_fit(&drawing.notes, usize::from(inner.height / 3).max(3));
+    let notes = notes_that_fit(&drawing.notes, room);
     let header = usize::from(drawing.title.is_some()) + drawing.lanes.len();
     let [
         source_area,
+        changes_area,
         header_area,
         body,
         axis,
@@ -700,6 +710,11 @@ fn render_detail(app: &mut App, frame: &mut Frame, area: Rect) {
         notes_area,
     ] = Layout::vertical([
         Constraint::Length(1),
+        // A blank line below them.
+        Constraint::Length(match changes.len() {
+            0 => 0,
+            n => u16::try_from(n + 1).unwrap_or(0),
+        }),
         Constraint::Length(u16::try_from(header).unwrap_or(0)),
         Constraint::Min(1),
         Constraint::Length(u16::try_from(drawing.axis.len()).unwrap_or(2)),
@@ -711,6 +726,8 @@ fn render_detail(app: &mut App, frame: &mut Frame, area: Rect) {
         Paragraph::new(source).style(Style::new().add_modifier(Modifier::DIM)),
         source_area,
     );
+    let changes: Vec<Line> = changes.into_iter().map(Line::raw).collect();
+    frame.render_widget(Paragraph::new(changes), changes_area);
 
     let cursor_columns: Vec<usize> = drawing
         .columns
@@ -769,7 +786,7 @@ fn render_plots(
         .collect();
     if drawing.signals.is_empty() {
         let text = match (is_diff, app.context) {
-            (true, false) => "no signal differs, see below (c: show all signals)",
+            (true, false) => "no signal differs, see above (c: show all signals)",
             _ => "no signals",
         };
         frame.render_widget(Paragraph::new(text), body);

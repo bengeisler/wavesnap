@@ -2,6 +2,10 @@
 source: wavesnap/src/render/term.rs
 expression: visible
 ---
+20 ms later: pump.on from 30 ms; pump.level from 40 ms; pump.pressure from 30 ms; pump.state from 30 ms
+pump.level: no longer 280 at 100 ms
+pump.level: no longer 320 at 110 ms
+
 pump.on                             1 ┤      [d]⡖⠒⠒⠒[/]⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒
                                     0 ┤⠒⠒⠒⠒⠒⠒[r]⠒⠒⠒⠒[/]⠃
                                              [r]━━━━[/]

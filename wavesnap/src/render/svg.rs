@@ -15,6 +15,7 @@ use super::plot::{
     LaneItem, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, nice_step,
     starts_sample, truncate, visible_span,
 };
+use crate::changes::changes;
 use crate::diff::Diff;
 use crate::recording::Recording;
 use crate::time::Tick;
@@ -35,6 +36,8 @@ const LEVEL_GAP: f64 = 16.0;
 const MAX_DISCRETE_HEIGHT: f64 = 128.0;
 /// Widest track and lane label, in characters; longer ones are cut.
 const MAX_LABEL: usize = 32;
+/// Lines of the change list below an image of differences.
+const MAX_CHANGES: usize = 20;
 /// Characters per line that free text (title, notes) has at least.
 const MIN_TEXT: usize = 40;
 /// Space above and below a plot inside its track, and between tracks.
@@ -106,11 +109,16 @@ struct PlotSpec<'a> {
 }
 
 pub(super) fn recording(w: &Recording, view: &View) -> String {
-    draw(&Picture::of_recording(w, view), false)
+    draw(&Picture::of_recording(w, view), &[], false)
 }
 
 pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> String {
-    draw(&Picture::of_diff(old, new, diff, view, false), true)
+    let changes = changes(old, new).folded(MAX_CHANGES);
+    draw(
+        &Picture::of_diff(old, new, diff, view, false),
+        &changes,
+        true,
+    )
 }
 
 /// The plots of a track, see [`PlotSpec`].
@@ -173,7 +181,7 @@ fn plot_height(axis: &YAxis) -> f64 {
 
 /// The whole SVG document.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
-fn draw(picture: &Picture, legend: bool) -> String {
+fn draw(picture: &Picture, changes: &[String], legend: bool) -> String {
     let tracks: Vec<(&Track, Vec<PlotSpec>)> =
         picture.tracks.iter().map(|t| (t, plots(t))).collect();
 
@@ -256,7 +264,7 @@ fn draw(picture: &Picture, legend: bool) -> String {
     }
     y = time_axis(&mut body, &axis, &columns, column_width, plot_x, y, picture);
     let notes = window_note(&axis);
-    for note in notes.iter().chain(&picture.details) {
+    for note in notes.iter().chain(changes).chain(&picture.details) {
         y = wrapped(&mut body, MARGIN, y, width, 4.0, note);
     }
     let height = y + MARGIN;

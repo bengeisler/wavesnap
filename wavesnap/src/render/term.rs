@@ -16,6 +16,7 @@ use super::plot::{
     starts_sample, truncate, visible_span,
 };
 use super::{Drawing, TermOptions};
+use crate::changes::changes;
 use crate::diff::Diff;
 use crate::recording::Recording;
 use crate::time::{Tick, Timebase};
@@ -219,15 +220,22 @@ pub(super) fn diff(
     opts: &TermOptions,
 ) -> Drawing {
     let picture = Picture::of_diff(old, new, diff, view, opts.context);
-    if picture.tracks.is_empty() {
-        return empty(&picture);
-    }
-    draw(&picture, opts)
+    let drawing = if picture.tracks.is_empty() {
+        empty(&picture)
+    } else {
+        draw(&picture, opts)
+    };
+    let changes = match opts.max_changes {
+        0 => Vec::new(),
+        max => changes(old, new).folded(max),
+    };
+    Drawing { changes, ..drawing }
 }
 
 /// A drawing with only the picture's details.
 fn empty(picture: &Picture) -> Drawing {
     Drawing {
+        changes: Vec::new(),
         title: picture.title.clone(),
         lanes: Vec::new(),
         plots: Vec::new(),
@@ -348,6 +356,7 @@ fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
         })
         .collect();
     Drawing {
+        changes: Vec::new(),
         title: picture.title.clone(),
         lanes,
         plots,
@@ -1217,7 +1226,8 @@ mod tests {
             super::recording(&w, &View::of(Plot::of(["n"])), &opts(80)),
             super::diff(&w, &other, &d, &View::default(), &opts(80)),
         ] {
-            let lines = (drawing.title.iter())
+            let lines = (drawing.changes.iter())
+                .chain(&drawing.title)
                 .chain(&drawing.lanes)
                 .chain(&drawing.plots)
                 .chain(&drawing.axis)

@@ -1,7 +1,8 @@
 # Proposal: data and representations
 
 Status: a proposal, being built. Done so far: data and view are separated, the new `.wave` format,
-snapshots in doctests, and the first examples (step 1 of the [order of work](#order-of-work)). Once
+snapshots in doctests, the first examples, and the change list (steps 1 and 2 of the
+[order of work](#order-of-work)). Once
 it is complete, it moves into `design.md`.
 
 ## The promise
@@ -260,18 +261,19 @@ one. Some examples:
 | What changed | The list |
 |---|---|
 | one value for one tick | `temp: 36.0 → 33.0 °C at 1500 ms` |
-| a step takes 0.2 s longer | `200 ms later: step, valve, heater from 1100 ms; temp from 1200 ms` |
+| a step takes 0.2 s longer | `200 ms later: step from 1100 ms; valve from 1100 ms; temp from 1200 ms` |
 | one of two tanks is late | `100 ms later: tank2 from 700 ms` |
-| one answer comes later | `answer 1 moved from 30 ms to 50 ms` |
+| one value starts later, the next ones don't | `q: 1 moved from 130 ms to 140 ms` |
 | a field | `plc -> valve: open: ramp 500 → 700 ms at 300 ms` |
 | a unit, the time per tick | `temp: unit °C → K` |
-| a new name, same values | `renamed: step → seq.step` |
+| a new name, same values | `signal renamed: step → seq.step` |
 
 - **Each signal is compared on its own**, by its changes: the same values in the same order match, even
   if they moved. So a shift is reported once, with the signals it concerns, and what isn't mentioned
   didn't change. Messages and log entries are compared as one sequence.
-- A long list is folded: the first lines, then `and 40 more`. The review tool can unfold it, and the
-  failing test names the command for it.
+- With a tolerance, differences within it are left out.
+- A long list is folded: the first 20 lines, then `… and 40 more changes`. `cargo wavesnap diff` and
+  `review --plain` show all.
 
 **The picture marks the changes.** Sections are matched by their key, in order; those with equal content
 are preferred. Differing cells show both values, and gone and new sections are marked. If something
@@ -463,9 +465,7 @@ Textbook examples of automation. Each is a page of the documentation with its co
 
 Two prototypes, without tolerances:
 
-- **The change list:** rule 2 held for its printed text on 300 000 pairs of random recordings, among them
-  empty ones, ones with only messages, and pairs that differ in length, units, time per tick and
-  signals. Fields and values with special characters weren't part of it.
+- **The change list:** built since then, see `wavesnap::changes`. Rule 2 is a test of its printed text.
 - **Representations:** six of them (table, plot, sequence diagram, tank and two unusual ones) were written
   outside the core in 5 to 12 lines each.
 

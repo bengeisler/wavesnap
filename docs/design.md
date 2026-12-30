@@ -44,7 +44,8 @@ Every arrow except the `Recorder` is a pure function over public, read-only data
 | `view` | how a recording is shown: titles, plots and their options |
 | `annotation` | edges of signals; markers and rulers |
 | `format` | the `.wave` format: writer, parser, errors |
-| `diff` | comparison |
+| `diff` | comparison: does a test pass, and where do values differ |
+| `changes` | the change list: what changed, in words |
 | `render` | drawings: `layout` (time axis), `plot` (what to draw), `term` and `svg` (how) |
 | `runtime` | `assert_snapshot`, `check`, snapshot files |
 
@@ -135,6 +136,17 @@ A passing test doesn't rewrite its snapshot, not even within the tolerance. Valu
 way.
 
 There is no tolerance in time (an edge some ticks later).
+
+## The change list
+
+A drawing can't show every difference: in a curve, 36.0 and 35.9 look the same. So the differences are
+also listed in words, from the data alone. **The text is complete:** together with the old recording it
+gives the new one. The tests read it back to check that.
+
+Each signal is compared on its own, by its values in their order (longest common subsequence). So a
+shift is one line, and things that run in parallel are told apart. Comparing tick by tick would list
+everything after a shift. For very long recordings that can't be matched, only values at the same tick
+are: the list gets longer but stays complete.
 
 ## Drawings
 

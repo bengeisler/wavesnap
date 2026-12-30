@@ -132,7 +132,7 @@ impl Pending {
                     &new.recording,
                     &diff,
                     &View::default(),
-                    opts,
+                    &opts.clone().max_changes(usize::MAX),
                 ));
             }
         }

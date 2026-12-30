@@ -92,6 +92,12 @@ fn entry(html: &mut String, i: usize, p: &Pending) {
             if diff.is_empty() {
                 html.push_str("<p>No differences to the accepted snapshot.</p>");
             }
+            let changes = wavesnap::changes(&old.recording, &new.recording);
+            let _ = write!(
+                html,
+                "<pre class=\"changes\">{}</pre>",
+                escape(&changes.to_string())
+            );
             svg_diff(&old.recording, &new.recording, &diff, &View::default())
         }
         None => svg(&new.recording, &View::default()),

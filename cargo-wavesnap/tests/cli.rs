@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use wavesnap::format::Snapshot;
-use wavesnap::{Recorder, Timebase};
+use wavesnap::{Recorder, Timebase, View, assert_snapshot};
 
 /// A fresh directory per test, removed on drop.
 struct TempDir(PathBuf);
@@ -134,4 +134,69 @@ fn report_writes_a_page() {
     assert_eq!(out, format!("wrote {} (1 pending)\n", page.display()));
     let html = fs::read_to_string(page).unwrap();
     assert!(html.contains("tests/snapshots/pump__a.wave"));
+}
+
+/// The test of a user, run by [`from_failing_to_accepted`] in a process of its own.
+#[test]
+#[ignore = "not a test, but part of one"]
+fn a_users_test() {
+    let start: u64 = std::env::var("PUMP_START").unwrap().parse().unwrap();
+    let mut rec = Recorder::new(Timebase::ticks());
+    let on = rec.bool("pump.on");
+    for t in 0..10 {
+        rec.tick(t);
+        rec.set(on, t >= start);
+    }
+    assert_snapshot("cycle", &rec.finish(), &View::default());
+}
+
+/// The whole cycle: a test fails and says what changed, the snapshot is accepted, the test passes.
+#[test]
+fn from_failing_to_accepted() {
+    let dir = TempDir::new("cycle");
+    // The library looks for the test file, and puts `snapshots` next to it.
+    let here = dir.0.join(file!());
+    fs::create_dir_all(here.parent().unwrap()).unwrap();
+    fs::write(&here, "").unwrap();
+    let run = |start: u64| -> (bool, String) {
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_users_test", "--ignored", "--nocapture"])
+            .env("CARGO_MANIFEST_DIR", &dir.0)
+            .env("PUMP_START", start.to_string())
+            .env("COLUMNS", "80")
+            .env_remove("CI")
+            .env_remove("WAVESNAP_UPDATE")
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].map(|t| String::from_utf8(t).unwrap());
+        (out.status.success(), text.concat())
+    };
+
+    let (passed, text) = run(3);
+    assert!(
+        !passed && text.contains("no accepted snapshot `cycle`"),
+        "{text}"
+    );
+    let (code, text) = wavesnap(&dir.0, &["accept"]);
+    assert!(code == 0 && text.contains("cli__cycle.wave"), "{text}");
+    let (passed, text) = run(3);
+    assert!(passed, "{text}");
+
+    let (passed, text) = run(5);
+    assert!(!passed, "{text}");
+    assert!(
+        text.contains("2 ticks later: pump.on from tick 3"),
+        "{text}"
+    );
+    let (_, text) = wavesnap(&dir.0, &["review", "--plain"]);
+    assert!(
+        text.contains("2 ticks later: pump.on from tick 3"),
+        "{text}"
+    );
+    assert!(run(3).0, "nothing accepted yet");
+    assert!(!run(5).0);
+    wavesnap(&dir.0, &["accept"]);
+    let (passed, text) = run(5);
+    assert!(passed, "{text}");
+    assert!(!run(3).0, "now the old behavior is the wrong one");
 }

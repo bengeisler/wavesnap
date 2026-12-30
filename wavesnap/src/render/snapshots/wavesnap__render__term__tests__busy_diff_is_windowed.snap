@@ -2,6 +2,11 @@
 source: wavesnap/src/render/term.rs
 expression: "diff(&old, &new, &compute_diff(&old, &new), &opts(60))"
 ---
+1 tick later: clk from tick 200
+clk: no longer 1 at tick 399
+q: now 1 at tick 300
+q: now 0 at tick 301
+
 clk  accepted 1 ┤ ⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆
               0 ┤⠒⠃⠓⠃⠓⠃⠓⠃⠓⠃⠓⠃⠓⠃⠓⠃⠓⠃⠓⠃⠓⠃⠓⠃⠓⠃⠓⠃⠓⠃⠓⠃⠓⠃⠓⠃⠓⠃⠓⠃⠓⠃⠓
      new      1 ┤ ⡖⡆⡖⠒⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖
