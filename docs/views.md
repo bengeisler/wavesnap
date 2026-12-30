@@ -32,29 +32,42 @@ you give the view can't.** Something irrelevant is best not recorded at all.
 
 ## Example
 
+The timer TON of IEC 61131-3: `q` follows `in` once `in` has been on for the time `pt`. `et` is the
+time elapsed.
+
 ```rust
-let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(100)));
-for t in 0..40 {
+let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
+for t in 0..24 {
     rec.tick(t);
-    batch.scan();
-    rec.sample_with("", &batch, sample_batch);      // signals
-    if let Some(cmd) = batch.valve_command() {      // events
-        rec.message_with("plc", "valve", "open", cmd, sample_open);
-    }
+    ton.call(/* … */);
+    rec.sample_with("", &ton, |s, t| sample!(s, t => { r#in, q, et, pt }));
 }
 
 let view = View::new()
-    .title("Batch: fill, heat, drain")
-    .legend("seq.step=Heat", "until 60 °C")
-    .steps("seq.step")
-    .plot(["temp"])
-    .sequence(["plc", "valve", "heater"]);
+    .title("TON: q follows in after pt")
+    .phases("in");
 
-assert_snapshot("batch", &rec.finish(), &view);
+assert_snapshot("ton", &rec.finish(), &view);
+```
 
-fn sample_open(s: &mut Sampler, cmd: &Open) {
-    sample!(s, cmd => { position: unit("%"), ramp: unit("ms") });
-}
+The reviewer sees one row per phase of `in`:
+
+```text
+      at      for   in   q                   et
+    0 ms    20 ms   0    0                   0 ms
+   20 ms    30 ms   1    0                   0 → 10 → 20 ms
+   50 ms    30 ms   0    0                   0 ms
+   80 ms   100 ms   1    0 → 1 after 50 ms   0 → 50 ms, rising, 4 between
+  180 ms    60 ms   0    0                   0 ms
+
+constant: pt = 50 ms
+```
+
+If someone writes `>` instead of `>=`, `q` comes one cycle late, and the review shows:
+
+```text
+-  80 ms   100 ms   1    0 → 1 after 50 ms   0 → 50 ms, rising, 4 between
++                        0 → 1 after 60 ms
 ```
 
 Every test names its view, if only as `&View::default()`: choosing the representation is part of
@@ -79,6 +92,12 @@ anything else panics, as a bug in the test. A field may be missing from some mes
 
 Names of messages, fields and participants follow the rules for signal names.
 
+```rust
+rec.message_with("plc", "valve", "open", &cmd, |s, c| {
+    sample!(s, c => { position: unit("%"), ramp: unit("ms") });
+});
+```
+
 ### What is compared
 
 | Compared: a change fails the test | Not compared |
@@ -96,33 +115,50 @@ Time is compared exactly. There is no tolerance in time; a shift is explained in
 
 ## Views
 
-A view is a list of panels with a title and a legend. It is a description, not code.
+A view is one or more panels with a title and a legend. It is a description, not code.
+
+The panels are a toolbox. Usually one of them is right for a test, and the others add nothing: a
+sequence diagram says nothing about a timer. They can be combined, but needn't be.
 
 | Panel | Shows | Good for |
 |---|---|---|
 | `plot` | signals as curves | courses, timing between signals |
-| `steps` | a row per visit of a step, with its start, duration and the other signals | step sequences, state machines |
+| `phases` | a row per phase of one signal, with its start, duration and the other signals | step sequences, state machines, anything driven by one signal |
 | `sequence` | messages as arrows between participants, log entries in between | communication, handshakes |
 
 `View::default()` plots all signals and shows the events, if there are any.
 
-**There are no user-defined drawing functions.** The review tool works on files and can't run test
-code, and a drawing of one's own could hide something. Whoever wants to see something else records
-it: with `error = setpoint - actual` as a signal, the error is drawn *and* compared.
+Panels are part of wavesnap, so the review tool can draw them from the file alone. Whoever wants to
+see something else can often record it: with `error = setpoint - actual` as a signal, the error is
+drawn *and* compared. For drawings of one's own, see the [open question](#open-question).
 
 As the file has all the data, the review tool can also show it in another view than the test's.
 
-### Step table
+### Phase table
+
+A new row starts whenever the chosen signal changes. That is usually the step of a sequence, but any
+signal will do, like `in` above. The other signals are columns:
 
 ```text
-    at    for  seq.step  valve  heater  level                   temp
-    0s   0.3s  Idle      -      -       0.0                     20.0
-  0.3s   0.8s  Fill      on     -       0.0 → 7.0, 7 changes    20.0
-  1.1s   1.0s  Heat      -      on      8.0                     20.0 → 56.0, 9 changes
+    at    for  seq.step  valve  heater  level                              temp
+    0s   0.3s  Idle      -      -       0.0                                20.0
+  0.3s   0.8s  Fill      on     -       0.0 → 7.0, rising, 6 between       20.0
+  1.1s   1.0s  Heat      -      on      8.0                                20.0 → 56.0, rising, 8 between
 ```
 
-A cell shows one value if the signal is constant during the step. Otherwise it shows the first and
-the last value and the number of changes, and the extremes if they lie outside.
+What a cell shows depends on how the signal behaves during the phase:
+
+| During the phase | Cell |
+|---|---|
+| constant | `8.0` |
+| changes once | `0 → 1 after 50 ms`, as the moment is what matters |
+| changes a few times | all values: `0 → 10 → 20 ms` |
+| more often, in one direction | `0 → 50 ms, rising, 4 between` |
+| more often, up and down | `20.0 → 56.0, up and down, 17.0 to 61.0, 12 between` |
+
+Signals that never change get no column, but one line together: `constant: pt = 50 ms`.
+
+In a change, values left out of a cell are listed below the table if they differ.
 
 ### Sequence diagram
 
@@ -148,7 +184,7 @@ the last value and the number of changes, and the extremes if they lie outside.
 
 Every recorded value is either shown, or left out at a place that says so:
 
-- in a table cell: `20.0 → 56.0, 9 changes`
+- in a table cell: `20.0 → 56.0, rising, 8 between`
 - on an axis: `1 row = 10 °C`
 - in time: `showing 0 s to 7 s of 100 s`
 - signals and events in no panel: one line with their names
@@ -174,8 +210,9 @@ twice, and everything after it is 0.2 s later:
 
 - **Messages** are matched by sender, receiver and name, in order. A changed field is shown as such,
   `position 80 → 60 %`, not as one message gone and one new.
-- **Signals** are compared step by step if the view has a step table: steps are matched by name, and
-  values are compared relative to the start of their step. Otherwise they are compared by tick.
+- **Signals** are compared phase by phase if the view has a phase table: phases are matched by the
+  value of the chosen signal, and values are compared relative to the start of their phase. Otherwise
+  they are compared by tick.
 
 Among several possible matches, those with equal content win. Otherwise one more `read` in front of
 twenty others would make each of them look changed: 21 notes in the prototype instead of 2.
@@ -199,7 +236,7 @@ Each place is still marked.
 3. **A first picture is complete.** Every value is covered by a mark or by a stated omission.
 4. **A picture depends only on the file** and the version of wavesnap.
 
-Rule 2 was tried on prototypes, without tolerances: messages with fields, and a step table with one
+Rule 2 was tried on prototypes, without tolerances: messages with fields, and a phase table with one
 signal, on 200 000 random pairs each. The others are untested.
 
 ## The file
@@ -241,7 +278,7 @@ view
 title "Batch: fill, heat, drain"
 legend seq.step=Heat "until 60 °C"
 levels seq.step Idle Fill Heat Drain
-steps seq.step
+phases seq.step
 plot temp
 sequence plc valve heater
 ```
@@ -295,7 +332,7 @@ Each step leaves everything working:
 
 1. Separate data, tolerances and view: types, comparison, file format, rewriting on a pass.
 2. Exact values in change reports, stated omissions, and rules 1 and 3 as tests.
-3. The step table, with changes described step by step.
+3. The phase table, with changes described phase by phase.
 4. Messages with fields, and the sequence diagram.
 5. `cargo wavesnap check`, and the counts when accepting.
 6. Release.
@@ -305,8 +342,8 @@ messages that take time.
 
 ## Rejected
 
-- **Comparing only what the view shows.** Changing the view would change what is tested. A step table
-  would also let a glitch in the middle of a step pass.
+- **Comparing only what the view shows.** Changing the view would change what is tested. A phase
+  table would also let a glitch in the middle of a phase pass.
 - **Failing when the view changed.** A better legend is no reason to stop a build.
 - **A tolerance in time.** It would hide what cyclic control logic is tested for.
 - **A list of everything hidden at the end of the picture.** Nobody reads it. Omissions are stated
@@ -316,3 +353,23 @@ messages that take time.
   new, and a number in it could have no tolerance.
 - **Drawing options next to the recorded values** (`pressure: prec(2).unit("bar").scale(..)`). It is
   shorter, but blurs the rule that the recorder can fail a test and the view can't.
+
+## Open question
+
+**Can users bring their own drawing**, such as a tank with its level and valves?
+
+wavesnap can't vouch for such a drawing: it could leave something out, and the review tool can't run
+the test code that draws it. Proposed: an own drawing *adds* to the review and never replaces
+anything.
+
+```rust
+View::new().phases("seq.step").drawing("tank", |recording| tank_svg(recording))
+```
+
+- It is treated like a legend: shown, marked as "own drawing, not checked", never compared.
+- The panels and the list of changes stay, so the promise holds even if the drawing is wrong.
+- The test run writes it as an image next to the snapshot. The terminal shows its path, the HTML
+  report the image.
+- `cargo wavesnap check` can't redraw it, so an outdated own drawing goes unnoticed on CI.
+
+It can be added after the release without breaking anything.
