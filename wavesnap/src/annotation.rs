@@ -59,8 +59,21 @@ impl Event {
         Self::new(path, EdgeSpec::Change)
     }
 
-    /// A signal changing to `value`, written as in a snapshot file: an enum label, a number, a
-    /// decimal with the signal's precision, a text.
+    /// A signal changing to `value`: a bool, a number, an enum label or a text. A real can't have
+    /// more decimals than the signal; a [`Duration`](std::time::Duration) sampled without unit is
+    /// given in the unit it is recorded in (see the snapshot file).
+    ///
+    /// ```
+    /// use wavesnap::{Event, Recorder, Timebase};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// let (on, level) = (rec.bool("on"), rec.real("level", 2));
+    /// rec.marker("started", Event::becomes("on", true));
+    /// rec.marker("half full", Event::becomes("level", 0.5));
+    /// rec.set(on, true);
+    /// rec.set(level, 0.5);
+    /// let _ = rec.finish();
+    /// ```
     #[must_use]
     pub fn becomes(path: &str, value: impl fmt::Display) -> Self {
         Self::new(path, EdgeSpec::Becomes(value.to_string()))
@@ -146,9 +159,9 @@ pub(crate) fn measure(w: &Waveform, from: &Trigger, to: &Trigger) -> Vec<Range<T
         .enumerate()
         .filter_map(|(i, &start)| {
             let next = starts.get(i + 1).copied().unwrap_or(Tick(u64::MAX));
-            ends.iter()
+            let before = |&end: &Tick| if same { end <= start } else { end < start };
+            ends.get(ends.partition_point(before))
                 .copied()
-                .find(|&end| if same { end > start } else { end >= start })
                 .filter(|&end| end < next || (same && end == next))
                 .map(|end| start..end)
         })

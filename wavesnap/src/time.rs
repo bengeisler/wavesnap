@@ -23,7 +23,7 @@ impl fmt::Display for Tick {
     }
 }
 
-/// What a tick is called in renders. Display only, never affects comparison.
+/// What a tick is called in renders. See [`Timebase`] for how it is compared.
 ///
 /// ```
 /// use wavesnap::TimeUnit;
@@ -51,7 +51,9 @@ impl TimeUnit {
     }
 }
 
-/// How ticks map to real time. Display only, never affects comparison.
+/// How ticks map to real time. For display: values are compared by tick. A changed timebase is a
+/// difference of its own ([`Note::Timebase`](crate::Note::Timebase)), as the snapshot file changes
+/// with it.
 ///
 /// ```
 /// use std::time::Duration;

@@ -163,7 +163,8 @@ pub trait SignalType: sealed::Sealed {
 }
 
 /// Integer types usable with [`Recorder::int`]: `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`,
-/// `i64`, `i128`. The type decides the signal's width and signedness.
+/// `i64`, `i128`, and `usize`, `isize` (always recorded with 64 bits). The type decides the
+/// signal's width and signedness.
 ///
 /// `u128` is not supported: values are stored as `i128`, so unsigned signals have at most
 /// 127 bits.
@@ -231,6 +232,27 @@ macro_rules! int_type {
 
 int_type!(u8: false, u16: false, u32: false, u64: false, i8: true, i16: true, i32: true, i64: true, i128: true);
 
+/// `usize` and `isize` are recorded with 64 bits on every platform, so snapshots don't depend on
+/// it.
+macro_rules! size_type {
+    ($($t:ty: $signed:expr),*) => {$(
+        impl sealed::Sealed for $t {}
+        impl SignalType for $t {
+            type Arg<'a> = $t;
+            fn to_raw(arg: Self::Arg<'_>) -> Raw<'_> {
+                Raw::Int(i128::try_from(arg).expect("at most 64 bits"))
+            }
+        }
+        impl NumericType for $t {}
+        impl IntType for $t {
+            const SIGNED: bool = $signed;
+            const BITS: u8 = 64;
+        }
+    )*};
+}
+
+size_type!(usize: false, isize: true);
+
 /// A marker or ruler as declared.
 struct PendingAnnotation {
     label: Box<str>,
@@ -259,6 +281,15 @@ fn ok<T>(result: Result<T, impl fmt::Display>) -> T {
     match result {
         Ok(v) => v,
         Err(e) => fail(e),
+    }
+}
+
+/// Checks a text that is shown on one line. `what` names it.
+fn one_line(what: &str, text: &str) -> Result<(), String> {
+    if text.contains(char::is_control) {
+        Err(format!("{what} {text:?} contains control characters"))
+    } else {
+        Ok(())
     }
 }
 
@@ -466,9 +497,10 @@ impl Recorder {
     /// ```
     ///
     /// # Panics
-    /// If `signal` belongs to another recorder.
+    /// If `unit` contains control characters, or `signal` belongs to another recorder.
     #[track_caller]
     pub fn unit<T>(&mut self, signal: Signal<T>, unit: &str) {
+        ok(one_line("unit", unit));
         let (display, _) = ok(self.builder.hints_mut(signal.id));
         display.unit = Some(unit.into());
     }
@@ -679,7 +711,12 @@ impl Recorder {
     /// rec.describe("pump starts after 3 cycles");
     /// assert_eq!(rec.finish().description(), Some("pump starts after 3 cycles"));
     /// ```
+    ///
+    /// # Panics
+    /// If `text` contains a line break or other control character.
+    #[track_caller]
     pub fn describe(&mut self, text: &str) {
+        ok(one_line("description", text));
         self.builder.describe(text);
     }
 
@@ -737,9 +774,11 @@ impl Recorder {
     /// ```
     ///
     /// # Panics
-    /// In [`finish`](Self::finish), if the signal doesn't exist or the event doesn't fit it.
+    /// If `label` contains control characters. In [`finish`](Self::finish), if the signal doesn't
+    /// exist or the event doesn't fit it.
     #[track_caller]
     pub fn marker(&mut self, label: &str, at: Event) {
+        ok(one_line("label", label));
         self.annotations.push(PendingAnnotation {
             label: label.into(),
             events: vec![at],
@@ -766,9 +805,11 @@ impl Recorder {
     /// ```
     ///
     /// # Panics
-    /// In [`finish`](Self::finish), if a signal doesn't exist or an event doesn't fit it.
+    /// If `label` contains control characters. In [`finish`](Self::finish), if a signal doesn't
+    /// exist or an event doesn't fit it.
     #[track_caller]
     pub fn ruler(&mut self, label: &str, from: Event, to: Event) {
+        ok(one_line("label", label));
         self.annotations.push(PendingAnnotation {
             label: label.into(),
             events: vec![from, to],
@@ -814,10 +855,23 @@ impl Recorder {
     /// ```
     ///
     /// # Panics
-    /// If the current tick is `u64::MAX`.
+    /// If the current tick is `u64::MAX`, or for a [`marker`](Self::marker) or
+    /// [`ruler`](Self::ruler) that doesn't fit the recorded signals.
     #[must_use]
     #[track_caller]
     pub fn finish(mut self) -> Waveform {
+        // First, as events refer to values in the final unit.
+        for id in std::mem::take(&mut self.durations) {
+            let tolerance = self.decl(id).compare.tolerance;
+            let (unit, divisor) = if tolerance > 0 {
+                sample::duration_unit([tolerance])
+            } else {
+                sample::duration_unit(self.builder.reals(id))
+            };
+            self.builder.rescale_real(id, 0, divisor);
+            let (display, _) = ok(self.builder.hints_mut(id));
+            display.unit = Some(unit.into());
+        }
         for pending in std::mem::take(&mut self.annotations) {
             let resolved: Result<Vec<Trigger>, String> =
                 pending.events.iter().map(|e| self.trigger(e)).collect();
@@ -834,13 +888,6 @@ impl Recorder {
             if let Err(e) = self.builder.annotate(annotation) {
                 fail_at(pending.location, &pending.label, e);
             }
-        }
-        for id in std::mem::take(&mut self.durations) {
-            let tolerance = self.decl(id).compare.tolerance;
-            let (unit, divisor) = sample::duration_unit(self.builder.reals(id).chain([tolerance]));
-            self.builder.rescale_real(id, 0, divisor);
-            let (display, _) = ok(self.builder.hints_mut(id));
-            display.unit = Some(unit.into());
         }
         let Some(end) = self.builder.cursor().0.checked_add(1) else {
             fail("can't end a waveform after tick u64::MAX")
@@ -884,6 +931,20 @@ mod tests {
 
     fn rec() -> Recorder {
         Recorder::new(Timebase::ticks())
+    }
+
+    #[test]
+    #[should_panic(expected = "description \"two\\nlines\" contains control characters")]
+    fn descriptions_are_one_line() {
+        rec().describe("two\nlines");
+    }
+
+    #[test]
+    #[should_panic(expected = "contains control characters")]
+    fn units_are_one_line() {
+        let mut rec = rec();
+        let p = rec.real("p", 1);
+        rec.unit(p, "\u{1b}[31m");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 ---
-source: crates/wavesnap/src/render/term.rs
+source: wavesnap/src/render/term.rs
 expression: visible
 ---
 pump.on                             1 ┤      [d]⡖⠒⠒⠒[/]⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒

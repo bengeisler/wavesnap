@@ -1,7 +1,9 @@
 //! Signal declarations: names, kinds and hints.
 
 use std::borrow::Borrow;
+use std::collections::HashSet;
 use std::fmt;
+use std::str::FromStr;
 
 /// Maximum number of decimal places of a [`Kind::Real`] signal.
 ///
@@ -75,6 +77,21 @@ impl SignalPath {
 impl fmt::Display for SignalPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+/// Same as [`SignalPath::new`].
+impl FromStr for SignalPath {
+    type Err = PathError;
+
+    fn from_str(path: &str) -> Result<Self, PathError> {
+        Self::new(path)
+    }
+}
+
+impl AsRef<str> for SignalPath {
+    fn as_ref(&self) -> &str {
+        &self.0
     }
 }
 
@@ -184,9 +201,10 @@ impl Kind {
             }
             Kind::Real { prec } if *prec > MAX_PREC => return Err(KindError::Prec(*prec)),
             Kind::Enum { variants } => {
-                for (i, label) in variants.iter().enumerate() {
+                let mut seen = HashSet::new();
+                for label in variants {
                     validate_label(label)?;
-                    if variants[..i].contains(label) {
+                    if !seen.insert(label) {
                         return Err(KindError::DuplicateVariant(label.clone()));
                     }
                 }
@@ -284,7 +302,8 @@ pub enum Interpolation {
     Linear,
 }
 
-/// How a signal's values are shown. Never affects comparison.
+/// How a signal's values are shown. Doesn't affect which values are equal, but a changed hint is
+/// a difference ([`Note::Hints`](crate::Note::Hints)): the snapshot file changes with it.
 ///
 /// ```
 /// use wavesnap::{Radix, Recorder, Timebase};
@@ -376,9 +395,41 @@ impl SignalDecl {
         }
     }
 
+    /// Checks that the hints fit the kind. Snapshot files can't express others.
+    pub(crate) fn check_hints(&self) -> Result<(), String> {
+        let is_int = matches!(self.kind, Kind::Int { .. });
+        let is_real = matches!(self.kind, Kind::Real { .. });
+        let DisplayHint {
+            radix,
+            unit: _,
+            scale,
+            interpolation,
+            guide,
+        } = &self.display;
+        let misfit = if *radix != Radix::default() && !is_int {
+            Some(("radix", "an int"))
+        } else if *scale != Scale::default() && !(is_int || is_real) {
+            Some(("scale", "an int or real"))
+        } else if *interpolation != Interpolation::default() && !(is_int || is_real) {
+            Some(("interpolation", "an int or real"))
+        } else if guide.is_some() && !(is_int || is_real) {
+            Some(("guide", "an int or real"))
+        } else if self.compare.tolerance != 0 && !is_real {
+            Some(("tolerance", "a real"))
+        } else {
+            None
+        };
+        if let Some((hint, needed)) = misfit {
+            let kind = self.kind.keyword();
+            return Err(format!("{hint} needs {needed} signal, this one is {kind}"));
+        }
+        Ok(())
+    }
+
     /// A value as wavesnap shows it in plots and readouts: ints in the signal's
     /// [radix](DisplayHint::radix), reals with their precision, enum values as their label,
-    /// texts quoted where snapshot files quote them, `x` for undefined.
+    /// texts quoted where snapshot files quote them, `x` for undefined. A value that doesn't fit
+    /// the signal's kind is shown in its `Debug` form.
     ///
     /// ```
     /// use wavesnap::{Radix, Recorder, Tick, Timebase};
@@ -397,6 +448,9 @@ impl SignalDecl {
     /// ```
     #[must_use]
     pub fn format_value(&self, value: &crate::Value) -> String {
+        if self.kind.validate().is_err() || value.check_fits(&self.kind).is_err() {
+            return format!("{value:?}");
+        }
         crate::render::value_text(self, value)
     }
 }

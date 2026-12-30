@@ -1,5 +1,5 @@
 ---
-source: crates/wavesnap/src/render/term.rs
+source: wavesnap/src/render/term.rs
 expression: "waveform(&rec.finish(), &opts(60))"
 ---
 flow.linear 100000 ┤                  ⡏⠉⠉⠉⠉⠉

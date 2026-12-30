@@ -1,8 +1,6 @@
 [workspace]
 resolver = "3"
 members = ["cargo-wavesnap", "wavesnap"]
-# The fuzz targets need nightly: see wavesnap/fuzz.
-exclude = ["wavesnap/fuzz"]
 
 [workspace.package]
 edition = "2024"
@@ -11,7 +9,7 @@ repository = "https://github.com/bengeisler/wavesnap"
 rust-version = "1.85"
 
 [workspace.dependencies]
-clap = { version = "4.6.10", features = ["derive"] }
+insta = "1.49.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

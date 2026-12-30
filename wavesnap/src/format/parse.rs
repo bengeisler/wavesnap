@@ -171,14 +171,17 @@ fn header(lines: &mut Lines) -> Result<(Header, Timebase, Option<String>), Parse
 fn parse_duration(text: &str) -> Option<Duration> {
     let split = text.find(|c: char| !c.is_ascii_digit())?;
     let (digits, unit) = text.split_at(split);
-    let n: u64 = digits.parse().ok()?;
-    match unit {
-        "s" => Some(Duration::from_secs(n)),
-        "ms" => Some(Duration::from_millis(n)),
-        "us" => Some(Duration::from_micros(n)),
-        "ns" => Some(Duration::from_nanos(n)),
-        _ => None,
-    }
+    let nanos_per_unit: u128 = match unit {
+        "s" => 1_000_000_000,
+        "ms" => 1_000_000,
+        "us" => 1_000,
+        "ns" => 1,
+        _ => return None,
+    };
+    let nanos = digits.parse::<u128>().ok()?.checked_mul(nanos_per_unit)?;
+    let secs = u64::try_from(nanos / 1_000_000_000).ok()?;
+    let rest = u32::try_from(nanos % 1_000_000_000).ok()?;
+    Some(Duration::new(secs, rest))
 }
 
 /// `signal` lines up to and including the blank line.

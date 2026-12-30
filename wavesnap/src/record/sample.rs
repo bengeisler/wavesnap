@@ -4,12 +4,15 @@
 //! to signals, then sample it every tick. The mapping lives in test code; production types need no
 //! trait impls, attributes or dependencies.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 use std::panic::Location;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
-use super::Recorder;
+use super::{Recorder, one_line};
 use crate::signal::{Interpolation, Kind, Radix, Scale, SignalDecl, SignalId, SignalPath};
 use crate::value::{Value, quantize};
 
@@ -85,8 +88,8 @@ pub(super) struct SamplerState {
 struct Slot {
     path: String,
     id: SignalId,
-    /// Last label written through this slot (empty: none yet). Labels are never empty.
-    label: String,
+    /// Last label written through this slot and its variant index, to skip looking it up.
+    label: Option<(String, u32)>,
 }
 
 /// Options set on a [`Field`] guard. Applied when the signal is declared.
@@ -199,7 +202,8 @@ impl<'r> Sampler<'r> {
     ///
     /// # Panics
     /// When the guard is dropped: a real without `.prec(n)` on its first sample, an invalid path,
-    /// or a value that doesn't fit the signal declared earlier. The message names this call's
+    /// an option that doesn't fit the type (such as a radix for a bool), or a value that doesn't
+    /// fit the signal declared earlier. The message names this call's
     /// location.
     #[track_caller]
     pub fn field<'s, V: SampleValue>(&'s mut self, name: &'s str, value: V) -> Field<'s, 'r, V> {
@@ -370,10 +374,8 @@ impl<'r> Sampler<'r> {
             decl.display.unit.clone_from(&opts.unit);
             decl.display.radix = opts.radix;
             decl.display.scale = opts.scale;
-            if matches!(decl.kind, Kind::Int { .. } | Kind::Real { .. }) {
-                decl.display.interpolation = opts.interpolation;
-                decl.display.guide.clone_from(&opts.guide);
-            }
+            decl.display.interpolation = opts.interpolation;
+            decl.display.guide.clone_from(&opts.guide);
             self.rec
                 .declare_decl(decl, opts.tolerance)
                 .unwrap_or_else(|e| fail_at(location, e))
@@ -381,7 +383,7 @@ impl<'r> Sampler<'r> {
         let slot = Slot {
             path: self.path.clone(),
             id,
-            label: String::new(),
+            label: None,
         };
         if pos < self.state.slots.len() {
             self.state.slots[pos] = slot;
@@ -412,17 +414,22 @@ impl<'r> Sampler<'r> {
             &Opts::default(),
             location,
         );
-        if self.state.slots[pos].label != label {
+        let cached = match &self.state.slots[pos].label {
+            Some((last, index)) if last == label => Some(*index),
+            _ => None,
+        };
+        let index = cached.unwrap_or_else(|| {
             let id = self.state.slots[pos].id;
             let index = self
                 .rec
                 .builder
                 .intern_variant(id, label)
                 .unwrap_or_else(|e| fail_at(location, e));
-            self.put(pos, Value::Enum(index), location);
-            self.state.slots[pos].label.clear();
-            self.state.slots[pos].label.push_str(label);
-        }
+            self.state.slots[pos].label = Some((label.to_owned(), index));
+            index
+        });
+        // Also if the label is the same as last time: the signal may have been set elsewhere.
+        self.put(pos, Value::Enum(index), location);
         self.path.truncate(len);
     }
 }
@@ -461,11 +468,18 @@ impl<V: SampleValue> Field<'_, '_, V> {
     }
 
     /// Physical unit shown in renders.
+    ///
+    /// # Panics
+    /// If `unit` contains control characters.
     #[allow(
         clippy::return_self_not_must_use,
         reason = "dropping the guard writes the value; `s.field(..).prec(2);` must not warn"
     )]
+    #[track_caller]
     pub fn unit(mut self, unit: &str) -> Self {
+        if let Err(e) = one_line("unit", unit) {
+            fail_at(Location::caller(), e);
+        }
         self.opts.unit = Some(unit.into());
         self
     }
@@ -517,7 +531,10 @@ impl<V: SampleValue> Field<'_, '_, V> {
     /// ```
     ///
     /// With the [`sample!`](crate::sample!) macro: `raw: interpolation(Interpolation::Linear)`.
-    #[must_use]
+    #[allow(
+        clippy::return_self_not_must_use,
+        reason = "dropping the guard writes the value; `s.field(..).prec(2);` must not warn"
+    )]
     pub fn interpolation(mut self, interpolation: Interpolation) -> Self {
         self.opts.interpolation = interpolation;
         self
@@ -541,7 +558,10 @@ impl<V: SampleValue> Field<'_, '_, V> {
     ///
     /// # Panics
     /// If `target` is not a valid signal path.
-    #[must_use]
+    #[allow(
+        clippy::return_self_not_must_use,
+        reason = "dropping the guard writes the value; `s.field(..).prec(2);` must not warn"
+    )]
     #[track_caller]
     pub fn guide(mut self, target: &str) -> Self {
         match SignalPath::new(target) {
@@ -767,12 +787,14 @@ mod sealed {
 /// |---|---|
 /// | `bool` | bool |
 /// | `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i64`, `i128` | int, width from the type |
+/// | `usize`, `isize` | int, 64 bits on every platform |
+/// | `u128` | int with 127 bits; panics for larger values |
 /// | `f32`, `f64` | real; needs [`.prec(n)`](Field::prec) |
-/// | [`Duration`] | real; the largest of `s`, `ms`, `us`, `ns` in which all values are whole, unless [`unit`](Field::unit) or [`prec`](Field::prec) is set |
-/// | `str`, `String` | text |
+/// | [`Duration`] | real; the largest of `s`, `ms`, `us`, `ns` in which all values are whole, or in which the [`tolerance`](Field::tolerance) is; seconds if [`unit`](Field::unit) or [`prec`](Field::prec) is set |
+/// | `str`, `String`, `char` | text |
 /// | `Option<T>` | as `T`; `None` → [`Value::Undefined`] |
 /// | `[T; N]`, `[T]`, `Vec<T>` | one signal per element: `name.0`, `name.1`, …; elements that disappear become undefined |
-/// | `&T` | as `T` |
+/// | `&T`, `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<T>` | as `T` |
 ///
 /// Sealed. Enums go through [`Sampler::label`] / [`Sampler::debug`], nested structs through
 /// [`Sampler::nest_with`].
@@ -822,6 +844,52 @@ macro_rules! sample_int {
 }
 
 sample_int!(u8: false, u16: false, u32: false, u64: false, i8: true, i16: true, i32: true, i64: true, i128: true);
+
+macro_rules! sample_size {
+    ($($t:ty: $signed:expr),*) => {$(
+        impl sealed::Sealed for $t {}
+        impl SampleValue for $t {
+            fn write(&self, w: &mut Writer<'_, '_>) {
+                let v = i128::try_from(*self).expect("at most 64 bits");
+                w.int(Some(v), $signed, 64);
+            }
+            fn write_undefined(w: &mut Writer<'_, '_>) {
+                w.int(None, $signed, 64);
+            }
+        }
+    )*};
+}
+
+sample_size!(usize: false, isize: true);
+
+impl sealed::Sealed for u128 {}
+impl SampleValue for u128 {
+    fn write(&self, w: &mut Writer<'_, '_>) {
+        match i128::try_from(*self) {
+            Ok(v) => w.int(Some(v), false, 127),
+            Err(_) => fail_at(
+                w.location,
+                format_args!(
+                    "signal `{}`: {self} needs more than 127 bits",
+                    w.sampler.path
+                ),
+            ),
+        }
+    }
+    fn write_undefined(w: &mut Writer<'_, '_>) {
+        w.int(None, false, 127);
+    }
+}
+
+impl sealed::Sealed for char {}
+impl SampleValue for char {
+    fn write(&self, w: &mut Writer<'_, '_>) {
+        w.text(Some(self.encode_utf8(&mut [0; 4])));
+    }
+    fn write_undefined(w: &mut Writer<'_, '_>) {
+        w.text(None);
+    }
+}
 
 impl sealed::Sealed for f64 {}
 impl SampleValue for f64 {
@@ -880,9 +948,12 @@ fn duration_fixed(d: Duration, prec: u8) -> Option<i64> {
     i64::try_from(q + u128::from(up)).ok()
 }
 
+impl sealed::Sealed for Duration {}
 /// Sampled as a real in the largest of `s`, `ms`, `us` and `ns` in which all recorded values
-/// are whole. With [`unit`](Field::unit) or [`prec`](Field::prec) set: in seconds, unit `s` and
-/// 3 decimals unless set.
+/// are whole. With a [`tolerance`](Field::tolerance), in the largest unit in which that is whole,
+/// rounded half to even: then the unit doesn't depend on differences the tolerance allows. With
+/// [`unit`](Field::unit) or [`prec`](Field::prec) set: in seconds, unit `s` and 3 decimals unless
+/// set.
 ///
 /// ```
 /// use std::time::Duration;
@@ -900,7 +971,6 @@ fn duration_fixed(d: Duration, prec: u8) -> Option<i64> {
 /// assert_eq!(w.decl(id).display.unit.as_deref(), Some("ms"));
 /// assert_eq!(w.value_at(id, Tick(0)), &Value::Real(1500));
 /// ```
-impl sealed::Sealed for Duration {}
 impl SampleValue for Duration {
     fn write(&self, w: &mut Writer<'_, '_>) {
         w.duration(Some(*self));
@@ -935,6 +1005,32 @@ impl<T: SampleValue> SampleValue for Option<T> {
 
 impl<T: SampleValue + ?Sized> sealed::Sealed for &T {}
 impl<T: SampleValue + ?Sized> SampleValue for &T {
+    fn write(&self, w: &mut Writer<'_, '_>) {
+        (**self).write(w);
+    }
+    fn write_undefined(w: &mut Writer<'_, '_>) {
+        T::write_undefined(w);
+    }
+}
+
+macro_rules! sample_pointer {
+    ($($p:ident),*) => {$(
+        impl<T: SampleValue + ?Sized> sealed::Sealed for $p<T> {}
+        impl<T: SampleValue + ?Sized> SampleValue for $p<T> {
+            fn write(&self, w: &mut Writer<'_, '_>) {
+                (**self).write(w);
+            }
+            fn write_undefined(w: &mut Writer<'_, '_>) {
+                T::write_undefined(w);
+            }
+        }
+    )*};
+}
+
+sample_pointer!(Box, Rc, Arc);
+
+impl<T: SampleValue + ToOwned + ?Sized> sealed::Sealed for Cow<'_, T> {}
+impl<T: SampleValue + ToOwned + ?Sized> SampleValue for Cow<'_, T> {
     fn write(&self, w: &mut Writer<'_, '_>) {
         (**self).write(w);
     }
@@ -987,6 +1083,12 @@ pub mod autoref {
 
     pub struct Wrap<'a, T: ?Sized>(pub &'a T);
 
+    /// The signal name of a field: `r#type` is called `type`.
+    #[must_use]
+    pub fn name(field: &'static str) -> &'static str {
+        field.strip_prefix("r#").unwrap_or(field)
+    }
+
     /// Preferred: `T: SampleValue` → `field`.
     pub trait ViaField {
         #[track_caller]
@@ -1033,7 +1135,7 @@ pub mod autoref {
 /// - `field` alone: a [`SampleValue`] type → [`Sampler::field`]; else `Display` →
 ///   [`Sampler::label`]; else `Debug` → [`Sampler::debug`].
 /// - `field: prec(2).unit("bar")` → [`Sampler::field`] with these options
-///   (`prec`, `unit`, `radix`, `tolerance`).
+///   (`prec`, `unit`, `radix`, `scale`, `interpolation`, `guide`, `tolerance`).
 /// - `field: label` / `field: debug` → force [`Sampler::label`] / [`Sampler::debug`].
 /// - `field: nest(f)` → [`Sampler::nest_with`] with mapping function `f`.
 ///
@@ -1072,36 +1174,38 @@ pub mod autoref {
 /// ```
 #[macro_export]
 macro_rules! sample {
-    ($s:expr, $p:expr => { $($body:tt)* }) => {{
+    (@field $s:ident, $p:ident; $f:ident) => {{
+        #[allow(unused_imports)]
+        use $crate::__private::{ViaDebug as _, ViaDisplay as _, ViaField as _};
+        let name = $crate::__private::name(::core::stringify!($f));
+        (&&&$crate::__private::Wrap(&$p.$f)).__sample(&mut *$s, name);
+    }};
+    (@field $s:ident, $p:ident; $f:ident : label) => {
+        $s.label($crate::__private::name(::core::stringify!($f)), &$p.$f)
+    };
+    (@field $s:ident, $p:ident; $f:ident : debug) => {
+        $s.debug($crate::__private::name(::core::stringify!($f)), &$p.$f)
+    };
+    (@field $s:ident, $p:ident; $f:ident : nest($fun:expr)) => {
+        $s.nest_with($crate::__private::name(::core::stringify!($f)), &$p.$f, $fun)
+    };
+    (@field $s:ident, $p:ident; $f:ident : $($m:ident ( $($a:tt)* )).+) => {
+        let _ = $s.field($crate::__private::name(::core::stringify!($f)), &$p.$f)$(.$m($($a)*))+;
+    };
+    // One call per field, not a recursion over the fields: that would hit the recursion limit for
+    // large structs.
+    ($s:expr, $p:expr => {
+        $($f:ident $(: $m:ident $(( $($a:tt)* ))? $(. $n:ident ( $($b:tt)* ))*)?),* $(,)?
+    }) => {{
         let __wavesnap_s: &mut $crate::Sampler<'_> = $s;
         let __wavesnap_p = &$p;
-        $crate::sample!(@fields __wavesnap_s, __wavesnap_p; $($body)*);
+        $(
+            $crate::sample!(
+                @field __wavesnap_s, __wavesnap_p;
+                $f $(: $m $(( $($a)* ))? $(. $n ( $($b)* ))*)?
+            );
+        )*
     }};
-    (@fields $s:ident, $p:ident; ) => {};
-    (@fields $s:ident, $p:ident; $f:ident : label $(, $($rest:tt)*)?) => {
-        $s.label(::core::stringify!($f), &$p.$f);
-        $crate::sample!(@fields $s, $p; $($($rest)*)?);
-    };
-    (@fields $s:ident, $p:ident; $f:ident : debug $(, $($rest:tt)*)?) => {
-        $s.debug(::core::stringify!($f), &$p.$f);
-        $crate::sample!(@fields $s, $p; $($($rest)*)?);
-    };
-    (@fields $s:ident, $p:ident; $f:ident : nest($fun:expr) $(, $($rest:tt)*)?) => {
-        $s.nest_with(::core::stringify!($f), &$p.$f, $fun);
-        $crate::sample!(@fields $s, $p; $($($rest)*)?);
-    };
-    (@fields $s:ident, $p:ident; $f:ident : $($m:ident ( $($a:tt)* )).+ $(, $($rest:tt)*)?) => {
-        let _ = $s.field(::core::stringify!($f), &$p.$f)$(.$m($($a)*))+;
-        $crate::sample!(@fields $s, $p; $($($rest)*)?);
-    };
-    (@fields $s:ident, $p:ident; $f:ident $(, $($rest:tt)*)?) => {
-        {
-            #[allow(unused_imports)]
-            use $crate::__private::{ViaDebug as _, ViaDisplay as _, ViaField as _};
-            (&&&$crate::__private::Wrap(&$p.$f)).__sample(&mut *$s, ::core::stringify!($f));
-        }
-        $crate::sample!(@fields $s, $p; $($($rest)*)?);
-    };
 }
 
 #[cfg(test)]
@@ -1111,6 +1215,128 @@ mod tests {
     use std::time::Duration;
 
     use crate::{Kind, Recorder, Sampler, Tick, Timebase, Value, Waveform};
+
+    #[test]
+    fn a_label_is_written_even_if_the_slot_has_it() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        for t in 0..4 {
+            rec.tick(t);
+            rec.sample_with("", &t, |s, t| {
+                s.label("state", "Idle");
+                if *t == 1 {
+                    s.label("state", "Fault");
+                }
+            });
+        }
+        let w = rec.finish();
+        let shown: Vec<Value> = (0..4).map(|t| at(&w, "state", t)).collect();
+        assert_eq!(shown, [0, 1, 0, 0].map(Value::Enum));
+    }
+
+    #[test]
+    #[should_panic(expected = "enum variant label is empty")]
+    fn an_empty_first_label_panics() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.sample_with("", &(), |s, ()| s.label("state", ""));
+    }
+
+    #[test]
+    #[should_panic(expected = "signal `on`: radix needs an int signal, this one is bool")]
+    fn options_must_fit_the_type() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.sample_with("", &true, |s, on| {
+            s.field("on", *on).radix(crate::Radix::Hex);
+        });
+    }
+
+    #[test]
+    fn events_on_durations_use_the_final_unit() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.marker("m", crate::Event::becomes("d", 50));
+        for (t, ms) in (0..).zip([0, 50, 70]) {
+            rec.tick(t);
+            rec.sample_with("", &Duration::from_millis(ms), |s, d| {
+                s.field("d", *d);
+            });
+        }
+        let text = crate::format::Snapshot::new(rec.finish()).to_string();
+        assert!(text.contains("signal d real prec=0 unit=ms"), "{text}");
+        assert!(text.contains("\nmarker m d=50\n"), "{text}");
+    }
+
+    #[test]
+    fn the_unit_of_a_duration_with_tolerance_is_stable() {
+        let record = |last: Duration| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            for (t, d) in (0..).zip([Duration::ZERO, last]) {
+                rec.tick(t);
+                rec.sample_with("", &d, |s, d| {
+                    s.field("d", *d).tolerance(0.001);
+                });
+            }
+            rec.finish()
+        };
+        let ms = Duration::from_millis;
+        let old = record(ms(60));
+        assert_eq!(at(&old, "d", 1), Value::Real(60));
+        let close = record(ms(60) + Duration::from_micros(1));
+        assert!(crate::diff(&old, &close).is_empty());
+        assert!(crate::diff(&old, &record(ms(61))).is_empty());
+        assert!(!crate::diff(&old, &record(ms(62))).is_empty());
+    }
+
+    #[test]
+    fn std_types_have_a_fixed_kind() {
+        use std::borrow::Cow;
+        use std::sync::Arc;
+
+        struct S {
+            count: usize,
+            offset: isize,
+            big: u128,
+            key: char,
+            boxed: Box<f64>,
+            shared: Arc<str>,
+            cow: Cow<'static, str>,
+            r#type: u8,
+        }
+        let v = S {
+            count: 3,
+            offset: -3,
+            big: 7,
+            key: 'k',
+            boxed: Box::new(1.5),
+            shared: "s".into(),
+            cow: "c".into(),
+            r#type: 1,
+        };
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.sample_with("", &v, |s, v| {
+            crate::sample!(s, v => {
+                count, offset, big, key, boxed: prec(1), shared, cow, r#type,
+            });
+        });
+        let w = rec.finish();
+        let int = |signed, bits| Kind::Int { signed, bits };
+        let kinds: Vec<_> = w
+            .signals()
+            .iter()
+            .map(|d| (d.path.as_str(), d.kind.clone()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("count", int(false, 64)),
+                ("offset", int(true, 64)),
+                ("big", int(false, 127)),
+                ("key", Kind::Text),
+                ("boxed", Kind::Real { prec: 1 }),
+                ("shared", Kind::Text),
+                ("cow", Kind::Text),
+                ("type", int(false, 8)),
+            ]
+        );
+    }
 
     fn at(w: &Waveform, path: &str, t: u64) -> Value {
         let id = w.lookup(path).unwrap_or_else(|| panic!("no signal {path}"));

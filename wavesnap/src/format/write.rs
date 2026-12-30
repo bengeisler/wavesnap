@@ -70,12 +70,7 @@ pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::
                 .map(move |(tick, value)| (*tick, BodyItem::Change(decl, value)))
         })
         .collect();
-    lines.sort_by_key(|(tick, _)| *tick);
-    lines.extend(
-        w.log()
-            .iter()
-            .map(|(tick, text)| (*tick, BodyItem::Log(text))),
-    );
+    lines.extend(w.log().iter().map(|e| (e.tick, BodyItem::Log(&e.text))));
     lines.sort_by_key(|(tick, item)| (*tick, matches!(item, BodyItem::Log(_))));
 
     let mut current = None;
@@ -246,39 +241,22 @@ mod tests {
             rec.set(level, 0);
             rec.set(pressure, if running { 1.5 } else { 0.0 });
             rec.set(state, if running { "Run" } else { "Idle" });
+            if t == 3 {
+                rec.log("set params.speed = 50, was 0");
+            }
         }
         let mut snapshot = Snapshot::new(rec.finish());
         snapshot.header.source = Some("tests/pump.rs:42".into());
 
-        assert_eq!(
-            snapshot.to_string(),
-            "\
----
-version: 2
-source: tests/pump.rs:42
-description: \"pump starts after 3 cycles\"
-time-unit: cycle
-period: 10ms
----
-signal pump.on bool
-signal pump.level int u8 radix=hex
-signal pump.pressure real prec=2 unit=bar tol=0.05
-signal pump.state enum Idle Run
-marker start pump.on:rise
-ruler spin-up pump.on:rise pump.state=Run
-
-@0
-  pump.on=0
-  pump.level=0
-  pump.pressure=0.00
-  pump.state=Idle
-@3
-  pump.on=1
-  pump.pressure=1.50
-  pump.state=Run
-end @10
-"
-        );
+        // The first code block of the docs, without the comment markers.
+        let docs: String = include_str!("../format.rs")
+            .lines()
+            .skip_while(|l| *l != "//! ```text")
+            .skip(1)
+            .take_while(|l| *l != "//! ```")
+            .map(|l| l.trim_start_matches("//!").replacen(' ', "", 1) + "\n")
+            .collect();
+        assert_eq!(snapshot.to_string(), docs);
     }
 
     #[test]
@@ -377,13 +355,13 @@ end @10
     fn header_order_and_quoting() {
         let mut header = Header {
             source: Some("tests/a b.rs:1".into()),
-            expression: Some("waveform".into()),
+            expression: Some("multi\nline".into()),
             ..Header::default()
         };
         header.insert_extra("zeta", "1").unwrap();
         header.insert_extra("alpha", "").unwrap();
         let mut rec = Recorder::new(Timebase::ticks());
-        rec.describe("multi\nline");
+        rec.describe("what it shows");
         let snapshot = Snapshot {
             header,
             waveform: rec.finish(),
@@ -396,8 +374,8 @@ end @10
                 "---",
                 "version: 1",
                 r#"source: "tests/a b.rs:1""#,
-                "expression: waveform",
-                r#"description: "multi\nline""#,
+                r#"expression: "multi\nline""#,
+                r#"description: "what it shows""#,
                 "time-unit: tick",
                 "zeta: 1",
                 r#"alpha: """#,
@@ -417,6 +395,10 @@ end @10
         ];
         for (d, want) in cases {
             assert_eq!(format_duration(d), want, "{d:?}");
+        }
+        for period in [Duration::MAX, Duration::new(18_446_744_074, 1)] {
+            let snapshot = Snapshot::new(Recorder::new(Timebase::cycles(period)).finish());
+            assert_eq!(snapshot.to_string().parse(), Ok(snapshot));
         }
     }
 

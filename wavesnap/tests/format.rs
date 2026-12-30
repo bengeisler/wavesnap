@@ -1,8 +1,8 @@
 //! Corpus tests for the `.wave` parser and writer: one test per file.
 //!
 //! - `format/valid/*.wave`: parse, then write; the result must be byte-identical.
-//! - `format/compat/v1/*.wave`: same, but these files are frozen once released: every future
-//!   wavesnap must keep reading them.
+//! - `format/compat/v*/*.wave`: same, one directory per format version. These files are frozen
+//!   once released: every future wavesnap must keep reading them.
 //! - `format/invalid/*.wave`: parsing must fail. The rendered error is an insta snapshot next to
 //!   the file (`<name>.snap`); review changes with `cargo insta review`. File names start with
 //!   the error kind they exercise (checked by a unit test in `format/parse.rs`).

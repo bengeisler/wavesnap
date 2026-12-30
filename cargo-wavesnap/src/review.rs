@@ -56,7 +56,8 @@ enum Decision {
 /// Goes through `pending` in order. For each: prints its [description](Pending::describe) and
 /// asks `[a]ccept [r]eject [s]kip [q]uit`. Uppercase `A`, `R`, `S` do the same for this and
 /// all remaining snapshots without asking again; `q`, end of input and Ctrl-C skip the rest.
-/// Other keys ask again.
+/// Other keys ask again. A snapshot that can't be accepted or rejected is reported and counts as
+/// skipped; so does one that changed on disk after it was shown.
 pub(crate) fn review(
     pending: &[Pending],
     answers: &mut impl Answers,
@@ -66,10 +67,13 @@ pub(crate) fn review(
     let mut summary = Summary::default();
     let mut for_all: Option<Decision> = None;
     for (i, p) in pending.iter().enumerate() {
+        let mut seen = None;
         let decision = if let Some(decision) = for_all {
             decision
         } else {
             write!(out, "\n[{}/{}] ", i + 1, pending.len())?;
+            // Read before drawing: a later change is noticed when accepting.
+            seen = std::fs::read_to_string(&p.new).ok();
             match p.describe(opts) {
                 Ok(text) => write!(out, "{text}")?,
                 Err(e) => writeln!(out, "{e}")?,
@@ -102,18 +106,23 @@ pub(crate) fn review(
                 break decision;
             }
         };
-        match decision {
-            Decision::Accept => {
-                p.accept()?;
-                writeln!(out, "accepted {}", p.shown)?;
-                summary.accepted += 1;
+        let (result, done, count) = match decision {
+            Decision::Accept => (p.accept(seen.as_deref()), "accepted", &mut summary.accepted),
+            Decision::Reject => (p.reject(), "rejected", &mut summary.rejected),
+            Decision::Skip => {
+                summary.skipped += 1;
+                continue;
             }
-            Decision::Reject => {
-                p.reject()?;
-                writeln!(out, "rejected {}", p.shown)?;
-                summary.rejected += 1;
+        };
+        match result {
+            Ok(()) => {
+                *count += 1;
+                writeln!(out, "{done} {}", p.shown)?;
             }
-            Decision::Skip => summary.skipped += 1,
+            Err(e) => {
+                summary.skipped += 1;
+                writeln!(out, "not {done}: {}: {e}", p.shown)?;
+            }
         }
     }
     Ok(summary)
@@ -123,22 +132,9 @@ pub(crate) fn review(
 mod tests {
     use std::io::Cursor;
 
-    use wavesnap::format::Snapshot;
-    use wavesnap::{Recorder, Timebase};
-
     use super::*;
     use crate::pending::find;
-    use crate::pending::tests::TempDir;
-
-    fn snapshot(start: u64) -> String {
-        let mut rec = Recorder::new(Timebase::ticks());
-        let on = rec.bool("pump.on");
-        for t in 0..6 {
-            rec.tick(t);
-            rec.set(on, t >= start);
-        }
-        Snapshot::new(rec.finish()).to_string()
-    }
+    use crate::pending::tests::{TempDir, snapshot};
 
     /// Single keys, as a terminal delivers them.
     struct Scripted(std::vec::IntoIter<char>);
@@ -152,10 +148,7 @@ mod tests {
     fn run(dir: &TempDir, answers: &mut impl Answers) -> (Summary, String) {
         let pending = find(&dir.0).unwrap();
         let mut out = Vec::new();
-        let opts = TermOptions {
-            width: 60,
-            ..TermOptions::default()
-        };
+        let opts = TermOptions::default().width(60);
         let summary = review(&pending, answers, &mut out, &opts).unwrap();
         (summary, String::from_utf8(out).unwrap())
     }
@@ -243,6 +236,9 @@ mod tests {
     fn unparsable_snapshots_are_reported_not_fatal() {
         let dir = TempDir::new("review-broken");
         dir.write("s/a.wave.new", "garbage\n");
+        let (summary, out) = run(&dir, &mut keys("a"));
+        assert!(out.contains("not accepted: s/a.wave"), "{out}");
+        assert_eq!((summary.accepted, summary.skipped), (0, 1));
         let (summary, out) = run(&dir, &mut keys("r"));
         assert!(out.contains("--> s/a.wave.new:1:1"), "{out}");
         assert_eq!(summary.rejected, 1);

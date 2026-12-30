@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: unknown time unit `�[31mred�x`, expected `tick` or `cycle`
+ --> invalid-time-unit--control-characters.wave:3:12
+  |
+3 | time-unit: "\u{1b}[31mred\nx"
+  |            ^^^^^^^^^^^^^^^^^^

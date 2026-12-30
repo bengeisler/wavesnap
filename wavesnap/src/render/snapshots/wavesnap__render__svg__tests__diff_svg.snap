@@ -1,5 +1,5 @@
 ---
-source: crates/wavesnap/src/render/svg.rs
+source: wavesnap/src/render/svg.rs
 expression: svg
 ---
 <svg xmlns="http://www.w3.org/2000/svg" class="wavesnap" width="1041.6" height="386" viewBox="0 0 1041.6 386" style="max-width:100%;height:auto">

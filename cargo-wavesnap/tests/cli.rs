@@ -116,10 +116,8 @@ fn errors_exit_with_2() {
     fs::write(&broken, "garbage\n").unwrap();
     let (code, out) = wavesnap(&dir.0, &["show", broken.to_str().unwrap()]);
     assert_eq!(code, 2);
-    assert!(
-        out.starts_with("error: error: expected `---`") || out.contains("broken.wave:1:1"),
-        "{out}"
-    );
+    assert!(out.starts_with("error: expected `---`"), "{out}");
+    assert!(out.contains("broken.wave:1:1"), "{out}");
     let (code, out) = wavesnap(&dir.0, &["show", "missing.wave"]);
     assert_eq!(code, 2);
     assert!(out.starts_with("error: can't read `missing.wave`"), "{out}");

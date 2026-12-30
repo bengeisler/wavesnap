@@ -2,8 +2,6 @@
 # Not a workspace member: libfuzzer needs nightly and must stay out of the regular build.
 [package]
 name = "wavesnap-fuzz"
-version = "0.0.0"
-publish = false
 edition = "2024"
 
 [package.metadata]

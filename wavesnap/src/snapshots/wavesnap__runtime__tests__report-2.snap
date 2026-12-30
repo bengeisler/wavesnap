@@ -1,5 +1,5 @@
 ---
-source: crates/wavesnap/src/runtime.rs
+source: wavesnap/src/runtime.rs
 expression: outcome.report(&opts)
 ---
 no accepted waveform snapshot `startup` (tests/pump.rs:12)
