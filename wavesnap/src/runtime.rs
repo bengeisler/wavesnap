@@ -29,6 +29,10 @@ use crate::waveform::Waveform;
 /// Images let pull requests show the waveform; `cargo wavesnap accept` moves them along with
 /// the snapshot.
 ///
+/// In a doctest, they are in `src/snapshots/` and named `doc__startup.wave`, so a name can be used
+/// once per crate. (Before the 2024 edition, and with `standalone_crate`, they are named after the
+/// source file, as above.)
+///
 /// # What happens on a mismatch (`WAVESNAP_UPDATE`)
 ///
 /// | `WAVESNAP_UPDATE` | no snapshot or mismatch | test |
@@ -296,8 +300,16 @@ impl SnapshotFiles {
             valid,
             "wavesnap: invalid snapshot name {name:?}: use A-Z a-z 0-9 _ -"
         );
-        let shown = Path::new(test_file);
-        let found = find_test_file(shown);
+        let doctest = doctest_file(Path::new(test_file));
+        let shown = doctest.unwrap_or(Path::new(test_file));
+        let found = if doctest.is_some() {
+            // The file doesn't exist, but its directory does.
+            let root = env::var_os("CARGO_MANIFEST_DIR")
+                .expect("cargo sets CARGO_MANIFEST_DIR when it runs doctests");
+            PathBuf::from(root).join(shown)
+        } else {
+            find_test_file(shown)
+        };
         let stem = shown
             .file_stem()
             .map_or_else(|| "test".into(), |s| s.to_string_lossy());
@@ -340,6 +352,16 @@ fn pending_of(accepted: &Path) -> PathBuf {
     let mut name = accepted.as_os_str().to_owned();
     name.push(".new");
     PathBuf::from(name)
+}
+
+/// The file whose snapshots a doctest uses, if `file` is one. From the 2024 edition on, rustdoc
+/// compiles doctests in a temporary directory, and only the names of that directory and of the
+/// file tell. In older editions `file` is the source file, as for other tests.
+fn doctest_file(file: &Path) -> Option<&'static Path> {
+    let dir = file.parent()?.file_name()?.to_str()?;
+    let name = file.file_stem()?.to_str()?;
+    (dir.starts_with("rustdoctest") && name.starts_with("doctest_"))
+        .then_some(Path::new("src/doc.rs"))
 }
 
 /// The absolute path of a test file. [`Location::file`] is relative to the workspace root for
@@ -510,6 +532,26 @@ mod tests {
 
     fn run(files: &SnapshotFiles, w: &Waveform, mode: UpdateMode) -> Outcome {
         check_files(files, "startup", "tests/pump.rs:12", w, mode)
+    }
+
+    #[test]
+    fn snapshots_of_doctests_are_in_src() {
+        let doc = |file| doctest_file(Path::new(file));
+        assert_eq!(
+            doc("/tmp/rustdoctestAb1c2D/doctest_bundle_2024.rs"),
+            Some(Path::new("src/doc.rs"))
+        );
+        assert_eq!(doc("tests/pump.rs"), None);
+        assert_eq!(doc("rustdoctest_helpers/pump.rs"), None);
+        assert_eq!(doc("pump.rs"), None);
+
+        let files = SnapshotFiles::for_caller("/tmp/rustdoctestAb1c2D/doctest_bundle_2024.rs", "a");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/snapshots");
+        assert_eq!(files.accepted, dir.join("doc__a.wave"));
+        assert_eq!(
+            files.pending_shown,
+            Path::new("src/snapshots/doc__a.wave.new")
+        );
     }
 
     #[test]
