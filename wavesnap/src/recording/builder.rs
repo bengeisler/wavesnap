@@ -1,8 +1,8 @@
-//! The single owner of all [`Waveform`] invariants.
+//! The single owner of all [`Recording`] invariants.
 //!
 //! ```text
 //! Recorder (typed handles, f64 → fixed point) ─┐
-//! Parser   (text → Value, line spans)           ├─► WaveformBuilder ──finish──► Waveform
+//! Parser   (text → Value, line spans)           ├─► RecordingBuilder ──finish──► Recording
 //! proptest strategies (cfg(test))              ─┘
 //! ```
 //!
@@ -24,9 +24,9 @@
 //!
 //! # Time model
 //!
-//! A cursor moves forward through time ([`WaveformBuilder::advance`]). [`WaveformBuilder::set`]
+//! A cursor moves forward through time ([`RecordingBuilder::advance`]). [`RecordingBuilder::set`]
 //! always writes at the cursor. Signals can be declared at any time; a late signal is `Undefined`
-//! before its declaration. [`WaveformBuilder::finish`] closes the waveform at an exclusive `end`.
+//! before its declaration. [`RecordingBuilder::finish`] closes the recording at an exclusive `end`.
 //!
 //! # Testing
 //!
@@ -38,7 +38,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use super::{LogEntry, Trace, Waveform};
+use super::{LogEntry, Recording, Trace};
 use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::signal::{
     CompareHint, DisplayHint, Kind, KindError, SignalDecl, SignalId, SignalPath, validate_label,
@@ -46,10 +46,10 @@ use crate::signal::{
 use crate::time::{Tick, Timebase};
 use crate::value::{UNDEFINED, Value, ValueError};
 
-/// Builds a [`Waveform`] step by step, enforcing every invariant as it goes.
+/// Builds a [`Recording`] step by step, enforcing every invariant as it goes.
 ///
 /// See the [module docs](self) for how callers use it.
-pub(crate) struct WaveformBuilder {
+pub(crate) struct RecordingBuilder {
     timebase: Timebase,
     /// Declarations in declaration order; index = `SignalId`.
     signals: Vec<SignalDecl>,
@@ -68,7 +68,7 @@ pub(crate) struct WaveformBuilder {
     log: Vec<LogEntry>,
 }
 
-/// What a [`WaveformBuilder::set`] did.
+/// What a [`RecordingBuilder::set`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SetOutcome {
     /// A new change point at the cursor.
@@ -159,7 +159,7 @@ impl fmt::Display for BuildError {
     }
 }
 
-impl WaveformBuilder {
+impl RecordingBuilder {
     /// An empty builder with the cursor at tick 0.
     pub(crate) fn new(timebase: Timebase) -> Self {
         Self {
@@ -425,10 +425,10 @@ impl WaveformBuilder {
         }
     }
 
-    /// Finishes the waveform covering `[0, end)`. `end` must be after every change point.
+    /// Finishes the recording covering `[0, end)`. `end` must be after every change point.
     ///
-    /// In debug builds, re-verifies the result with `Waveform::check_invariants`.
-    pub(crate) fn finish(self, end: Tick) -> Result<Waveform, BuildError> {
+    /// In debug builds, re-verifies the result with `Recording::check_invariants`.
+    pub(crate) fn finish(self, end: Tick) -> Result<Recording, BuildError> {
         let last_change = self
             .traces
             .iter()
@@ -440,7 +440,7 @@ impl WaveformBuilder {
                 return Err(BuildError::EndTooEarly { end, last_change });
             }
         }
-        let waveform = Waveform {
+        let recording = Recording {
             timebase: self.timebase,
             end,
             signals: self.signals,
@@ -453,8 +453,8 @@ impl WaveformBuilder {
             annotations: self.annotations,
             log: self.log,
         };
-        debug_assert_eq!(waveform.check_invariants(), Ok(()));
-        Ok(waveform)
+        debug_assert_eq!(recording.check_invariants(), Ok(()));
+        Ok(recording)
     }
 }
 
@@ -470,8 +470,8 @@ mod tests {
         SignalDecl::new(path(p), Kind::Bool)
     }
 
-    fn builder() -> WaveformBuilder {
-        WaveformBuilder::new(Timebase::ticks())
+    fn builder() -> RecordingBuilder {
+        RecordingBuilder::new(Timebase::ticks())
     }
 
     #[test]
@@ -685,7 +685,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_waveform() {
+    fn empty_recording() {
         let w = builder().finish(Tick(0)).unwrap();
         assert_eq!(w.signals(), []);
         assert_eq!(w.end(), Tick(0));
@@ -925,7 +925,7 @@ mod tests {
         proptest! {
             #[test]
             fn builder_matches_model(ops in vec(op(), 0..80), end_delta in -2i8..=2) {
-                let mut b = WaveformBuilder::new(Timebase::ticks());
+                let mut b = RecordingBuilder::new(Timebase::ticks());
                 let mut m = Model::default();
                 for op in &ops {
                     match op {

@@ -1,4 +1,4 @@
-//! Drawing waveforms and diffs: as text for the terminal ([`terminal`], [`terminal_diff`]) and
+//! Drawing recordings and diffs: as text for the terminal ([`terminal`], [`terminal_diff`]) and
 //! as SVG images ([`svg()`], [`svg_diff`]). Both draw the same plots; the terminal version:
 //!
 //! ```text
@@ -64,8 +64,8 @@ use std::io::IsTerminal;
 use std::ops::Range;
 
 use crate::diff::Diff;
+use crate::recording::Recording;
 use crate::time::Tick;
-use crate::waveform::Waveform;
 
 /// How to draw for the terminal. Start from [`default`](Self::default) or
 /// [`from_env`](Self::from_env) and change what you need; every field has a method of the same
@@ -223,7 +223,7 @@ impl TermOptions {
     }
 }
 
-/// Draws all signals of a waveform.
+/// Draws all signals of a recording.
 ///
 /// ```
 /// use wavesnap::render::{TermOptions, terminal};
@@ -257,11 +257,11 @@ impl TermOptions {
 /// ]);
 /// ```
 #[must_use]
-pub fn terminal(waveform: &Waveform, opts: &TermOptions) -> String {
-    term::waveform(waveform, opts).to_string()
+pub fn terminal(recording: &Recording, opts: &TermOptions) -> String {
+    term::recording(recording, opts).to_string()
 }
 
-/// Draws the differences between an accepted waveform (`old`) and a new one; `diff` must be
+/// Draws the differences between an accepted recording (`old`) and a new one; `diff` must be
 /// [`diff(old, new)`](crate::diff()).
 ///
 /// Without colors, each differing signal shows the accepted and the new plot one above the
@@ -272,7 +272,7 @@ pub fn terminal(waveform: &Waveform, opts: &TermOptions) -> String {
 /// use wavesnap::render::{TermOptions, terminal_diff};
 /// use wavesnap::{Recorder, Timebase, diff};
 ///
-/// fn record(start: u64) -> wavesnap::Waveform {
+/// fn record(start: u64) -> wavesnap::Recording {
 ///     let mut rec = Recorder::new(Timebase::ticks());
 ///     let on = rec.bool("pump.on");
 ///     let level = rec.int::<u16>("pump.level");
@@ -314,7 +314,7 @@ pub fn terminal(waveform: &Waveform, opts: &TermOptions) -> String {
 /// ]);
 /// ```
 #[must_use]
-pub fn terminal_diff(old: &Waveform, new: &Waveform, diff: &Diff, opts: &TermOptions) -> String {
+pub fn terminal_diff(old: &Recording, new: &Recording, diff: &Diff, opts: &TermOptions) -> String {
     term::diff(old, new, diff, opts).to_string()
 }
 
@@ -348,7 +348,7 @@ pub fn terminal_diff(old: &Waveform, new: &Waveform, diff: &Diff, opts: &TermOpt
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Drawing {
-    /// What the waveform shows, above everything else.
+    /// What the recording shows, above everything else.
     pub description: Option<String>,
     /// One line per marker or ruler, above the plots, aligned with them.
     pub lanes: Vec<String>,
@@ -389,8 +389,8 @@ impl std::fmt::Display for Drawing {
 
 /// [`terminal`] in parts, see [`Drawing`].
 #[must_use]
-pub fn draw(waveform: &Waveform, opts: &TermOptions) -> Drawing {
-    term::waveform(waveform, opts)
+pub fn draw(recording: &Recording, opts: &TermOptions) -> Drawing {
+    term::recording(recording, opts)
 }
 
 /// [`terminal_diff`] in parts, see [`Drawing`].
@@ -399,7 +399,7 @@ pub fn draw(waveform: &Waveform, opts: &TermOptions) -> Drawing {
 /// use wavesnap::render::{TermOptions, draw_diff};
 /// use wavesnap::{Recorder, Tick, Timebase, diff};
 ///
-/// fn record(start: u64) -> wavesnap::Waveform {
+/// fn record(start: u64) -> wavesnap::Recording {
 ///     let mut rec = Recorder::new(Timebase::ticks());
 ///     let on = rec.bool("pump.on");
 ///     let state = rec.enumeration("pump.state", ["Idle", "Run"]);
@@ -425,11 +425,11 @@ pub fn draw(waveform: &Waveform, opts: &TermOptions) -> Drawing {
 /// assert_eq!(drawing.shown, Tick(25)..Tick(35));
 /// ```
 #[must_use]
-pub fn draw_diff(old: &Waveform, new: &Waveform, diff: &Diff, opts: &TermOptions) -> Drawing {
+pub fn draw_diff(old: &Recording, new: &Recording, diff: &Diff, opts: &TermOptions) -> Drawing {
     term::diff(old, new, diff, opts)
 }
 
-/// Draws all signals of a waveform as an SVG image: the same plots as [`terminal`], as vector
+/// Draws all signals of a recording as an SVG image: the same plots as [`terminal`], as vector
 /// graphics. The output is deterministic, so it can be committed next to the snapshot.
 ///
 /// ```
@@ -445,11 +445,11 @@ pub fn draw_diff(old: &Waveform, new: &Waveform, diff: &Diff, opts: &TermOptions
 /// assert!(image.contains(">pump.on</text>"));
 /// ```
 #[must_use]
-pub fn svg(waveform: &Waveform) -> String {
-    svg::waveform(waveform)
+pub fn svg(recording: &Recording) -> String {
+    svg::recording(recording)
 }
 
-/// Draws the differences between an accepted waveform (`old`) and a new one as an SVG image;
+/// Draws the differences between an accepted recording (`old`) and a new one as an SVG image;
 /// `diff` must be [`diff(old, new)`](crate::diff()). Accepted values are drawn thick and gray,
 /// new ones on top, and the ticks where they differ are shaded red.
 ///
@@ -457,7 +457,7 @@ pub fn svg(waveform: &Waveform) -> String {
 /// use wavesnap::render::svg_diff;
 /// use wavesnap::{Recorder, Timebase, diff};
 ///
-/// fn record(start: u64) -> wavesnap::Waveform {
+/// fn record(start: u64) -> wavesnap::Recording {
 ///     let mut rec = Recorder::new(Timebase::ticks());
 ///     let on = rec.bool("pump.on");
 ///     for t in 0..8 {
@@ -471,6 +471,6 @@ pub fn svg(waveform: &Waveform) -> String {
 /// assert!(image.contains(r#"class="differs""#));
 /// ```
 #[must_use]
-pub fn svg_diff(old: &Waveform, new: &Waveform, diff: &Diff) -> String {
+pub fn svg_diff(old: &Recording, new: &Recording, diff: &Diff) -> String {
     svg::diff(old, new, diff)
 }

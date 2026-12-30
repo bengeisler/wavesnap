@@ -15,10 +15,10 @@ use crate::annotation::{AnnotationKind, measure, occurrences};
 use crate::diff::{Change, Diff, Note};
 use crate::format::escape::write_escaped;
 use crate::format::write::format_duration;
+use crate::recording::Recording;
 use crate::signal::{Interpolation, Kind, Radix, Scale, SignalDecl, SignalId};
 use crate::time::{Tick, Timebase};
 use crate::value::{Value, format_fixed};
-use crate::waveform::Waveform;
 
 /// Widest y label; renderers cut longer enum and text labels. Longer decimal numbers switch to
 /// `1.7e38`, if that still tells the labels of an axis apart.
@@ -46,15 +46,15 @@ pub(super) enum Category {
     Text,
 }
 
-/// One side of a signal: which waveform, which signal.
+/// One side of a signal: which recording, which signal.
 #[derive(Clone, Copy)]
 pub(super) struct Side<'a> {
-    pub(super) w: &'a Waveform,
+    pub(super) w: &'a Recording,
     pub(super) id: SignalId,
 }
 
 impl<'a> Side<'a> {
-    pub(super) fn find(w: &'a Waveform, path: &str) -> Option<Self> {
+    pub(super) fn find(w: &'a Recording, path: &str) -> Option<Self> {
         w.lookup(path).map(|id| Side { w, id })
     }
 
@@ -62,7 +62,7 @@ impl<'a> Side<'a> {
         self.w.decl(self.id)
     }
 
-    /// The value at `tick`; `None` at or after the waveform's end.
+    /// The value at `tick`; `None` at or after the recording's end.
     pub(super) fn value_at(&self, tick: Tick) -> Option<&'a Value> {
         (tick < self.w.end()).then(|| self.w.value_at(self.id, tick))
     }
@@ -90,9 +90,9 @@ impl<'a> Side<'a> {
 pub(super) enum Role {
     /// A plain view.
     Only,
-    /// Only in the accepted waveform.
+    /// Only in the accepted recording.
     Removed,
-    /// Only in the new waveform.
+    /// Only in the new recording.
     Added,
     /// Equal in both; shown for context.
     Same,
@@ -181,7 +181,7 @@ fn guide_target(side: Side<'_>) -> Option<Side<'_>> {
 
 /// Moves the guides of `w` into the tracks of their targets. A guide's own track goes away
 /// when it shows nothing else (a plain or unchanged view of it) and its target is shown.
-fn attach_guides<'a>(w: &'a Waveform, tracks: Vec<Track<'a>>) -> Vec<Track<'a>> {
+fn attach_guides<'a>(w: &'a Recording, tracks: Vec<Track<'a>>) -> Vec<Track<'a>> {
     let shown: Vec<String> = tracks
         .iter()
         .filter(|t| t.is_numeric())
@@ -239,8 +239,8 @@ impl LaneItem {
 
 /// The lanes of `w`'s markers and rulers. With `old`, a ruler's lengths that differ from the
 /// old ruler of the same label read `old → new`.
-fn lanes(w: &Waveform, old: Option<&Waveform>, labels: &TimeLabels) -> Vec<Lane> {
-    let rulers = |w: &Waveform, label: &str| -> Option<Vec<Range<Tick>>> {
+fn lanes(w: &Recording, old: Option<&Recording>, labels: &TimeLabels) -> Vec<Lane> {
+    let rulers = |w: &Recording, label: &str| -> Option<Vec<Range<Tick>>> {
         w.annotations().iter().find_map(|a| match &a.kind {
             AnnotationKind::Ruler(from, to) if *a.label == *label => Some(measure(w, from, to)),
             _ => None,
@@ -281,7 +281,7 @@ fn lanes(w: &Waveform, old: Option<&Waveform>, labels: &TimeLabels) -> Vec<Lane>
 
 /// Everything a renderer draws.
 pub(super) struct Picture<'a> {
-    /// What the waveform shows (the new one's, in a diff).
+    /// What the recording shows (the new one's, in a diff).
     pub(super) description: Option<String>,
     /// Markers and rulers, one lane each.
     pub(super) lanes: Vec<Lane>,
@@ -303,8 +303,8 @@ impl<'a> Picture<'a> {
         TimeLabels::new(self.timebase, self.full.end)
     }
 
-    /// All signals of a waveform.
-    pub(super) fn of_waveform(w: &'a Waveform) -> Self {
+    /// All signals of a recording.
+    pub(super) fn of_recording(w: &'a Recording) -> Self {
         let tracks = w
             .ids()
             .map(|id| {
@@ -340,8 +340,8 @@ impl<'a> Picture<'a> {
     /// `context`, the signals that don't differ too, in declaration order (removed signals
     /// after the signal that preceded them).
     pub(super) fn of_diff(
-        old: &'a Waveform,
-        new: &'a Waveform,
+        old: &'a Recording,
+        new: &'a Recording,
         diff: &'a Diff,
         context: bool,
     ) -> Self {
@@ -449,8 +449,8 @@ impl<'a> Picture<'a> {
 /// declaration order. A removed signal goes after the signal that preceded it in `old` and
 /// still exists.
 fn with_context<'a>(
-    old: &'a Waveform,
-    new: &'a Waveform,
+    old: &'a Recording,
+    new: &'a Recording,
     tracks: Vec<(String, Track<'a>)>,
 ) -> Vec<Track<'a>> {
     let mut removed_after: HashMap<Option<String>, Vec<Track>> = HashMap::new();
@@ -1060,11 +1060,11 @@ pub(crate) fn value_text(decl: &SignalDecl, value: &Value) -> String {
         Value::Int(i) => int_text(*i, decl.display.radix),
         Value::Enum(index) => match &decl.kind {
             Kind::Enum { variants } => one_line(&variants[*index as usize]),
-            _ => unreachable!("waveform invariant: enum values only on enum signals"),
+            _ => unreachable!("recording invariant: enum values only on enum signals"),
         },
         Value::Real(v) => match decl.kind {
             Kind::Real { prec } => format_fixed(*v, prec),
-            _ => unreachable!("waveform invariant: real values only on real signals"),
+            _ => unreachable!("recording invariant: real values only on real signals"),
         },
         Value::Text(text) => {
             let mut out = String::new();
@@ -1212,7 +1212,7 @@ fn hints_text(decl: &SignalDecl) -> String {
     }
 }
 
-fn note_text(note: &Note, old: &Waveform, new: &Waveform) -> String {
+fn note_text(note: &Note, old: &Recording, new: &Recording) -> String {
     match note {
         Note::Timebase { old, new } => {
             format!(
@@ -1223,7 +1223,7 @@ fn note_text(note: &Note, old: &Waveform, new: &Waveform) -> String {
         }
         Note::SignalOrder => "signal order changed".to_owned(),
         Note::Hints { path, .. } => {
-            let hints = |w: &Waveform| {
+            let hints = |w: &Recording| {
                 w.lookup(path.as_str())
                     .map_or_else(String::new, |id| hints_text(w.decl(id)))
             };
@@ -1254,8 +1254,8 @@ mod tests {
     use super::*;
     use crate::{Event, Recorder, Timebase, diff};
 
-    /// A 10 ms cycle waveform: `on` rises at 2, `out` rises `delay` cycles later.
-    fn delayed(delay: u64, describe: &str) -> Waveform {
+    /// A 10 ms cycle recording: `on` rises at 2, `out` rises `delay` cycles later.
+    fn delayed(delay: u64, describe: &str) -> Recording {
         let mut rec = Recorder::new(Timebase::cycles(std::time::Duration::from_millis(10)));
         rec.describe(describe);
         rec.ruler("delay", Event::rise("on"), Event::rise("out"));
@@ -1301,7 +1301,7 @@ mod tests {
         };
         let old = record("raised alarms.a");
         assert_eq!(
-            Picture::of_waveform(&old).details,
+            Picture::of_recording(&old).details,
             ["2.5 s  raised alarms.a"]
         );
         let new = record("raised alarms.b");
@@ -1316,7 +1316,7 @@ mod tests {
         let mut rec = Recorder::new(Timebase::ticks());
         rec.tick(3);
         rec.log("x");
-        assert_eq!(Picture::of_waveform(&rec.finish()).details, ["3 ticks  x"]);
+        assert_eq!(Picture::of_recording(&rec.finish()).details, ["3 ticks  x"]);
         let note = note_text(&Note::LogOrder, &old, &new);
         assert_eq!(note, "log entries reordered");
     }
@@ -1346,7 +1346,7 @@ mod tests {
     }
 
     /// `value` (1) and `limit` (5), `limit` a guide for the signal at `target`.
-    fn guided(target: &str) -> Waveform {
+    fn guided(target: &str) -> Recording {
         let mut rec = Recorder::new(Timebase::ticks());
         let value = rec.int::<i32>("value");
         let limit = rec.int::<i32>("limit");
@@ -1359,7 +1359,7 @@ mod tests {
     #[test]
     fn guides_move_into_their_target_plot() {
         let w = guided("value");
-        let picture = Picture::of_waveform(&w);
+        let picture = Picture::of_recording(&w);
         let paths: Vec<&str> = picture.tracks.iter().map(|t| t.path.as_str()).collect();
         assert_eq!(paths, ["value"]);
         assert_eq!(picture.tracks[0].guides.len(), 1);
@@ -1384,7 +1384,7 @@ mod tests {
             rec.set(value, v);
         }
         let w = rec.finish();
-        let picture = Picture::of_waveform(&w);
+        let picture = Picture::of_recording(&w);
         let axis = &picture.tracks[0].axes()[0];
         let labels: Vec<String> = axis
             .ticks_by_priority()
@@ -1407,7 +1407,7 @@ mod tests {
     #[test]
     fn a_guide_for_itself_is_a_plain_signal() {
         let w = guided("limit");
-        let picture = Picture::of_waveform(&w);
+        let picture = Picture::of_recording(&w);
         assert_eq!(picture.tracks.len(), 2);
         assert!(picture.tracks.iter().all(|t| t.guides.is_empty()));
     }
@@ -1669,7 +1669,7 @@ mod tests {
                 rec.set(guide, u32::try_from(t).unwrap() + 1);
             }
             let w = rec.finish();
-            Picture::of_waveform(&w).tracks[0].axes()[0].guides
+            Picture::of_recording(&w).tracks[0].axes()[0].guides
         };
         assert_eq!(labels(5), 4, "the largest is the end of the axis");
         assert_eq!(labels(1000), 0);

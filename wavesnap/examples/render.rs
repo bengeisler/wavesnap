@@ -1,4 +1,4 @@
-//! Shows how waveforms and diffs look in your terminal.
+//! Shows how recordings and diffs look in your terminal.
 //!
 //! ```text
 //! cargo run -p wavesnap --example render              # colors if stdout is a terminal
@@ -12,10 +12,10 @@
 use std::time::Duration;
 
 use wavesnap::render::{TermOptions, svg, svg_diff, terminal, terminal_diff};
-use wavesnap::{Radix, Recorder, Scale, Timebase, Waveform, diff};
+use wavesnap::{Radix, Recorder, Recording, Scale, Timebase, diff};
 
 /// A pump that starts at `start`: level ramps up, pressure jumps, flow spans decades.
-fn pump(start: u64, fault: Option<u64>) -> Waveform {
+fn pump(start: u64, fault: Option<u64>) -> Recording {
     let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
     let on = rec.bool("pump.on");
     let level = rec.int::<u16>("pump.level");
@@ -74,7 +74,7 @@ fn main() {
     let accepted = pump(3, None);
     let new = pump(6, Some(24));
 
-    println!("── waveform ──────────────────────────────────────────────\n");
+    println!("── recording ──────────────────────────────────────────────\n");
     print!("{}", terminal(&accepted, &opts));
     println!("\n── diff: pump starts 3 cycles later and faults at 24 ─────\n");
     print!(

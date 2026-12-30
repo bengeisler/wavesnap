@@ -16,9 +16,9 @@ use super::plot::{
     starts_sample, truncate, visible_span,
 };
 use crate::diff::Diff;
+use crate::recording::Recording;
 use crate::signal::Interpolation;
 use crate::time::Tick;
-use crate::waveform::Waveform;
 
 /// Font size and the assumed width of one monospace character.
 const FONT: f64 = 12.0;
@@ -105,11 +105,11 @@ struct PlotSpec<'a> {
     spans: &'a [Range<Tick>],
 }
 
-pub(super) fn waveform(w: &Waveform) -> String {
-    draw(&Picture::of_waveform(w), false)
+pub(super) fn recording(w: &Recording) -> String {
+    draw(&Picture::of_recording(w), false)
 }
 
-pub(super) fn diff(old: &Waveform, new: &Waveform, diff: &Diff) -> String {
+pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff) -> String {
     draw(&Picture::of_diff(old, new, diff, false), true)
 }
 
@@ -786,12 +786,12 @@ mod tests {
 
     use super::*;
     use crate::diff::diff as compute_diff;
+    use crate::recording::arbitrary;
     use crate::signal::Scale;
-    use crate::waveform::arbitrary;
     use crate::{Recorder, Timebase};
 
     /// The pump of the terminal tests, with a fault text.
-    fn pump(start: u64, fault: Option<u64>, end: u64) -> Waveform {
+    fn pump(start: u64, fault: Option<u64>, end: u64) -> Recording {
         let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
         let on = rec.bool("pump.on");
         let level = rec.int::<u16>("pump.level");
@@ -853,7 +853,7 @@ mod tests {
         rec.set(note, &words);
         rec.log(&"x".repeat(500));
         let w = rec.finish();
-        let svg = waveform(&w);
+        let svg = recording(&w);
         assert_well_formed(&svg);
         #[allow(clippy::cast_precision_loss, reason = "short texts")]
         for (x, anchored, shown) in texts(&svg) {
@@ -869,7 +869,7 @@ mod tests {
         // Without any tick there is no plot, but still room for text.
         let mut rec = Recorder::new(Timebase::ticks());
         rec.describe("nothing but a description");
-        assert!(image_width(&waveform(&rec.finish())) > 200.0);
+        assert!(image_width(&recording(&rec.finish())) > 200.0);
     }
 
     #[test]
@@ -908,7 +908,7 @@ mod tests {
             rec.set(on, t % 10 > 4);
             rec.set(late, (395..450).contains(&t));
         }
-        let svg = waveform(&rec.finish());
+        let svg = recording(&rec.finish());
         let lengths: Vec<_> = texts(&svg)
             .into_iter()
             .filter(|(_, _, s)| s.ends_with(" ticks"))
@@ -931,7 +931,7 @@ mod tests {
             rec.tick(i * 1000 + 1);
             rec.set(on, false);
         }
-        let svg = waveform(&rec.finish());
+        let svg = recording(&rec.finish());
         let axis: Vec<_> = svg
             .split("<text")
             .skip(1)
@@ -968,8 +968,8 @@ mod tests {
     }
 
     #[test]
-    fn waveform_svg() {
-        let svg = waveform(&pump(3, Some(6), 16));
+    fn recording_svg() {
+        let svg = recording(&pump(3, Some(6), 16));
         assert_well_formed(&svg);
         insta::assert_snapshot!(svg);
     }
@@ -1008,10 +1008,10 @@ mod tests {
     }
 
     proptest! {
-        /// Any waveform and diff renders to a well-formed, finite SVG.
+        /// Any recording and diff renders to a well-formed, finite SVG.
         #[test]
-        fn renders_anything((a, b) in (arbitrary::waveform(), arbitrary::waveform())) {
-            assert_well_formed(&waveform(&a));
+        fn renders_anything((a, b) in (arbitrary::recording(), arbitrary::recording())) {
+            assert_well_formed(&recording(&a));
             assert_well_formed(&diff(&a, &b, &compute_diff(&a, &b)));
         }
     }

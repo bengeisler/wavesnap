@@ -1,6 +1,6 @@
-//! `cargo wavesnap`: review and render wavesnap waveform snapshots.
+//! `cargo wavesnap`: review and draw snapshots of recordings.
 //!
-//! A failing [`assert_waveform`](wavesnap::assert_waveform) writes the new snapshot next to the
+//! A failing [`assert_snapshot`](wavesnap::assert_snapshot) writes the new snapshot next to the
 //! accepted one as `<name>.wave.new` (a *pending* snapshot). This tool finds pending snapshots
 //! in the workspace and accepts or rejects them:
 //!
@@ -45,7 +45,7 @@ enum Cargo {
     Wavesnap(Cli),
 }
 
-/// Review and render wavesnap waveform snapshots.
+/// Review and draw snapshots of recordings.
 #[derive(Args)]
 #[command(version)]
 struct Cli {
@@ -166,20 +166,20 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Show { file } => {
             let shown = file.display().to_string();
             let snapshot = load(&file, &shown)?;
-            print!("{}", terminal(&snapshot.waveform, &opts));
+            print!("{}", terminal(&snapshot.recording, &opts));
             Ok(ExitCode::SUCCESS)
         }
         Command::Diff { old, new } => {
             let old = load(&old, &old.display().to_string())?;
             let new = load(&new, &new.display().to_string())?;
-            let diff = wavesnap::diff(&old.waveform, &new.waveform);
+            let diff = wavesnap::diff(&old.recording, &new.recording);
             if diff.is_empty() {
                 println!("no differences");
                 return Ok(ExitCode::SUCCESS);
             }
             print!(
                 "{}",
-                terminal_diff(&old.waveform, &new.waveform, &diff, &opts)
+                terminal_diff(&old.recording, &new.recording, &diff, &opts)
             );
             Ok(ExitCode::FAILURE)
         }

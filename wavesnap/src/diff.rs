@@ -1,19 +1,19 @@
-//! Comparing two waveforms: [`diff`]. The rules are documented on [`diff`].
+//! Comparing two recordings: [`diff`]. The rules are documented on [`diff`].
 
 use crate::format::write::annotation_line;
 use std::collections::HashMap;
 use std::ops::Range;
 
+use crate::recording::{LogEntry, Recording, Trace};
 use crate::signal::{CompareHint, DisplayHint, Kind, SignalDecl, SignalId, SignalPath};
 use crate::time::{Tick, Timebase};
 use crate::value::{UNDEFINED, Value};
-use crate::waveform::{LogEntry, Trace, Waveform};
 
-/// Compares an accepted waveform (`old`) with a new one.
+/// Compares an accepted recording (`old`) with a new one.
 ///
-/// # When two waveforms differ
+/// # When two recordings differ
 ///
-/// A snapshot test fails exactly when writing the new waveform would change the snapshot file,
+/// A snapshot test fails exactly when writing the new recording would change the snapshot file,
 /// its metadata ([`Header`](crate::format::Header)) excluded, with two exceptions that make comparisons semantic rather than textual:
 ///
 /// - **Reals within tolerance are equal.** `|old − new| ≤ tolerance`, with the tolerance taken
@@ -27,17 +27,17 @@ use crate::waveform::{LogEntry, Trace, Waveform};
 /// |---|---|
 /// | values | [`Change::Changed`] with the [`spans`](Change::Changed::spans) where they differ |
 /// | a signal's kind (`int u8` → `int u16`, `prec=2` → `prec=3`) | [`Change::Changed`] with [`kind`](Change::Changed::kind) |
-/// | a signal only in one waveform | [`Change::Added`], [`Change::Removed`] |
+/// | a signal only in one recording | [`Change::Added`], [`Change::Removed`] |
 /// | `end` | [`Diff::end`] |
 /// | log entries | [`Diff::log_removed`], [`Diff::log_added`] |
 /// | hints, timebase, description, markers and rulers, order of signals or log entries | [`Diff::notes`] |
 ///
-/// Values are compared on `[0, min(old end, new end))`; beyond that, only one waveform has data
+/// Values are compared on `[0, min(old end, new end))`; beyond that, only one recording has data
 /// and [`Diff::end`] reports it. When a kind changes, values are still compared where that
 /// means something: ints numerically, reals by exact value across precisions, enums by label.
 /// Values of different categories (a bool and a text) are never equal, but `x` always equals `x`.
 ///
-/// The diff holds no values; renderers read them from the two waveforms. Computing it merges
+/// The diff holds no values; renderers read them from the two recordings. Computing it merges
 /// change points and never walks ticks, so huge tick numbers cost nothing.
 ///
 /// # Example
@@ -45,7 +45,7 @@ use crate::waveform::{LogEntry, Trace, Waveform};
 /// ```
 /// use wavesnap::{Change, Recorder, Tick, Timebase, diff};
 ///
-/// fn record(start: u64) -> wavesnap::Waveform {
+/// fn record(start: u64) -> wavesnap::Recording {
 ///     let mut rec = Recorder::new(Timebase::ticks());
 ///     let on = rec.bool("pump.on");
 ///     for t in 0..10 {
@@ -55,7 +55,7 @@ use crate::waveform::{LogEntry, Trace, Waveform};
 ///     rec.finish()
 /// }
 ///
-/// // Same waveform: no differences.
+/// // Same recording: no differences.
 /// assert!(diff(&record(3), &record(3)).is_empty());
 ///
 /// // The pump now starts at tick 5 instead of 3: `pump.on` differs during ticks 3 and 4.
@@ -67,7 +67,7 @@ use crate::waveform::{LogEntry, Trace, Waveform};
 /// assert_eq!(*spans, [Tick(3)..Tick(5)]);
 /// ```
 #[must_use]
-pub fn diff(old: &Waveform, new: &Waveform) -> Diff {
+pub fn diff(old: &Recording, new: &Recording) -> Diff {
     let old_ids = ids_by_path(old);
     let new_ids = ids_by_path(new);
     let limit = old.end().min(new.end());
@@ -125,7 +125,7 @@ pub fn diff(old: &Waveform, new: &Waveform) -> Diff {
             new: new.timebase(),
         });
     }
-    let common = |w: &Waveform, other: &HashMap<&str, SignalId>| -> Vec<SignalPath> {
+    let common = |w: &Recording, other: &HashMap<&str, SignalId>| -> Vec<SignalPath> {
         w.signals()
             .iter()
             .filter(|d| other.contains_key(d.path.as_str()))
@@ -142,7 +142,7 @@ pub fn diff(old: &Waveform, new: &Waveform) -> Diff {
             new: new.description().map(str::to_owned),
         });
     }
-    let lines = |w: &Waveform| -> Vec<String> {
+    let lines = |w: &Recording| -> Vec<String> {
         w.annotations()
             .iter()
             .map(|a| annotation_line(w, a))
@@ -195,7 +195,7 @@ fn only(a: &[LogEntry], b: &[LogEntry]) -> Vec<LogEntry> {
         .collect()
 }
 
-/// The differences between two waveforms, see [`diff`].
+/// The differences between two recordings, see [`diff`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Diff {
@@ -204,12 +204,12 @@ pub struct Diff {
     pub signals: Vec<SignalDiff>,
     /// `(old end, new end)` if the ends differ.
     pub end: Option<(Tick, Tick)>,
-    /// Log entries only in the old waveform. Entries that only changed their order within a tick
+    /// Log entries only in the old recording. Entries that only changed their order within a tick
     /// are a [`Note::LogOrder`].
     pub log_removed: Vec<LogEntry>,
-    /// Log entries only in the new waveform.
+    /// Log entries only in the new recording.
     pub log_added: Vec<LogEntry>,
-    /// Differences that only change how the waveform is shown. They still fail a test, because
+    /// Differences that only change how the recording is shown. They still fail a test, because
     /// the snapshot file would change; notes say why.
     pub notes: Vec<Note>,
 }
@@ -248,7 +248,7 @@ impl Diff {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SignalDiff {
-    /// The signal's path, in both waveforms.
+    /// The signal's path, in both recordings.
     pub path: SignalPath,
     /// What changed.
     pub change: Change,
@@ -281,9 +281,9 @@ pub struct SignalDiff {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Change {
-    /// Only in the new waveform.
+    /// Only in the new recording.
     Added,
-    /// Only in the old waveform.
+    /// Only in the old recording.
     Removed,
     /// In both, with a different kind or different values.
     #[non_exhaustive]
@@ -326,7 +326,7 @@ pub enum Note {
         /// After.
         new: Timebase,
     },
-    /// Signals present in both waveforms are declared in a different order.
+    /// Signals present in both recordings are declared in a different order.
     SignalOrder,
     /// A signal's display or compare hints changed.
     #[non_exhaustive]
@@ -358,7 +358,7 @@ pub enum Note {
     LogOrder,
 }
 
-fn ids_by_path(w: &Waveform) -> HashMap<&str, SignalId> {
+fn ids_by_path(w: &Recording) -> HashMap<&str, SignalId> {
     w.ids().map(|id| (w.decl(id).path.as_str(), id)).collect()
 }
 
@@ -418,7 +418,7 @@ fn same_value(old: &Value, od: &SignalDecl, new: &Value, nd: &SignalDecl) -> boo
         (Value::Enum(a), Value::Enum(b)) => label(od, *a) == label(nd, *b),
         (Value::Real(a), Value::Real(b)) => {
             let (Kind::Real { prec: pa }, Kind::Real { prec: pb }) = (&od.kind, &nd.kind) else {
-                unreachable!("waveform invariant: real values only on real signals")
+                unreachable!("recording invariant: real values only on real signals")
             };
             reals_close(*a, *pa, *b, *pb, nd.compare.tolerance)
         }
@@ -428,7 +428,7 @@ fn same_value(old: &Value, od: &SignalDecl, new: &Value, nd: &SignalDecl) -> boo
 
 fn label(decl: &SignalDecl, index: u32) -> &str {
     let Kind::Enum { variants } = &decl.kind else {
-        unreachable!("waveform invariant: enum values only on enum signals")
+        unreachable!("recording invariant: enum values only on enum signals")
     };
     &variants[index as usize]
 }
@@ -447,7 +447,7 @@ mod tests {
 
     use super::*;
     use crate::format::Snapshot;
-    use crate::waveform::arbitrary;
+    use crate::recording::arbitrary;
     use crate::{Radix, Recorder};
 
     #[test]
@@ -563,14 +563,14 @@ mod tests {
     }
 
     /// The body of a snapshot file: everything after the header.
-    fn body(w: &Waveform) -> String {
+    fn body(w: &Recording) -> String {
         let text = Snapshot::new(w.clone()).to_string();
         let start = text[4..].find("---\n").unwrap() + 8;
         text[start..].to_owned()
     }
 
-    /// The header lines that come from the waveform.
-    fn waveform_header(w: &Waveform) -> Vec<String> {
+    /// The header lines that come from the recording.
+    fn recording_header(w: &Recording) -> Vec<String> {
         Snapshot::new(w.clone())
             .to_string()
             .lines()
@@ -583,7 +583,7 @@ mod tests {
             .collect()
     }
 
-    fn without_tolerance(w: &Waveform) -> Waveform {
+    fn without_tolerance(w: &Recording) -> Recording {
         let mut signals = w.signals().to_vec();
         for s in &mut signals {
             s.compare.tolerance = 0;
@@ -595,7 +595,7 @@ mod tests {
     }
 
     /// Value at `t` by brute force, for the reference implementation.
-    fn values_differ(old: &Waveform, new: &Waveform, path: &str, t: Tick) -> bool {
+    fn values_differ(old: &Recording, new: &Recording, path: &str, t: Tick) -> bool {
         let (o, n) = (old.lookup(path).unwrap(), new.lookup(path).unwrap());
         !same_value(
             old.value_at(o, t),
@@ -619,7 +619,7 @@ mod tests {
     }
 
     /// `w` with `tweak` applied to every signal it fits; `None` if nothing changed.
-    fn tweaked(w: &Waveform, tweak: Tweak) -> Option<Waveform> {
+    fn tweaked(w: &Recording, tweak: Tweak) -> Option<Recording> {
         let mut signals = w.signals().to_vec();
         let mut traces: Vec<Vec<(Tick, Value)>> =
             w.ids().map(|id| w.trace(id).changes().to_vec()).collect();
@@ -690,9 +690,9 @@ mod tests {
         (tweaked != *w).then_some(tweaked)
     }
 
-    /// A pair of waveforms that are often similar: the second is the first, the first with one
-    /// value replaced, the first with one [`Tweak`], or an unrelated waveform.
-    fn pair() -> impl Strategy<Value = (Waveform, Waveform)> {
+    /// A pair of recordings that are often similar: the second is the first, the first with one
+    /// value replaced, the first with one [`Tweak`], or an unrelated recording.
+    fn pair() -> impl Strategy<Value = (Recording, Recording)> {
         let tweak = prop_oneof![
             Just(Tweak::Widen),
             Just(Tweak::Unit),
@@ -702,18 +702,18 @@ mod tests {
             Just(Tweak::ReverseOrder),
         ];
         prop_oneof![
-            arbitrary::waveform().prop_map(|w| (w.clone(), w)),
-            (arbitrary::waveform(), tweak).prop_filter_map("tweak changed nothing", |(w, t)| {
+            arbitrary::recording().prop_map(|w| (w.clone(), w)),
+            (arbitrary::recording(), tweak).prop_filter_map("tweak changed nothing", |(w, t)| {
                 tweaked(&w, t).map(|t| (w, t))
             }),
-            arbitrary::waveform_with_one_change()
+            arbitrary::recording_with_one_change()
                 .prop_map(|(w, id, i, v)| { (w.clone(), arbitrary::replace_value(&w, id, i, v)) }),
-            (arbitrary::waveform(), arbitrary::waveform()),
+            (arbitrary::recording(), arbitrary::recording()),
         ]
     }
 
-    /// A waveform of 10 ticks with `entries` logged.
-    fn logged(entries: &[(u64, &str)]) -> Waveform {
+    /// A recording of 10 ticks with `entries` logged.
+    fn logged(entries: &[(u64, &str)]) -> Recording {
         let mut rec = Recorder::new(Timebase::ticks());
         for (tick, text) in entries {
             rec.tick(*tick);
@@ -771,7 +771,7 @@ mod tests {
 
     proptest! {
         #[test]
-        fn identical_waveforms_have_no_diff(w in arbitrary::waveform()) {
+        fn identical_recordings_have_no_diff(w in arbitrary::recording()) {
             prop_assert!(diff(&w, &w).is_empty());
         }
 
@@ -840,7 +840,7 @@ mod tests {
         #[test]
         fn empty_iff_file_unchanged((a, b) in pair()) {
             let (a, b) = (without_tolerance(&a), without_tolerance(&b));
-            let same_file = body(&a) == body(&b) && waveform_header(&a) == waveform_header(&b);
+            let same_file = body(&a) == body(&b) && recording_header(&a) == recording_header(&b);
             prop_assert_eq!(diff(&a, &b).is_empty(), same_file);
         }
     }

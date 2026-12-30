@@ -39,7 +39,7 @@
 //! 1. **Header** between `---` lines: `key: value`, flat, no nesting. Keys in this order, optional
 //!    ones omitted: `version`, `source`, `expression`, `description`, `time-unit`, `period`, then
 //!    extra keys ([`Header::insert_extra`]) in insertion order. The description and timebase
-//!    belong to the [`Waveform`] and are compared; the rest is metadata.
+//!    belong to the [`Recording`] and are compared; the rest is metadata.
 //! 2. **Declarations:** one `signal <path> <kind>` line per signal, in declaration order; then
 //!    one line per [marker or ruler](#markers-and-rulers), in declaration order.
 //! 3. A blank line.
@@ -47,7 +47,7 @@
 //!    `  <path>=<value>` (two spaces), in declaration order, then its [log
 //!    entries](#log) as `  * <text>`, in their order. Only ticks with changes or log entries
 //!    appear.
-//! 5. **End:** `end @<tick>`, the exclusive end of the waveform.
+//! 5. **End:** `end @<tick>`, the exclusive end of the recording.
 //!
 //! # Declarations
 //!
@@ -142,7 +142,7 @@ use std::str::FromStr;
 
 pub use error::ParseError;
 
-use crate::waveform::Waveform;
+use crate::recording::Recording;
 
 /// The newest version of the file format this crate reads and writes. Files are written with the
 /// lowest version that has what they use: 1 without markers, rulers and log entries, 2 with
@@ -159,7 +159,7 @@ const RESERVED_KEYS: [&str; 6] = [
     "period",
 ];
 
-/// A snapshot file: metadata plus the waveform.
+/// A snapshot file: metadata plus the recording.
 ///
 /// `to_string()` produces the file content (see the [module docs](self) for the format).
 ///
@@ -197,16 +197,16 @@ pub struct Snapshot {
     /// Metadata.
     pub header: Header,
     /// The recorded signals.
-    pub waveform: Waveform,
+    pub recording: Recording,
 }
 
 impl Snapshot {
     /// A snapshot with an empty header.
     #[must_use]
-    pub fn new(waveform: Waveform) -> Self {
+    pub fn new(recording: Recording) -> Self {
         Self {
             header: Header::default(),
-            waveform,
+            recording,
         }
     }
 }
@@ -238,7 +238,7 @@ impl fmt::Display for Snapshot {
 /// end @4
 /// ";
 /// let snapshot: Snapshot = text.parse()?;
-/// let w = &snapshot.waveform;
+/// let w = &snapshot.recording;
 /// let on = w.lookup("pump.on").unwrap();
 /// assert_eq!(w.value_at(on, Tick(2)), &Value::Bool(false));
 /// assert_eq!(w.value_at(on, Tick(3)), &Value::Bool(true));
@@ -260,7 +260,7 @@ impl FromStr for Snapshot {
 
 /// Snapshot metadata. Never affects comparison.
 ///
-/// The timebase and description are part of the [`Waveform`]; the header holds where the
+/// The timebase and description are part of the [`Recording`]; the header holds where the
 /// snapshot came from.
 ///
 /// ```

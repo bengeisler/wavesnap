@@ -1,7 +1,7 @@
 [package]
 name = "wavesnap"
 version = "0.1.0"
-description = "Waveform snapshot testing"
+description = "Snapshot testing for what a system does over time"
 keywords = ["snapshot", "testing", "waveform"]
 categories = ["development-tools::testing"]
 edition.workspace = true

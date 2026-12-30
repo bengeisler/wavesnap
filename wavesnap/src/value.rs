@@ -21,14 +21,14 @@ use crate::signal::Kind;
 /// rec.tick(1);
 /// rec.set(pressure, 1.25);
 /// rec.set(state, "Run");
-/// let waveform = rec.finish();
+/// let recording = rec.finish();
 ///
 /// // Before the first sample, every signal is undefined.
-/// assert_eq!(waveform.value_at(pressure.id(), Tick(0)), &Value::Undefined);
+/// assert_eq!(recording.value_at(pressure.id(), Tick(0)), &Value::Undefined);
 /// // Reals are fixed point: 1.25 at prec 2 is stored as 125.
-/// assert_eq!(waveform.value_at(pressure.id(), Tick(1)), &Value::Real(125));
+/// assert_eq!(recording.value_at(pressure.id(), Tick(1)), &Value::Real(125));
 /// // Enums store the variant index; the label lives in the declaration.
-/// assert_eq!(waveform.value_at(state.id(), Tick(1)), &Value::Enum(1));
+/// assert_eq!(recording.value_at(state.id(), Tick(1)), &Value::Enum(1));
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]

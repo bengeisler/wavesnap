@@ -1,5 +1,5 @@
-//! The test runtime: [`assert_waveform`] and [`check`]. Files and update modes are documented
-//! on [`assert_waveform`].
+//! The test runtime: [`assert_snapshot`] and [`check`]. Files and update modes are documented
+//! on [`assert_snapshot`].
 
 use std::fmt::Write as _;
 use std::panic::Location;
@@ -8,10 +8,10 @@ use std::{env, fs, io};
 
 use crate::diff::{Diff, diff};
 use crate::format::Snapshot;
+use crate::recording::Recording;
 use crate::render::{self, TermOptions, terminal, terminal_diff};
-use crate::waveform::Waveform;
 
-/// Compares `waveform` with the accepted snapshot `name` and panics with a drawing of the
+/// Compares `recording` with the accepted snapshot `name` and panics with a drawing of the
 /// differences if they differ.
 ///
 /// # Where snapshots live
@@ -26,7 +26,7 @@ use crate::waveform::Waveform;
 /// | `tests/snapshots/pump__startup.wave.new`, `.svg.new` | a new snapshot waiting for review |
 /// | `tests/snapshots/pump__startup.diff.svg` | an image of the differences, while pending |
 ///
-/// Images let pull requests show the waveform; `cargo wavesnap accept` moves them along with
+/// Images let pull requests show the recording; `cargo wavesnap accept` moves them along with
 /// the snapshot.
 ///
 /// In a doctest, they are in `src/snapshots/` and named `doc__startup.wave`, so a name can be used
@@ -49,7 +49,7 @@ use crate::waveform::Waveform;
 /// # Example
 ///
 /// ```no_run
-/// use wavesnap::{Recorder, Timebase, assert_waveform};
+/// use wavesnap::{Recorder, Timebase, assert_snapshot};
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// let on = rec.bool("pump.on");
@@ -57,13 +57,13 @@ use crate::waveform::Waveform;
 ///     rec.tick(t);
 ///     rec.set(on, t >= 5);
 /// }
-/// assert_waveform("startup", &rec.finish());
+/// assert_snapshot("startup", &rec.finish());
 /// ```
 ///
 /// If the accepted snapshot has the pump starting at tick 3, the test fails with:
 ///
 /// ```text
-/// waveform snapshot `startup` differs (tests/pump.rs:12)
+/// snapshot `startup` differs (tests/pump.rs:12)
 ///   accepted: tests/snapshots/pump__startup.wave
 ///   new:      tests/snapshots/pump__startup.wave.new
 ///
@@ -82,8 +82,8 @@ use crate::waveform::Waveform;
 /// If the snapshot differs or doesn't exist yet (unless `WAVESNAP_UPDATE=always`), and on the
 /// errors listed under [`check`].
 #[track_caller]
-pub fn assert_waveform(name: &str, waveform: &Waveform) {
-    let outcome = check(name, waveform);
+pub fn assert_snapshot(name: &str, recording: &Recording) {
+    let outcome = check(name, recording);
     assert!(
         outcome.passed(),
         "{}",
@@ -91,14 +91,14 @@ pub fn assert_waveform(name: &str, waveform: &Waveform) {
     );
 }
 
-/// Like [`assert_waveform`] (same files and update modes), but returns the [`Outcome`] instead
+/// Like [`assert_snapshot`] (same files and update modes), but returns the [`Outcome`] instead
 /// of panicking on a mismatch.
 ///
 /// ```no_run
 /// use wavesnap::{Outcome, Recorder, Timebase, check};
 ///
-/// let waveform = Recorder::new(Timebase::ticks()).finish();
-/// match check("empty", &waveform) {
+/// let recording = Recorder::new(Timebase::ticks()).finish();
+/// match check("empty", &recording) {
 ///     Outcome::Mismatch { diff, .. } => eprintln!("{} signals differ", diff.signals.len()),
 ///     other => assert!(other.passed()),
 /// }
@@ -112,7 +112,7 @@ pub fn assert_waveform(name: &str, waveform: &Waveform) {
 /// - The accepted snapshot can't be read or parsed, or a snapshot can't be written.
 #[track_caller]
 #[must_use]
-pub fn check(name: &str, waveform: &Waveform) -> Outcome {
+pub fn check(name: &str, recording: &Recording) -> Outcome {
     let caller = Location::caller();
     let files = SnapshotFiles::for_caller(caller.file(), name);
     let source = format!("{}:{}", caller.file(), caller.line());
@@ -120,7 +120,7 @@ pub fn check(name: &str, waveform: &Waveform) -> Outcome {
         env::var("WAVESNAP_UPDATE").ok().as_deref(),
         env::var("CI").ok().as_deref(),
     );
-    check_files(&files, name, &source, waveform, mode)
+    check_files(&files, name, &source, recording, mode)
 }
 
 /// What [`check`] found and did.
@@ -128,7 +128,7 @@ pub fn check(name: &str, waveform: &Waveform) -> Outcome {
 #[non_exhaustive]
 #[allow(
     clippy::large_enum_variant,
-    reason = "one per assertion; boxing the waveforms would only complicate matching"
+    reason = "one per assertion; boxing the recordings would only complicate matching"
 )]
 pub enum Outcome {
     /// The snapshot matches.
@@ -146,8 +146,8 @@ pub enum Outcome {
         name: String,
         /// Where the assertion is: `file:line`.
         source: String,
-        /// The waveform to review.
-        new: Waveform,
+        /// The recording to review.
+        new: Recording,
         /// Where it was written for review; `None` with `WAVESNAP_UPDATE=no`.
         pending: Option<PathBuf>,
     },
@@ -160,10 +160,10 @@ pub enum Outcome {
         source: String,
         /// The accepted snapshot file.
         accepted: PathBuf,
-        /// The accepted waveform.
-        old: Waveform,
-        /// The new waveform.
-        new: Waveform,
+        /// The accepted recording.
+        old: Recording,
+        /// The new recording.
+        new: Recording,
         /// `diff(old, new)`.
         diff: Diff,
         /// Where `new` was written for review; `None` with `WAVESNAP_UPDATE=no`.
@@ -184,7 +184,7 @@ impl Outcome {
         matches!(self, Outcome::Match | Outcome::Accepted { .. })
     }
 
-    /// The failure message of [`assert_waveform`]; empty if the test passed.
+    /// The failure message of [`assert_snapshot`]; empty if the test passed.
     ///
     /// ```
     /// use wavesnap::render::TermOptions;
@@ -209,7 +209,7 @@ impl Outcome {
                 new,
                 pending,
             } => {
-                writeln!(out, "no accepted waveform snapshot `{name}` ({source})")
+                writeln!(out, "no accepted snapshot `{name}` ({source})")
                     .expect("writing to a String");
                 pending_line(&mut out, "new: ", pending);
                 out.push('\n');
@@ -225,8 +225,7 @@ impl Outcome {
                 pending,
                 diff_image,
             } => {
-                writeln!(out, "waveform snapshot `{name}` differs ({source})")
-                    .expect("writing to a String");
+                writeln!(out, "snapshot `{name}` differs ({source})").expect("writing to a String");
                 writeln!(out, "  accepted: {}", accepted.display()).expect("writing to a String");
                 pending_line(&mut out, "new:      ", pending);
                 if let Some(image) = diff_image {
@@ -255,7 +254,7 @@ impl Outcome {
     }
 }
 
-/// `WAVESNAP_UPDATE`, see [`assert_waveform`].
+/// `WAVESNAP_UPDATE`, see [`assert_snapshot`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UpdateMode {
     No,
@@ -394,10 +393,10 @@ fn check_files(
     files: &SnapshotFiles,
     name: &str,
     source: &str,
-    waveform: &Waveform,
+    recording: &Recording,
     mode: UpdateMode,
 ) -> Outcome {
-    let mut snapshot = Snapshot::new(waveform.clone());
+    let mut snapshot = Snapshot::new(recording.clone());
     snapshot.header.source = Some(source.to_owned());
     let write = |path: &Path, content: &str| {
         if let Some(dir) = path.parent() {
@@ -418,7 +417,7 @@ fn check_files(
 
     let old = match fs::read_to_string(&files.accepted) {
         Ok(text) => match text.parse::<Snapshot>() {
-            Ok(old) => Some(old.waveform),
+            Ok(old) => Some(old.recording),
             Err(e) => panic!(
                 "wavesnap: {}",
                 e.with_path(files.accepted_shown.display().to_string())
@@ -427,7 +426,7 @@ fn check_files(
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => fail("read", &files.accepted, &e),
     };
-    let diff = old.as_ref().map(|old| diff(old, waveform));
+    let diff = old.as_ref().map(|old| diff(old, recording));
     if let (Some(old), true) = (&old, diff.as_ref().is_some_and(Diff::is_empty)) {
         remove_pending();
         // A missing or outdated image (e.g. after a renderer change) is (re)written; docs may
@@ -443,7 +442,7 @@ fn check_files(
     let (pending, diff_image) = match mode {
         UpdateMode::Always => {
             write(&files.accepted, &snapshot.to_string());
-            write(&files.image(), &render::svg(waveform));
+            write(&files.image(), &render::svg(recording));
             remove_pending();
             return Outcome::Accepted {
                 path: files.accepted_shown.clone(),
@@ -451,9 +450,9 @@ fn check_files(
         }
         UpdateMode::New => {
             write(&files.pending, &snapshot.to_string());
-            write(&files.pending_image(), &render::svg(waveform));
+            write(&files.pending_image(), &render::svg(recording));
             let diff_image = if let (Some(old), Some(diff)) = (&old, &diff) {
-                write(&files.diff_image(), &render::svg_diff(old, waveform, diff));
+                write(&files.diff_image(), &render::svg_diff(old, recording, diff));
                 Some(files.accepted_shown.with_extension("diff.svg"))
             } else {
                 remove(&files.diff_image());
@@ -469,7 +468,7 @@ fn check_files(
             source: source.to_owned(),
             accepted: files.accepted_shown.clone(),
             old,
-            new: waveform.clone(),
+            new: recording.clone(),
             diff,
             pending,
             diff_image,
@@ -477,7 +476,7 @@ fn check_files(
         _ => Outcome::New {
             name: name.to_owned(),
             source: source.to_owned(),
-            new: waveform.clone(),
+            new: recording.clone(),
             pending,
         },
     }
@@ -520,7 +519,7 @@ mod tests {
         }
     }
 
-    fn pump(start: u64) -> Waveform {
+    fn pump(start: u64) -> Recording {
         let mut rec = Recorder::new(Timebase::ticks());
         let on = rec.bool("pump.on");
         for t in 0..8 {
@@ -530,7 +529,7 @@ mod tests {
         rec.finish()
     }
 
-    fn run(files: &SnapshotFiles, w: &Waveform, mode: UpdateMode) -> Outcome {
+    fn run(files: &SnapshotFiles, w: &Recording, mode: UpdateMode) -> Outcome {
         check_files(files, "startup", "tests/pump.rs:12", w, mode)
     }
 
@@ -568,7 +567,7 @@ mod tests {
             matches!(&outcome, Outcome::New { pending: Some(p), .. } if p == &files.pending_shown)
         );
         let written: Snapshot = fs::read_to_string(&files.pending).unwrap().parse().unwrap();
-        assert_eq!(written.waveform, pump(3));
+        assert_eq!(written.recording, pump(3));
         assert_eq!(written.header.source.as_deref(), Some("tests/pump.rs:12"));
         assert!(!files.accepted.exists());
 

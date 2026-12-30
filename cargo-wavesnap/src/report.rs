@@ -1,6 +1,6 @@
 //! `cargo wavesnap report`: one self-contained HTML page with all pending snapshots.
 //!
-//! Per snapshot: path, status, source, the image (diff for changed snapshots, the waveform for
+//! Per snapshot: path, status, source, the image (diff for changed snapshots, the recording for
 //! new ones) with zoom buttons, the line diff of the `.wave` files, and the commands to accept or
 //! reject it. Images are embedded as `data:` URIs (which also keeps their CSS apart), and the
 //! page has no external resources, so it works offline and can be attached to a CI run.
@@ -87,19 +87,19 @@ fn entry(html: &mut String, i: usize, p: &Pending) {
     };
     let image = match &old {
         Some(old) => {
-            let diff = wavesnap::diff(&old.waveform, &new.waveform);
+            let diff = wavesnap::diff(&old.recording, &new.recording);
             if diff.is_empty() {
                 html.push_str("<p>No differences to the accepted snapshot.</p>");
             }
-            svg_diff(&old.waveform, &new.waveform, &diff)
+            svg_diff(&old.recording, &new.recording, &diff)
         }
-        None => svg(&new.waveform),
+        None => svg(&new.recording),
     };
     let _ = write!(
         html,
         "<div class=\"zoom\"><button data-zoom=\"1\" class=\"on\">1×</button>\
          <button data-zoom=\"2\">2×</button><button data-zoom=\"4\">4×</button></div>\
-         <div class=\"image\"><img alt=\"waveform of {}\" src=\"data:image/svg+xml;base64,{}\"></div>",
+         <div class=\"image\"><img alt=\"recording of {}\" src=\"data:image/svg+xml;base64,{}\"></div>",
         escape(&p.shown),
         base64(image.as_bytes())
     );

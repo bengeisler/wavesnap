@@ -53,13 +53,13 @@ use crate::value::{Value, quantize};
 ///     }
 ///     rec.sample_with("pump", &pump, sample_pump);
 /// }
-/// let waveform = rec.finish();
+/// let recording = rec.finish();
 ///
-/// let paths: Vec<_> = waveform.signals().iter().map(|d| d.path.to_string()).collect();
+/// let paths: Vec<_> = recording.signals().iter().map(|d| d.path.to_string()).collect();
 /// assert_eq!(paths, ["pump.level", "pump.state", "pump.motor.on", "pump.motor.current"]);
 ///
-/// let current = waveform.lookup("pump.motor.current").unwrap();
-/// assert_eq!(waveform.value_at(current, Tick(3)), &Value::Real(32)); // 3.25 → 3.2 (tie, to even)
+/// let current = recording.lookup("pump.motor.current").unwrap();
+/// assert_eq!(recording.value_at(current, Tick(3)), &Value::Real(32)); // 3.25 → 3.2 (tie, to even)
 /// ```
 ///
 /// # Performance
@@ -126,9 +126,9 @@ impl Recorder {
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// rec.sample_with("valve", &Valve { open: true }, sample_valve);
-    /// let waveform = rec.finish();
-    /// let open = waveform.lookup("valve.open").unwrap();
-    /// assert_eq!(waveform.value_at(open, Tick(0)), &Value::Bool(true));
+    /// let recording = rec.finish();
+    /// let open = recording.lookup("valve.open").unwrap();
+    /// assert_eq!(recording.value_at(open, Tick(0)), &Value::Bool(true));
     /// ```
     ///
     /// # Panics
@@ -1267,7 +1267,7 @@ mod tests {
 
     use std::time::Duration;
 
-    use crate::{Kind, Recorder, Sampler, Tick, Timebase, Value, Waveform};
+    use crate::{Kind, Recorder, Recording, Sampler, Tick, Timebase, Value};
 
     #[test]
     fn a_label_is_written_even_if_the_slot_has_it() {
@@ -1391,12 +1391,12 @@ mod tests {
         );
     }
 
-    fn at(w: &Waveform, path: &str, t: u64) -> Value {
+    fn at(w: &Recording, path: &str, t: u64) -> Value {
         let id = w.lookup(path).unwrap_or_else(|| panic!("no signal {path}"));
         w.value_at(id, Tick(t)).clone()
     }
 
-    fn labels(w: &Waveform, path: &str) -> Vec<String> {
+    fn labels(w: &Recording, path: &str) -> Vec<String> {
         let Kind::Enum { variants } = &w.decl(w.lookup(path).unwrap()).kind else {
             panic!("{path} is not an enum");
         };
@@ -1762,7 +1762,7 @@ mod tests {
         use proptest::collection::vec;
         use proptest::prelude::*;
 
-        use crate::{Enum, Real, Recorder, Sampler, Signal, Text, Timebase, Waveform};
+        use crate::{Enum, Real, Recorder, Recording, Sampler, Signal, Text, Timebase};
 
         #[derive(Debug, Clone)]
         enum Mode {
@@ -1876,7 +1876,7 @@ mod tests {
             }
         }
 
-        fn via_sampler(steps: &[(u64, Vec<usize>, State)]) -> Waveform {
+        fn via_sampler(steps: &[(u64, Vec<usize>, State)]) -> Recording {
             let mut rec = Recorder::new(Timebase::ticks());
             let mut t = 0;
             for (dt, order, st) in steps {
@@ -2007,7 +2007,7 @@ mod tests {
             }
         }
 
-        fn via_handles(steps: &[(u64, Vec<usize>, State)]) -> Waveform {
+        fn via_handles(steps: &[(u64, Vec<usize>, State)]) -> Recording {
             let mut reference = Reference {
                 rec: Recorder::new(Timebase::ticks()),
                 handles: HashMap::new(),
@@ -2022,7 +2022,7 @@ mod tests {
             reference.rec.finish()
         }
 
-        fn via_macro(states: &[State]) -> Waveform {
+        fn via_macro(states: &[State]) -> Recording {
             fn sample_inner(s: &mut Sampler, i: &Inner) {
                 crate::sample!(s, i => { on, level });
             }

@@ -1,6 +1,6 @@
-//! Immutable waveform data.
+//! Immutable recording data.
 //!
-//! [`Waveform`] is the read-only result. The crate-private [`builder`] is the only way to create
+//! [`Recording`] is the read-only result. The crate-private [`builder`] is the only way to create
 //! one, and owns all invariants.
 
 #[cfg(test)]
@@ -17,12 +17,12 @@ use crate::value::{UNDEFINED, Value};
 /// Recorded signals over time. Built by [`Recorder`](crate::Recorder), or parsed from a
 /// snapshot file.
 ///
-/// A waveform covers the ticks `[0, end)`. Each signal has a declaration ([`SignalDecl`]) and a
+/// A recording covers the ticks `[0, end)`. Each signal has a declaration ([`SignalDecl`]) and a
 /// [`Trace`] of change points, both in declaration order.
 ///
 /// # Canonical form
 ///
-/// Every waveform satisfies these invariants, so one signal history has exactly one
+/// Every recording satisfies these invariants, so one signal history has exactly one
 /// representation:
 ///
 /// - signal paths are unique, and no path is also a group of another (`a` and `a.b`)
@@ -45,11 +45,11 @@ use crate::value::{UNDEFINED, Value};
 ///     rec.tick(t);
 ///     rec.set(on, (2..4).contains(&t)); // high at ticks 2 and 3
 /// }
-/// let waveform = rec.finish();
+/// let recording = rec.finish();
 ///
-/// assert_eq!(waveform.end(), Tick(6));
+/// assert_eq!(recording.end(), Tick(6));
 /// assert_eq!(
-///     waveform.trace(on.id()).changes(),
+///     recording.trace(on.id()).changes(),
 ///     [
 ///         (Tick(0), Value::Bool(false)),
 ///         (Tick(2), Value::Bool(true)),
@@ -58,7 +58,7 @@ use crate::value::{UNDEFINED, Value};
 /// );
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Waveform {
+pub struct Recording {
     timebase: Timebase,
     end: Tick,
     signals: Vec<SignalDecl>,
@@ -68,7 +68,7 @@ pub struct Waveform {
     log: Vec<LogEntry>,
 }
 
-/// A log entry: what happened at a tick, see [`Waveform::log`].
+/// A log entry: what happened at a tick, see [`Recording::log`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct LogEntry {
@@ -92,8 +92,8 @@ pub struct LogEntry {
 /// rec.set(level, 10);
 /// rec.tick(5);
 /// rec.set(level, 20);
-/// let waveform = rec.finish();
-/// let trace = waveform.trace(level.id());
+/// let recording = rec.finish();
+/// let trace = recording.trace(level.id());
 ///
 /// assert_eq!(trace.changes(), [(Tick(2), Value::Int(10)), (Tick(5), Value::Int(20))]);
 /// assert_eq!(trace.value_at(Tick(1)), &Value::Undefined);
@@ -114,7 +114,7 @@ impl Trace {
 
     /// The value at `tick` (sample-and-hold). Binary search, `O(log n)`.
     ///
-    /// Ticks at or after the waveform's end return the last value.
+    /// Ticks at or after the recording's end return the last value.
     #[must_use]
     pub fn value_at(&self, tick: Tick) -> &Value {
         let i = self.changes.partition_point(|(t, _)| *t <= tick);
@@ -126,23 +126,23 @@ impl Trace {
     }
 }
 
-impl Waveform {
+impl Recording {
     /// How ticks map to real time.
     #[must_use]
     pub fn timebase(&self) -> Timebase {
         self.timebase
     }
 
-    /// Exclusive end: the waveform covers `[0, end)`.
+    /// Exclusive end: the recording covers `[0, end)`.
     ///
-    /// Stored explicitly, so a quiet stretch after the last change still counts: a waveform that
+    /// Stored explicitly, so a quiet stretch after the last change still counts: a recording that
     /// ends at tick 100 differs from one ending at tick 50, even with identical changes.
     #[must_use]
     pub fn end(&self) -> Tick {
         self.end
     }
 
-    /// What the waveform shows, in one line. Set with
+    /// What the recording shows, in one line. Set with
     /// [`Recorder::describe`](crate::Recorder::describe).
     #[must_use]
     pub fn description(&self) -> Option<&str> {
@@ -188,9 +188,9 @@ impl Waveform {
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// rec.bool("a");
     /// rec.bool("b");
-    /// let waveform = rec.finish();
+    /// let recording = rec.finish();
     ///
-    /// let paths: Vec<_> = waveform.ids().map(|id| waveform.decl(id).path.to_string()).collect();
+    /// let paths: Vec<_> = recording.ids().map(|id| recording.decl(id).path.to_string()).collect();
     /// assert_eq!(paths, ["a", "b"]);
     /// ```
     pub fn ids(&self) -> impl Iterator<Item = SignalId> + use<> {
@@ -200,7 +200,7 @@ impl Waveform {
     /// Declaration of a signal.
     ///
     /// # Panics
-    /// If `id` does not belong to this waveform.
+    /// If `id` does not belong to this recording.
     #[must_use]
     pub fn decl(&self, id: SignalId) -> &SignalDecl {
         &self.signals[id.index()]
@@ -209,7 +209,7 @@ impl Waveform {
     /// Change points of a signal.
     ///
     /// # Panics
-    /// If `id` does not belong to this waveform.
+    /// If `id` does not belong to this recording.
     #[must_use]
     pub fn trace(&self, id: SignalId) -> &Trace {
         &self.traces[id.index()]
@@ -222,9 +222,9 @@ impl Waveform {
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let on = rec.bool("pump.on");
-    /// let waveform = rec.finish();
-    /// assert_eq!(waveform.lookup("pump.on"), Some(on.id()));
-    /// assert_eq!(waveform.lookup("pump"), None); // groups are not signals
+    /// let recording = rec.finish();
+    /// assert_eq!(recording.lookup("pump.on"), Some(on.id()));
+    /// assert_eq!(recording.lookup("pump"), None); // groups are not signals
     /// ```
     #[must_use]
     pub fn lookup(&self, path: &str) -> Option<SignalId> {
@@ -237,17 +237,17 @@ impl Waveform {
     /// The value of a signal at `tick`. Shorthand for `self.trace(id).value_at(tick)`.
     ///
     /// # Panics
-    /// If `id` does not belong to this waveform.
+    /// If `id` does not belong to this recording.
     #[must_use]
     pub fn value_at(&self, id: SignalId, tick: Tick) -> &Value {
         self.trace(id).value_at(tick)
     }
 
-    /// Re-verifies every invariant listed under [canonical form](Waveform#canonical-form).
+    /// Re-verifies every invariant listed under [canonical form](Recording#canonical-form).
     ///
     /// Independent of the builder's logic on purpose: it checks the result, not the steps. Called
     /// by a `debug_assert!` in the builder's `finish`, so by every test, for recorded and parsed
-    /// waveforms alike, and by the fuzz target. Returns a message naming the signal and tick of the
+    /// recordings alike, and by the fuzz target. Returns a message naming the signal and tick of the
     /// first violation.
     pub(crate) fn check_invariants(&self) -> Result<(), String> {
         if self.signals.len() != self.traces.len() {
@@ -337,8 +337,8 @@ mod tests {
     use super::*;
     use crate::Recorder;
 
-    /// A valid waveform of 3 ticks with `log` in place of its log.
-    fn with_log(log: &[(u64, &str)]) -> Waveform {
+    /// A valid recording of 3 ticks with `log` in place of its log.
+    fn with_log(log: &[(u64, &str)]) -> Recording {
         let mut rec = Recorder::new(Timebase::ticks());
         rec.tick(2);
         let mut w = rec.finish();

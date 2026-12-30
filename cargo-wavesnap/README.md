@@ -1,7 +1,7 @@
 # cargo-wavesnap
 
 Reviews the waveform snapshots of [`wavesnap`](https://crates.io/crates/wavesnap), snapshot
-testing for signals over time. A failing `assert_waveform` writes the new waveform next to the
+testing for signals over time. A failing `assert_snapshot` writes the new waveform next to the
 accepted one; this tool shows both and accepts or rejects the change.
 
 ```sh

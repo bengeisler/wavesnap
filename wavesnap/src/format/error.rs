@@ -4,9 +4,9 @@ use std::fmt;
 use std::ops::Range;
 
 use super::{FORMAT_VERSION, HeaderKeyError};
+use crate::recording::builder::BuildError;
 use crate::signal::PathError;
 use crate::time::Tick;
-use crate::waveform::builder::BuildError;
 
 /// Why a snapshot file could not be read, with the position of the problem.
 ///
@@ -211,7 +211,7 @@ pub(crate) enum ErrorKind {
     UnknownParam(String),
     /// A kind parameter or hint that doesn't fit; the text is the full message.
     InvalidParam(String),
-    /// Rejected by the [`WaveformBuilder`](crate::waveform::builder::WaveformBuilder).
+    /// Rejected by the [`RecordingBuilder`](crate::recording::builder::RecordingBuilder).
     Build(BuildError),
     ChangeBeforeTick,
     EmptyTick(Tick),

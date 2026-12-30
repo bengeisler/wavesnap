@@ -2,7 +2,7 @@
 source: wavesnap/src/runtime.rs
 expression: outcome.report(&opts)
 ---
-waveform snapshot `startup` differs (tests/pump.rs:12)
+snapshot `startup` differs (tests/pump.rs:12)
   accepted: tests/snapshots/pump__startup.wave
   new:      tests/snapshots/pump__startup.wave.new
   image:    tests/snapshots/pump__startup.diff.svg

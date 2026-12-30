@@ -4,10 +4,10 @@
 use std::fmt;
 use std::ops::Range;
 
+use crate::recording::Recording;
 use crate::signal::SignalId;
 use crate::time::Tick;
 use crate::value::Value;
-use crate::waveform::Waveform;
 
 /// A signal edge for [`Recorder::marker`](crate::Recorder::marker) and
 /// [`Recorder::ruler`](crate::Recorder::ruler). It occurs at every change of the signal that
@@ -98,7 +98,7 @@ impl fmt::Display for Event {
     }
 }
 
-/// A resolved edge of a signal in a waveform.
+/// A resolved edge of a signal in a recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Trigger {
     pub(crate) id: SignalId,
@@ -113,7 +113,7 @@ pub(crate) enum Edge {
     Becomes(Value),
 }
 
-/// A marker or ruler of a waveform.
+/// A marker or ruler of a recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Annotation {
     pub(crate) label: Box<str>,
@@ -129,7 +129,7 @@ pub(crate) enum AnnotationKind {
 }
 
 /// Where `trigger` occurs in `w`.
-pub(crate) fn occurrences(w: &Waveform, trigger: &Trigger) -> Vec<Tick> {
+pub(crate) fn occurrences(w: &Recording, trigger: &Trigger) -> Vec<Tick> {
     let changes = w.trace(trigger.id).changes();
     changes
         .iter()
@@ -150,7 +150,7 @@ pub(crate) fn occurrences(w: &Waveform, trigger: &Trigger) -> Vec<Tick> {
 
 /// A ruler's measurements: from each occurrence of `from` to the first occurrence of `to` at or
 /// after it (after it, if both are the same trigger), unless `from` occurs again first.
-pub(crate) fn measure(w: &Waveform, from: &Trigger, to: &Trigger) -> Vec<Range<Tick>> {
+pub(crate) fn measure(w: &Recording, from: &Trigger, to: &Trigger) -> Vec<Range<Tick>> {
     let starts = occurrences(w, from);
     let ends = occurrences(w, to);
     let same = from == to;
@@ -174,7 +174,7 @@ mod tests {
     use crate::{Recorder, Timebase};
 
     /// `on` is 0 1 1 0 1 0 0 1 (ticks 0..8), `n` counts 0 1 2 0 1 2 0 1.
-    fn waveform() -> Waveform {
+    fn recording() -> Recording {
         let mut rec = Recorder::new(Timebase::ticks());
         let on = rec.bool("on");
         let n = rec.int::<u8>("n");
@@ -198,7 +198,7 @@ mod tests {
         rec.finish()
     }
 
-    fn trigger(w: &Waveform, path: &str, edge: Edge) -> Trigger {
+    fn trigger(w: &Recording, path: &str, edge: Edge) -> Trigger {
         Trigger {
             id: w.lookup(path).unwrap(),
             edge,
@@ -211,7 +211,7 @@ mod tests {
 
     #[test]
     fn occurrences_skip_the_first_value() {
-        let w = waveform();
+        let w = recording();
         let at = |path, edge| occurrences(&w, &trigger(&w, path, edge));
         assert_eq!(at("on", Edge::Rise), ticks(&[1, 4, 7]));
         assert_eq!(at("on", Edge::Fall), ticks(&[3, 5]));
@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn rulers_pair_each_start_with_the_next_end_before_the_next_start() {
-        let w = waveform();
+        let w = recording();
         let measure = |from, to| measure(&w, &from, &to);
         let rise = || trigger(&w, "on", Edge::Rise);
         let fall = || trigger(&w, "on", Edge::Fall);

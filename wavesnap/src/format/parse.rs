@@ -3,7 +3,7 @@
 //! 1. Split into lines; trailing whitespace and `\r` are dropped (Windows checkouts).
 //! 2. Walk the sections `---` header `---`, declarations, blank line, body, `end`. Each line is
 //!    parsed by [`line`](super::line); this module checks meaning and feeds the
-//!    [`WaveformBuilder`], which owns the waveform invariants.
+//!    [`RecordingBuilder`], which owns the recording invariants.
 //! 3. **Canonical check:** write the result back and compare line by line. The first differing
 //!    line is the error, with the writer's version as help. This rejects every spelling the writer
 //!    wouldn't produce (`007`, unneeded quotes, hints in another order, …) without a rule for each,
@@ -23,10 +23,10 @@ use super::line::{
 };
 use super::{FORMAT_VERSION, Header, Snapshot};
 use crate::annotation::{Annotation, AnnotationKind, Edge, Trigger};
+use crate::recording::builder::{BuildError, RecordingBuilder, SetOutcome};
 use crate::signal::{Interpolation, Kind, Radix, Scale, SignalDecl, SignalId, SignalPath};
 use crate::time::{Tick, TimeUnit, Timebase};
 use crate::value::{Value, parse_fixed};
-use crate::waveform::builder::{BuildError, SetOutcome, WaveformBuilder};
 
 /// Parses a whole snapshot file. See the [module docs](self).
 pub(super) fn parse(text: &str) -> Result<Snapshot, ParseError> {
@@ -37,7 +37,7 @@ pub(super) fn parse(text: &str) -> Result<Snapshot, ParseError> {
         return Err(first.error(first.whole(), ErrorKind::Expected(START)));
     }
     let (header, timebase, description) = header(&mut lines)?;
-    let mut builder = WaveformBuilder::new(timebase);
+    let mut builder = RecordingBuilder::new(timebase);
     if let Some(description) = description {
         builder.describe(&description);
     }
@@ -46,10 +46,10 @@ pub(super) fn parse(text: &str) -> Result<Snapshot, ParseError> {
     if let Some(extra) = lines.next() {
         return Err(extra.error(extra.whole(), ErrorKind::TrailingContent));
     }
-    let waveform = builder
+    let recording = builder
         .finish(end)
         .map_err(|e| end_line.error(end_span, ErrorKind::Build(e)))?;
-    let snapshot = Snapshot { header, waveform };
+    let snapshot = Snapshot { header, recording };
     check_canonical(text, &lines.lines, &snapshot)?;
     Ok(snapshot)
 }
@@ -113,7 +113,7 @@ impl Line<'_> {
 }
 
 /// The header up to and including the closing `---`. The timebase and description are part of
-/// the waveform, so they are returned separately.
+/// the recording, so they are returned separately.
 fn header(lines: &mut Lines) -> Result<(Header, Timebase, Option<String>), ParseError> {
     let line = lines.next().ok_or_else(|| lines.eof("`version: 1`"))?;
     let version = match header_line(line.text) {
@@ -185,7 +185,7 @@ fn parse_duration(text: &str) -> Option<Duration> {
 }
 
 /// `signal` lines up to and including the blank line.
-fn declarations(lines: &mut Lines, builder: &mut WaveformBuilder) -> Result<(), ParseError> {
+fn declarations(lines: &mut Lines, builder: &mut RecordingBuilder) -> Result<(), ParseError> {
     loop {
         let line = lines
             .next()
@@ -217,7 +217,7 @@ fn declarations(lines: &mut Lines, builder: &mut WaveformBuilder) -> Result<(), 
 }
 
 /// The meaning of a `marker` or `ruler` line; the builder checks that the edges fit.
-fn annotation(line: &AnnotationLine, builder: &WaveformBuilder) -> Result<Annotation, LineError> {
+fn annotation(line: &AnnotationLine, builder: &RecordingBuilder) -> Result<Annotation, LineError> {
     let mut triggers = Vec::new();
     for event in &line.events {
         let id = builder.lookup(event.path).ok_or_else(|| {
@@ -482,7 +482,7 @@ struct OpenTick<'a> {
 /// Body lines up to and including `end`. Returns the end tick and where it was written.
 fn body<'a>(
     lines: &mut Lines<'a>,
-    builder: &mut WaveformBuilder,
+    builder: &mut RecordingBuilder,
 ) -> Result<(Tick, Line<'a>, Span), ParseError> {
     let mut open: Option<OpenTick> = None;
     let empty_tick = |open: &OpenTick| {
@@ -654,7 +654,7 @@ mod tests {
     use proptest::sample::Index;
 
     use super::*;
-    use crate::waveform::arbitrary;
+    use crate::recording::arbitrary;
 
     /// The input with trailing whitespace dropped and `\n` endings: what the parser compares.
     fn normalized(text: &str) -> String {

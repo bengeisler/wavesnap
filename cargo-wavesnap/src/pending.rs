@@ -105,7 +105,7 @@ impl Pending {
     }
 
     /// What `review` shows: path, status, source, and the drawing (the
-    /// diff to the accepted snapshot, or the whole waveform if it is new).
+    /// diff to the accepted snapshot, or the whole recording if it is new).
     pub(crate) fn describe(&self, opts: &TermOptions) -> Result<String, String> {
         let new = load(&self.new, &self.shown_new())?;
         let mut out = format!("{} ({})\n", self.shown, self.status());
@@ -119,14 +119,14 @@ impl Pending {
         }
         out.push('\n');
         if self.is_new() {
-            out.push_str(&terminal(&new.waveform, opts));
+            out.push_str(&terminal(&new.recording, opts));
         } else {
             let old = load(&self.accepted, &self.shown)?;
-            let diff = wavesnap::diff(&old.waveform, &new.waveform);
+            let diff = wavesnap::diff(&old.recording, &new.recording);
             if diff.is_empty() {
                 out.push_str("no differences to the accepted snapshot\n");
             } else {
-                out.push_str(&terminal_diff(&old.waveform, &new.waveform, &diff, opts));
+                out.push_str(&terminal_diff(&old.recording, &new.recording, &diff, opts));
             }
         }
         Ok(out)

@@ -1,4 +1,4 @@
-//! Recording waveforms from test code.
+//! Recording from test code.
 //!
 //! [`Recorder`] wraps the crate-private builder with a typed API: declaring a signal returns a
 //! [`Signal<T>`] handle, and [`Recorder::set`] only accepts values of the matching Rust type.
@@ -16,13 +16,13 @@ pub use sample::autoref;
 pub use sample::{Field, SampleValue, Sampler};
 
 use crate::annotation::{Annotation, AnnotationKind, Edge, EdgeSpec, Event, Trigger};
+use crate::recording::Recording;
+use crate::recording::builder::RecordingBuilder;
 use crate::signal::{Interpolation, Kind, Radix, Scale, SignalDecl, SignalId, SignalPath};
 use crate::time::{Tick, Timebase};
 use crate::value::{Value, quantize, value_from_text};
-use crate::waveform::Waveform;
-use crate::waveform::builder::WaveformBuilder;
 
-/// Records signals over time into a [`Waveform`].
+/// Records signals over time into a [`Recording`].
 ///
 /// The workflow: declare signals, then for each step move time forward with [`tick`](Self::tick)
 /// and [`set`](Self::set) values, then [`finish`](Self::finish).
@@ -60,11 +60,11 @@ use crate::waveform::builder::WaveformBuilder;
 ///     rec.set(on, t >= 3);
 ///     rec.set(pressure, f64::from(u32::try_from(t).unwrap()) * 0.25);
 /// }
-/// let waveform = rec.finish();
-/// assert_eq!(waveform.signals().len(), 2);
+/// let recording = rec.finish();
+/// assert_eq!(recording.signals().len(), 2);
 /// ```
 pub struct Recorder {
-    builder: WaveformBuilder,
+    builder: RecordingBuilder,
     /// Sampler caches, per `sample_with` prefix.
     samplers: HashMap<String, sample::SamplerState>,
     /// Markers and rulers, resolved in [`finish`](Self::finish) when all signals are known.
@@ -92,7 +92,7 @@ pub struct Signal<T> {
 }
 
 impl<T> Signal<T> {
-    /// The signal's id in the recorded waveform, for reading it back.
+    /// The signal's id in the finished recording, for reading it back.
     ///
     /// ```
     /// use wavesnap::{Recorder, Tick, Timebase, Value};
@@ -100,9 +100,9 @@ impl<T> Signal<T> {
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let on = rec.bool("pump.on");
     /// rec.set(on, true);
-    /// let waveform = rec.finish();
-    /// assert_eq!(waveform.value_at(on.id(), Tick(0)), &Value::Bool(true));
-    /// assert_eq!(waveform.decl(on.id()).path.as_str(), "pump.on");
+    /// let recording = rec.finish();
+    /// assert_eq!(recording.value_at(on.id(), Tick(0)), &Value::Bool(true));
+    /// assert_eq!(recording.decl(on.id()).path.as_str(), "pump.on");
     /// ```
     #[must_use]
     pub fn id(self) -> SignalId {
@@ -301,13 +301,13 @@ impl Recorder {
     /// use wavesnap::{Recorder, Timebase};
     ///
     /// let rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
-    /// let waveform = rec.finish();
-    /// assert!(waveform.signals().is_empty());
+    /// let recording = rec.finish();
+    /// assert!(recording.signals().is_empty());
     /// ```
     #[must_use]
     pub fn new(timebase: Timebase) -> Self {
         Self {
-            builder: WaveformBuilder::new(timebase),
+            builder: RecordingBuilder::new(timebase),
             samplers: HashMap::new(),
             durations: BTreeMap::new(),
             annotations: Vec::new(),
@@ -386,10 +386,10 @@ impl Recorder {
     /// let offset = rec.int::<i16>("sensor.offset");
     /// rec.set(level, 200);
     /// rec.set(offset, -12);
-    /// let waveform = rec.finish();
+    /// let recording = rec.finish();
     ///
-    /// assert_eq!(waveform.decl(level.id()).kind, Kind::Int { signed: false, bits: 8 });
-    /// assert_eq!(waveform.value_at(offset.id(), Tick(0)), &Value::Int(-12));
+    /// assert_eq!(recording.decl(level.id()).kind, Kind::Int { signed: false, bits: 8 });
+    /// assert_eq!(recording.value_at(offset.id(), Tick(0)), &Value::Int(-12));
     /// ```
     ///
     /// # Panics
@@ -418,10 +418,10 @@ impl Recorder {
     /// rec.set(p, 1.234);
     /// rec.tick(1);
     /// rec.set(p, 0.125); // a tie: rounds to even
-    /// let waveform = rec.finish();
+    /// let recording = rec.finish();
     ///
-    /// assert_eq!(waveform.value_at(p.id(), Tick(0)), &Value::Real(123)); // 1.23
-    /// assert_eq!(waveform.value_at(p.id(), Tick(1)), &Value::Real(12)); // 0.12
+    /// assert_eq!(recording.value_at(p.id(), Tick(0)), &Value::Real(123)); // 1.23
+    /// assert_eq!(recording.value_at(p.id(), Tick(1)), &Value::Real(12)); // 0.12
     /// ```
     ///
     /// # Panics
@@ -439,8 +439,8 @@ impl Recorder {
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let alarm = rec.text("alarm.message");
     /// rec.set(alarm, "motor overload");
-    /// let waveform = rec.finish();
-    /// assert_eq!(waveform.value_at(alarm.id(), Tick(0)), &Value::Text("motor overload".into()));
+    /// let recording = rec.finish();
+    /// assert_eq!(recording.value_at(alarm.id(), Tick(0)), &Value::Text("motor overload".into()));
     /// ```
     ///
     /// # Panics
@@ -463,10 +463,10 @@ impl Recorder {
     /// rec.set(state, "Run");
     /// rec.tick(1);
     /// rec.set(state, "Fault"); // not in the seed: appended
-    /// let waveform = rec.finish();
+    /// let recording = rec.finish();
     ///
-    /// assert_eq!(waveform.value_at(state.id(), Tick(1)), &Value::Enum(2));
-    /// let Kind::Enum { variants } = &waveform.decl(state.id()).kind else { unreachable!() };
+    /// assert_eq!(recording.value_at(state.id(), Tick(1)), &Value::Enum(2));
+    /// let Kind::Enum { variants } = &recording.decl(state.id()).kind else { unreachable!() };
     /// assert_eq!(variants.iter().map(|v| &**v).collect::<Vec<_>>(), ["Idle", "Run", "Fault"]);
     /// ```
     ///
@@ -624,9 +624,9 @@ impl Recorder {
     /// rec.set(on, false);
     /// rec.tick(100); // skip ticks 1..100
     /// rec.set(on, true);
-    /// let waveform = rec.finish();
-    /// assert_eq!(waveform.value_at(on.id(), Tick(99)), &Value::Bool(false));
-    /// assert_eq!(waveform.value_at(on.id(), Tick(100)), &Value::Bool(true));
+    /// let recording = rec.finish();
+    /// assert_eq!(recording.value_at(on.id(), Tick(99)), &Value::Bool(false));
+    /// assert_eq!(recording.value_at(on.id(), Tick(100)), &Value::Bool(true));
     /// ```
     ///
     /// # Panics
@@ -652,8 +652,8 @@ impl Recorder {
     /// rec.set(on, false); // reverted within tick 1: no change recorded
     /// rec.tick(2);
     /// rec.set(on, false); // unchanged: nothing stored
-    /// let waveform = rec.finish();
-    /// assert_eq!(waveform.trace(on.id()).changes(), [(Tick(0), Value::Bool(false))]);
+    /// let recording = rec.finish();
+    /// assert_eq!(recording.trace(on.id()).changes(), [(Tick(0), Value::Bool(false))]);
     /// ```
     ///
     /// # Panics
@@ -690,8 +690,8 @@ impl Recorder {
     /// rec.set(temp, 21.5);
     /// rec.tick(1);
     /// rec.set_undefined(temp); // sensor fault
-    /// let waveform = rec.finish();
-    /// assert_eq!(waveform.value_at(temp.id(), Tick(1)), &Value::Undefined);
+    /// let recording = rec.finish();
+    /// assert_eq!(recording.value_at(temp.id(), Tick(1)), &Value::Undefined);
     /// ```
     ///
     /// # Panics
@@ -701,7 +701,7 @@ impl Recorder {
         self.apply(signal.id, Value::Undefined);
     }
 
-    /// Describes what the waveform shows, in one line. Shown above the plots and in the
+    /// Describes what the recording shows, in one line. Shown above the plots and in the
     /// snapshot file's header.
     ///
     /// ```
@@ -844,7 +844,7 @@ impl Recorder {
         Ok(Trigger { id, edge })
     }
 
-    /// Finishes recording. The waveform ends after the current tick: `end = cursor + 1`.
+    /// Finishes recording. The recording ends after the current tick: `end = cursor + 1`.
     ///
     /// ```
     /// use wavesnap::{Recorder, Tick, Timebase};
@@ -859,7 +859,7 @@ impl Recorder {
     /// [`ruler`](Self::ruler) that doesn't fit the recorded signals.
     #[must_use]
     #[track_caller]
-    pub fn finish(mut self) -> Waveform {
+    pub fn finish(mut self) -> Recording {
         // First, as events refer to values in the final unit.
         for (id, unit) in std::mem::take(&mut self.durations) {
             // With a tolerance, the values don't matter: tiny differences must not change the file.
@@ -896,7 +896,7 @@ impl Recorder {
             }
         }
         let Some(end) = self.builder.cursor().0.checked_add(1) else {
-            fail("can't end a waveform after tick u64::MAX")
+            fail("can't end a recording after tick u64::MAX")
         };
         ok(self.builder.finish(Tick(end)))
     }
@@ -968,26 +968,29 @@ mod tests {
         recorder.set(pressure, 1.005);
         recorder.set(message, "hello world");
         recorder.set(state, "Run");
-        let waveform = recorder.finish();
+        let recording = recorder.finish();
 
-        assert_eq!(waveform.value_at(flag.id(), Tick(0)), &Value::Bool(true));
-        assert_eq!(waveform.value_at(byte.id(), Tick(0)), &Value::Int(255));
-        assert_eq!(waveform.value_at(signed.id(), Tick(0)), &Value::Int(-5));
-        assert_eq!(waveform.value_at(pressure.id(), Tick(0)), &Value::Real(100));
+        assert_eq!(recording.value_at(flag.id(), Tick(0)), &Value::Bool(true));
+        assert_eq!(recording.value_at(byte.id(), Tick(0)), &Value::Int(255));
+        assert_eq!(recording.value_at(signed.id(), Tick(0)), &Value::Int(-5));
         assert_eq!(
-            waveform.value_at(message.id(), Tick(0)),
+            recording.value_at(pressure.id(), Tick(0)),
+            &Value::Real(100)
+        );
+        assert_eq!(
+            recording.value_at(message.id(), Tick(0)),
             &Value::Text("hello world".into())
         );
-        assert_eq!(waveform.value_at(state.id(), Tick(0)), &Value::Enum(1));
+        assert_eq!(recording.value_at(state.id(), Tick(0)), &Value::Enum(1));
         assert_eq!(
-            waveform.decl(byte.id()).kind,
+            recording.decl(byte.id()).kind,
             Kind::Int {
                 signed: false,
                 bits: 8
             }
         );
         assert_eq!(
-            waveform.decl(state.id()).kind,
+            recording.decl(state.id()).kind,
             Kind::Enum {
                 variants: vec!["Idle".into(), "Run".into()]
             }

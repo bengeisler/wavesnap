@@ -1,8 +1,8 @@
-//! End to end: `assert_waveform` finds the test file, reads `tests/snapshots/runtime__pump.wave`
+//! End to end: `assert_snapshot` finds the test file, reads `tests/snapshots/runtime__pump.wave`
 //! and passes. (Mismatches and update modes are unit-tested in `src/runtime.rs`, where they can
 //! write to a temporary directory.)
 
-use wavesnap::{Recorder, Timebase, assert_waveform};
+use wavesnap::{Recorder, Timebase, assert_snapshot};
 
 #[test]
 fn matches_the_accepted_snapshot() {
@@ -14,5 +14,5 @@ fn matches_the_accepted_snapshot() {
         rec.set(on, t >= 3);
         rec.set(state, if t >= 3 { "Run" } else { "Idle" });
     }
-    assert_waveform("pump", &rec.finish());
+    assert_snapshot("pump", &rec.finish());
 }

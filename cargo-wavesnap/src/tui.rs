@@ -30,7 +30,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use wavesnap::render::{Drawing, TermOptions, draw, draw_diff};
-use wavesnap::{Diff, Tick, Waveform};
+use wavesnap::{Diff, Recording, Tick};
 
 use crate::pending::{Pending, Problem, load, parse, read};
 use crate::review::Summary;
@@ -65,10 +65,10 @@ pub(crate) enum State {
     Gone,
 }
 
-/// A loaded snapshot: the new waveform, and the accepted one with the diff if it exists.
+/// A loaded snapshot: the new recording, and the accepted one with the diff if it exists.
 struct Loaded {
-    new: Waveform,
-    old: Option<(Waveform, Diff)>,
+    new: Recording,
+    old: Option<(Recording, Diff)>,
     source: Option<String>,
 }
 
@@ -92,13 +92,13 @@ impl Entry {
             let old = if is_new {
                 None
             } else {
-                let old = load(&pending.accepted, &pending.shown)?.waveform;
-                let diff = wavesnap::diff(&old, &new.waveform);
+                let old = load(&pending.accepted, &pending.shown)?.recording;
+                let diff = wavesnap::diff(&old, &new.recording);
                 Some((old, diff))
             };
             Ok(Loaded {
                 source: new.header.source.clone(),
-                new: new.waveform,
+                new: new.recording,
                 old,
             })
         });
@@ -197,7 +197,7 @@ impl App {
         self.entry().and_then(|e| e.loaded.as_ref().ok())
     }
 
-    /// All ticks of the selected snapshot (both waveforms).
+    /// All ticks of the selected snapshot (both recordings).
     fn full(&self) -> Range<Tick> {
         self.loaded().map_or(Tick(0)..Tick(0), |l| {
             let end = l
@@ -208,7 +208,7 @@ impl App {
         })
     }
 
-    /// The differing spans of the signals in both waveforms, and the ticks only one of them
+    /// The differing spans of the signals in both recordings, and the ticks only one of them
     /// covers, sorted by start.
     fn spans(&self) -> Vec<Range<Tick>> {
         let Some((_, diff)) = self.loaded().and_then(|l| l.old.as_ref()) else {
@@ -401,7 +401,7 @@ impl App {
         (self.shown.end.0 - self.shown.start.0).max(1)
     }
 
-    /// Zoomed view of `len` ticks from `start`, clamped to the waveform and to what the plot
+    /// Zoomed view of `len` ticks from `start`, clamped to the recording and to what the plot
     /// can show: a zoomed view has no folds and at least one column per tick.
     fn set_range(&mut self, start: u64, len: u64) {
         let full = self.full();
@@ -807,7 +807,7 @@ fn readout(app: &App, drawing: &Drawing) -> Line<'static> {
     let (Some((path, _)), Some(loaded)) = (drawing.signals.get(app.signal), app.loaded()) else {
         return Line::default();
     };
-    let value = |w: &Waveform| {
+    let value = |w: &Recording| {
         w.lookup(path).map(|id| {
             let decl = w.decl(id);
             if app.cursor < w.end() {
@@ -1062,7 +1062,7 @@ mod tests {
     }
 
     #[test]
-    fn the_cursor_stays_visible_in_long_waveforms() {
+    fn the_cursor_stays_visible_in_long_recordings() {
         let dir = TempDir::new("tui-long");
         dir.write("s/a.wave", &long(5000, &[]));
         dir.write("s/a.wave.new", &long(5000, &[2500, 4500]));
@@ -1093,7 +1093,7 @@ mod tests {
     }
 
     #[test]
-    fn huge_waveforms_dont_overflow() {
+    fn huge_recordings_dont_overflow() {
         let dir = TempDir::new("tui-huge");
         let mut rec = Recorder::new(Timebase::ticks());
         let on = rec.bool("on");

@@ -1,7 +1,7 @@
-//! Proptest strategies for arbitrary waveforms and snapshots. Test-only.
+//! Proptest strategies for arbitrary recordings and snapshots. Test-only.
 //!
-//! Waveforms are built through the [`WaveformBuilder`], so invariants hold by construction and
-//! shrinking yields minimal waveforms. Value domains are small and biased toward edge cases:
+//! Recordings are built through the [`RecordingBuilder`], so invariants hold by construction and
+//! shrinking yields minimal recordings. Value domains are small and biased toward edge cases:
 //! values that need quoting, `x`, empty text, extreme ints and reals, huge ticks.
 
 use std::time::Duration;
@@ -10,8 +10,8 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::Index;
 
-use super::Waveform;
-use super::builder::{SetOutcome, WaveformBuilder};
+use super::Recording;
+use super::builder::{RecordingBuilder, SetOutcome};
 use crate::annotation::{Annotation, AnnotationKind, Edge, Trigger};
 use crate::format::{Header, Snapshot};
 use crate::signal::{Interpolation, Kind, Radix, Scale, SignalDecl, SignalId, SignalPath};
@@ -101,13 +101,13 @@ fn decl(
     decl
 }
 
-/// Builds a waveform from declarations and canonical per-signal change lists.
+/// Builds a recording from declarations and canonical per-signal change lists.
 pub(crate) fn build(
     timebase: Timebase,
     decls: Vec<SignalDecl>,
     traces: &[Vec<(Tick, Value)>],
     end: Tick,
-) -> Waveform {
+) -> Recording {
     build_with(timebase, decls, traces, end, |_| {})
 }
 
@@ -118,9 +118,9 @@ pub(crate) fn build_with(
     decls: Vec<SignalDecl>,
     traces: &[Vec<(Tick, Value)>],
     end: Tick,
-    extra: impl FnOnce(&mut WaveformBuilder),
-) -> Waveform {
-    let mut b = WaveformBuilder::new(timebase);
+    extra: impl FnOnce(&mut RecordingBuilder),
+) -> Recording {
+    let mut b = RecordingBuilder::new(timebase);
     let ids: Vec<SignalId> = decls.into_iter().map(|d| b.declare(d).unwrap()).collect();
     let mut all: Vec<(Tick, usize, &Value)> = traces
         .iter()
@@ -172,9 +172,9 @@ fn edge(kind: &Kind, pick: Index) -> Edge {
     pick.get(&options).clone()
 }
 
-/// Arbitrary waveforms with 0–4 signals of every kind, a description and markers and rulers on
+/// Arbitrary recordings with 0–4 signals of every kind, a description and markers and rulers on
 /// them.
-pub(crate) fn waveform() -> impl Strategy<Value = Waveform> {
+pub(crate) fn recording() -> impl Strategy<Value = Recording> {
     let annotation = (
         prop::sample::select(vec!["start", "a b", "x", ""]),
         any::<bool>(),
@@ -186,7 +186,7 @@ pub(crate) fn waveform() -> impl Strategy<Value = Waveform> {
         ],
     );
     (
-        plain_waveform(),
+        plain_recording(),
         prop::option::of(prop::sample::select(vec![
             "what it shows",
             "x",
@@ -241,8 +241,8 @@ pub(crate) fn waveform() -> impl Strategy<Value = Waveform> {
         })
 }
 
-/// Arbitrary waveforms with 0–4 signals of every kind, without description and annotations.
-fn plain_waveform() -> impl Strategy<Value = Waveform> {
+/// Arbitrary recordings with 0–4 signals of every kind, without description and annotations.
+fn plain_recording() -> impl Strategy<Value = Recording> {
     let signal = (
         kind(),
         prop::option::of(prop::sample::select(vec!["bar", "m s", ""])),
@@ -310,17 +310,17 @@ fn header() -> impl Strategy<Value = Header> {
     })
 }
 
-/// Arbitrary snapshots: arbitrary header + arbitrary waveform.
+/// Arbitrary snapshots: arbitrary header + arbitrary recording.
 pub(crate) fn snapshot() -> impl Strategy<Value = Snapshot> {
-    (header(), waveform()).prop_map(|(header, waveform)| Snapshot { header, waveform })
+    (header(), recording()).prop_map(|(header, recording)| Snapshot { header, recording })
 }
 
-/// A waveform plus one change point to replace: `(waveform, signal, change index, new value)`.
+/// A recording plus one change point to replace: `(recording, signal, change index, new value)`.
 /// The new value differs from the old one and from both neighbors, so the change stays a single
 /// change point.
-pub(crate) fn waveform_with_one_change() -> impl Strategy<Value = (Waveform, SignalId, usize, Value)>
-{
-    (waveform(), any::<Index>(), any::<Index>()).prop_filter_map(
+pub(crate) fn recording_with_one_change()
+-> impl Strategy<Value = (Recording, SignalId, usize, Value)> {
+    (recording(), any::<Index>(), any::<Index>()).prop_filter_map(
         "needs a change point with an alternative value",
         |(w, pick_change, pick_value)| {
             let candidates: Vec<(SignalId, usize)> = w
@@ -353,7 +353,7 @@ pub(crate) fn waveform_with_one_change() -> impl Strategy<Value = (Waveform, Sig
 }
 
 /// `w` with the value of one change point replaced.
-pub(crate) fn replace_value(w: &Waveform, id: SignalId, index: usize, value: Value) -> Waveform {
+pub(crate) fn replace_value(w: &Recording, id: SignalId, index: usize, value: Value) -> Recording {
     let mut traces: Vec<Vec<(Tick, Value)>> =
         w.ids().map(|i| w.trace(i).changes().to_vec()).collect();
     traces[id.index()][index].1 = value;
@@ -362,9 +362,9 @@ pub(crate) fn replace_value(w: &Waveform, id: SignalId, index: usize, value: Val
     })
 }
 
-/// Gives the waveform in `b` the description, markers, rulers and log of `w`, which must have the
+/// Gives the recording in `b` the description, markers, rulers and log of `w`, which must have the
 /// same signals in the same order.
-pub(crate) fn copy_extras(w: &Waveform, b: &mut WaveformBuilder) {
+pub(crate) fn copy_extras(w: &Recording, b: &mut RecordingBuilder) {
     if let Some(d) = w.description() {
         b.describe(d);
     }

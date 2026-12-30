@@ -1,6 +1,6 @@
 ---
 source: wavesnap/src/render/term.rs
-expression: "waveform(&pump(3, Some(6), 16), &o)"
+expression: "recording(&pump(3, Some(6), 16), &o)"
 ---
 pump.on                     1 +         ***************************************
                             0 +**********

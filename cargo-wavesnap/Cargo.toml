@@ -1,7 +1,7 @@
 [package]
 name = "cargo-wavesnap"
 version = "0.1.0"
-description = "Review and render wavesnap waveform snapshots"
+description = "Review and draw the snapshots of wavesnap"
 keywords = ["snapshot", "testing", "waveform", "cargo-subcommand"]
 categories = ["development-tools::testing", "development-tools::cargo-plugins"]
 edition.workspace = true

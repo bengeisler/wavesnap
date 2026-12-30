@@ -282,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn busy_waveform_is_windowed_at_focus() {
+    fn busy_recording_is_windowed_at_focus() {
         let events: Vec<Tick> = (0..1000).map(Tick).collect();
         let axis = Axis::new(Tick(0)..Tick(1000), &events, Tick(500), 20);
         assert_eq!(axis.pieces, [Piece::Ticks(Tick(496)..Tick(516))]);

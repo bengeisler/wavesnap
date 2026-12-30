@@ -9,5 +9,5 @@ The changes of `wavesnap` and `cargo-wavesnap`, which are released together. The
 The first release.
 
 - `wavesnap`: record signals over time, compare them with an accepted snapshot
-  (`assert_waveform`), and draw waveforms and their differences for the terminal and as SVG.
+  (`assert_snapshot`), and draw waveforms and their differences for the terminal and as SVG.
 - `cargo-wavesnap`: review pending snapshots interactively, with a prompt, or as an HTML report.

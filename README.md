@@ -10,7 +10,7 @@ Made for cyclic control logic (scan cycles, timers, motors, sensors), but nothin
 domain specific.
 
 ```rust
-use wavesnap::{Recorder, Timebase, assert_waveform};
+use wavesnap::{Recorder, Timebase, assert_snapshot};
 
 #[test]
 fn startup() {
@@ -20,7 +20,7 @@ fn startup() {
         rec.tick(t);
         rec.set(on, t >= 3);
     }
-    assert_waveform("startup", &rec.finish());
+    assert_snapshot("startup", &rec.finish());
 }
 ```
 
@@ -48,7 +48,7 @@ On CI (`CI` is set) nothing is written: a missing or different snapshot just fai
 ## Crates
 
 - [`wavesnap`](wavesnap): recording, the `.wave` format, comparison, terminal and SVG
-  rendering, `assert_waveform`.
+  rendering, `assert_snapshot`.
 - [`cargo-wavesnap`](cargo-wavesnap): `cargo wavesnap pending | review | accept | reject |
   report | show | diff`.
 

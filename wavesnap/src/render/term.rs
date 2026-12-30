@@ -17,9 +17,9 @@ use super::plot::{
 };
 use super::{Drawing, TermOptions};
 use crate::diff::Diff;
+use crate::recording::Recording;
 use crate::signal::Interpolation;
 use crate::time::{Tick, Timebase};
-use crate::waveform::Waveform;
 
 /// Widest label column; longer labels are cut with `…`.
 const MAX_LABEL: usize = 32;
@@ -200,8 +200,8 @@ impl TermAxis {
     }
 }
 
-pub(super) fn waveform(w: &Waveform, opts: &TermOptions) -> Drawing {
-    let picture = Picture::of_waveform(w);
+pub(super) fn recording(w: &Recording, opts: &TermOptions) -> Drawing {
+    let picture = Picture::of_recording(w);
     if picture.tracks.is_empty() {
         return Drawing {
             plots: vec!["(no signals)".to_owned()],
@@ -211,7 +211,7 @@ pub(super) fn waveform(w: &Waveform, opts: &TermOptions) -> Drawing {
     draw(&picture, opts)
 }
 
-pub(super) fn diff(old: &Waveform, new: &Waveform, diff: &Diff, opts: &TermOptions) -> Drawing {
+pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, opts: &TermOptions) -> Drawing {
     let picture = Picture::of_diff(old, new, diff, opts.context);
     if picture.tracks.is_empty() {
         return empty(&picture);
@@ -834,16 +834,16 @@ mod tests {
 
     use super::*;
     use crate::diff::diff as compute_diff;
+    use crate::recording::arbitrary;
     use crate::signal::Scale;
-    use crate::waveform::arbitrary;
     use crate::{Recorder, Timebase};
 
     /// The drawings as text, as [`crate::render::terminal`] prints them.
-    fn waveform(w: &Waveform, opts: &TermOptions) -> String {
-        super::waveform(w, opts).to_string()
+    fn recording(w: &Recording, opts: &TermOptions) -> String {
+        super::recording(w, opts).to_string()
     }
 
-    fn diff(old: &Waveform, new: &Waveform, d: &Diff, opts: &TermOptions) -> String {
+    fn diff(old: &Recording, new: &Recording, d: &Diff, opts: &TermOptions) -> String {
         super::diff(old, new, d, opts).to_string()
     }
 
@@ -856,7 +856,7 @@ mod tests {
 
     /// A pump: off until `start`, then on, level ramping up, pressure 1.5; a fault text at
     /// `fault`.
-    fn pump(start: u64, fault: Option<u64>, end: u64) -> Waveform {
+    fn pump(start: u64, fault: Option<u64>, end: u64) -> Recording {
         let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
         let on = rec.bool("pump.on");
         let level = rec.int::<u16>("pump.level");
@@ -885,22 +885,22 @@ mod tests {
     }
 
     #[test]
-    fn waveform_fits() {
-        insta::assert_snapshot!(waveform(&pump(3, Some(6), 16), &opts(80)));
+    fn recording_fits() {
+        insta::assert_snapshot!(recording(&pump(3, Some(6), 16), &opts(80)));
     }
 
     #[test]
-    fn waveform_ascii() {
+    fn recording_ascii() {
         let o = TermOptions {
             ascii: true,
             ..opts(80)
         };
-        insta::assert_snapshot!(waveform(&pump(3, Some(6), 16), &o));
+        insta::assert_snapshot!(recording(&pump(3, Some(6), 16), &o));
     }
 
     #[test]
     fn quiet_stretches_fold() {
-        insta::assert_snapshot!(waveform(&pump(500, Some(2000), 5000), &opts(80)));
+        insta::assert_snapshot!(recording(&pump(500, Some(2000), 5000), &opts(80)));
     }
 
     #[test]
@@ -915,7 +915,7 @@ mod tests {
             rec.set(log, v);
         }
         rec.tick(23);
-        insta::assert_snapshot!(waveform(&rec.finish(), &opts(60)));
+        insta::assert_snapshot!(recording(&rec.finish(), &opts(60)));
     }
 
     #[test]
@@ -1022,7 +1022,7 @@ mod tests {
             range: Some(Tick(2)..Tick(6)),
             ..opts(60)
         };
-        let drawing = super::waveform(&w, &o);
+        let drawing = super::recording(&w, &o);
         assert_eq!(drawing.shown, Tick(2)..Tick(6));
         assert_eq!(drawing.columns.len() % 4, 0);
         let per_tick = drawing.columns.len() / 4;
@@ -1051,7 +1051,7 @@ mod tests {
     fn long_labels_are_cut() {
         let mut rec = Recorder::new(Timebase::ticks());
         rec.bool("plant.section_one.pump_station.main_pump.running");
-        let text = waveform(&rec.finish(), &opts(60));
+        let text = recording(&rec.finish(), &opts(60));
         assert!(
             text.starts_with("plant.section_one.pump_station.… "),
             "{text}"
@@ -1071,7 +1071,7 @@ mod tests {
             plot_rows: 1,
             ..opts(20)
         };
-        let text = waveform(&rec.finish(), &o);
+        let text = recording(&rec.finish(), &o);
         let plot = text.lines().next().unwrap();
         // A slope over tick 0 instead of the staircase's vertical line, then flat on top.
         assert!(plot.ends_with("⣀⡤⠴⠚⠉⠉⠉⠉"), "{plot:?}");
@@ -1089,7 +1089,7 @@ mod tests {
             plot_rows: 1,
             ..opts(20)
         };
-        let text = waveform(&rec.finish(), &o);
+        let text = recording(&rec.finish(), &o);
         let plot = text.lines().next().unwrap();
         // tick 0 on the bottom dot row (⣀), tick 1: a vertical line in the left dot column,
         // then the top dot row (⡏ then ⠉).
@@ -1103,7 +1103,7 @@ mod tests {
         rec.set(big, i128::MIN);
         rec.tick(1);
         rec.set(big, 12_345);
-        let text = waveform(&rec.finish(), &opts(60));
+        let text = recording(&rec.finish(), &opts(60));
         let labels: Vec<_> = text
             .lines()
             .filter_map(|l| l.split_once(" ┤"))
@@ -1141,7 +1141,7 @@ mod tests {
                 rec.set(on, t % period >= period - 4 && t % period < period - 1);
             }
             let o = TermOptions { range, ..opts(40) };
-            super::waveform(&rec.finish(), &o).lanes[0].clone()
+            super::recording(&rec.finish(), &o).lanes[0].clone()
         };
         for ends in 20..34 {
             let line = draw_ruler(ends, 20, None);
@@ -1165,7 +1165,7 @@ mod tests {
             rec.tick(t);
             rec.set(note, &format!("a rather long message {t}"));
         }
-        let drawing = super::waveform(&rec.finish(), &opts(80));
+        let drawing = super::recording(&rec.finish(), &opts(80));
         assert!(drawing.plots.len() < 80, "{} lines", drawing.plots.len());
     }
 
@@ -1178,7 +1178,7 @@ mod tests {
             ascii: true,
             ..opts(60)
         };
-        let text = waveform(&rec.finish(), &o);
+        let text = recording(&rec.finish(), &o);
         assert!(
             text.is_ascii() && text.contains("WaitingForTheOp~ +"),
             "{text}"
@@ -1191,7 +1191,7 @@ mod tests {
             plot_rows: usize::MAX,
             ..opts(80)
         };
-        let drawing = super::waveform(&pump(3, None, 16), &o);
+        let drawing = super::recording(&pump(3, None, 16), &o);
         assert!(drawing.plots.len() < 1000);
     }
 
@@ -1206,13 +1206,13 @@ mod tests {
         let w = file
             .parse::<crate::format::Snapshot>()
             .unwrap_or_else(|e| panic!("{e}"))
-            .waveform;
+            .recording;
         let mut rec = Recorder::new(Timebase::ticks());
         rec.bool("n");
         let other = rec.finish();
         let d = compute_diff(&w, &other);
         for drawing in [
-            super::waveform(&w, &opts(80)),
+            super::recording(&w, &opts(80)),
             super::diff(&w, &other, &d, &opts(80)),
         ] {
             let lines = (drawing.description.iter())
@@ -1224,7 +1224,7 @@ mod tests {
                 assert!(!line.contains(char::is_control), "{line:?}");
             }
         }
-        let drawing = super::waveform(&w, &opts(80));
+        let drawing = super::recording(&w, &opts(80));
         let description = drawing.description.as_deref();
         assert_eq!(description, Some("line one line \u{fffd}[31mtwo"));
         let id = w.lookup("state").unwrap();
@@ -1254,14 +1254,14 @@ mod tests {
         /// drawing (notes) may be longer.
         #[test]
         fn lines_fit(
-            (a, b) in (arbitrary::waveform(), arbitrary::waveform()),
+            (a, b) in (arbitrary::recording(), arbitrary::recording()),
             width in 70usize..140,
             ascii in any::<bool>(),
             color in any::<bool>(),
         ) {
             let o = TermOptions { width, color, ascii, plot_rows: 3, ..TermOptions::default() };
             let d = compute_diff(&a, &b);
-            for drawing in [super::waveform(&a, &o), super::diff(&a, &b, &d, &o)] {
+            for drawing in [super::recording(&a, &o), super::diff(&a, &b, &d, &o)] {
                 // Signal ranges are in order and inside the plot lines; columns match lines.
                 let mut end = 0;
                 for (_, lines) in &drawing.signals {
@@ -1273,7 +1273,7 @@ mod tests {
                     prop_assert!(plain.chars().count() <= drawing.plot_x + drawing.columns.len(), "{:?}", plain);
                 }
             }
-            for text in [waveform(&a, &o), diff(&a, &b, &d, &o)] {
+            for text in [recording(&a, &o), diff(&a, &b, &d, &o)] {
                 for line in text.lines() {
                     prop_assert!(!line.ends_with(' '), "{:?}", line);
                     let plain = strip_ansi(line);

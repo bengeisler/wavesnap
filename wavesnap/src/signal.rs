@@ -29,7 +29,7 @@ pub const MAX_PREC: u8 = 9;
 /// # Ok::<(), PathError>(())
 /// ```
 ///
-/// Within one waveform, a path can't be both a signal and a group: declaring `pump` and
+/// Within one recording, a path can't be both a signal and a group: declaring `pump` and
 /// `pump.on` is rejected, because `pump` couldn't be shown as both a row and a group.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SignalPath(Box<str>);
@@ -142,9 +142,9 @@ impl std::error::Error for PathError {}
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// let level = rec.int::<u8>("tank.level");
-/// let waveform = rec.finish();
-/// assert_eq!(waveform.decl(level.id()).kind, Kind::Int { signed: false, bits: 8 });
-/// assert_eq!(waveform.decl(level.id()).kind.keyword(), "int");
+/// let recording = rec.finish();
+/// assert_eq!(recording.decl(level.id()).kind, Kind::Int { signed: false, bits: 8 });
+/// assert_eq!(recording.decl(level.id()).kind.keyword(), "int");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -187,7 +187,7 @@ impl Kind {
 
     /// Checks the kind's limits: int widths, `prec ≤ MAX_PREC`, enum labels non-empty and unique.
     ///
-    /// Called by the builder on every declaration and by `Waveform::check_invariants`.
+    /// Called by the builder on every declaration and by `Recording::check_invariants`.
     pub(crate) fn validate(&self) -> Result<(), KindError> {
         match self {
             Kind::Int { signed, bits } => {
@@ -313,10 +313,10 @@ pub enum Interpolation {
 /// let status = rec.int::<u16>("plc.status_word");
 /// rec.unit(pressure, "bar");
 /// rec.radix(status, Radix::Hex);
-/// let waveform = rec.finish();
+/// let recording = rec.finish();
 ///
-/// assert_eq!(waveform.decl(pressure.id()).display.unit.as_deref(), Some("bar"));
-/// assert_eq!(waveform.decl(status.id()).display.radix, Radix::Hex);
+/// assert_eq!(recording.decl(pressure.id()).display.unit.as_deref(), Some("bar"));
+/// assert_eq!(recording.decl(status.id()).display.radix, Radix::Hex);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
@@ -338,7 +338,7 @@ pub struct DisplayHint {
 /// How a signal is compared.
 ///
 /// The authority is the test code: when a test compares against a snapshot, the hints of the
-/// newly recorded waveform are used. Snapshot files echo them so `cargo wavesnap` can show the
+/// new recording are used. Snapshot files echo them so `cargo wavesnap` can show the
 /// same diff, but accepting a snapshot can never loosen a tolerance.
 ///
 /// ```
@@ -347,8 +347,8 @@ pub struct DisplayHint {
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// let pressure = rec.real("pump.pressure", 2);
 /// rec.tolerance(pressure, 0.05); // ±0.05, i.e. ±5 units of the last decimal place
-/// let waveform = rec.finish();
-/// assert_eq!(waveform.decl(pressure.id()).compare.tolerance, 5);
+/// let recording = rec.finish();
+/// assert_eq!(recording.decl(pressure.id()).compare.tolerance, 5);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
@@ -357,10 +357,10 @@ pub struct CompareHint {
     pub tolerance: i64,
 }
 
-/// A signal's name, type and hints, as stored in a [`Waveform`](crate::Waveform).
+/// A signal's name, type and hints, as stored in a [`Recording`](crate::Recording).
 ///
 /// Usually created by the [`Recorder`](crate::Recorder); read via
-/// [`Waveform::signals`](crate::Waveform::signals) or [`Waveform::decl`](crate::Waveform::decl).
+/// [`Recording::signals`](crate::Recording::signals) or [`Recording::decl`](crate::Recording::decl).
 ///
 /// ```
 /// use wavesnap::{Kind, SignalDecl, SignalPath};
@@ -455,10 +455,10 @@ impl SignalDecl {
     }
 }
 
-/// Index of a signal within a waveform, in declaration order.
+/// Index of a signal within a recording, in declaration order.
 ///
-/// Get it from a [`Signal`](crate::Signal) handle or [`Waveform::lookup`](crate::Waveform::lookup).
-/// Ids are only meaningful for the waveform they came from.
+/// Get it from a [`Signal`](crate::Signal) handle or [`Recording::lookup`](crate::Recording::lookup).
+/// Ids are only meaningful for the recording they came from.
 ///
 /// ```
 /// use wavesnap::{Recorder, Timebase};
@@ -466,10 +466,10 @@ impl SignalDecl {
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// let a = rec.bool("a");
 /// let b = rec.bool("b");
-/// let waveform = rec.finish();
+/// let recording = rec.finish();
 /// assert_eq!(a.id().index(), 0);
 /// assert_eq!(b.id().index(), 1);
-/// assert_eq!(waveform.lookup("b"), Some(b.id()));
+/// assert_eq!(recording.lookup("b"), Some(b.id()));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SignalId(u32);

@@ -10,15 +10,15 @@ use std::time::Duration;
 use super::escape::write_escaped;
 use super::{FORMAT_VERSION, Snapshot};
 use crate::annotation::{Annotation, AnnotationKind, Edge};
+use crate::recording::Recording;
 use crate::signal::{Interpolation, Kind, Radix, Scale, SignalDecl};
 use crate::time::Tick;
 use crate::value::{Value, format_fixed};
-use crate::waveform::Waveform;
 
 /// Writes the whole file.
 pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::Result {
     let header = &snapshot.header;
-    let w = &snapshot.waveform;
+    let w = &snapshot.recording;
 
     out.write_str("---\n")?;
     // The lowest version that has what the file uses, so older readers read what they can.
@@ -98,7 +98,7 @@ enum BodyItem<'a> {
 }
 
 /// `marker <label> <event>` or `ruler <label> <from> <to>`, without line break.
-pub(crate) fn annotation_line(w: &Waveform, annotation: &Annotation) -> String {
+pub(crate) fn annotation_line(w: &Recording, annotation: &Annotation) -> String {
     let mut line = String::new();
     let (keyword, triggers) = match &annotation.kind {
         AnnotationKind::Marker(at) => ("marker", vec![at]),
@@ -180,13 +180,13 @@ fn write_value(out: &mut impl Write, decl: &SignalDecl, value: &Value) -> fmt::R
         Value::Int(i) => write!(out, "{i}"),
         Value::Enum(index) => {
             let Kind::Enum { variants } = &decl.kind else {
-                unreachable!("waveform invariant: enum values only on enum signals")
+                unreachable!("recording invariant: enum values only on enum signals")
             };
             write_escaped(out, &variants[*index as usize])
         }
         Value::Real(v) => {
             let Kind::Real { prec } = decl.kind else {
-                unreachable!("waveform invariant: real values only on real signals")
+                unreachable!("recording invariant: real values only on real signals")
             };
             out.write_str(&format_fixed(*v, prec))
         }
@@ -214,8 +214,8 @@ mod tests {
     use super::*;
     use crate::Event;
     use crate::format::Header;
-    use crate::waveform::arbitrary;
-    use crate::{Radix, Recorder, Timebase, Waveform};
+    use crate::recording::arbitrary;
+    use crate::{Radix, Recorder, Recording, Timebase};
 
     #[test]
     fn module_doc_example_is_accurate() {
@@ -260,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_waveform() {
+    fn empty_recording() {
         let w = Recorder::new(Timebase::ticks()).finish();
         assert_eq!(
             Snapshot::new(w).to_string(),
@@ -268,7 +268,7 @@ mod tests {
         );
     }
 
-    fn decl_lines(w: &Waveform) -> Vec<String> {
+    fn decl_lines(w: &Recording) -> Vec<String> {
         Snapshot::new(w.clone())
             .to_string()
             .lines()
@@ -364,7 +364,7 @@ mod tests {
         rec.describe("what it shows");
         let snapshot = Snapshot {
             header,
-            waveform: rec.finish(),
+            recording: rec.finish(),
         };
         let text = snapshot.to_string();
         let head: Vec<_> = text.lines().take(8).collect();
@@ -441,7 +441,7 @@ mod tests {
         /// (the guiding rule of the format). Counting lines alone would miss a writer that puts
         /// all changes of a tick on one line.
         #[test]
-        fn one_change_is_one_line((w, signal, index, value) in arbitrary::waveform_with_one_change()) {
+        fn one_change_is_one_line((w, signal, index, value) in arbitrary::recording_with_one_change()) {
             let decl = w.decl(signal);
             let mut expected = format!("  {}=", decl.path);
             write_value(&mut expected, decl, &value).unwrap();
