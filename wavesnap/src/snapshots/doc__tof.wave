@@ -1,0 +1,40 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 10ms
+---
+signal et real prec=0 unit=ms
+signal in bool
+signal q bool
+
+@0
+  et=0
+  in=0
+  q=0
+@2
+  in=1
+  q=1
+@6
+  in=0
+@7
+  et=10
+@8
+  et=20
+@9
+  et=0
+  in=1
+@12
+  in=0
+@13
+  et=10
+@14
+  et=20
+@15
+  et=30
+@16
+  et=40
+@17
+  et=50
+  q=0
+end @24

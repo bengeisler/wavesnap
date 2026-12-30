@@ -1,7 +1,8 @@
 # Proposal: data and representations
 
-Status: a proposal to discuss. Nothing in it is implemented; parts were tried in a prototype, see
-[What was tried](#what-was-tried). Once it is built, it moves into `design.md`.
+Status: a proposal, being built. Done so far: data and view are separated, the new `.wave` format,
+snapshots in doctests, and the first examples (step 1 of the [order of work](#order-of-work)). Once
+it is complete, it moves into `design.md`.
 
 ## The promise
 

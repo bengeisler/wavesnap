@@ -122,6 +122,8 @@
 
 mod annotation;
 mod diff;
+#[cfg(any(doc, doctest))]
+pub mod examples;
 pub mod format;
 mod record;
 mod recording;

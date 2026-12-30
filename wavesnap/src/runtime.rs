@@ -120,7 +120,7 @@ pub fn check(name: &str, recording: &Recording, view: &View) -> Outcome {
     }
     let caller = Location::caller();
     let files = SnapshotFiles::for_caller(caller.file(), name);
-    let source = format!("{}:{}", caller.file(), caller.line());
+    let source = source_of(caller.file(), caller.line());
     let mode = UpdateMode::from_vars(
         env::var("WAVESNAP_UPDATE").ok().as_deref(),
         env::var("CI").ok().as_deref(),
@@ -374,6 +374,16 @@ fn doctest_file(file: &Path) -> Option<&'static Path> {
         .then_some(Path::new("src/doc.rs"))
 }
 
+/// Where the assertion is, for messages and the snapshot's header. A doctest's own path is a temporary
+/// one, different in each run.
+fn source_of(file: &str, line: u32) -> String {
+    if doctest_file(Path::new(file)).is_some() {
+        "a doctest".to_owned()
+    } else {
+        format!("{file}:{line}")
+    }
+}
+
 /// The absolute path of a test file. [`Location::file`] is relative to the workspace root for
 /// workspace members, so it's looked up from `CARGO_MANIFEST_DIR` (set by cargo and nextest
 /// when running tests) and the current directory, and their parents.
@@ -567,8 +577,11 @@ mod tests {
         assert_eq!(doc("tests/pump.rs"), None);
         assert_eq!(doc("rustdoctest_helpers/pump.rs"), None);
         assert_eq!(doc("pump.rs"), None);
+        let bundle = "/tmp/rustdoctestAb1c2D/doctest_bundle_2024.rs";
+        assert_eq!(source_of(bundle, 141), "a doctest");
+        assert_eq!(source_of("tests/pump.rs", 12), "tests/pump.rs:12");
 
-        let files = SnapshotFiles::for_caller("/tmp/rustdoctestAb1c2D/doctest_bundle_2024.rs", "a");
+        let files = SnapshotFiles::for_caller(bundle, "a");
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/snapshots");
         assert_eq!(files.accepted, dir.join("doc__a.wave"));
         assert_eq!(

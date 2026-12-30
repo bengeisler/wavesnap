@@ -1,0 +1,25 @@
+---
+version: 1
+source: "a doctest"
+time-unit: tick
+---
+signal clk bool
+signal q bool
+
+@0
+  clk=0
+  q=0
+@3
+  clk=1
+  q=1
+@4
+  q=0
+@7
+  clk=0
+@10
+  clk=1
+  q=1
+@11
+  clk=0
+  q=0
+end @14

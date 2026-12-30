@@ -2,12 +2,13 @@
 
 How wavesnap works and why it is the way it is. For how to use it, see the
 [README](../README.md) and the [API documentation](https://docs.rs/wavesnap). Rules that a user
-can rely on (the file format, what counts as a difference) are specified there, not here.
+can rely on (the file format, what counts as a difference) are specified there, not here. Where it
+is going is in [views.md](views.md).
 
 ## Goal
 
-Snapshot testing, as `insta` does it for values, for *signals over time*. A test records a
-waveform, which is compared with an accepted snapshot. If they differ, the test fails with a
+Snapshot testing, as `insta` does it for values, for *signals over time*. A test makes a
+recording, which is compared with an accepted snapshot. If they differ, the test fails with a
 drawing of both, and the change is accepted or rejected in a review.
 
 It is made for cyclic control logic (scan cycles, timers, motors, sensors), but nothing in it is
@@ -15,7 +16,8 @@ domain specific.
 
 ## Principles
 
-- **Data is the truth, pictures are views.** Data is compared, never pixels.
+- **Data is the truth, pictures are views.** What a test gives the recorder can make it fail, what it
+  gives the view can't.
 - **Snapshots are text**, made to be read in a pull request.
 - **Same input, same output**, on every platform: stable order, no float formatting, no timestamps.
 - **Nothing in production code.** The mapping from state to signals lives in the test.
@@ -24,33 +26,33 @@ domain specific.
 ## Overview
 
 ```text
- test code ──Recorder──► Waveform ──write──► .wave file ──parse──► Waveform
-                            │                                          │
-                            └───────────► diff(old, new) ◄─────────────┘
-                                                │
-                                              Diff ──► terminal drawing, SVG image
+ test code ──Recorder──► Recording ──write──► .wave file ──parse──► Recording
+                             │                                           │
+                             └────────────► diff(old, new) ◄─────────────┘
+                                                  │
+                                 View ──────────► Diff ──► terminal drawing, SVG image
 ```
 
 Every arrow except the `Recorder` is a pure function over public, read-only data. The test runtime
-(`assert_waveform`) and `cargo wavesnap` connect them to files.
+(`assert_snapshot`) and `cargo wavesnap` connect them to files.
 
 | Module | |
 |---|---|
-| `time`, `signal`, `value`, `waveform` | the data model |
-| `waveform/builder` | builds waveforms; the one place that enforces the invariants |
+| `time`, `signal`, `value`, `recording` | the data model |
+| `recording/builder` | builds recordings; the one place that enforces the invariants |
 | `record` | `Recorder`, and `Sampler` with `sample!` for whole structs |
-| `annotation` | markers and rulers |
+| `view` | how a recording is shown: titles, plots and their options |
+| `annotation` | edges of signals; markers and rulers |
 | `format` | the `.wave` format: writer, parser, errors |
 | `diff` | comparison |
 | `render` | drawings: `layout` (time axis), `plot` (what to draw), `term` and `svg` (how) |
-| `runtime` | `assert_waveform`, `check`, snapshot files |
+| `runtime` | `assert_snapshot`, `check`, snapshot files |
 
 `cargo-wavesnap` is a separate crate, so that its dependencies never reach a test build.
 
 ## Data model
 
-**Time is discrete.** A `Tick` is a number. What it means in real time is the `Timebase`, which is
-for display. Irregular timestamps can be mapped to ticks by the user.
+**Time is discrete.** A `Tick` is a number. What it means in real time is the `Timebase`. Irregular timestamps can be mapped to ticks by the user.
 
 **Only changes are stored** (sample-and-hold), per signal. That makes comparing and drawing
 independent of the number of ticks. The end is stored explicitly, because a quiet stretch at the end
@@ -65,7 +67,7 @@ sensor fault. NaN and infinity are not recorded as undefined but panic, as they 
 
 **Ints have at most 128 bits signed or 127 unsigned**, so that every value fits an `i128`.
 
-**A waveform is canonical**: one history has exactly one representation. `WaveformBuilder` is the
+**A recording is canonical**: one history has exactly one representation. `RecordingBuilder` is the
 only way to make one, for the recorder and the parser alike. It reports what happened (unchanged,
 replaced, an error), and its callers decide: what the recorder ignores, such as a repeated value, is
 an error in a file. It is private, but free of recorder and parser specifics, so it could become a
@@ -97,8 +99,7 @@ like the time axis. With a tolerance, the unit comes from the tolerance instead.
 tolerated difference could change the unit. A given unit converts the value, and only time units are
 accepted: a picture must not show 50 ms as 0.050 ms.
 
-Markers and rulers are attached to signal edges instead of ticks, so they can't go stale. Only their
-declarations are stored; positions and lengths follow from the signals.
+**Units are data.** Durations of 2 s and 2 ms can both be recorded as `2`.
 
 ## The file format
 
@@ -115,18 +116,20 @@ absolute ticks.
   the parsed snapshot and comparing. No rule per misspelling is needed.
 - *Why hand-written?* The grammar is small and line based, and errors should point at the exact
   place.
-- *Versions:* a file gets the lowest version that has what it uses, so older readers keep working.
-  Files of every released version stay readable; `tests/format/compat` guards that.
+- *Why sorted, and without enum labels?* The order in which a test declares signals and labels says
+  something about the picture, not about the data. When the accepted recording is drawn, it is arranged
+  like the new one.
+- *Why nothing about the view?* A better title would change the file, and the test would have to fail
+  or to rewrite an accepted snapshot.
+- *Versions:* files of every released version stay readable; `tests/format/compat` guards that.
 
 ## Comparison
 
-The rules are specified in the documentation of `wavesnap::diff`. The guiding one: **a test fails if
-accepting would change the file.** That includes hints, the timebase and the order of signals, so
-files never go stale. There are two exceptions: values within the tolerance, and the list of enum
-labels.
+The rules are specified in the documentation of `wavesnap::diff`. The guiding one: **a test fails
+exactly if accepting would change the data in the file**, except for values within the tolerance.
 
 The tolerance comes from the test, not from the file. Otherwise accepting a snapshot could loosen it
-unnoticed.
+unnoticed. It decides how to compare, so changing it alone is no difference.
 
 A passing test doesn't rewrite its snapshot, not even within the tolerance. Values can't creep that
 way.
@@ -135,9 +138,13 @@ There is no tolerance in time (an edge some ticks later).
 
 ## Drawings
 
-Both renderers draw the same `Picture`. Every signal is a plot with a y-axis, bools and enums as
+Both renderers draw the same `Picture`, made from recordings and a view. Every signal is a plot with a y-axis, bools and enums as
 well: one representation is easier to read than several.
 
+- **What is left out is named.** Below a plot of some signals stand the names of the others. A signal
+  that differs is always drawn.
+- **Markers and rulers are attached to edges** instead of ticks, so they always match the recording. An
+  edge that an old recording doesn't have just doesn't occur.
 - **A tick never gets less than one column**, so no pulse can vanish. If the ticks don't fit, quiet
   stretches are folded; if that isn't enough, a window around the first difference is shown.
 - Accepted and new share one y-axis. They are drawn on top of each other with colors, and one above
@@ -146,16 +153,17 @@ well: one representation is easier to read than several.
 - **Guides** draw a limit or setpoint in the plot of the measured value. They are ordinary signals
   and compared like them.
 
-SVG images are committed next to the snapshots, so a pull request shows the waveform. They follow the
-light or dark theme, and their CSS is scoped, so they can be embedded in rustdoc. They are
-rewritten when the test runs, so a change of the renderer reaches them.
+SVG images are committed next to the snapshots, so a pull request shows the picture. They follow the
+light or dark theme, and their CSS is scoped, so they can be embedded in rustdoc, as in
+`wavesnap::examples`. They are rewritten when the test runs, so a change of the renderer or the view
+reaches them.
 
 ## Test runtime
 
 - **Names are required.** Deriving them from the test's name fails with some test runners, and
   explicit ones work in loops, helpers and threads.
 - **Functions, not macros.** `#[track_caller]` gives the test's file, which is all that is needed.
-  Snapshots inside the source code, the main reason for macros, make no sense for waveforms.
+  Snapshots inside the source code, the main reason for macros, make no sense for recordings.
 - **No state in the process.** Pending snapshots are files (`.wave.new`), which works with every test
   runner, and the review finds them by searching.
 - On CI nothing is written.
