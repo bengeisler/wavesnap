@@ -389,6 +389,64 @@ Everything a review needs is in files: the accepted and the new recording, both 
 `ton.review`. So `cargo wavesnap` is only one way to look at them. An editor extension can show the same,
 for example both images as an onion skin next to the change list.
 
+### In the documentation
+
+A doctest can use a snapshot, and the documentation can show its image. So a function block shows its own
+timing diagram, and the diagram can't be out of date, as the test would fail:
+
+```rust
+/// On-delay timer (TON): `q` turns on once `in` has been on for `pt`.
+///
+#[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__ton.svg"))]
+///
+/// ```
+/// // … record the timer
+/// assert_snapshot("ton", &rec.finish(), &view);
+/// ```
+pub struct Ton { /* … */ }
+```
+
+- The image becomes part of the page, so it also works on docs.rs, and follows the light or dark theme.
+- The condition on `include_str!` lets the test run before there is an image, and keeps normal builds
+  independent of it.
+- Snapshots of doctests are in `src/snapshots`, named `doc__<name>`. So a name can be used once per crate.
+  Today they end up in a temporary directory and are lost, as rustdoc compiles doctests there.
+
+## Testing wavesnap
+
+Three rules:
+
+1. **Test what the reviewer sees:** the printed text and the image, not the data behind them.
+2. **Every promise in this document has a test,** written before the code.
+3. **wavesnap doesn't prove itself.** A broken comparison would hide its own bugs. Its output is checked with
+   `insta`, and simple, independent code is the reference.
+
+| What | How |
+|---|---|
+| The change list is complete | random pairs of recordings: a reader that exists only in the tests gets the new recording from the text and the old one |
+| A picture names its gaps | one value is changed: the picture changes, or the signal is named as incomplete |
+| No representation can do harm | a lasting collection of bad ones |
+| Images can be laid over each other | a value is changed, or the recording gets longer: everything else stays in place |
+| Style never fails a test | the same data with another title, legend or representation passes |
+| It is easy to understand | the examples below |
+| Recording, comparing, files and documentation work together | the same examples, as doctests with embedded images |
+| Failing, printing the list, accepting, passing | one test of the command line tool, as doctests can't run it |
+
+- **The random data is tested, too:** all difficult cases have to occur in it, such as renamed signals,
+  several messages in one tick, or recordings with only messages.
+- **Mutation testing** (`cargo-mutants`) of the comparison and the change list after each step of the work:
+  it breaks the code in many places and shows where no test notices. It is too slow for every run.
+- What exists stays: the model test of the builder, the corpus of the file format, and fuzzing.
+
+### Examples
+
+Textbook examples of automation. Each is a page of the documentation with its code and its picture:
+
+1. The timers of IEC 61131-3: TON, TOF, TP
+2. Its edge detection: R_TRIG, F_TRIG
+3. More to come, among them a step sequence and a handshake with messages, as those need the table and the
+   sequence diagram
+
 ## Limits
 
 - **What isn't recorded can't be seen.** That includes rounding, and all but the last value a signal
@@ -438,7 +496,10 @@ Each step leaves everything working:
 4. `Table`.
 5. Messages with fields, and `Sequence`.
 6. `ton.review`, the hashes, and the counts when accepting.
-7. Release.
+7. The examples, as far as they aren't there yet.
+8. Release.
+
+Timers and edge detection come with step 1, including snapshots in doctests.
 
 Costly to change afterwards are only the `.wave` format and what fails a test. The interface for
 representations can change in any 0.x version.
