@@ -409,8 +409,10 @@ pub struct Ton { /* … */ }
 - The image becomes part of the page, so it also works on docs.rs, and follows the light or dark theme.
 - The condition on `include_str!` lets the test run before there is an image, and keeps normal builds
   independent of it.
-- Snapshots of doctests are in `src/snapshots`, named `doc__<name>`. So a name can be used once per crate.
-  Today they end up in a temporary directory and are lost, as rustdoc compiles doctests there.
+- In the 2024 edition, snapshots of doctests are in `src/snapshots`, named `doc__<name>`, so a name can be
+  used once per crate. Today they are lost: rustdoc compiles these doctests in a temporary directory, and
+  the snapshots end up there. In older editions they are named after the source file, `lib__<name>`, as
+  for other tests. That works already.
 
 ## Testing wavesnap
 
