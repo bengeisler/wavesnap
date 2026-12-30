@@ -1,8 +1,0 @@
----
-source: wavesnap/tests/format.rs
----
-error: unknown edge `up`, expected `rise`, `fall` or `change`
- --> invalid-param--unknown-edge.wave:6:16
-  |
-6 | marker start a:up
-  |                ^^

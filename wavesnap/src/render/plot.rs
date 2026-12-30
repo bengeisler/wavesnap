@@ -11,14 +11,15 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::layout::Column;
-use crate::annotation::{AnnotationKind, measure, occurrences};
+use crate::annotation::{AnnotationKind, measure, occurrences, resolve};
 use crate::diff::{Change, Diff, Note};
 use crate::format::escape::write_escaped;
 use crate::format::write::format_duration;
 use crate::recording::Recording;
-use crate::signal::{Interpolation, Kind, Radix, Scale, SignalDecl, SignalId};
+use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::{Tick, Timebase};
 use crate::value::{Value, format_fixed};
+use crate::view::{Look, Radix, Scale, View};
 
 /// Widest y label; renderers cut longer enum and text labels. Longer decimal numbers switch to
 /// `1.7e38`, if that still tells the labels of an axis apart.
@@ -46,16 +47,27 @@ pub(super) enum Category {
     Text,
 }
 
-/// One side of a signal: which recording, which signal.
+/// One side of a signal: which recording, which signal, and how to show it.
 #[derive(Clone, Copy)]
 pub(super) struct Side<'a> {
     pub(super) w: &'a Recording,
     pub(super) id: SignalId,
+    pub(super) look: Look,
 }
 
 impl<'a> Side<'a> {
-    pub(super) fn find(w: &'a Recording, path: &str) -> Option<Self> {
-        w.lookup(path).map(|id| Side { w, id })
+    pub(super) fn new(w: &'a Recording, id: SignalId, view: &View) -> Self {
+        let look = view.look(w.decl(id).path.as_str());
+        Side { w, id, look }
+    }
+
+    pub(super) fn find(w: &'a Recording, path: &str, view: &View) -> Option<Self> {
+        w.lookup(path).map(|id| Self::new(w, id, view))
+    }
+
+    /// A value of the signal as text.
+    fn text(&self, value: &Value) -> String {
+        value_text(self.decl(), self.look.radix, value)
     }
 
     pub(super) fn decl(&self) -> &'a SignalDecl {
@@ -113,6 +125,17 @@ pub(super) struct Track<'a> {
 }
 
 impl<'a> Track<'a> {
+    /// A track with one side.
+    fn of(side: Side<'a>, role: Role) -> Self {
+        Track {
+            path: side.decl().path.to_string(),
+            label: label(side.decl()),
+            sides: vec![(side, role)],
+            changed: None,
+            guides: Vec::new(),
+        }
+    }
+
     /// The y-axes in drawing order: one per one-sided side, then one shared by accepted and
     /// new (same category) or one each.
     pub(super) fn axes(&self) -> Vec<YAxis> {
@@ -169,19 +192,19 @@ impl<'a> Track<'a> {
 
 /// The signal `side` is a guide for, if it can be drawn as one: both are ints or reals, and the
 /// target exists, is a different signal and no guide itself.
-fn guide_target(side: Side<'_>) -> Option<Side<'_>> {
-    let path = side.decl().display.guide.as_ref()?;
-    let target = Side::find(side.w, path.as_str())?;
+fn guide_target<'a>(side: Side<'a>, view: &View) -> Option<Side<'a>> {
+    let path = view.plot.guide_target(side.decl().path.as_str())?;
+    let target = Side::find(side.w, path, view)?;
     let fits = target.id != side.id
         && side.category() == Category::Number
         && target.category() == Category::Number
-        && target.decl().display.guide.is_none();
+        && view.plot.guide_target(path).is_none();
     fits.then_some(target)
 }
 
 /// Moves the guides of `w` into the tracks of their targets. A guide's own track goes away
 /// when it shows nothing else (a plain or unchanged view of it) and its target is shown.
-fn attach_guides<'a>(w: &'a Recording, tracks: Vec<Track<'a>>) -> Vec<Track<'a>> {
+fn attach_guides<'a>(w: &'a Recording, view: &View, tracks: Vec<Track<'a>>) -> Vec<Track<'a>> {
     let shown: Vec<String> = tracks
         .iter()
         .filter(|t| t.is_numeric())
@@ -189,8 +212,8 @@ fn attach_guides<'a>(w: &'a Recording, tracks: Vec<Track<'a>>) -> Vec<Track<'a>>
         .collect();
     let guides: Vec<(Side<'a>, String)> = w
         .ids()
-        .map(|id| Side { w, id })
-        .filter_map(|g| guide_target(g).map(|t| (g, t.decl().path.to_string())))
+        .map(|id| Side::new(w, id, view))
+        .filter_map(|g| guide_target(g, view).map(|t| (g, t.decl().path.to_string())))
         .filter(|(_, target)| shown.contains(target))
         .collect();
     tracks
@@ -237,25 +260,27 @@ impl LaneItem {
     }
 }
 
-/// The lanes of `w`'s markers and rulers. With `old`, a ruler's lengths that differ from the
-/// old ruler of the same label read `old → new`.
-fn lanes(w: &Recording, old: Option<&Recording>, labels: &TimeLabels) -> Vec<Lane> {
-    let rulers = |w: &Recording, label: &str| -> Option<Vec<Range<Tick>>> {
-        w.annotations().iter().find_map(|a| match &a.kind {
-            AnnotationKind::Ruler(from, to) if *a.label == *label => Some(measure(w, from, to)),
-            _ => None,
-        })
+/// The lanes of the view's markers and rulers in `w`. With `old`, a ruler's lengths that differ from
+/// those in the old recording read `old → new`. Edges that don't fit occur nowhere.
+fn lanes(view: &View, w: &Recording, old: Option<&Recording>, labels: &TimeLabels) -> Vec<Lane> {
+    let lengths = |w: &Recording, from, to| match (resolve(w, from), resolve(w, to)) {
+        (Ok(from), Ok(to)) => measure(w, &from, &to),
+        _ => Vec::new(),
     };
-    w.annotations()
+    view.plot
+        .annotations
         .iter()
         .map(|a| {
             let items = match &a.kind {
-                AnnotationKind::Marker(at) => {
-                    occurrences(w, at).into_iter().map(LaneItem::At).collect()
-                }
+                AnnotationKind::Marker(at) => resolve(w, at)
+                    .map(|at| occurrences(w, &at))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(LaneItem::At)
+                    .collect(),
                 AnnotationKind::Ruler(from, to) => {
-                    let before = old.and_then(|o| rulers(o, &a.label)).unwrap_or_default();
-                    measure(w, from, to)
+                    let before = old.map_or_else(Vec::new, |old| lengths(old, from, to));
+                    lengths(w, from, to)
                         .into_iter()
                         .enumerate()
                         .map(|(i, span)| {
@@ -272,7 +297,7 @@ fn lanes(w: &Recording, old: Option<&Recording>, labels: &TimeLabels) -> Vec<Lan
                 }
             };
             Lane {
-                label: one_line(&a.label),
+                label: a.label.to_string(),
                 items,
             }
         })
@@ -281,8 +306,8 @@ fn lanes(w: &Recording, old: Option<&Recording>, labels: &TimeLabels) -> Vec<Lan
 
 /// Everything a renderer draws.
 pub(super) struct Picture<'a> {
-    /// What the recording shows (the new one's, in a diff).
-    pub(super) description: Option<String>,
+    /// The title of the view.
+    pub(super) title: Option<String>,
     /// Markers and rulers, one lane each.
     pub(super) lanes: Vec<Lane>,
     pub(super) tracks: Vec<Track<'a>>,
@@ -293,7 +318,7 @@ pub(super) struct Picture<'a> {
     /// Where a window starts (minus context): the first difference.
     pub(super) focus: Tick,
     pub(super) timebase: Timebase,
-    /// Lines below the drawing: kind changes, end, notes.
+    /// Lines below the drawing: what is not shown, kind changes, end, notes, the legend.
     pub(super) details: Vec<String>,
 }
 
@@ -303,46 +328,39 @@ impl<'a> Picture<'a> {
         TimeLabels::new(self.timebase, self.full.end)
     }
 
-    /// All signals of a recording.
-    pub(super) fn of_recording(w: &'a Recording) -> Self {
-        let tracks = w
-            .ids()
-            .map(|id| {
-                let side = Side { w, id };
-                Track {
-                    path: side.decl().path.to_string(),
-                    label: label(side.decl()),
-                    sides: vec![(side, Role::Only)],
-                    changed: None,
-                    guides: Vec::new(),
-                }
-            })
+    /// The signals of a recording that `view` shows.
+    pub(super) fn of_recording(w: &'a Recording, view: &View) -> Self {
+        let shown = view.plot.select(w);
+        let tracks = shown
+            .iter()
+            .map(|id| Track::of(Side::new(w, *id, view), Role::Only))
             .collect();
-        let tracks = attach_guides(w, tracks);
+        let tracks = attach_guides(w, view, tracks);
         let labels = TimeLabels::new(w.timebase(), w.end());
+        let mut details = left_out(w, view, &tracks);
+        details.extend(w.log().iter().map(|e| log_line(&labels, e.tick, &e.text)));
+        details.extend(legend(view));
         Picture {
-            description: w.description().map(one_line),
-            lanes: lanes(w, None, &labels),
+            title: view.title.as_deref().map(str::to_owned),
+            lanes: lanes(view, w, None, &labels),
             tracks,
             spans: Vec::new(),
             full: Tick(0)..w.end(),
             focus: Tick(0),
             timebase: w.timebase(),
-            details: w
-                .log()
-                .iter()
-                .map(|e| log_line(&labels, e.tick, &e.text))
-                .collect(),
+            details,
         }
     }
 
-    /// The differing signals of `diff(old, new)`, plus details for everything else. With
-    /// `context`, the signals that don't differ too, in declaration order (removed signals
-    /// after the signal that preceded them).
+    /// The differing signals of `diff(old, new)`, plus details for everything else: all of them,
+    /// also those that `view` doesn't show. With `context`, the signals that don't differ too, if
+    /// the view shows them. The order is that of the view, then that of `new` (removed signals after
+    /// the signal that preceded them).
     pub(super) fn of_diff(
         old: &'a Recording,
         new: &'a Recording,
         diff: &'a Diff,
+        view: &View,
         context: bool,
     ) -> Self {
         let mut tracks: Vec<(String, Track)> = Vec::new();
@@ -350,22 +368,22 @@ impl<'a> Picture<'a> {
         let mut details = Vec::new();
         for signal in &diff.signals {
             let path = signal.path.as_str();
-            let track = match (&signal.change, Side::find(old, path), Side::find(new, path)) {
-                (Change::Removed, Some(o), _) => Track {
-                    path: o.decl().path.to_string(),
-                    label: label(o.decl()),
-                    sides: vec![(o, Role::Removed)],
-                    changed: None,
-                    guides: Vec::new(),
-                },
-                (Change::Added, _, Some(n)) => Track {
-                    path: n.decl().path.to_string(),
-                    label: label(n.decl()),
-                    sides: vec![(n, Role::Added)],
-                    changed: None,
-                    guides: Vec::new(),
-                },
-                (Change::Changed { kind, spans: s }, Some(o), Some(n)) => {
+            let track = match (
+                &signal.change,
+                Side::find(old, path, view),
+                Side::find(new, path, view),
+            ) {
+                (Change::Removed, Some(o), _) => Track::of(o, Role::Removed),
+                (Change::Added, _, Some(n)) => Track::of(n, Role::Added),
+                (
+                    Change::Changed {
+                        kind,
+                        unit,
+                        spans: s,
+                    },
+                    Some(o),
+                    Some(n),
+                ) => {
                     spans.extend(s.iter().cloned());
                     if let Some((from, to)) = kind {
                         details.push(format!(
@@ -373,6 +391,12 @@ impl<'a> Picture<'a> {
                             kind_text(from),
                             kind_text(to)
                         ));
+                    }
+                    if let Some((from, to)) = unit {
+                        let text = |unit: &Option<Box<str>>| {
+                            unit.as_deref().map_or_else(|| "none".to_owned(), quoted)
+                        };
+                        details.push(format!("{path}: unit {} → {}", text(from), text(to)));
                     }
                     Track {
                         path: n.decl().path.to_string(),
@@ -386,12 +410,21 @@ impl<'a> Picture<'a> {
             };
             tracks.push((path.to_owned(), track));
         }
-        let tracks = if context {
-            with_context(old, new, tracks)
+        let shown = view.plot.select(new);
+        let mut tracks = if context {
+            with_context(old, new, view, &shown, tracks)
         } else {
             tracks.into_iter().map(|(_, t)| t).collect()
         };
-        let tracks = attach_guides(new, tracks);
+        let rank: HashMap<&str, usize> = shown
+            .iter()
+            .map(|id| new.decl(*id).path.as_str())
+            .zip(0..)
+            .collect();
+        if shown.len() < new.signals().len() {
+            tracks.sort_by_key(|t| rank.get(t.path.as_str()).copied().unwrap_or(usize::MAX));
+        }
+        let tracks = attach_guides(new, view, tracks);
         if let Some((from, to)) = diff.end {
             details.push(format!("end: {from} → {to}"));
         }
@@ -403,7 +436,7 @@ impl<'a> Picture<'a> {
             }
         }
         for note in &diff.notes {
-            details.push(note_text(note, old, new));
+            details.push(note_text(note));
         }
         let focus = spans
             .iter()
@@ -411,10 +444,11 @@ impl<'a> Picture<'a> {
             .min()
             .or(diff.end.map(|(a, b)| a.min(b)))
             .unwrap_or(Tick(0));
+        details.extend(legend(view));
         let full = Tick(0)..old.end().max(new.end());
         Picture {
-            description: new.description().map(one_line),
-            lanes: lanes(new, Some(old), &TimeLabels::new(new.timebase(), full.end)),
+            title: view.title.as_deref().map(str::to_owned),
+            lanes: lanes(view, new, Some(old), &labels),
             tracks,
             spans,
             full,
@@ -445,12 +479,14 @@ impl<'a> Picture<'a> {
     }
 }
 
-/// The differing `tracks` merged with tracks for all other signals of `new`, in `new`'s
-/// declaration order. A removed signal goes after the signal that preceded it in `old` and
+/// The differing `tracks` merged with tracks for the other signals of `new` in `shown`, in `new`'s
+/// order. A removed signal goes after the signal that preceded it in `old` and
 /// still exists.
 fn with_context<'a>(
     old: &'a Recording,
     new: &'a Recording,
+    view: &View,
+    shown: &[SignalId],
     tracks: Vec<(String, Track<'a>)>,
 ) -> Vec<Track<'a>> {
     let mut removed_after: HashMap<Option<String>, Vec<Track>> = HashMap::new();
@@ -472,18 +508,50 @@ fn with_context<'a>(
     }
     let mut out: Vec<Track> = removed_after.remove(&None).unwrap_or_default();
     for id in new.ids() {
-        let side = Side { w: new, id };
-        let path = side.decl().path.to_string();
-        out.push(differing.remove(&path).unwrap_or_else(|| Track {
-            path: side.decl().path.to_string(),
-            label: label(side.decl()),
-            sides: vec![(side, Role::Same)],
-            changed: None,
-            guides: Vec::new(),
-        }));
+        let path = new.decl(id).path.to_string();
+        if let Some(track) = differing.remove(&path) {
+            out.push(track);
+        } else if shown.contains(&id) {
+            out.push(Track::of(Side::new(new, id, view), Role::Same));
+        }
         out.extend(removed_after.remove(&Some(path)).unwrap_or_default());
     }
     out
+}
+
+/// What a picture of `w` with `tracks` leaves out: signals that never change with their value, and
+/// the names of the others.
+fn left_out(w: &Recording, view: &View, tracks: &[Track]) -> Vec<String> {
+    let shown: HashSet<SignalId> = tracks
+        .iter()
+        .flat_map(|t| t.all_sides().into_iter().chain(t.guides.iter().copied()))
+        .map(|side| side.id)
+        .collect();
+    let (mut constant, mut hidden) = (Vec::new(), Vec::new());
+    for id in w.ids().filter(|id| !shown.contains(id)) {
+        let side = Side::new(w, id, view);
+        let path = &side.decl().path;
+        match w.trace(id).changes() {
+            [(Tick(0), value)] if w.end() > Tick(0) => {
+                let unit = side.decl().unit.as_deref().map(quoted);
+                let unit = unit.map_or_else(String::new, |u| format!(" {u}"));
+                constant.push(format!("{path} = {}{unit}", side.text(value)));
+            }
+            _ => hidden.push(path.to_string()),
+        }
+    }
+    [("constant", constant), ("not shown", hidden)]
+        .into_iter()
+        .filter(|(_, signals)| !signals.is_empty())
+        .map(|(what, signals)| format!("{what}: {}", signals.join(", ")))
+        .collect()
+}
+
+/// The legend of a view, one line per entry.
+fn legend(view: &View) -> impl Iterator<Item = String> + '_ {
+    view.legend
+        .iter()
+        .map(|(term, text)| format!("{term}: {text}"))
 }
 
 /// An int or real value, exactly: `units / 10^prec`. Differences are computed before converting
@@ -571,7 +639,7 @@ impl YAxis {
     pub(super) fn new(sides: &[Side]) -> Self {
         let last = sides.last().expect("at least one side");
         match last.category() {
-            Category::Number => Self::numeric(sides, last.decl()),
+            Category::Number => Self::numeric(sides, *last),
             Category::Bool => Self::discrete(&["0", "1"], false),
             Category::Enum => {
                 let mut known = HashSet::new();
@@ -617,10 +685,10 @@ impl YAxis {
     }
 
     /// Ints and reals: from the smallest to the largest defined value of all sides, labelled
-    /// at both ends, at round values in between (linear) or at powers of ten (symlog). `decl`
-    /// (the new side's) decides the scale and how labels are written.
-    fn numeric(sides: &[Side], decl: &SignalDecl) -> Self {
-        let scale = decl.display.scale;
+    /// at both ends, at round values in between (linear) or at powers of ten (symlog). `last` (the
+    /// new side) decides the scale and how labels are written.
+    fn numeric(sides: &[Side], last: Side) -> Self {
+        let scale = last.look.scale;
         let mut axis = YAxis {
             low: 0.0,
             high: 0.0,
@@ -633,13 +701,13 @@ impl YAxis {
             legend: Vec::new(),
         };
         // The smallest and largest number, with the value as recorded for its label.
-        let mut ends: Option<[(Number, &SignalDecl, &Value); 2]> = None;
+        let mut ends: Option<[(Number, Side, &Value); 2]> = None;
         for side in sides {
             for (_, value) in side.w.trace(side.id).changes() {
                 let Some(x) = Number::of(side.decl(), value) else {
                     continue;
                 };
-                let this = (x, side.decl(), value);
+                let this = (x, *side, value);
                 let [low, high] = ends.get_or_insert([this, this]);
                 if x.compare(low.0) == Ordering::Less {
                     *low = this;
@@ -662,9 +730,9 @@ impl YAxis {
         }
         axis.ends = values.len();
         if scale == Scale::Linear {
-            for value in round_values(decl, low.0, high.0) {
-                let x = Number::of(decl, &value).expect("an int or real");
-                values.push((axis.place(x), decl, value));
+            for value in round_values(last, low.0, high.0) {
+                let x = Number::of(last.decl(), &value).expect("an int or real");
+                values.push((axis.place(x), last, value));
             }
         }
         axis.ticks = number_labels(&values);
@@ -684,15 +752,10 @@ impl YAxis {
 
     /// Bools, enums, texts: one level per name, `0..n` bottom to top.
     fn discrete(names: &[&str], numbered: bool) -> Self {
-        let written = |name: &str| {
-            let mut out = String::new();
-            write_escaped(&mut out, name).expect("writing to a String");
-            out
-        };
         let mut legend = Vec::new();
         if numbered {
             let entries = names.iter().enumerate().take(MAX_LEGEND);
-            legend.extend(entries.map(|(i, name)| format!("#{i} {}", written(name))));
+            legend.extend(entries.map(|(i, name)| format!("#{i} {}", quoted(name))));
             if names.len() > MAX_LEGEND {
                 legend.push(format!("and {} more texts", names.len() - MAX_LEGEND));
             }
@@ -708,7 +771,7 @@ impl YAxis {
                 let label = if numbered {
                     format!("#{i}")
                 } else {
-                    written(name)
+                    quoted(name)
                 };
                 (position(i), label)
             })
@@ -777,7 +840,7 @@ impl YAxis {
                 };
                 let position = self.place(x);
                 if taken.insert(position.to_bits()) {
-                    values.push((position, guide.decl(), value.clone()));
+                    values.push((position, *guide, value.clone()));
                     if values.len() > MAX_GUIDE_LABELS {
                         return;
                     }
@@ -838,16 +901,16 @@ fn discrete_key(decl: &SignalDecl, value: &Value) -> Option<String> {
 /// Labels for the values of one axis, at their positions: as shown elsewhere if that is short
 /// enough, binary numbers otherwise in hex. Longer ones become `1.7e38`, with as many digits as it
 /// takes to tell the labels apart; if 6 digits don't, 64-bit numbers are written in full.
-fn number_labels(values: &[(f64, &SignalDecl, Value)]) -> Vec<(f64, String)> {
-    let is_binary = |decl: &SignalDecl| decl.display.radix == Radix::Bin;
-    let mut full: Vec<String> = values.iter().map(|(_, d, v)| value_text(d, v)).collect();
+fn number_labels(values: &[(f64, Side, Value)]) -> Vec<(f64, String)> {
+    let is_binary = |side: &Side| side.look.radix == Radix::Bin;
+    let mut full: Vec<String> = values.iter().map(|(_, s, v)| s.text(v)).collect();
     let too_long = values
         .iter()
         .zip(&full)
-        .any(|((_, d, _), text)| is_binary(d) && text.len() > MAX_RADIX_LABEL);
+        .any(|((_, s, _), text)| is_binary(s) && text.len() > MAX_RADIX_LABEL);
     if too_long {
-        for ((_, decl, value), text) in values.iter().zip(&mut full) {
-            if let (Value::Int(i), true) = (value, is_binary(decl)) {
+        for ((_, side, value), text) in values.iter().zip(&mut full) {
+            if let (Value::Int(i), true) = (value, is_binary(side)) {
                 *text = int_text(*i, Radix::Hex);
             }
         }
@@ -856,12 +919,12 @@ fn number_labels(values: &[(f64, &SignalDecl, Value)]) -> Vec<(f64, String)> {
         values
             .iter()
             .zip(&full)
-            .map(|((_, decl, value), text)| {
-                let max = match decl.display.radix {
+            .map(|((_, side, value), text)| {
+                let max = match side.look.radix {
                     Radix::Dec => MAX_Y_LABEL,
                     _ => MAX_RADIX_LABEL,
                 };
-                match Number::of(decl, value) {
+                match Number::of(side.decl(), value) {
                     Some(x) if text.len() > max => format!("{:.digits$e}", x.to_f64()),
                     _ => text.clone(),
                 }
@@ -889,7 +952,8 @@ fn number_labels(values: &[(f64, &SignalDecl, Value)]) -> Vec<(f64, String)> {
     clippy::cast_sign_loss,
     reason = "the float only picks the size of a step"
 )]
-fn round_values(decl: &SignalDecl, low: Number, high: Number) -> Vec<Value> {
+fn round_values(side: Side, low: Number, high: Number) -> Vec<Value> {
+    let decl = side.decl();
     let own = match decl.kind {
         Kind::Real { prec } => prec,
         _ => 0,
@@ -901,7 +965,7 @@ fn round_values(decl: &SignalDecl, low: Number, high: Number) -> Vec<Value> {
     };
     let finest = 10i128.pow(u32::from(prec - own));
     let raw = (high.abs_diff(low) as f64 / 4.0).max(finest as f64);
-    let step = if matches!(decl.kind, Kind::Int { .. }) && decl.display.radix != Radix::Dec {
+    let step = if matches!(decl.kind, Kind::Int { .. }) && side.look.radix != Radix::Dec {
         // Hex and binary: powers of two, so labels are round in that radix.
         1i128.checked_shl(raw.log2().ceil() as u32)
     } else {
@@ -1029,6 +1093,13 @@ pub(super) fn one_line(text: &str) -> String {
         .collect()
 }
 
+/// `text` as snapshot files write it: quoted if it is empty or contains spaces.
+fn quoted(text: &str) -> String {
+    let mut out = String::new();
+    write_escaped(&mut out, text).expect("writing to a String");
+    out
+}
+
 /// `text` cut to at most `width` chars, ending in `ellipsis` if cut.
 pub(super) fn truncate(text: &str, width: usize, ellipsis: char) -> String {
     if text.chars().count() <= width {
@@ -1051,13 +1122,13 @@ fn int_text(i: i128, radix: Radix) -> String {
     }
 }
 
-/// A value as text: ints in the signal's radix, reals with their precision, text quoted like in
+/// A value as text: ints in `radix`, reals with their precision, text quoted like in
 /// snapshot files when needed.
-pub(crate) fn value_text(decl: &SignalDecl, value: &Value) -> String {
+pub(crate) fn value_text(decl: &SignalDecl, radix: Radix, value: &Value) -> String {
     match value {
         Value::Undefined => "x".to_owned(),
         Value::Bool(b) => u8::from(*b).to_string(),
-        Value::Int(i) => int_text(*i, decl.display.radix),
+        Value::Int(i) => int_text(*i, radix),
         Value::Enum(index) => match &decl.kind {
             Kind::Enum { variants } => one_line(&variants[*index as usize]),
             _ => unreachable!("recording invariant: enum values only on enum signals"),
@@ -1066,17 +1137,13 @@ pub(crate) fn value_text(decl: &SignalDecl, value: &Value) -> String {
             Kind::Real { prec } => format_fixed(*v, prec),
             _ => unreachable!("recording invariant: real values only on real signals"),
         },
-        Value::Text(text) => {
-            let mut out = String::new();
-            write_escaped(&mut out, text).expect("writing to a String");
-            out
-        }
+        Value::Text(text) => quoted(text),
     }
 }
 
 /// The path, plus the unit in brackets.
 fn label(decl: &SignalDecl) -> String {
-    match &decl.display.unit {
+    match &decl.unit {
         Some(unit) => format!("{} [{}]", decl.path, one_line(unit)),
         None => decl.path.to_string(),
     }
@@ -1175,44 +1242,7 @@ impl TimeLabels {
     }
 }
 
-/// Hints as in a snapshot file: `unit=bar radix=hex scale=symlog tol=0.05`, or `none`.
-fn hints_text(decl: &SignalDecl) -> String {
-    let mut parts = Vec::new();
-    if let Some(unit) = &decl.display.unit {
-        let mut part = "unit=".to_owned();
-        write_escaped(&mut part, unit).expect("writing to a String");
-        parts.push(part);
-    }
-    match decl.display.radix {
-        Radix::Dec => {}
-        Radix::Hex => parts.push("radix=hex".into()),
-        Radix::Bin => parts.push("radix=bin".into()),
-    }
-    if decl.display.scale == Scale::SymLog {
-        parts.push("scale=symlog".into());
-    }
-    if decl.display.interpolation == Interpolation::Linear {
-        parts.push("interp=linear".into());
-    }
-    if let Some(target) = &decl.display.guide {
-        parts.push(format!("guide={target}"));
-    }
-    if let Kind::Real { prec } = decl.kind {
-        if decl.compare.tolerance != 0 {
-            parts.push(format!(
-                "tol={}",
-                format_fixed(decl.compare.tolerance, prec)
-            ));
-        }
-    }
-    if parts.is_empty() {
-        "none".into()
-    } else {
-        parts.join(" ")
-    }
-}
-
-fn note_text(note: &Note, old: &Recording, new: &Recording) -> String {
+fn note_text(note: &Note) -> String {
     match note {
         Note::Timebase { old, new } => {
             format!(
@@ -1221,44 +1251,23 @@ fn note_text(note: &Note, old: &Recording, new: &Recording) -> String {
                 timebase_text(*new)
             )
         }
-        Note::SignalOrder => "signal order changed".to_owned(),
-        Note::Hints { path, .. } => {
-            let hints = |w: &Recording| {
-                w.lookup(path.as_str())
-                    .map_or_else(String::new, |id| hints_text(w.decl(id)))
-            };
-            format!("{path}: hints {} → {}", hints(old), hints(new))
-        }
-        Note::Description { old, new } => {
-            let text = |d: &Option<String>| d.as_deref().map_or_else(|| "none".into(), one_line);
-            format!("description: {} → {}", text(old), text(new))
-        }
         Note::LogOrder => "log entries reordered".to_owned(),
-        Note::Annotations { removed, added } => {
-            let lines: Vec<String> = removed
-                .iter()
-                .map(|l| format!("- {l}"))
-                .chain(added.iter().map(|l| format!("+ {l}")))
-                .collect();
-            if lines.is_empty() {
-                "markers/rulers reordered".to_owned()
-            } else {
-                format!("markers/rulers: {}", lines.join(", "))
-            }
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Event, Recorder, Timebase, diff};
+    use crate::{Edge, Plot, Recorder, Timebase, diff};
+
+    /// A side without options.
+    fn plain(w: &Recording, id: SignalId) -> Side<'_> {
+        Side::new(w, id, &View::default())
+    }
 
     /// A 10 ms cycle recording: `on` rises at 2, `out` rises `delay` cycles later.
-    fn delayed(delay: u64, describe: &str) -> Recording {
+    fn delayed(delay: u64) -> Recording {
         let mut rec = Recorder::new(Timebase::cycles(std::time::Duration::from_millis(10)));
-        rec.describe(describe);
-        rec.ruler("delay", Event::rise("on"), Event::rise("out"));
         let (on, out) = (rec.bool("on"), rec.bool("out"));
         for t in 0..20 {
             rec.tick(t);
@@ -1270,10 +1279,12 @@ mod tests {
 
     #[test]
     fn ruler_lengths_show_old_and_new_in_a_diff() {
-        let (old, new) = (delayed(5, "old"), delayed(6, "new"));
+        let (old, new) = (delayed(5), delayed(6));
+        let ruler = Plot::all().ruler("delay", Edge::rise("on"), Edge::rise("out"));
+        let view = View::of(ruler).title("the delay");
         let d = diff(&old, &new);
-        let picture = Picture::of_diff(&old, &new, &d, false);
-        assert_eq!(picture.description.as_deref(), Some("new"));
+        let picture = Picture::of_diff(&old, &new, &d, &view, false);
+        assert_eq!(picture.title.as_deref(), Some("the delay"));
         assert_eq!(
             picture.lanes,
             [Lane {
@@ -1281,11 +1292,77 @@ mod tests {
                 items: vec![LaneItem::Span(Tick(2)..Tick(8), "50 ms → 60 ms".into())],
             }]
         );
-        assert!(
-            picture
-                .details
-                .contains(&"description: old → new".to_owned())
+    }
+
+    /// Three signals: `b` changes, `a` and `n` don't, `late` only gets its value at tick 1.
+    fn mixed(b: bool) -> Recording {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let (a, sb, n) = (rec.bool("a"), rec.bool("b"), rec.int::<u8>("n"));
+        let late = rec.bool("late");
+        rec.unit(n, "ms");
+        rec.set(a, true);
+        rec.set(sb, false);
+        rec.set(n, 50);
+        rec.tick(1);
+        rec.set(sb, b);
+        rec.set(late, true);
+        rec.finish()
+    }
+
+    #[test]
+    fn a_picture_names_what_it_leaves_out() {
+        let details = |view: &View| Picture::of_recording(&mixed(true), view).details;
+        assert_eq!(details(&View::default()), [] as [&str; 0]);
+        let view = View::of(Plot::of(["b"]))
+            .radix("n", Radix::Hex)
+            .legend("b", "the button");
+        assert_eq!(
+            details(&view),
+            [
+                "constant: a = 1, n = 0x32 ms",
+                "not shown: late",
+                "b: the button"
+            ]
         );
+        // A guide is shown in the plot of its target.
+        let guide = View::of(Plot::of(["n"]).guide("limit", "n"));
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.int::<u8>("n");
+        rec.int::<u8>("limit");
+        let w = rec.finish();
+        assert_eq!(Picture::of_recording(&w, &guide).details, [] as [&str; 0]);
+    }
+
+    #[test]
+    fn differences_are_shown_even_if_the_view_leaves_the_signal_out() {
+        let (old, new) = (mixed(true), mixed(false));
+        let d = diff(&old, &new);
+        let paths = |context| -> Vec<String> {
+            let view = View::of(Plot::of(["late", "a"]));
+            Picture::of_diff(&old, &new, &d, &view, context)
+                .tracks
+                .iter()
+                .map(|t| t.path.clone())
+                .collect()
+        };
+        assert_eq!(paths(false), ["b"]);
+        assert_eq!(paths(true), ["late", "a", "b"]);
+    }
+
+    #[test]
+    fn a_changed_unit_is_named() {
+        let record = |unit| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let n = rec.int::<u8>("n");
+            if let Some(unit) = unit {
+                rec.unit(n, unit);
+            }
+            rec.finish()
+        };
+        let (old, new) = (record(None), record(Some("bar")));
+        let d = diff(&old, &new);
+        let picture = Picture::of_diff(&old, &new, &d, &View::default(), false);
+        assert_eq!(picture.details, ["n: unit none → bar"]);
     }
 
     #[test]
@@ -1301,13 +1378,13 @@ mod tests {
         };
         let old = record("raised alarms.a");
         assert_eq!(
-            Picture::of_recording(&old).details,
+            Picture::of_recording(&old, &View::default()).details,
             ["2.5 s  raised alarms.a"]
         );
         let new = record("raised alarms.b");
         let d = diff(&old, &new);
         assert_eq!(
-            Picture::of_diff(&old, &new, &d, false).details,
+            Picture::of_diff(&old, &new, &d, &View::default(), false).details,
             [
                 "log - 2.5 s  raised alarms.a",
                 "log + 2.5 s  raised alarms.b"
@@ -1316,50 +1393,28 @@ mod tests {
         let mut rec = Recorder::new(Timebase::ticks());
         rec.tick(3);
         rec.log("x");
-        assert_eq!(Picture::of_recording(&rec.finish()).details, ["3 ticks  x"]);
-        let note = note_text(&Note::LogOrder, &old, &new);
+        assert_eq!(
+            Picture::of_recording(&rec.finish(), &View::default()).details,
+            ["3 ticks  x"]
+        );
+        let note = note_text(&Note::LogOrder);
         assert_eq!(note, "log entries reordered");
     }
 
-    #[test]
-    fn annotation_changes_are_notes() {
-        let old = delayed(5, "same");
-        let mut rec = Recorder::new(Timebase::cycles(std::time::Duration::from_millis(10)));
-        rec.describe("same");
-        rec.marker("start", Event::rise("on"));
-        let (on, out) = (rec.bool("on"), rec.bool("out"));
-        for t in 0..20 {
-            rec.tick(t);
-            rec.set(on, t >= 2);
-            rec.set(out, t >= 7);
-        }
-        let new = rec.finish();
-        let d = diff(&old, &new);
-        assert!(!d.is_empty(), "annotations are part of the file");
-        assert_eq!(
-            d.notes,
-            [Note::Annotations {
-                removed: vec!["ruler delay on:rise out:rise".into()],
-                added: vec!["marker start on:rise".into()],
-            }]
-        );
-    }
-
-    /// `value` (1) and `limit` (5), `limit` a guide for the signal at `target`.
-    fn guided(target: &str) -> Recording {
+    /// `value` (1) and `limit` (5), and a view with `limit` as a guide for `target`.
+    fn guided(target: &str) -> (Recording, View) {
         let mut rec = Recorder::new(Timebase::ticks());
         let value = rec.int::<i32>("value");
         let limit = rec.int::<i32>("limit");
         rec.set(value, 1);
         rec.set(limit, 5);
-        rec.guide(limit, if target == "value" { value } else { limit });
-        rec.finish()
+        (rec.finish(), View::of(Plot::all().guide("limit", target)))
     }
 
     #[test]
     fn guides_move_into_their_target_plot() {
-        let w = guided("value");
-        let picture = Picture::of_recording(&w);
+        let (w, view) = guided("value");
+        let picture = Picture::of_recording(&w, &view);
         let paths: Vec<&str> = picture.tracks.iter().map(|t| t.path.as_str()).collect();
         assert_eq!(paths, ["value"]);
         assert_eq!(picture.tracks[0].guides.len(), 1);
@@ -1377,14 +1432,14 @@ mod tests {
         let mut rec = Recorder::new(Timebase::ticks());
         let value = rec.int::<i32>("value");
         let limit = rec.int::<i32>("limit");
-        rec.guide(limit, value);
         rec.set(limit, 4);
         for (t, v) in [0, 10].into_iter().enumerate() {
             rec.tick(t as u64);
             rec.set(value, v);
         }
         let w = rec.finish();
-        let picture = Picture::of_recording(&w);
+        let view = View::of(Plot::all().guide("limit", "value"));
+        let picture = Picture::of_recording(&w, &view);
         let axis = &picture.tracks[0].axes()[0];
         let labels: Vec<String> = axis
             .ticks_by_priority()
@@ -1406,8 +1461,8 @@ mod tests {
 
     #[test]
     fn a_guide_for_itself_is_a_plain_signal() {
-        let w = guided("limit");
-        let picture = Picture::of_recording(&w);
+        let (w, view) = guided("limit");
+        let picture = Picture::of_recording(&w, &view);
         assert_eq!(picture.tracks.len(), 2);
         assert!(picture.tracks.iter().all(|t| t.guides.is_empty()));
     }
@@ -1461,11 +1516,15 @@ mod tests {
         let mut rec = Recorder::new(Timebase::ticks());
         let h = rec.int::<i16>("h");
         let b = rec.int::<u8>("b");
-        rec.radix(h, Radix::Hex);
-        rec.radix(b, Radix::Bin);
         let w = rec.finish();
-        assert_eq!(value_text(w.decl(h.id()), &Value::Int(-255)), "-0xff");
-        assert_eq!(value_text(w.decl(b.id()), &Value::Int(5)), "0b101");
+        assert_eq!(
+            value_text(w.decl(h.id()), Radix::Hex, &Value::Int(-255)),
+            "-0xff"
+        );
+        assert_eq!(
+            value_text(w.decl(b.id()), Radix::Bin, &Value::Int(5)),
+            "0b101"
+        );
     }
 
     #[test]
@@ -1480,7 +1539,7 @@ mod tests {
         rec.tick(1);
         rec.set(note, "ok");
         let w = rec.finish();
-        let side = |id| Side { w: &w, id };
+        let side = |id| plain(&w, id);
         let labels = |axis: &YAxis| {
             axis.ticks
                 .iter()
@@ -1502,15 +1561,12 @@ mod tests {
     fn symlog_axes_label_decades() {
         let mut rec = Recorder::new(Timebase::ticks());
         let flow = rec.int::<i32>("flow");
-        rec.scale(flow, Scale::SymLog);
         rec.set(flow, -50);
         rec.tick(1);
         rec.set(flow, 20_000);
         let w = rec.finish();
-        let axis = YAxis::new(&[Side {
-            w: &w,
-            id: flow.id(),
-        }]);
+        let view = View::of(Plot::all().scale("flow", Scale::SymLog));
+        let axis = YAxis::new(&[Side::new(&w, flow.id(), &view)]);
         let mut ticks = axis.ticks.clone();
         ticks.sort_by(|a, b| a.0.total_cmp(&b.0));
         let labels: Vec<_> = ticks.iter().map(|(_, l)| l.as_str()).collect();
@@ -1525,17 +1581,16 @@ mod tests {
     #[test]
     fn linear_axes_label_round_values() {
         let labels = |values: &[i32], hex: bool| {
+            let radix = if hex { Radix::Hex } else { Radix::Dec };
+            let view = View::default().radix("n", radix);
             let mut rec = Recorder::new(Timebase::ticks());
             let n = rec.int::<i32>("n");
-            if hex {
-                rec.radix(n, Radix::Hex);
-            }
             for (t, v) in (0u64..).zip(values) {
                 rec.tick(t);
                 rec.set(n, *v);
             }
             let w = rec.finish();
-            let axis = YAxis::new(&[Side { w: &w, id: n.id() }]);
+            let axis = YAxis::new(&[Side::new(&w, n.id(), &view)]);
             let mut ticks = axis.ticks.clone();
             ticks.sort_by(|a, b| a.0.total_cmp(&b.0));
             ticks.into_iter().map(|(_, l)| l).collect::<Vec<_>>()
@@ -1558,13 +1613,12 @@ mod tests {
     {
         let mut rec = Recorder::new(Timebase::ticks());
         let id = rec.int::<T>("n");
-        rec.radix(id, radix);
         for (t, v) in (0u64..).zip(values) {
             rec.tick(t);
             rec.set(id, *v);
         }
         let w = rec.finish();
-        let axis = YAxis::new(&[Side { w: &w, id: id.id() }]);
+        let axis = YAxis::new(&[Side::new(&w, id.id(), &View::default().radix("n", radix))]);
         let mut ticks = axis.ticks.clone();
         ticks.sort_by(|a, b| a.0.total_cmp(&b.0));
         (axis, ticks.into_iter().map(|(_, l)| l).collect())
@@ -1643,15 +1697,12 @@ mod tests {
             rec.set(short, &format!("t{t}"));
         }
         let w = rec.finish();
-        let axis = YAxis::new(&[Side {
-            w: &w,
-            id: long.id(),
-        }]);
+        let axis = YAxis::new(&[plain(&w, long.id())]);
         assert_eq!(axis.level_count(), Some(1000), "each has its position");
         assert_eq!(axis.legend.len(), MAX_LEGEND + 1);
         assert_eq!(axis.legend.last().unwrap(), "and 968 more texts");
         for id in [long.id(), short.id()] {
-            let axis = YAxis::new(&[Side { w: &w, id }]);
+            let axis = YAxis::new(&[plain(&w, id)]);
             assert!(axis.ticks.len() <= MAX_LEVEL_LABELS, "{}", axis.ticks.len());
         }
     }
@@ -1662,14 +1713,14 @@ mod tests {
             let mut rec = Recorder::new(Timebase::ticks());
             let value = rec.int::<u32>("value");
             let guide = rec.int::<u32>("guide");
-            rec.guide(guide, value);
             rec.set(value, 0);
             for t in 0..changes {
                 rec.tick(t);
                 rec.set(guide, u32::try_from(t).unwrap() + 1);
             }
             let w = rec.finish();
-            Picture::of_recording(&w).tracks[0].axes()[0].guides
+            let view = View::of(Plot::all().guide("guide", "value"));
+            Picture::of_recording(&w, &view).tracks[0].axes()[0].guides
         };
         assert_eq!(labels(5), 4, "the largest is the end of the axis");
         assert_eq!(labels(1000), 0);
@@ -1710,7 +1761,7 @@ mod tests {
         rec.tick(1);
         rec.set(p, 0.03);
         let w = rec.finish();
-        let axis = YAxis::new(&[Side { w: &w, id: p.id() }]);
+        let axis = YAxis::new(&[plain(&w, p.id())]);
         let mut ticks = axis.ticks.clone();
         ticks.sort_by(|a, b| a.0.total_cmp(&b.0));
         let labels: Vec<_> = ticks.iter().map(|(_, l)| l.as_str()).collect();
@@ -1727,16 +1778,7 @@ mod tests {
         let s = rec.enumeration("s", ["Run", "Idle"]);
         rec.set(s, "Run");
         let new = rec.finish();
-        let axis = YAxis::new(&[
-            Side {
-                w: &old,
-                id: s.id(),
-            },
-            Side {
-                w: &new,
-                id: s.id(),
-            },
-        ]);
+        let axis = YAxis::new(&[plain(&old, s.id()), plain(&new, s.id())]);
         let labels: Vec<_> = axis.ticks.iter().map(|(_, l)| l.as_str()).collect();
         assert_eq!(labels, ["Run", "Idle", "Gone"]);
     }

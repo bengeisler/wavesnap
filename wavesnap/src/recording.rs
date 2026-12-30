@@ -7,9 +7,8 @@
 pub(crate) mod arbitrary;
 pub(crate) mod builder;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::{Tick, Timebase};
 use crate::value::{UNDEFINED, Value};
@@ -26,15 +25,15 @@ use crate::value::{UNDEFINED, Value};
 /// representation:
 ///
 /// - signal paths are unique, and no path is also a group of another (`a` and `a.b`)
-/// - kinds are valid ([`Kind`](crate::Kind) limits, [`MAX_PREC`](crate::MAX_PREC))
+/// - kinds are valid ([`Kind`] limits, [`MAX_PREC`](crate::MAX_PREC))
 /// - per trace: ticks strictly increasing, all before `end`
 /// - per trace: no value equals its predecessor; the first change is not `Undefined`
 ///   (every signal implicitly starts [`Value::Undefined`] at tick 0)
-/// - every value fits its signal's kind, and so do its hints and the events of markers and rulers
+/// - every value fits its signal's kind; only reals have a tolerance
 /// - log entries are in order, all before `end`
 ///
-/// `==` compares everything, including hints and the order of enum labels. For what a snapshot
-/// test compares, see [`diff()`](crate::diff()).
+/// `==` compares everything, including tolerances and the order of signals and enum labels. For what
+/// a snapshot test compares, see [`diff()`](crate::diff()).
 ///
 /// ```
 /// use wavesnap::{Recorder, Tick, Timebase, Value};
@@ -63,8 +62,6 @@ pub struct Recording {
     end: Tick,
     signals: Vec<SignalDecl>,
     traces: Vec<Trace>,
-    description: Option<Box<str>>,
-    annotations: Vec<Annotation>,
     log: Vec<LogEntry>,
 }
 
@@ -140,18 +137,6 @@ impl Recording {
     #[must_use]
     pub fn end(&self) -> Tick {
         self.end
-    }
-
-    /// What the recording shows, in one line. Set with
-    /// [`Recorder::describe`](crate::Recorder::describe).
-    #[must_use]
-    pub fn description(&self) -> Option<&str> {
-        self.description.as_deref()
-    }
-
-    /// Markers and rulers, in declaration order.
-    pub(crate) fn annotations(&self) -> &[Annotation] {
-        &self.annotations
     }
 
     /// What happened, as text at ticks, such as alarms and operator commands: in order, ticks
@@ -243,6 +228,47 @@ impl Recording {
         self.trace(id).value_at(tick)
     }
 
+    /// The same recording with the signals and enum labels in the order of `other`, as far as it has
+    /// them. Snapshot files don't have an order, but pictures do.
+    pub(crate) fn arranged_like(&self, other: &Recording) -> Recording {
+        let rank: HashMap<&str, usize> = (other.signals.iter().map(|d| d.path.as_str()))
+            .zip(0..)
+            .collect();
+        let mut signals: Vec<(SignalDecl, Trace)> = (self.signals.iter().cloned())
+            .zip(self.traces.iter().cloned())
+            .collect();
+        signals.sort_by_key(|(d, _)| rank.get(d.path.as_str()).copied().unwrap_or(usize::MAX));
+        for (decl, trace) in &mut signals {
+            let Some(&i) = rank.get(decl.path.as_str()) else {
+                continue;
+            };
+            if let (Kind::Enum { variants }, Kind::Enum { variants: like }) =
+                (&mut decl.kind, &other.signals[i].kind)
+            {
+                let mut arranged = like.clone();
+                arranged.extend(variants.iter().filter(|v| !like.contains(v)).cloned());
+                for (_, value) in &mut trace.changes {
+                    if let Value::Enum(index) = value {
+                        let label = &variants[*index as usize];
+                        let new = arranged.iter().position(|v| v == label);
+                        *index = u32::try_from(new.expect("has all labels"))
+                            .expect("variant count fits u32");
+                    }
+                }
+                *variants = arranged;
+            }
+        }
+        let (signals, traces) = signals.into_iter().unzip();
+        let arranged = Recording {
+            signals,
+            traces,
+            log: self.log.clone(),
+            ..*self
+        };
+        debug_assert_eq!(arranged.check_invariants(), Ok(()));
+        arranged
+    }
+
     /// Re-verifies every invariant listed under [canonical form](Recording#canonical-form).
     ///
     /// Independent of the builder's logic on purpose: it checks the result, not the steps. Called
@@ -262,7 +288,7 @@ impl Recording {
             decl.kind
                 .validate()
                 .map_err(|e| format!("{}: {e}", decl.path))?;
-            decl.check_hints()
+            decl.check_tolerance()
                 .map_err(|e| format!("{}: {e}", decl.path))?;
             if !paths.insert(decl.path.as_str()) {
                 return Err(format!("{}: duplicate path", decl.path));
@@ -308,26 +334,6 @@ impl Recording {
             }
             prev_log = *tick;
         }
-        for a in &self.annotations {
-            let triggers = match &a.kind {
-                AnnotationKind::Marker(t) => vec![t],
-                AnnotationKind::Ruler(from, to) => vec![from, to],
-            };
-            for t in triggers {
-                let decl = self
-                    .signals
-                    .get(t.id.index())
-                    .ok_or_else(|| format!("{}: unknown signal", a.label))?;
-                let fits = match &t.edge {
-                    Edge::Rise | Edge::Fall => decl.kind == Kind::Bool,
-                    Edge::Change => true,
-                    Edge::Becomes(v) => !v.is_undefined() && v.check_fits(&decl.kind).is_ok(),
-                };
-                if !fits {
-                    return Err(format!("{}: edge doesn't fit {}", a.label, decl.path));
-                }
-            }
-        }
         Ok(())
     }
 }
@@ -369,18 +375,27 @@ mod tests {
     }
 
     #[test]
-    fn edges_never_become_undefined() {
-        let mut rec = Recorder::new(Timebase::ticks());
-        let on = rec.bool("on");
-        rec.set(on, true);
-        let mut w = rec.finish();
-        let marker = |edge| Annotation {
-            label: "m".into(),
-            kind: AnnotationKind::Marker(crate::annotation::Trigger { id: on.id(), edge }),
+    fn arranging_keeps_the_values() {
+        let record = |paths: [&str; 3], labels: [&str; 2]| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let signals = paths.map(|path| rec.enumeration(path, labels));
+            for t in 0..3 {
+                rec.tick(t);
+                for signal in signals {
+                    rec.set(signal, if t == 1 { "Run" } else { "Idle" });
+                }
+            }
+            rec.finish()
         };
-        w.annotations = vec![marker(Edge::Becomes(Value::Bool(false)))];
-        assert_eq!(w.check_invariants(), Ok(()));
-        w.annotations = vec![marker(Edge::Becomes(Value::Undefined))];
-        assert!(w.check_invariants().is_err());
+        let old = record(["a", "b", "gone"], ["Run", "Idle"]);
+        let new = record(["b", "a", "new"], ["Idle", "Run"]);
+        let arranged = old.arranged_like(&new);
+        let paths: Vec<_> = arranged.signals().iter().map(|d| d.path.as_str()).collect();
+        assert_eq!(paths, ["b", "a", "gone"]);
+        assert_eq!(
+            arranged.decl(arranged.lookup("a").unwrap()).kind,
+            new.decl(new.lookup("a").unwrap()).kind
+        );
+        assert!(crate::diff(&old, &arranged).is_empty());
     }
 }

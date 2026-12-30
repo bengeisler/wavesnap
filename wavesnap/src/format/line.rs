@@ -26,9 +26,9 @@ pub(super) struct SignalLine<'a> {
 /// What follows the kind in a declaration.
 #[derive(Debug)]
 pub(super) enum Item<'a> {
-    /// An int width (`u8`) or an enum label.
+    /// An int width (`u8`).
     Positional(Token),
-    /// `name=value`: kind parameters (`prec=2`) and hints (`unit=bar`).
+    /// `name=value`: `prec=2`, `unit=bar`.
     Param {
         name: &'a str,
         name_span: Span,
@@ -36,27 +36,12 @@ pub(super) enum Item<'a> {
     },
 }
 
-/// `marker <label> <event>` or `ruler <label> <from> <to>`.
+/// `tolerance signal <path> <decimal>`.
 #[derive(Debug)]
-pub(super) struct AnnotationLine<'a> {
-    pub(super) label: Token,
-    pub(super) events: Vec<EventItem<'a>>,
-}
-
-/// `<path>:<edge>` or `<path>=<value>`.
-#[derive(Debug)]
-pub(super) struct EventItem<'a> {
+pub(super) struct ToleranceLine<'a> {
     pub(super) path: &'a str,
     pub(super) path_span: Span,
-    pub(super) edge: EdgeItem<'a>,
-}
-
-#[derive(Debug)]
-pub(super) enum EdgeItem<'a> {
-    /// `rise`, `fall`, `change` (or anything else, rejected by the parser).
-    Named(&'a str, Span),
-    /// The value after `=`.
-    Value(Token),
+    pub(super) value: Token,
 }
 
 /// A line after the declarations.
@@ -146,45 +131,21 @@ pub(super) fn signal_line(line: &str) -> Result<SignalLine<'_>, LineError> {
     })
 }
 
-/// Whether `line` is an annotation line (as opposed to a `signal` line).
-pub(super) fn is_annotation_line(line: &str) -> bool {
-    line.starts_with("marker ") || line.starts_with("ruler ")
-}
-
-pub(super) fn annotation_line(line: &str) -> Result<AnnotationLine<'_>, LineError> {
+pub(super) fn tolerance_line(line: &str) -> Result<ToleranceLine<'_>, LineError> {
     let mut c = Cursor::new(line);
-    let ruler = c.eat("ruler ");
-    if !ruler {
-        c.expect("marker ", "`marker` or `ruler`")?;
+    c.expect("tolerance signal ", "`tolerance signal <path> <value>`")?;
+    let (path, path_span) = c.take_while(is_bare);
+    if path.is_empty() {
+        return Err(c.expected("a signal path"));
     }
-    let label = c.token("a label")?;
-    let mut events = Vec::new();
-    for _ in 0..if ruler { 2 } else { 1 } {
-        c.expect(" ", "a space before the event")?;
-        let (word, span) = c.take_while(is_bare);
-        let event = if c.eat("=") {
-            EventItem {
-                path: word,
-                path_span: span,
-                edge: EdgeItem::Value(c.token("a value")?),
-            }
-        } else {
-            let Some(colon) = word.rfind(':') else {
-                return Err(c.expected("an event: `<path>:rise|fall|change` or `<path>=<value>`"));
-            };
-            EventItem {
-                path: &word[..colon],
-                path_span: span.start..span.start + colon,
-                edge: EdgeItem::Named(&word[colon + 1..], span.start + colon + 1..span.end),
-            }
-        };
-        if event.path.is_empty() {
-            return Err(c.expected("a signal path"));
-        }
-        events.push(event);
-    }
+    c.expect(" ", "a space after the signal path")?;
+    let value = c.token("a decimal number")?;
     c.expect_eol("end of line")?;
-    Ok(AnnotationLine { label, events })
+    Ok(ToleranceLine {
+        path,
+        path_span,
+        value,
+    })
 }
 
 pub(super) fn body_line(line: &str) -> Result<BodyLine<'_>, LineError> {

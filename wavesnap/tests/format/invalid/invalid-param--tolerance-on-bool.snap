@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: only real signals have a tolerance
+  --> invalid-param--tolerance-on-bool.wave:11:18
+   |
+11 | tolerance signal a 1
+   |                  ^

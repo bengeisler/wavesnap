@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: unexpected content after `end`
+ --> trailing-content--blank-line.wave:8:1
+  |
+8 |
+  | ^

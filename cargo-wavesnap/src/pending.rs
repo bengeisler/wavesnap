@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use wavesnap::View;
 use wavesnap::format::Snapshot;
 use wavesnap::render::{TermOptions, terminal, terminal_diff};
 
@@ -119,14 +120,20 @@ impl Pending {
         }
         out.push('\n');
         if self.is_new() {
-            out.push_str(&terminal(&new.recording, opts));
+            out.push_str(&terminal(&new.recording, &View::default(), opts));
         } else {
             let old = load(&self.accepted, &self.shown)?;
             let diff = wavesnap::diff(&old.recording, &new.recording);
             if diff.is_empty() {
                 out.push_str("no differences to the accepted snapshot\n");
             } else {
-                out.push_str(&terminal_diff(&old.recording, &new.recording, &diff, opts));
+                out.push_str(&terminal_diff(
+                    &old.recording,
+                    &new.recording,
+                    &diff,
+                    &View::default(),
+                    opts,
+                ));
             }
         }
         Ok(out)

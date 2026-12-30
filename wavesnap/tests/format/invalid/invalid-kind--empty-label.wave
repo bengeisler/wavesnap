@@ -2,9 +2,8 @@
 version: 1
 time-unit: tick
 ---
-signal a bool
-marker start a:rise
+signal e enum
 
 @0
-  a=0
+  e=""
 end @1

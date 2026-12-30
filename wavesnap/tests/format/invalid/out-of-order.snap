@@ -6,4 +6,4 @@ error: `a` must come before `b`
    |
 12 |   a=0
    |   ^
-   = help: changes within a tick are listed in declaration order
+   = help: changes within a tick are sorted by signal

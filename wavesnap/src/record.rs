@@ -9,18 +9,16 @@ mod sample;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::marker::PhantomData;
-use std::panic::Location;
 
 #[doc(hidden)]
 pub use sample::autoref;
 pub use sample::{Field, SampleValue, Sampler};
 
-use crate::annotation::{Annotation, AnnotationKind, Edge, EdgeSpec, Event, Trigger};
 use crate::recording::Recording;
 use crate::recording::builder::RecordingBuilder;
-use crate::signal::{Interpolation, Kind, Radix, Scale, SignalDecl, SignalId, SignalPath};
+use crate::signal::{Kind, SignalDecl, SignalId, SignalPath};
 use crate::time::{Tick, Timebase};
-use crate::value::{Value, quantize, value_from_text};
+use crate::value::{Value, quantize};
 
 /// Records signals over time into a [`Recording`].
 ///
@@ -67,8 +65,6 @@ pub struct Recorder {
     builder: RecordingBuilder,
     /// Sampler caches, per `sample_with` prefix.
     samplers: HashMap<String, sample::SamplerState>,
-    /// Markers and rulers, resolved in [`finish`](Self::finish) when all signals are known.
-    annotations: Vec<PendingAnnotation>,
     /// `Duration` signals without precision, recorded in nanoseconds, with their unit if given;
     /// [`finish`](Self::finish) picks what is missing.
     durations: BTreeMap<SignalId, Option<Box<str>>>,
@@ -175,11 +171,6 @@ pub trait IntType: SignalType {
     const BITS: u8;
 }
 
-/// Types drawn as plots: the integer types and [`Real`]. Used by [`Recorder::scale`].
-pub trait NumericType: SignalType {}
-
-impl NumericType for Real {}
-
 impl sealed::Sealed for bool {}
 impl SignalType for bool {
     type Arg<'a> = bool;
@@ -221,7 +212,6 @@ macro_rules! int_type {
                 Raw::Int(i128::from(arg))
             }
         }
-        impl NumericType for $t {}
         impl IntType for $t {
             const SIGNED: bool = $signed;
             #[allow(clippy::cast_possible_truncation, reason = "BITS ≤ 128")]
@@ -243,7 +233,6 @@ macro_rules! size_type {
                 Raw::Int(i128::try_from(arg).expect("at most 64 bits"))
             }
         }
-        impl NumericType for $t {}
         impl IntType for $t {
             const SIGNED: bool = $signed;
             const BITS: u8 = 64;
@@ -252,18 +241,6 @@ macro_rules! size_type {
 }
 
 size_type!(usize: false, isize: true);
-
-/// A marker or ruler as declared.
-struct PendingAnnotation {
-    label: Box<str>,
-    events: Vec<Event>,
-    location: &'static Location<'static>,
-}
-
-/// Panics for a marker or ruler, naming where it was declared.
-fn fail_at(location: &Location, label: &str, err: impl fmt::Display) -> ! {
-    panic!("wavesnap: `{label}` (at {location}): {err}")
-}
 
 /// Panics at the caller with a `wavesnap:` prefix.
 #[track_caller]
@@ -310,7 +287,6 @@ impl Recorder {
             builder: RecordingBuilder::new(timebase),
             samplers: HashMap::new(),
             durations: BTreeMap::new(),
-            annotations: Vec::new(),
         }
     }
 
@@ -353,8 +329,11 @@ impl Recorder {
         if units < 0 {
             return Err(format!("tolerance must not be negative, got {tolerance}"));
         }
-        let (_, compare) = self.builder.hints_mut(id).map_err(|e| e.to_string())?;
-        compare.tolerance = units;
+        let (_, tolerance) = self
+            .builder
+            .unit_and_tolerance_mut(id)
+            .map_err(|e| e.to_string())?;
+        *tolerance = units;
         Ok(())
     }
 
@@ -485,7 +464,7 @@ impl Recorder {
         self.declare(path, Kind::Enum { variants })
     }
 
-    /// Sets the physical unit shown in renders. Display only.
+    /// Sets the physical unit. It is part of the data: another unit fails the test.
     ///
     /// ```
     /// use wavesnap::{Recorder, Timebase};
@@ -493,7 +472,7 @@ impl Recorder {
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let p = rec.real("pump.pressure", 2);
     /// rec.unit(p, "bar");
-    /// assert_eq!(rec.finish().decl(p.id()).display.unit.as_deref(), Some("bar"));
+    /// assert_eq!(rec.finish().decl(p.id()).unit.as_deref(), Some("bar"));
     /// ```
     ///
     /// # Panics
@@ -501,101 +480,15 @@ impl Recorder {
     #[track_caller]
     pub fn unit<T>(&mut self, signal: Signal<T>, unit: &str) {
         ok(one_line("unit", unit));
-        let (display, _) = ok(self.builder.hints_mut(signal.id));
-        display.unit = Some(unit.into());
-    }
-
-    /// Sets the radix integers are shown in. Display only; files always store decimal.
-    ///
-    /// ```
-    /// use wavesnap::{Radix, Recorder, Timebase};
-    ///
-    /// let mut rec = Recorder::new(Timebase::ticks());
-    /// let status = rec.int::<u16>("plc.status_word");
-    /// rec.radix(status, Radix::Hex);
-    /// assert_eq!(rec.finish().decl(status.id()).display.radix, Radix::Hex);
-    /// ```
-    ///
-    /// # Panics
-    /// If `signal` belongs to another recorder.
-    #[track_caller]
-    pub fn radix<T: IntType>(&mut self, signal: Signal<T>, radix: Radix) {
-        let (display, _) = ok(self.builder.hints_mut(signal.id));
-        display.radix = radix;
-    }
-
-    /// Sets the y-axis of the signal's plot, e.g. [`Scale::SymLog`] for values spanning several
-    /// orders of magnitude. Display only.
-    ///
-    /// ```
-    /// use wavesnap::{Recorder, Scale, Timebase};
-    ///
-    /// let mut rec = Recorder::new(Timebase::ticks());
-    /// let flow = rec.real("pump.flow", 3);
-    /// rec.scale(flow, Scale::SymLog);
-    /// assert_eq!(rec.finish().decl(flow.id()).display.scale, Scale::SymLog);
-    /// ```
-    ///
-    /// # Panics
-    /// If `signal` belongs to another recorder.
-    #[track_caller]
-    pub fn scale<T: NumericType>(&mut self, signal: Signal<T>, scale: Scale) {
-        let (display, _) = ok(self.builder.hints_mut(signal.id));
-        display.scale = scale;
-    }
-
-    /// Sets how the signal's plot connects its values, e.g. [`Interpolation::Linear`] for samples
-    /// of a continuous signal. Display only.
-    ///
-    /// ```
-    /// use wavesnap::{Interpolation, Recorder, Timebase};
-    ///
-    /// let mut rec = Recorder::new(Timebase::ticks());
-    /// let raw = rec.int::<i16>("ai.raw");
-    /// rec.interpolation(raw, Interpolation::Linear);
-    /// assert_eq!(rec.finish().decl(raw.id()).display.interpolation, Interpolation::Linear);
-    /// ```
-    ///
-    /// # Panics
-    /// If `signal` belongs to another recorder.
-    #[track_caller]
-    pub fn interpolation<T: NumericType>(
-        &mut self,
-        signal: Signal<T>,
-        interpolation: Interpolation,
-    ) {
-        let (display, _) = ok(self.builder.hints_mut(signal.id));
-        display.interpolation = interpolation;
-    }
-
-    /// Draws `guide` as a dashed line in the plot of `target` instead of in its own plot, e.g. a
-    /// limit or setpoint next to the measured value. Display only.
-    ///
-    /// ```
-    /// use wavesnap::{Recorder, Timebase};
-    ///
-    /// let mut rec = Recorder::new(Timebase::ticks());
-    /// let level = rec.int::<u16>("tank.level");
-    /// let high = rec.int::<u16>("tank.high");
-    /// rec.guide(high, level);
-    /// let w = rec.finish();
-    /// assert_eq!(w.decl(high.id()).display.guide.as_ref().map(|p| p.as_str()), Some("tank.level"));
-    /// ```
-    ///
-    /// # Panics
-    /// If a signal belongs to another recorder.
-    #[track_caller]
-    pub fn guide<T: NumericType, U: NumericType>(&mut self, guide: Signal<T>, target: Signal<U>) {
-        let path = self.decl(target.id).path.clone();
-        let (display, _) = ok(self.builder.hints_mut(guide.id));
-        display.guide = Some(path);
+        let (current, _) = ok(self.builder.unit_and_tolerance_mut(signal.id));
+        *current = Some(unit.into());
     }
 
     /// Sets the allowed absolute difference when comparing, rounded to the signal's `prec`.
     ///
     /// Values within the tolerance of the accepted snapshot count as equal. The default is 0:
-    /// exact match after rounding. See [`CompareHint`](crate::CompareHint) for why the test code,
-    /// not the snapshot file, is the authority.
+    /// exact match after rounding. The test, not the snapshot file, is the authority, see
+    /// [`SignalDecl::tolerance`](crate::SignalDecl::tolerance).
     ///
     /// ```
     /// use wavesnap::{Recorder, Timebase};
@@ -603,7 +496,7 @@ impl Recorder {
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let p = rec.real("pump.pressure", 2);
     /// rec.tolerance(p, 0.05);
-    /// assert_eq!(rec.finish().decl(p.id()).compare.tolerance, 5); // in units of 0.01
+    /// assert_eq!(rec.finish().decl(p.id()).tolerance, 5); // in units of 0.01
     /// ```
     ///
     /// # Panics
@@ -701,25 +594,6 @@ impl Recorder {
         self.apply(signal.id, Value::Undefined);
     }
 
-    /// Describes what the recording shows, in one line. Shown above the plots and in the
-    /// snapshot file's header.
-    ///
-    /// ```
-    /// use wavesnap::{Recorder, Timebase};
-    ///
-    /// let mut rec = Recorder::new(Timebase::ticks());
-    /// rec.describe("pump starts after 3 cycles");
-    /// assert_eq!(rec.finish().description(), Some("pump starts after 3 cycles"));
-    /// ```
-    ///
-    /// # Panics
-    /// If `text` contains a line break or other control character.
-    #[track_caller]
-    pub fn describe(&mut self, text: &str) {
-        ok(one_line("description", text));
-        self.builder.describe(text);
-    }
-
     /// Logs what happened at the current tick, such as an alarm or an operator command. The
     /// snapshot file lists it under its tick, after the changes; images list it below the
     /// plots. A difference in the log fails the comparison like a difference in values.
@@ -757,93 +631,6 @@ impl Recorder {
         ok(self.builder.log(text));
     }
 
-    /// Marks every occurrence of `at` with a labelled line.
-    ///
-    /// The signal may be declared later; it's looked up in [`finish`](Self::finish).
-    ///
-    /// ```
-    /// use wavesnap::{Event, Recorder, Timebase};
-    ///
-    /// let mut rec = Recorder::new(Timebase::ticks());
-    /// let on = rec.bool("pump.on");
-    /// rec.marker("start", Event::rise("pump.on"));
-    /// rec.set(on, false);
-    /// rec.tick(3);
-    /// rec.set(on, true);
-    /// let _ = rec.finish();
-    /// ```
-    ///
-    /// # Panics
-    /// If `label` contains control characters. In [`finish`](Self::finish), if the signal doesn't
-    /// exist or the event doesn't fit it.
-    #[track_caller]
-    pub fn marker(&mut self, label: &str, at: Event) {
-        ok(one_line("label", label));
-        self.annotations.push(PendingAnnotation {
-            label: label.into(),
-            events: vec![at],
-            location: Location::caller(),
-        });
-    }
-
-    /// Measures from each occurrence of `from` to the next occurrence of `to`, unless `from`
-    /// occurs again first. Shown as a labelled distance, in time if the period is known.
-    ///
-    /// ```
-    /// use std::time::Duration;
-    /// use wavesnap::{Event, Recorder, Timebase};
-    ///
-    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
-    /// let (input, output) = (rec.bool("input"), rec.bool("output"));
-    /// rec.ruler("delay", Event::rise("input"), Event::rise("output"));
-    /// for cycle in 0..10 {
-    ///     rec.tick(cycle);
-    ///     rec.set(input, cycle >= 2);
-    ///     rec.set(output, cycle >= 7); // delay: 50 ms
-    /// }
-    /// let _ = rec.finish();
-    /// ```
-    ///
-    /// # Panics
-    /// If `label` contains control characters. In [`finish`](Self::finish), if a signal doesn't
-    /// exist or an event doesn't fit it.
-    #[track_caller]
-    pub fn ruler(&mut self, label: &str, from: Event, to: Event) {
-        ok(one_line("label", label));
-        self.annotations.push(PendingAnnotation {
-            label: label.into(),
-            events: vec![from, to],
-            location: Location::caller(),
-        });
-    }
-
-    /// The trigger for `event`, or why there is none.
-    fn trigger(&mut self, event: &Event) -> Result<Trigger, String> {
-        let id = self
-            .builder
-            .lookup(&event.path)
-            .ok_or_else(|| format!("unknown signal `{}`", event.path))?;
-        let edge =
-            match &event.edge {
-                EdgeSpec::Rise => Edge::Rise,
-                EdgeSpec::Fall => Edge::Fall,
-                EdgeSpec::Change => Edge::Change,
-                EdgeSpec::Becomes(text) => {
-                    // An enum label that never occurred is declared, so the marker can stay empty.
-                    if matches!(self.decl(id).kind, Kind::Enum { .. }) {
-                        self.builder
-                            .intern_variant(id, text)
-                            .map_err(|e| e.to_string())?;
-                    }
-                    let decl = self.decl(id);
-                    Edge::Becomes(value_from_text(&decl.kind, text).ok_or_else(|| {
-                        format!("`{text}` is not a {} value", decl.kind.keyword())
-                    })?)
-                }
-            };
-        Ok(Trigger { id, edge })
-    }
-
     /// Finishes recording. The recording ends after the current tick: `end = cursor + 1`.
     ///
     /// ```
@@ -855,15 +642,13 @@ impl Recorder {
     /// ```
     ///
     /// # Panics
-    /// If the current tick is `u64::MAX`, or for a [`marker`](Self::marker) or
-    /// [`ruler`](Self::ruler) that doesn't fit the recorded signals.
+    /// If the current tick is `u64::MAX`.
     #[must_use]
     #[track_caller]
     pub fn finish(mut self) -> Recording {
-        // First, as events refer to values in the final unit.
         for (id, unit) in std::mem::take(&mut self.durations) {
             // With a tolerance, the values don't matter: tiny differences must not change the file.
-            let nanos: Vec<i64> = match self.decl(id).compare.tolerance {
+            let nanos: Vec<i64> = match self.decl(id).tolerance {
                 0 => self.builder.reals(id).collect(),
                 tolerance => vec![tolerance],
             };
@@ -875,25 +660,8 @@ impl Recorder {
                 (unit.into(), 0, divisor)
             };
             self.builder.rescale_real(id, prec, divisor);
-            let (display, _) = ok(self.builder.hints_mut(id));
-            display.unit = Some(unit);
-        }
-        for pending in std::mem::take(&mut self.annotations) {
-            let resolved: Result<Vec<Trigger>, String> =
-                pending.events.iter().map(|e| self.trigger(e)).collect();
-            let kind = match resolved.as_deref() {
-                Ok([at]) => AnnotationKind::Marker(at.clone()),
-                Ok([from, to]) => AnnotationKind::Ruler(from.clone(), to.clone()),
-                Ok(_) => unreachable!("markers have one event, rulers two"),
-                Err(e) => fail_at(pending.location, &pending.label, e),
-            };
-            let annotation = Annotation {
-                label: pending.label.clone(),
-                kind,
-            };
-            if let Err(e) = self.builder.annotate(annotation) {
-                fail_at(pending.location, &pending.label, e);
-            }
+            let (current, _) = ok(self.builder.unit_and_tolerance_mut(id));
+            *current = Some(unit);
         }
         let Some(end) = self.builder.cursor().0.checked_add(1) else {
             fail("can't end a recording after tick u64::MAX")
@@ -937,12 +705,6 @@ mod tests {
 
     fn rec() -> Recorder {
         Recorder::new(Timebase::ticks())
-    }
-
-    #[test]
-    #[should_panic(expected = "description \"two\\nlines\" contains control characters")]
-    fn descriptions_are_one_line() {
-        rec().describe("two\nlines");
     }
 
     #[test]
@@ -1006,17 +768,14 @@ mod tests {
     }
 
     #[test]
-    fn hints() {
+    fn unit_and_tolerance() {
         let mut r = rec();
         let p = r.real("p", 2);
-        let n = r.int::<u16>("n");
         r.unit(p, "bar");
         r.tolerance(p, 0.05);
-        r.radix(n, Radix::Hex);
         let w = r.finish();
-        assert_eq!(w.decl(p.id()).display.unit.as_deref(), Some("bar"));
-        assert_eq!(w.decl(p.id()).compare.tolerance, 5);
-        assert_eq!(w.decl(n.id()).display.radix, Radix::Hex);
+        assert_eq!(w.decl(p.id()).unit.as_deref(), Some("bar"));
+        assert_eq!(w.decl(p.id()).tolerance, 5);
     }
 
     #[test]
@@ -1115,56 +874,6 @@ mod tests {
         other.bool("a");
         let b = other.bool("b");
         rec().set(b, true);
-    }
-
-    #[test]
-    fn markers_and_rulers_resolve_at_finish() {
-        let mut rec = Recorder::new(Timebase::ticks());
-        rec.marker("on", Event::rise("a")); // `a` doesn't exist yet
-        rec.ruler(
-            "run",
-            Event::becomes("s", "Run"),
-            Event::becomes("s", "Stop"),
-        );
-        let a = rec.bool("a");
-        let s = rec.enumeration("s", ["Idle"]);
-        rec.set(a, false);
-        rec.set(s, "Idle");
-        let w = rec.finish();
-        assert_eq!(w.annotations().len(), 2);
-        // Labels used only by a ruler are declared, so the ruler can stay empty.
-        let Kind::Enum { variants } = &w.decl(s.id()).kind else {
-            panic!()
-        };
-        assert_eq!(variants.as_slice(), ["Idle", "Run", "Stop"].map(Into::into));
-    }
-
-    #[test]
-    #[should_panic(expected = "`start` (at wavesnap/src/record.rs:")]
-    fn unknown_marker_signal_panics_at_its_declaration() {
-        let mut rec = Recorder::new(Timebase::ticks());
-        rec.marker("start", Event::rise("missing"));
-        let _ = rec.finish();
-    }
-
-    #[test]
-    #[should_panic(expected = "rise and fall need a bool signal, `n` is int")]
-    fn rise_on_an_int_panics() {
-        let mut rec = Recorder::new(Timebase::ticks());
-        let n = rec.int::<u8>("n");
-        rec.set(n, 1);
-        rec.marker("start", Event::rise("n"));
-        let _ = rec.finish();
-    }
-
-    #[test]
-    #[should_panic(expected = "`2.5` is not a int value")]
-    fn becomes_with_a_wrong_value_panics() {
-        let mut rec = Recorder::new(Timebase::ticks());
-        let n = rec.int::<u8>("n");
-        rec.set(n, 1);
-        rec.marker("half", Event::becomes("n", 2.5));
-        let _ = rec.finish();
     }
 
     #[test]

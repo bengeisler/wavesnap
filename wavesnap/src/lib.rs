@@ -1,8 +1,10 @@
-//! Snapshot testing for recordings.
+//! Snapshot testing for what a system does over time.
 //!
-//! A test records signals over time into a [`Recording`]. The recording is compared against an
-//! accepted snapshot; on a mismatch the accepted trace is shown with the new one overlaid, and
-//! `cargo wavesnap` lets you review and accept the change.
+//! A test records signals into a [`Recording`]. It is compared with an accepted snapshot; on a
+//! mismatch the test shows what changed, and `cargo wavesnap` lets you review and accept it.
+//!
+//! **The recording decides whether a test passes, a [`View`] only how it is shown.** So what you give
+//! the recorder can fail the test, and what you give the view can't.
 //!
 //! # Example
 //!
@@ -42,15 +44,17 @@
 //! # Concepts
 //!
 //! - **Time** is discrete: [`Tick`]s, starting at 0. A [`Timebase`] says what a tick means in
-//!   real time, for display.
-//! - **Signals** have a name ([`SignalPath`], dots form groups), a [`Kind`] and display/compare
-//!   hints, bundled in a [`SignalDecl`].
+//!   real time.
+//! - **Signals** have a name ([`SignalPath`], dots form groups), a [`Kind`], and if you like a
+//!   unit and a tolerance, bundled in a [`SignalDecl`].
 //! - **Values** ([`Value`]) are stored as change points only (sample-and-hold). Every signal
 //!   starts [`Value::Undefined`] at tick 0.
 //! - **Reals** are fixed-point numbers. Floats are rounded once, when recorded (half to even,
 //!   based on the exact binary value), so comparisons and files are exact and platform-independent.
 //! - A [`Recording`] is immutable and always **canonical**: the same signal history always has
 //!   exactly one representation. [`diff()`] compares two recordings the way a snapshot test does.
+//! - A [`View`] says how a recording is shown: a [`Plot`] of some or all signals, with a title,
+//!   scales, markers and a legend.
 //!
 //! # Recording
 //!
@@ -92,7 +96,7 @@
 //! to the test in `snapshots/<test file>__<name>.wave`:
 //!
 //! ```no_run
-//! use wavesnap::{Recorder, Timebase, assert_snapshot};
+//! use wavesnap::{Recorder, Timebase, View, assert_snapshot};
 //!
 //! let mut rec = Recorder::new(Timebase::ticks());
 //! let on = rec.bool("pump.on");
@@ -100,7 +104,7 @@
 //!     rec.tick(t);
 //!     rec.set(on, t >= 3);
 //! }
-//! assert_snapshot("startup", &rec.finish());
+//! assert_snapshot("startup", &rec.finish(), &View::default());
 //! ```
 //!
 //! The first run fails and writes `startup.wave.new` for review. `cargo wavesnap review` shows
@@ -126,20 +130,18 @@ mod runtime;
 mod signal;
 mod time;
 mod value;
+mod view;
 
-pub use annotation::Event;
+pub use annotation::Edge;
 pub use diff::{Change, Diff, Note, SignalDiff, diff};
 #[doc(hidden)]
 pub use record::autoref as __private;
 pub use record::{
-    Enum, Field, IntType, NumericType, Real, Recorder, SampleValue, Sampler, Signal, SignalType,
-    Text,
+    Enum, Field, IntType, Real, Recorder, SampleValue, Sampler, Signal, SignalType, Text,
 };
 pub use recording::{LogEntry, Recording, Trace};
 pub use runtime::{Outcome, assert_snapshot, check};
-pub use signal::{
-    CompareHint, DisplayHint, Interpolation, Kind, MAX_PREC, PathError, Radix, Scale, SignalDecl,
-    SignalId, SignalPath,
-};
+pub use signal::{Kind, MAX_PREC, PathError, SignalDecl, SignalId, SignalPath};
 pub use time::{Tick, TimeUnit, Timebase};
 pub use value::Value;
+pub use view::{Interpolation, Plot, Radix, Scale, View};

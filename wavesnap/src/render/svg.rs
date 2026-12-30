@@ -17,8 +17,8 @@ use super::plot::{
 };
 use crate::diff::Diff;
 use crate::recording::Recording;
-use crate::signal::Interpolation;
 use crate::time::Tick;
+use crate::view::{Interpolation, View};
 
 /// Font size and the assumed width of one monospace character.
 const FONT: f64 = 12.0;
@@ -35,7 +35,7 @@ const LEVEL_GAP: f64 = 16.0;
 const MAX_DISCRETE_HEIGHT: f64 = 128.0;
 /// Widest track and lane label, in characters; longer ones are cut.
 const MAX_LABEL: usize = 32;
-/// Characters per line that free text (description, notes) has at least.
+/// Characters per line that free text (title, notes) has at least.
 const MIN_TEXT: usize = 40;
 /// Space above and below a plot inside its track, and between tracks.
 const PAD: f64 = 8.0;
@@ -82,7 +82,7 @@ fn style() -> String {
 enum Style {
     New,
     Old,
-    /// A guide line (see [`DisplayHint::guide`](crate::DisplayHint::guide)).
+    /// A guide line (see [`Plot::guide`](crate::Plot::guide)).
     Guide,
 }
 
@@ -105,12 +105,12 @@ struct PlotSpec<'a> {
     spans: &'a [Range<Tick>],
 }
 
-pub(super) fn recording(w: &Recording) -> String {
-    draw(&Picture::of_recording(w), false)
+pub(super) fn recording(w: &Recording, view: &View) -> String {
+    draw(&Picture::of_recording(w, view), false)
 }
 
-pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff) -> String {
-    draw(&Picture::of_diff(old, new, diff, false), true)
+pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> String {
+    draw(&Picture::of_diff(old, new, diff, view, false), true)
 }
 
 /// The plots of a track, see [`PlotSpec`].
@@ -214,8 +214,8 @@ fn draw(picture: &Picture, legend: bool) -> String {
 
     let mut body = String::new();
     let mut y = MARGIN;
-    if let Some(description) = &picture.description {
-        for line in wrap(description, chars_between(MARGIN, width)) {
+    if let Some(title) = &picture.title {
+        for line in wrap(title, chars_between(MARGIN, width)) {
             text(&mut body, MARGIN, y + FONT, "", &line);
             y += FONT + PAD;
         }
@@ -441,7 +441,7 @@ fn draw_plot(
                 .and_then(|v| spec.axis.position(side.decl(), v))
                 .map(y_of)
         };
-        let d = if side.decl().display.interpolation == Interpolation::Linear {
+        let d = if side.look.interpolation == Interpolation::Linear {
             linear_path(columns, column_width, plot_x, y_at)
         } else {
             path(columns, column_width, plot_x, y_at)
@@ -787,8 +787,7 @@ mod tests {
     use super::*;
     use crate::diff::diff as compute_diff;
     use crate::recording::arbitrary;
-    use crate::signal::Scale;
-    use crate::{Recorder, Timebase};
+    use crate::{Edge, Plot, Recorder, Timebase};
 
     /// The pump of the terminal tests, with a fault text.
     fn pump(start: u64, fault: Option<u64>, end: u64) -> Recording {
@@ -799,7 +798,6 @@ mod tests {
         let state = rec.enumeration("pump.state", ["Idle", "Starting", "Run"]);
         let note = rec.text("pump.note");
         rec.unit(pressure, "bar");
-        rec.scale(level, Scale::Linear);
         for t in 0..end {
             rec.tick(t);
             let running = t >= start;
@@ -845,7 +843,6 @@ mod tests {
     fn long_texts_stay_inside_the_image() {
         let mut rec = Recorder::new(Timebase::ticks());
         let words = "a pump that starts and stops ".repeat(12);
-        rec.describe(words.trim());
         let path = "plant.section_one.pump_station.main_pump.discharge_pressure";
         let p = rec.bool(path);
         let note = rec.text("note");
@@ -853,7 +850,7 @@ mod tests {
         rec.set(note, &words);
         rec.log(&"x".repeat(500));
         let w = rec.finish();
-        let svg = recording(&w);
+        let svg = recording(&w, &View::default().title(words.trim()));
         assert_well_formed(&svg);
         #[allow(clippy::cast_precision_loss, reason = "short texts")]
         for (x, anchored, shown) in texts(&svg) {
@@ -867,9 +864,9 @@ mod tests {
             "{svg}"
         );
         // Without any tick there is no plot, but still room for text.
-        let mut rec = Recorder::new(Timebase::ticks());
-        rec.describe("nothing but a description");
-        assert!(image_width(&recording(&rec.finish())) > 200.0);
+        let empty = Recorder::new(Timebase::ticks()).finish();
+        let view = View::default().title("nothing but a title");
+        assert!(image_width(&recording(&empty, &view)) > 200.0);
     }
 
     #[test]
@@ -896,19 +893,16 @@ mod tests {
         let mut rec = Recorder::new(Timebase::ticks());
         let (on, late) = (rec.bool("on"), rec.bool("late"));
         let clock = rec.bool("clock");
-        rec.ruler(
-            "late",
-            crate::Event::rise("late"),
-            crate::Event::fall("late"),
-        );
-        rec.ruler("on", crate::Event::rise("on"), crate::Event::rise("on"));
         for t in 0..600 {
             rec.tick(t);
             rec.set(clock, t % 2 == 0);
             rec.set(on, t % 10 > 4);
             rec.set(late, (395..450).contains(&t));
         }
-        let svg = recording(&rec.finish());
+        let plot = Plot::all()
+            .ruler("late", Edge::rise("late"), Edge::fall("late"))
+            .ruler("on", Edge::rise("on"), Edge::rise("on"));
+        let svg = recording(&rec.finish(), &View::of(plot));
         let lengths: Vec<_> = texts(&svg)
             .into_iter()
             .filter(|(_, _, s)| s.ends_with(" ticks"))
@@ -931,7 +925,7 @@ mod tests {
             rec.tick(i * 1000 + 1);
             rec.set(on, false);
         }
-        let svg = recording(&rec.finish());
+        let svg = recording(&rec.finish(), &View::default());
         let axis: Vec<_> = svg
             .split("<text")
             .skip(1)
@@ -969,7 +963,7 @@ mod tests {
 
     #[test]
     fn recording_svg() {
-        let svg = recording(&pump(3, Some(6), 16));
+        let svg = recording(&pump(3, Some(6), 16), &View::default());
         assert_well_formed(&svg);
         insta::assert_snapshot!(svg);
     }
@@ -977,7 +971,7 @@ mod tests {
     #[test]
     fn diff_svg() {
         let (old, new) = (pump(3, None, 16), pump(5, Some(8), 18));
-        let svg = diff(&old, &new, &compute_diff(&old, &new));
+        let svg = diff(&old, &new, &compute_diff(&old, &new), &View::default());
         assert_well_formed(&svg);
         assert!(svg.contains(r#"class="differs""#));
         insta::assert_snapshot!(svg);
@@ -1010,9 +1004,9 @@ mod tests {
     proptest! {
         /// Any recording and diff renders to a well-formed, finite SVG.
         #[test]
-        fn renders_anything((a, b) in (arbitrary::recording(), arbitrary::recording())) {
-            assert_well_formed(&recording(&a));
-            assert_well_formed(&diff(&a, &b, &compute_diff(&a, &b)));
+        fn renders_anything((a, view) in arbitrary::recording_and_view(), b in arbitrary::recording()) {
+            assert_well_formed(&recording(&a, &view));
+            assert_well_formed(&diff(&a, &b, &compute_diff(&a, &b), &view));
         }
     }
 }

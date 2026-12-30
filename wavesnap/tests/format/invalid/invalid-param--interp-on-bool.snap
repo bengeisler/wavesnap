@@ -1,8 +1,0 @@
----
-source: wavesnap/tests/format.rs
----
-error: `interp` only applies to int and real signals
- --> invalid-param--interp-on-bool.wave:5:15
-  |
-5 | signal a bool interp=linear
-  |               ^^^^^^

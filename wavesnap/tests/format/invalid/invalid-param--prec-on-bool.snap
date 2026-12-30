@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: `prec` only applies to real signals
+ --> invalid-param--prec-on-bool.wave:5:15
+  |
+5 | signal b bool prec=2
+  |               ^^^^

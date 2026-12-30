@@ -8,6 +8,7 @@
 use std::fmt::Write as _;
 use std::fs;
 
+use wavesnap::View;
 use wavesnap::render::{svg, svg_diff};
 
 use crate::pending::{Pending, load};
@@ -91,9 +92,9 @@ fn entry(html: &mut String, i: usize, p: &Pending) {
             if diff.is_empty() {
                 html.push_str("<p>No differences to the accepted snapshot.</p>");
             }
-            svg_diff(&old.recording, &new.recording, &diff)
+            svg_diff(&old.recording, &new.recording, &diff, &View::default())
         }
-        None => svg(&new.recording),
+        None => svg(&new.recording, &View::default()),
     };
     let _ = write!(
         html,

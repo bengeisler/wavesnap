@@ -34,10 +34,10 @@
 //!   Up to 8 levels get a row each; more share rows (4 levels per row, at most 32 rows), and with
 //!   very many, only some are labelled. Undefined values (`x`) leave a gap. With
 //!   [`TermOptions::ascii`], plots use `*`.
-//! - **Guides** (see [`Recorder::guide`](crate::Recorder::guide)) are drawn as dotted lines in the
+//! - **Guides** (see [`Plot::guide`](crate::Plot::guide)) are drawn as dotted lines in the
 //!   plot of their target, which grows to include them, with their values labelled (up to 16) and
 //!   their names below.
-//! - **Description, markers and rulers** go above the plots: a line of text, then one lane per
+//! - **Title, markers and rulers** go above the plots: a line of text, then one lane per
 //!   marker (`▼`) and ruler (`├── 50 ms ──┤`). A ruler's length is left out where it doesn't fit.
 //! - **Time axis** at the bottom, with round tick numbers and the time unit.
 //! - **Width:** if every tick fits, ticks get 1–4 columns each. Otherwise quiet stretches (no
@@ -47,7 +47,7 @@
 //! - **Diffs:** only differing signals. Accepted and new plot one above the other (tags
 //!   `accepted`/`new`) on a shared y-axis, `━` under the ticks where they differ; with colors,
 //!   both in one plot (accepted dim, new red where it differs). Below: kind changes, a different
-//!   end, differing log entries, and other differences such as hints.
+//!   end, differing log entries, and other differences.
 //! - **Log entries** of a plain view are listed below the axis, with their time.
 //!
 //! Control characters (a snapshot file may contain them) are never printed: line breaks become
@@ -66,6 +66,7 @@ use std::ops::Range;
 use crate::diff::Diff;
 use crate::recording::Recording;
 use crate::time::Tick;
+use crate::view::View;
 
 /// How to draw for the terminal. Start from [`default`](Self::default) or
 /// [`from_env`](Self::from_env) and change what you need; every field has a method of the same
@@ -83,7 +84,7 @@ use crate::time::Tick;
 #[allow(clippy::struct_excessive_bools, reason = "independent options")]
 pub struct TermOptions {
     /// Line width in columns, labels included. Plots are at least 10 columns wide, however
-    /// little room the labels leave, and notes and the description are never cut.
+    /// little room the labels leave, and notes and the title are never cut.
     pub width: usize,
     /// Use ANSI colors: accepted values dim, new values red where they differ.
     pub color: bool,
@@ -223,11 +224,11 @@ impl TermOptions {
     }
 }
 
-/// Draws all signals of a recording.
+/// Draws a recording as `view` says.
 ///
 /// ```
 /// use wavesnap::render::{TermOptions, terminal};
-/// use wavesnap::{Recorder, Timebase};
+/// use wavesnap::{Recorder, Timebase, View};
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// let on = rec.bool("pump.on");
@@ -241,7 +242,7 @@ impl TermOptions {
 ///     rec.set(state, if running { "Run" } else { "Idle" });
 /// }
 /// let opts = TermOptions::default().width(60).plot_rows(3);
-/// let text = terminal(&rec.finish(), &opts);
+/// let text = terminal(&rec.finish(), &View::default(), &opts);
 /// assert_eq!(text.lines().collect::<Vec<_>>(), [
 ///     "pump.on       1 ┤         ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
 ///     "              0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃",
@@ -257,8 +258,8 @@ impl TermOptions {
 /// ]);
 /// ```
 #[must_use]
-pub fn terminal(recording: &Recording, opts: &TermOptions) -> String {
-    term::recording(recording, opts).to_string()
+pub fn terminal(recording: &Recording, view: &View, opts: &TermOptions) -> String {
+    term::recording(recording, view, opts).to_string()
 }
 
 /// Draws the differences between an accepted recording (`old`) and a new one; `diff` must be
@@ -270,7 +271,7 @@ pub fn terminal(recording: &Recording, opts: &TermOptions) -> String {
 ///
 /// ```
 /// use wavesnap::render::{TermOptions, terminal_diff};
-/// use wavesnap::{Recorder, Timebase, diff};
+/// use wavesnap::{Recorder, Timebase, View, diff};
 ///
 /// fn record(start: u64) -> wavesnap::Recording {
 ///     let mut rec = Recorder::new(Timebase::ticks());
@@ -288,7 +289,7 @@ pub fn terminal(recording: &Recording, opts: &TermOptions) -> String {
 /// }
 /// let (old, new) = (record(3), record(5));
 /// let opts = TermOptions::default().width(60).plot_rows(3);
-/// let text = terminal_diff(&old, &new, &diff(&old, &new), &opts);
+/// let text = terminal_diff(&old, &new, &diff(&old, &new), &View::default(), &opts);
 /// assert_eq!(text.lines().collect::<Vec<_>>(), [
 ///     "pump.on    accepted    1 ┤      ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
 ///     "                       0 ┤⠒⠒⠒⠒⠒⠒⠃",
@@ -314,17 +315,23 @@ pub fn terminal(recording: &Recording, opts: &TermOptions) -> String {
 /// ]);
 /// ```
 #[must_use]
-pub fn terminal_diff(old: &Recording, new: &Recording, diff: &Diff, opts: &TermOptions) -> String {
-    term::diff(old, new, diff, opts).to_string()
+pub fn terminal_diff(
+    old: &Recording,
+    new: &Recording,
+    diff: &Diff,
+    view: &View,
+    opts: &TermOptions,
+) -> String {
+    term::diff(old, new, diff, view, opts).to_string()
 }
 
 /// A terminal drawing in parts, for interactive views that scroll the plots but keep the time
 /// axis in place, or that mark a time cursor. [`terminal`] and [`terminal_diff`] print it
-/// whole: description, lanes, plots, axis, notes.
+/// whole: title, lanes, plots, axis, notes.
 ///
 /// ```
 /// use wavesnap::render::{TermOptions, draw};
-/// use wavesnap::{Recorder, Tick, Timebase};
+/// use wavesnap::{Recorder, Tick, Timebase, View};
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// let on = rec.bool("pump.on");
@@ -334,7 +341,7 @@ pub fn terminal_diff(old: &Recording, new: &Recording, diff: &Diff, opts: &TermO
 /// rec.set(level, 7);
 /// rec.tick(9);
 /// let opts = TermOptions::default().width(40);
-/// let drawing = draw(&rec.finish(), &opts);
+/// let drawing = draw(&rec.finish(), &View::default(), &opts);
 ///
 /// // pump.on: 2 rows; pump.level: 1 row, as it only ever has one value.
 /// assert_eq!(drawing.signals[0], ("pump.on".to_owned(), 0..2));
@@ -348,8 +355,8 @@ pub fn terminal_diff(old: &Recording, new: &Recording, diff: &Diff, opts: &TermO
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Drawing {
-    /// What the recording shows, above everything else.
-    pub description: Option<String>,
+    /// The title of the view, above everything else.
+    pub title: Option<String>,
     /// One line per marker or ruler, above the plots, aligned with them.
     pub lanes: Vec<String>,
     /// The plot lines of all signals, with blank lines between them; with ANSI colors if
@@ -359,8 +366,8 @@ pub struct Drawing {
     pub signals: Vec<(String, Range<usize>)>,
     /// The time axis below the plots: marks, and tick numbers with the time unit.
     pub axis: Vec<String>,
-    /// Lines below the axis: what is not shown (windowing), log entries (in diffs, the differing
-    /// ones), kind changes, a different end, other differences.
+    /// Lines below the axis: what is not shown, log entries (in diffs, the differing ones), kind
+    /// changes, a different end, other differences, the legend.
     pub notes: Vec<String>,
     /// The character column where plots start (after labels, tags and y labels).
     pub plot_x: usize,
@@ -373,13 +380,9 @@ pub struct Drawing {
 }
 
 impl std::fmt::Display for Drawing {
-    /// Description, lanes, plots, axis and notes, one line each.
+    /// Title, lanes, plots, axis and notes, one line each.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let lines = self
-            .description
-            .iter()
-            .chain(&self.lanes)
-            .chain(&self.plots);
+        let lines = self.title.iter().chain(&self.lanes).chain(&self.plots);
         for line in lines.chain(&self.axis).chain(&self.notes) {
             writeln!(f, "{line}")?;
         }
@@ -389,15 +392,15 @@ impl std::fmt::Display for Drawing {
 
 /// [`terminal`] in parts, see [`Drawing`].
 #[must_use]
-pub fn draw(recording: &Recording, opts: &TermOptions) -> Drawing {
-    term::recording(recording, opts)
+pub fn draw(recording: &Recording, view: &View, opts: &TermOptions) -> Drawing {
+    term::recording(recording, view, opts)
 }
 
 /// [`terminal_diff`] in parts, see [`Drawing`].
 ///
 /// ```
 /// use wavesnap::render::{TermOptions, draw_diff};
-/// use wavesnap::{Recorder, Tick, Timebase, diff};
+/// use wavesnap::{Recorder, Tick, Timebase, View, diff};
 ///
 /// fn record(start: u64) -> wavesnap::Recording {
 ///     let mut rec = Recorder::new(Timebase::ticks());
@@ -411,42 +414,48 @@ pub fn draw(recording: &Recording, opts: &TermOptions) -> Drawing {
 ///     rec.finish()
 /// }
 /// let (old, new) = (record(30), record(50));
-/// let d = diff(&old, &new);
+/// let (d, view) = (diff(&old, &new), View::default());
 ///
 /// // Only differing signals by default; `context` adds the others.
 /// let opts = TermOptions::default().width(60);
-/// assert_eq!(draw_diff(&old, &new, &d, &opts).signals.len(), 1);
+/// assert_eq!(draw_diff(&old, &new, &d, &view, &opts).signals.len(), 1);
 /// let opts = opts.context(true);
-/// assert_eq!(draw_diff(&old, &new, &d, &opts).signals.len(), 2);
+/// assert_eq!(draw_diff(&old, &new, &d, &view, &opts).signals.len(), 2);
 ///
 /// // `range` zooms in: here 10 ticks over the plot width.
 /// let opts = opts.range(Tick(25)..Tick(35));
-/// let drawing = draw_diff(&old, &new, &d, &opts);
+/// let drawing = draw_diff(&old, &new, &d, &view, &opts);
 /// assert_eq!(drawing.shown, Tick(25)..Tick(35));
 /// ```
 #[must_use]
-pub fn draw_diff(old: &Recording, new: &Recording, diff: &Diff, opts: &TermOptions) -> Drawing {
-    term::diff(old, new, diff, opts)
+pub fn draw_diff(
+    old: &Recording,
+    new: &Recording,
+    diff: &Diff,
+    view: &View,
+    opts: &TermOptions,
+) -> Drawing {
+    term::diff(old, new, diff, view, opts)
 }
 
-/// Draws all signals of a recording as an SVG image: the same plots as [`terminal`], as vector
+/// Draws a recording as an SVG image: the same plots as [`terminal`], as vector
 /// graphics. The output is deterministic, so it can be committed next to the snapshot.
 ///
 /// ```
 /// use wavesnap::render::svg;
-/// use wavesnap::{Recorder, Timebase};
+/// use wavesnap::{Recorder, Timebase, View};
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// let on = rec.bool("pump.on");
 /// rec.tick(3);
 /// rec.set(on, true);
-/// let image = svg(&rec.finish());
+/// let image = svg(&rec.finish(), &View::default());
 /// assert!(image.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
 /// assert!(image.contains(">pump.on</text>"));
 /// ```
 #[must_use]
-pub fn svg(recording: &Recording) -> String {
-    svg::recording(recording)
+pub fn svg(recording: &Recording, view: &View) -> String {
+    svg::recording(recording, view)
 }
 
 /// Draws the differences between an accepted recording (`old`) and a new one as an SVG image;
@@ -455,7 +464,7 @@ pub fn svg(recording: &Recording) -> String {
 ///
 /// ```
 /// use wavesnap::render::svg_diff;
-/// use wavesnap::{Recorder, Timebase, diff};
+/// use wavesnap::{Recorder, Timebase, View, diff};
 ///
 /// fn record(start: u64) -> wavesnap::Recording {
 ///     let mut rec = Recorder::new(Timebase::ticks());
@@ -467,10 +476,10 @@ pub fn svg(recording: &Recording) -> String {
 ///     rec.finish()
 /// }
 /// let (old, new) = (record(3), record(5));
-/// let image = svg_diff(&old, &new, &diff(&old, &new));
+/// let image = svg_diff(&old, &new, &diff(&old, &new), &View::default());
 /// assert!(image.contains(r#"class="differs""#));
 /// ```
 #[must_use]
-pub fn svg_diff(old: &Recording, new: &Recording, diff: &Diff) -> String {
-    svg::diff(old, new, diff)
+pub fn svg_diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> String {
+    svg::diff(old, new, diff, view)
 }

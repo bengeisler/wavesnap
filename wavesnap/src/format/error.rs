@@ -114,7 +114,7 @@ impl ParseError {
     /// let err = "---\nversion: 9\n".parse::<Snapshot>().unwrap_err();
     /// assert_eq!(
     ///     err.message(),
-    ///     "file format version 9 is from a newer wavesnap; this one reads up to version 3, \
+    ///     "file format version 9 is from a newer wavesnap; this one reads up to version 1, \
     ///      please upgrade"
     /// );
     /// ```
@@ -209,7 +209,7 @@ pub(crate) enum ErrorKind {
     InvalidPath(PathError),
     UnknownKind(String),
     UnknownParam(String),
-    /// A kind parameter or hint that doesn't fit; the text is the full message.
+    /// A kind parameter, unit or tolerance that doesn't fit; the text is the full message.
     InvalidParam(String),
     /// Rejected by the [`RecordingBuilder`](crate::recording::builder::RecordingBuilder).
     Build(BuildError),
@@ -228,10 +228,6 @@ pub(crate) enum ErrorKind {
     InvalidValue {
         path: String,
         expected: String,
-    },
-    UnknownLabel {
-        path: String,
-        label: String,
     },
     UnchangedValue(String),
     TrailingContent,
@@ -272,11 +268,10 @@ impl ErrorKind {
                 BuildError::Kind { .. } => "invalid-kind",
                 BuildError::Value { .. } => "value-out-of-range",
                 BuildError::EndTooEarly { .. } => "end-too-early",
-                BuildError::Annotation { .. } => "invalid-edge",
                 BuildError::Log(_) => "invalid-log",
-                // Prevented by earlier checks: ids come from lookup, hints and ticks are checked
+                // Prevented by earlier checks: ids come from lookup, tolerances and ticks are checked
                 // first.
-                BuildError::Hint { .. }
+                BuildError::Tolerance { .. }
                 | BuildError::UnknownSignal(_)
                 | BuildError::NotEnum(_)
                 | BuildError::TickBackwards { .. } => "unreachable",
@@ -288,7 +283,6 @@ impl ErrorKind {
             ErrorKind::DuplicateChange(_) => "duplicate-change",
             ErrorKind::OutOfOrder { .. } => "out-of-order",
             ErrorKind::InvalidValue { .. } => "invalid-value",
-            ErrorKind::UnknownLabel { .. } => "unknown-label",
             ErrorKind::UnchangedValue(_) => "unchanged-value",
             ErrorKind::TrailingContent => "trailing-content",
             ErrorKind::MissingFinalNewline => "missing-final-newline",
@@ -298,7 +292,7 @@ impl ErrorKind {
 
     /// Every reachable tag. Keep in sync with [`Self::tag`].
     #[cfg(test)]
-    pub(crate) const TAGS: [&'static str; 35] = [
+    pub(crate) const TAGS: [&'static str; 33] = [
         "expected",
         "unexpected-eof",
         "unterminated-quote",
@@ -321,7 +315,6 @@ impl ErrorKind {
         "value-out-of-range",
         "end-too-early",
         "invalid-log",
-        "invalid-edge",
         "change-before-tick",
         "empty-tick",
         "tick-not-increasing",
@@ -329,7 +322,6 @@ impl ErrorKind {
         "duplicate-change",
         "out-of-order",
         "invalid-value",
-        "unknown-label",
         "unchanged-value",
         "trailing-content",
         "missing-final-newline",
@@ -343,7 +335,7 @@ impl ErrorKind {
                 Some("remove this line, or accept a fresh snapshot".to_owned())
             }
             ErrorKind::OutOfOrder { .. } => {
-                Some("changes within a tick are listed in declaration order".to_owned())
+                Some("changes within a tick are sorted by signal".to_owned())
             }
             _ => None,
         }
@@ -371,7 +363,7 @@ impl fmt::Display for ErrorKind {
             ErrorKind::InvalidVersion => {
                 write!(
                     f,
-                    "invalid file format version, expected `1` to `{FORMAT_VERSION}`"
+                    "invalid file format version, expected a number up to {FORMAT_VERSION}"
                 )
             }
             ErrorKind::DuplicateKey(key) => write!(f, "header key `{key}` appears twice"),
@@ -403,9 +395,6 @@ impl fmt::Display for ErrorKind {
             }
             ErrorKind::InvalidValue { path, expected } => {
                 write!(f, "invalid value for `{path}`, expected {expected}")
-            }
-            ErrorKind::UnknownLabel { path, label } => {
-                write!(f, "`{label}` is not a variant of enum `{path}`")
             }
             ErrorKind::UnchangedValue(path) => write!(
                 f,

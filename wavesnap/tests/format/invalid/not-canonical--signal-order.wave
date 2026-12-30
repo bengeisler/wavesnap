@@ -2,6 +2,7 @@
 version: 1
 time-unit: tick
 ---
-signal r real prec=2 radix=hex
+signal b bool
+signal a bool
 
 end @1

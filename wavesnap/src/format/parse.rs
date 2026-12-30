@@ -1,12 +1,12 @@
 //! Text → [`Snapshot`]: sections, meaning, and the canonical check. The top parser layer.
 //!
 //! 1. Split into lines; trailing whitespace and `\r` are dropped (Windows checkouts).
-//! 2. Walk the sections `---` header `---`, declarations, blank line, body, `end`. Each line is
+//! 2. Walk the sections `---` header `---`, declarations, blank line, body, `end`, tolerances. Each line is
 //!    parsed by [`line`](super::line); this module checks meaning and feeds the
 //!    [`RecordingBuilder`], which owns the recording invariants.
 //! 3. **Canonical check:** write the result back and compare line by line. The first differing
 //!    line is the error, with the writer's version as help. This rejects every spelling the writer
-//!    wouldn't produce (`007`, unneeded quotes, hints in another order, …) without a rule for each,
+//!    wouldn't produce (`007`, unneeded quotes, signals in another order, …) without a rule for each,
 //!    and guarantees: if `parse(s)` succeeds, writing the result gives `s` back.
 //!
 //! Errors that have a better message than "not canonical" are checked explicitly in step 2:
@@ -18,13 +18,11 @@ use std::time::Duration;
 use super::error::{ErrorKind, ParseError};
 use super::lex::{LineError, Span, Token};
 use super::line::{
-    AnnotationLine, BodyLine, EdgeItem, Item, SignalLine, annotation_line, body_line, header_line,
-    is_annotation_line, signal_line,
+    BodyLine, Item, SignalLine, body_line, header_line, signal_line, tolerance_line,
 };
 use super::{FORMAT_VERSION, Header, Snapshot};
-use crate::annotation::{Annotation, AnnotationKind, Edge, Trigger};
 use crate::recording::builder::{BuildError, RecordingBuilder, SetOutcome};
-use crate::signal::{Interpolation, Kind, Radix, Scale, SignalDecl, SignalId, SignalPath};
+use crate::signal::{Kind, SignalDecl, SignalId, SignalPath};
 use crate::time::{Tick, TimeUnit, Timebase};
 use crate::value::{Value, parse_fixed};
 
@@ -36,16 +34,11 @@ pub(super) fn parse(text: &str) -> Result<Snapshot, ParseError> {
     if first.text != "---" {
         return Err(first.error(first.whole(), ErrorKind::Expected(START)));
     }
-    let (header, timebase, description) = header(&mut lines)?;
+    let (header, timebase) = header(&mut lines)?;
     let mut builder = RecordingBuilder::new(timebase);
-    if let Some(description) = description {
-        builder.describe(&description);
-    }
     declarations(&mut lines, &mut builder)?;
     let (end, end_line, end_span) = body(&mut lines, &mut builder)?;
-    if let Some(extra) = lines.next() {
-        return Err(extra.error(extra.whole(), ErrorKind::TrailingContent));
-    }
+    tolerances(&mut lines, &mut builder)?;
     let recording = builder
         .finish(end)
         .map_err(|e| end_line.error(end_span, ErrorKind::Build(e)))?;
@@ -112,9 +105,9 @@ impl Line<'_> {
     }
 }
 
-/// The header up to and including the closing `---`. The timebase and description are part of
-/// the recording, so they are returned separately.
-fn header(lines: &mut Lines) -> Result<(Header, Timebase, Option<String>), ParseError> {
+/// The header up to and including the closing `---`. The timebase is part of the recording, so it is
+/// returned separately.
+fn header(lines: &mut Lines) -> Result<(Header, Timebase), ParseError> {
     let line = lines.next().ok_or_else(|| lines.eof("`version: 1`"))?;
     let version = match header_line(line.text) {
         Ok(kv) if kv.key == "version" => kv.value,
@@ -131,14 +124,13 @@ fn header(lines: &mut Lines) -> Result<(Header, Timebase, Option<String>), Parse
 
     let mut header = Header::default();
     let mut timebase = Timebase::ticks();
-    let mut description = None;
     let mut seen = HashSet::from(["version"]);
     loop {
         let line = lines
             .next()
             .ok_or_else(|| lines.eof("`---` ending the header"))?;
         if line.text == "---" {
-            return Ok((header, timebase, description));
+            return Ok((header, timebase));
         }
         let kv = header_line(line.text).map_err(|e| line.err(e))?;
         if !seen.insert(kv.key) {
@@ -148,7 +140,6 @@ fn header(lines: &mut Lines) -> Result<(Header, Timebase, Option<String>), Parse
         match kv.key {
             "source" => header.source = Some(text),
             "expression" => header.expression = Some(text),
-            "description" => description = Some(text),
             "time-unit" => {
                 timebase.unit = match text.as_str() {
                     "tick" => TimeUnit::Tick,
@@ -193,17 +184,6 @@ fn declarations(lines: &mut Lines, builder: &mut RecordingBuilder) -> Result<(),
         if line.text.is_empty() {
             return Ok(());
         }
-        if is_annotation_line(line.text) {
-            let parsed = annotation_line(line.text).map_err(|e| line.err(e))?;
-            let annotation = annotation(&parsed, builder).map_err(|e| line.err(e))?;
-            builder.annotate(annotation).map_err(|e| {
-                line.error(
-                    parsed.label.span.start..line.text.len(),
-                    ErrorKind::Build(e),
-                )
-            })?;
-            continue;
-        }
         let signal = signal_line(line.text).map_err(|e| line.err(e))?;
         let decl = declaration(&signal).map_err(|e| line.err(e))?;
         builder.declare(decl).map_err(|e| {
@@ -216,43 +196,64 @@ fn declarations(lines: &mut Lines, builder: &mut RecordingBuilder) -> Result<(),
     }
 }
 
-/// The meaning of a `marker` or `ruler` line; the builder checks that the edges fit.
-fn annotation(line: &AnnotationLine, builder: &RecordingBuilder) -> Result<Annotation, LineError> {
-    let mut triggers = Vec::new();
-    for event in &line.events {
-        let id = builder.lookup(event.path).ok_or_else(|| {
-            fail(
-                &event.path_span,
-                ErrorKind::UnknownSignal(event.path.into()),
+/// What follows `end`: nothing, or a blank line and `tolerance` lines.
+fn tolerances(lines: &mut Lines, builder: &mut RecordingBuilder) -> Result<(), ParseError> {
+    let Some(blank) = lines.next() else {
+        return Ok(());
+    };
+    let trailing = |line: Line| line.error(line.whole(), ErrorKind::TrailingContent);
+    if !blank.text.is_empty() {
+        return Err(trailing(blank));
+    }
+    let mut last = blank;
+    while let Some(line) = lines.next() {
+        if !line.text.starts_with("tolerance ") {
+            return Err(trailing(line));
+        }
+        tolerance(line.text, builder).map_err(|e| line.err(e))?;
+        last = line;
+    }
+    if last.number == blank.number {
+        return Err(trailing(blank));
+    }
+    Ok(())
+}
+
+/// Applies a `tolerance` line.
+fn tolerance(line: &str, builder: &mut RecordingBuilder) -> Result<(), LineError> {
+    let parsed = tolerance_line(line)?;
+    let unknown = || {
+        fail(
+            &parsed.path_span,
+            ErrorKind::UnknownSignal(parsed.path.into()),
+        )
+    };
+    let id = builder.lookup(parsed.path).ok_or_else(unknown)?;
+    let Ok(&SignalDecl {
+        kind: Kind::Real { prec },
+        ..
+    }) = builder.decl(id)
+    else {
+        return Err(invalid(
+            &parsed.path_span,
+            "only real signals have a tolerance".into(),
+        ));
+    };
+    let value = parsed.value;
+    let units = parse_fixed(&value.text, prec)
+        .filter(|units| *units > 0)
+        .ok_or_else(|| {
+            invalid(
+                &value.span,
+                format!(
+                    "invalid tolerance `{}`, expected a positive number with {prec} decimal places",
+                    value.text
+                ),
             )
         })?;
-        let edge = match &event.edge {
-            EdgeItem::Named("rise", _) => Edge::Rise,
-            EdgeItem::Named("fall", _) => Edge::Fall,
-            EdgeItem::Named("change", _) => Edge::Change,
-            EdgeItem::Named(other, span) => {
-                return Err(invalid(
-                    span,
-                    format!("unknown edge `{other}`, expected `rise`, `fall` or `change`"),
-                ));
-            }
-            EdgeItem::Value(token) => {
-                let decl = builder
-                    .decl(id)
-                    .map_err(|e| fail(&event.path_span, ErrorKind::Build(e)))?;
-                Edge::Becomes(value_for(decl, token).map_err(|kind| fail(&token.span, kind))?)
-            }
-        };
-        triggers.push(Trigger { id, edge });
-    }
-    let kind = match <[Trigger; 2]>::try_from(triggers) {
-        Ok([from, to]) => AnnotationKind::Ruler(from, to),
-        Err(mut one) => AnnotationKind::Marker(one.remove(0)),
-    };
-    Ok(Annotation {
-        label: line.label.text.as_str().into(),
-        kind,
-    })
+    let (_, tolerance) = builder.unit_and_tolerance_mut(id).map_err(|_| unknown())?;
+    *tolerance = units;
+    Ok(())
 }
 
 /// A [`LineError`] at `span`.
@@ -271,7 +272,7 @@ fn invalid(span: &Span, message: String) -> LineError {
 /// A `name=value` item of a declaration.
 type Param<'a> = (&'a str, &'a Span, &'a Token);
 
-/// The meaning of a `signal` line: path, kind with its parameters, hints.
+/// The meaning of a `signal` line: path, kind with its parameters, unit.
 fn declaration(signal: &SignalLine) -> Result<SignalDecl, LineError> {
     let path = SignalPath::new(signal.path)
         .map_err(|e| fail(&signal.path_span, ErrorKind::InvalidPath(e)))?;
@@ -303,13 +304,13 @@ fn declaration(signal: &SignalLine) -> Result<SignalDecl, LineError> {
     }
     let mut decl = SignalDecl::new(path, kind);
     for param in params {
-        hint(&mut decl, param)?;
+        parameter(&mut decl, param)?;
     }
     Ok(decl)
 }
 
-/// The kind with its parameters: int width and enum labels from `positional` (consumed), real
-/// precision from `prec=`.
+/// The kind with its parameters: int width from `positional` (consumed), real precision from
+/// `prec=`. The labels of an enum are learned from its values.
 fn kind(
     signal: &SignalLine,
     positional: &mut Vec<&Token>,
@@ -319,10 +320,7 @@ fn kind(
         "bool" => Kind::Bool,
         "text" => Kind::Text,
         "enum" => Kind::Enum {
-            variants: positional
-                .drain(..)
-                .map(|t| t.text.as_str().into())
-                .collect(),
+            variants: Vec::new(),
         },
         "int" => {
             if positional.is_empty() {
@@ -371,99 +369,16 @@ fn kind(
 }
 
 /// Applies one `name=value` item. `prec` was already used by [`kind`].
-fn hint(decl: &mut SignalDecl, (name, name_span, value): Param) -> Result<(), LineError> {
+fn parameter(decl: &mut SignalDecl, (name, name_span, value): Param) -> Result<(), LineError> {
     match (name, &decl.kind) {
         ("prec", Kind::Real { .. }) => {}
-        ("unit", _) => decl.display.unit = Some(value.text.as_str().into()),
-        ("radix", Kind::Int { .. }) => {
-            decl.display.radix = match value.text.as_str() {
-                "hex" => Radix::Hex,
-                "bin" => Radix::Bin,
-                other => {
-                    return Err(invalid(
-                        &value.span,
-                        format!("invalid radix `{other}`, expected `hex` or `bin`"),
-                    ));
-                }
-            };
-        }
-        ("scale", Kind::Int { .. } | Kind::Real { .. }) => {
-            decl.display.scale = match value.text.as_str() {
-                "linear" => Scale::Linear,
-                "symlog" => Scale::SymLog,
-                other => {
-                    return Err(invalid(
-                        &value.span,
-                        format!("invalid scale `{other}`, expected `symlog`"),
-                    ));
-                }
-            };
-        }
-        ("interp", Kind::Int { .. } | Kind::Real { .. }) => {
-            decl.display.interpolation = match value.text.as_str() {
-                "step" => Interpolation::Step,
-                "linear" => Interpolation::Linear,
-                other => {
-                    return Err(invalid(
-                        &value.span,
-                        format!("invalid interpolation `{other}`, expected `linear`"),
-                    ));
-                }
-            };
-        }
-        ("guide", Kind::Int { .. } | Kind::Real { .. }) => {
-            let path = SignalPath::new(&value.text)
-                .map_err(|e| fail(&value.span, ErrorKind::InvalidPath(e)))?;
-            decl.display.guide = Some(path);
-        }
-        ("guide", _) => {
+        ("prec", _) => {
             return Err(invalid(
                 name_span,
-                "`guide` only applies to int and real signals".into(),
+                "`prec` only applies to real signals".into(),
             ));
         }
-        ("interp", _) => {
-            return Err(invalid(
-                name_span,
-                "`interp` only applies to int and real signals".into(),
-            ));
-        }
-        ("scale", _) => {
-            return Err(invalid(
-                name_span,
-                "`scale` only applies to int and real signals".into(),
-            ));
-        }
-        ("tol", Kind::Real { prec }) => {
-            let tolerance = parse_fixed(&value.text, *prec).ok_or_else(|| {
-                invalid(
-                    &value.span,
-                    format!(
-                        "invalid tolerance `{}`, expected a decimal with {prec} decimal places",
-                        value.text
-                    ),
-                )
-            })?;
-            if tolerance < 0 {
-                return Err(invalid(
-                    &value.span,
-                    "tolerance must not be negative".into(),
-                ));
-            }
-            decl.compare.tolerance = tolerance;
-        }
-        ("prec" | "tol", _) => {
-            return Err(invalid(
-                name_span,
-                format!("`{name}` only applies to real signals"),
-            ));
-        }
-        ("radix", _) => {
-            return Err(invalid(
-                name_span,
-                "`radix` only applies to int signals".into(),
-            ));
-        }
+        ("unit", _) => decl.unit = Some(value.text.as_str().into()),
         (other, _) => return Err(fail(name_span, ErrorKind::UnknownParam(other.into()))),
     }
     Ok(())
@@ -552,11 +467,8 @@ fn body<'a>(
                         return Err(line.error(path_span, kind));
                     }
                 }
-                let decl = builder
-                    .decl(id)
-                    .map_err(|e| line.error(path_span.clone(), ErrorKind::Build(e)))?;
-                let parsed =
-                    value_for(decl, &value).map_err(|kind| line.error(value.span.clone(), kind))?;
+                let parsed = value_for(builder, id, &value)
+                    .map_err(|kind| line.error(value.span.clone(), kind))?;
                 match builder.set(id, parsed) {
                     Ok(SetOutcome::Changed) => current.last = Some(id.index()),
                     Ok(SetOutcome::Unchanged | SetOutcome::Replaced) => {
@@ -578,12 +490,16 @@ fn body<'a>(
     }
 }
 
-/// The value a token denotes for a signal of `decl`'s kind. Range checks are left to the
-/// builder.
-fn value_for(decl: &SignalDecl, token: &Token) -> Result<Value, ErrorKind> {
+/// The value a token denotes for the signal `id`. Range checks are left to the builder.
+fn value_for(
+    builder: &mut RecordingBuilder,
+    id: SignalId,
+    token: &Token,
+) -> Result<Value, ErrorKind> {
     if token.is_undefined() {
         return Ok(Value::Undefined);
     }
+    let decl = builder.decl(id).map_err(ErrorKind::Build)?;
     let invalid = |expected: String| ErrorKind::InvalidValue {
         path: decl.path.to_string(),
         expected,
@@ -599,15 +515,10 @@ fn value_for(decl: &SignalDecl, token: &Token) -> Result<Value, ErrorKind> {
             Ok(i) if !token.quoted => Ok(Value::Int(i)),
             _ => Err(invalid("an integer or `x`".into())),
         },
-        Kind::Enum { variants } => match variants.iter().position(|v| **v == *text) {
-            Some(i) => Ok(Value::Enum(
-                u32::try_from(i).expect("variant count fits u32"),
-            )),
-            None => Err(ErrorKind::UnknownLabel {
-                path: decl.path.to_string(),
-                label: text.into(),
-            }),
-        },
+        Kind::Enum { .. } => builder
+            .intern_variant(id, text)
+            .map(Value::Enum)
+            .map_err(ErrorKind::Build),
         Kind::Real { prec } => match parse_fixed(text, *prec) {
             Some(v) if !token.quoted => Ok(Value::Real(v)),
             _ => Err(invalid(format!(
@@ -773,10 +684,20 @@ mod tests {
     }
 
     proptest! {
-        /// P1: reading what the writer wrote gives the same snapshot.
+        /// P1: reading what the writer wrote gives the same data. Only the order of signals and
+        /// the labels an enum could have are lost.
         #[test]
         fn round_trip(snapshot in arbitrary::snapshot()) {
-            prop_assert_eq!(parse(&snapshot.to_string()), Ok(snapshot));
+            let text = snapshot.to_string();
+            let parsed = parse(&text).unwrap();
+            prop_assert_eq!(&parsed.header, &snapshot.header);
+            prop_assert!(crate::diff(&snapshot.recording, &parsed.recording).is_empty());
+            prop_assert!(crate::diff(&parsed.recording, &snapshot.recording).is_empty());
+            for decl in snapshot.recording.signals() {
+                let id = parsed.recording.lookup(decl.path.as_str()).unwrap();
+                prop_assert_eq!(parsed.recording.decl(id).tolerance, decl.tolerance);
+            }
+            prop_assert_eq!(parsed.to_string(), text);
         }
 
         /// Trailing whitespace and `\r\n` don't change the result.
@@ -791,7 +712,8 @@ mod tests {
                 .zip(suffixes.iter().cycle())
                 .flat_map(|(line, suffix)| [line, *suffix, "\n"])
                 .collect();
-            prop_assert_eq!(parse(&text), Ok(snapshot));
+            prop_assert_eq!(parse(&text), parse(&snapshot.to_string()));
+            prop_assert!(parse(&text).is_ok());
         }
 
         /// P4: other whitespace changes are errors: an extra leading space, or a tab instead of

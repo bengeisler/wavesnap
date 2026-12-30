@@ -1,0 +1,7 @@
+---
+version: 1
+time-unit: tick
+---
+signal b bool prec=2
+
+end @1

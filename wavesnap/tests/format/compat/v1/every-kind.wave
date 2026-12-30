@@ -2,44 +2,46 @@
 version: 1
 source: tests/corpus.rs:1
 expression: sample(&pump)
-description: "multi\nline \"quoted\""
 time-unit: cycle
 period: 1500us
 ticket: GH-12
 empty: ""
 ---
-signal flag bool
-signal small int i8
-signal huge int i128
-signal mask int u16 radix=bin
-signal level real prec=2 unit=bar tol=0.05
 signal count real prec=0 unit="m s"
-signal state enum Idle Run "x" "a b" Störung
-signal note text
+signal flag bool
 signal grp.inner.leaf bool
+signal huge int i128
+signal level real prec=2 unit=bar
+signal mask int u16
+signal note text
+signal small int i8
+signal state enum
 
 @0
-  flag=0
-  small=-128
-  huge=-170141183460469231731687303715884105728
-  mask=65535
-  level=-0.05
   count=7
-  state=Idle
+  flag=0
+  huge=-170141183460469231731687303715884105728
+  level=-0.05
+  mask=65535
   note=""
+  small=-128
+  state=Idle
 @1
   flag=1
-  state="x"
   note="x"
+  state="x"
 @1000000000000
   flag=x
-  small=127
+  grp.inner.leaf=1
   huge=170141183460469231731687303715884105727
   level=1.50
-  state="a b"
   note="tab\there \u{a0} \\"
-  grp.inner.leaf=1
+  small=127
+  state="a b"
 @18446744073709551614
-  state=Störung
   note=Störung
+  state=Störung
 end @18446744073709551615
+
+tolerance signal count 2
+tolerance signal level 0.05

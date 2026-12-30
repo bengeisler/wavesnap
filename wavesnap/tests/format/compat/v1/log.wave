@@ -1,6 +1,5 @@
 ---
-version: 3
-description: "a log: entries at ticks with and without changes"
+version: 1
 time-unit: cycle
 period: 100ms
 ---

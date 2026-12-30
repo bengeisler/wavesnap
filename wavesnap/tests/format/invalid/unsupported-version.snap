@@ -1,8 +1,8 @@
 ---
 source: wavesnap/tests/format.rs
 ---
-error: file format version 4 is from a newer wavesnap; this one reads up to version 3, please upgrade
+error: file format version 2 is from a newer wavesnap; this one reads up to version 1, please upgrade
  --> unsupported-version.wave:2:10
   |
-2 | version: 4
+2 | version: 2
   |          ^

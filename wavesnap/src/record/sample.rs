@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::{Recorder, one_line};
-use crate::signal::{Interpolation, Kind, Radix, Scale, SignalDecl, SignalId, SignalPath};
+use crate::signal::{Kind, SignalDecl, SignalId, SignalPath};
 use crate::value::{Value, quantize};
 
 /// Maps a state struct to signals, one field at a time. Created by [`Recorder::sample_with`].
@@ -98,10 +98,6 @@ struct Slot {
 pub struct Opts {
     prec: Option<u8>,
     unit: Option<Box<str>>,
-    radix: Radix,
-    scale: Scale,
-    interpolation: Interpolation,
-    guide: Option<SignalPath>,
     tolerance: Option<f64>,
 }
 
@@ -202,7 +198,7 @@ impl<'r> Sampler<'r> {
     ///
     /// # Panics
     /// When the guard is dropped: a real without `.prec(n)` on its first sample, an invalid path,
-    /// an option that doesn't fit the type (such as a radix for a bool), or a value that doesn't
+    /// an option that doesn't fit the type (such as a tolerance for a bool), or a value that doesn't
     /// fit the signal declared earlier. The message names this call's
     /// location.
     #[track_caller]
@@ -371,11 +367,7 @@ impl<'r> Sampler<'r> {
             });
             let kind = kind().unwrap_or_else(|e| fail_at(location, e));
             let mut decl = SignalDecl::new(path, kind);
-            decl.display.unit.clone_from(&opts.unit);
-            decl.display.radix = opts.radix;
-            decl.display.scale = opts.scale;
-            decl.display.interpolation = opts.interpolation;
-            decl.display.guide.clone_from(&opts.guide);
+            decl.unit.clone_from(&opts.unit);
             self.rec
                 .declare_decl(decl, opts.tolerance)
                 .unwrap_or_else(|e| fail_at(location, e))
@@ -467,7 +459,7 @@ impl<V: SampleValue> Field<'_, '_, V> {
         self
     }
 
-    /// Physical unit shown in renders. A [`Duration`] is converted to it.
+    /// Physical unit. A [`Duration`] is converted to it.
     ///
     /// # Panics
     /// If `unit` contains control characters, or isn't `s`, `ms`, `us` or `ns` for a [`Duration`].
@@ -484,96 +476,6 @@ impl<V: SampleValue> Field<'_, '_, V> {
         self
     }
 
-    /// Radix integers are shown in.
-    #[allow(
-        clippy::return_self_not_must_use,
-        reason = "dropping the guard writes the value; `s.field(..).prec(2);` must not warn"
-    )]
-    pub fn radix(mut self, radix: Radix) -> Self {
-        self.opts.radix = radix;
-        self
-    }
-
-    /// Y-axis of the plot of int and real values, e.g. [`Scale::SymLog`] for values spanning
-    /// several orders of magnitude.
-    ///
-    /// ```
-    /// use wavesnap::{Recorder, Scale, Timebase};
-    ///
-    /// let mut rec = Recorder::new(Timebase::ticks());
-    /// rec.sample_with("", &1500u32, |s, flow| { s.field("flow", *flow).scale(Scale::SymLog); });
-    /// let w = rec.finish();
-    /// assert_eq!(w.decl(w.lookup("flow").unwrap()).display.scale, Scale::SymLog);
-    /// ```
-    ///
-    /// With the [`sample!`](crate::sample!) macro: `flow: scale(Scale::SymLog)`.
-    #[allow(
-        clippy::return_self_not_must_use,
-        reason = "dropping the guard writes the value; `s.field(..).prec(2);` must not warn"
-    )]
-    pub fn scale(mut self, scale: Scale) -> Self {
-        self.opts.scale = scale;
-        self
-    }
-
-    /// How the plot of int and real values connects them, e.g. [`Interpolation::Linear`] for
-    /// samples of a continuous signal.
-    ///
-    /// ```
-    /// use wavesnap::{Interpolation, Recorder, Timebase};
-    ///
-    /// let mut rec = Recorder::new(Timebase::ticks());
-    /// rec.sample_with("", &512i16, |s, raw| {
-    ///     s.field("raw", *raw).interpolation(Interpolation::Linear);
-    /// });
-    /// let w = rec.finish();
-    /// assert_eq!(w.decl(w.lookup("raw").unwrap()).display.interpolation, Interpolation::Linear);
-    /// ```
-    ///
-    /// With the [`sample!`](crate::sample!) macro: `raw: interpolation(Interpolation::Linear)`.
-    #[allow(
-        clippy::return_self_not_must_use,
-        reason = "dropping the guard writes the value; `s.field(..).prec(2);` must not warn"
-    )]
-    pub fn interpolation(mut self, interpolation: Interpolation) -> Self {
-        self.opts.interpolation = interpolation;
-        self
-    }
-
-    /// Draws this int or real field as a dashed line in the plot of the signal at `target` (its
-    /// full path) instead of in its own plot; see [`Recorder::guide`].
-    ///
-    /// ```
-    /// use wavesnap::{Recorder, Timebase};
-    ///
-    /// let mut rec = Recorder::new(Timebase::ticks());
-    /// rec.sample_with("tank", &(40u16, 90u16), |s, (level, high)| {
-    ///     s.field("level", *level);
-    ///     s.field("high", *high).guide("tank.level");
-    /// });
-    /// let w = rec.finish();
-    /// let high = w.decl(w.lookup("tank.high").unwrap());
-    /// assert_eq!(high.display.guide.as_ref().map(|p| p.as_str()), Some("tank.level"));
-    /// ```
-    ///
-    /// # Panics
-    /// If `target` is not a valid signal path.
-    #[allow(
-        clippy::return_self_not_must_use,
-        reason = "dropping the guard writes the value; `s.field(..).prec(2);` must not warn"
-    )]
-    #[track_caller]
-    pub fn guide(mut self, target: &str) -> Self {
-        match SignalPath::new(target) {
-            Ok(path) => self.opts.guide = Some(path),
-            Err(e) => fail_at(
-                Location::caller(),
-                format_args!("invalid guide target {target:?}: {e}"),
-            ),
-        }
-        self
-    }
-
     /// Allowed absolute difference when comparing a real signal, rounded to its `prec` (see
     /// [`Recorder::tolerance`]). The default is 0: exact match after rounding.
     ///
@@ -583,7 +485,7 @@ impl<V: SampleValue> Field<'_, '_, V> {
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// rec.sample_with("", &1.25, |s, p| { s.field("p", *p).prec(2).tolerance(0.05); });
     /// let w = rec.finish();
-    /// assert_eq!(w.decl(w.lookup("p").unwrap()).compare.tolerance, 5);
+    /// assert_eq!(w.decl(w.lookup("p").unwrap()).tolerance, 5);
     /// ```
     ///
     /// With the [`sample!`](crate::sample!) macro: `pressure: prec(2).tolerance(0.05)`.
@@ -695,7 +597,7 @@ impl Writer<'_, '_> {
             v.map(|d| {
                 move |prec, decl: &SignalDecl| {
                     // The declared unit: options count on the first sample only.
-                    let unit = decl.display.unit.as_deref().unwrap_or("s");
+                    let unit = decl.unit.as_deref().unwrap_or("s");
                     let nanos = nanos_per(unit).ok_or_else(|| no_time_unit(&decl.path, unit))?;
                     duration_fixed(d, nanos, prec)
                         .ok_or_else(|| format!("signal `{}`: {d:?} is too long", decl.path))
@@ -703,9 +605,10 @@ impl Writer<'_, '_> {
             }),
         );
         let rec = &mut *self.sampler.rec;
-        let in_nanos = rec.builder.decl(id).is_ok_and(|d| {
-            d.kind == Kind::Real { prec: 9 } && d.display.unit.as_deref() == Some("s")
-        });
+        let in_nanos = rec
+            .builder
+            .decl(id)
+            .is_ok_and(|d| d.kind == Kind::Real { prec: 9 } && d.unit.as_deref() == Some("s"));
         if deferred && in_nanos {
             rec.durations.entry(id).or_insert(unit);
         }
@@ -1021,7 +924,7 @@ impl sealed::Sealed for Duration {}
 /// }
 /// let w = rec.finish();
 /// let id = w.lookup("timer.elapsed").unwrap();
-/// assert_eq!(w.decl(id).display.unit.as_deref(), Some("ms"));
+/// assert_eq!(w.decl(id).unit.as_deref(), Some("ms"));
 /// assert_eq!(w.value_at(id, Tick(0)), &Value::Real(1500));
 /// ```
 impl SampleValue for Duration {
@@ -1188,7 +1091,7 @@ pub mod autoref {
 /// - `field` alone: a [`SampleValue`] type → [`Sampler::field`]; else `Display` →
 ///   [`Sampler::label`]; else `Debug` → [`Sampler::debug`].
 /// - `field: prec(2).unit("bar")` → [`Sampler::field`] with these options
-///   (`prec`, `unit`, `radix`, `scale`, `interpolation`, `guide`, `tolerance`).
+///   (`prec`, `unit`, `tolerance`).
 /// - `field: label` / `field: debug` → force [`Sampler::label`] / [`Sampler::debug`].
 /// - `field: nest(f)` → [`Sampler::nest_with`] with mapping function `f`.
 ///
@@ -1291,30 +1194,6 @@ mod tests {
     fn an_empty_first_label_panics() {
         let mut rec = Recorder::new(Timebase::ticks());
         rec.sample_with("", &(), |s, ()| s.label("state", ""));
-    }
-
-    #[test]
-    #[should_panic(expected = "signal `on`: radix needs an int signal, this one is bool")]
-    fn options_must_fit_the_type() {
-        let mut rec = Recorder::new(Timebase::ticks());
-        rec.sample_with("", &true, |s, on| {
-            s.field("on", *on).radix(crate::Radix::Hex);
-        });
-    }
-
-    #[test]
-    fn events_on_durations_use_the_final_unit() {
-        let mut rec = Recorder::new(Timebase::ticks());
-        rec.marker("m", crate::Event::becomes("d", 50));
-        for (t, ms) in (0..).zip([0, 50, 70]) {
-            rec.tick(t);
-            rec.sample_with("", &Duration::from_millis(ms), |s, d| {
-                s.field("d", *d);
-            });
-        }
-        let text = crate::format::Snapshot::new(rec.finish()).to_string();
-        assert!(text.contains("signal d real prec=0 unit=ms"), "{text}");
-        assert!(text.contains("\nmarker m d=50\n"), "{text}");
     }
 
     #[test]
@@ -1552,7 +1431,7 @@ mod tests {
             s.field("p", *v).prec(2).tolerance(0.05);
         });
         let w = rec.finish();
-        assert_eq!(w.decl(w.lookup("p").unwrap()).compare.tolerance, 5);
+        assert_eq!(w.decl(w.lookup("p").unwrap()).tolerance, 5);
     }
 
     #[test]
@@ -1565,7 +1444,7 @@ mod tests {
             crate::sample!(s, v => { p: prec(1).tolerance(0.3) });
         });
         let w = rec.finish();
-        assert_eq!(w.decl(w.lookup("p").unwrap()).compare.tolerance, 3);
+        assert_eq!(w.decl(w.lookup("p").unwrap()).tolerance, 3);
     }
 
     #[test]
@@ -1607,7 +1486,7 @@ mod tests {
         let lines: Vec<&str> = text
             .lines()
             .map(str::trim)
-            .filter(|l| l.starts_with("signal d") || l.starts_with("d="))
+            .filter(|l| l.contains("signal d ") || l.starts_with("d="))
             .collect();
         lines.join(" | ")
     }
@@ -1643,11 +1522,11 @@ mod tests {
         let lines = |sample| duration_lines(&[Duration::from_micros(50_260)], sample);
         assert_eq!(
             lines(|s, d| drop(s.field("d", d).unit("ms").tolerance(0.5))),
-            "signal d real prec=1 unit=ms tol=0.5 | d=50.3"
+            "signal d real prec=1 unit=ms | d=50.3 | tolerance signal d 0.5"
         );
         assert_eq!(
             lines(|s, d| drop(s.field("d", d).unit("ms").prec(2).tolerance(0.5))),
-            "signal d real prec=2 unit=ms tol=0.50 | d=50.26"
+            "signal d real prec=2 unit=ms | d=50.26 | tolerance signal d 0.50"
         );
     }
 
@@ -1688,7 +1567,7 @@ mod tests {
         let w = rec.finish();
         let id = w.lookup("d").unwrap();
         assert_eq!(w.decl(id).kind, Kind::Real { prec: 0 });
-        assert_eq!(w.decl(id).display.unit.as_deref(), Some("ms"));
+        assert_eq!(w.decl(id).unit.as_deref(), Some("ms"));
         let values: Vec<_> = w
             .trace(id)
             .changes()

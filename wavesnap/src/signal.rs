@@ -1,9 +1,11 @@
-//! Signal declarations: names, kinds and hints.
+//! Signal declarations: names, kinds, units.
 
 use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::fmt;
 use std::str::FromStr;
+
+use crate::view::Radix;
 
 /// Maximum number of decimal places of a [`Kind::Real`] signal.
 ///
@@ -251,113 +253,7 @@ impl fmt::Display for KindError {
     }
 }
 
-/// How integers are shown in renders. Display only; files always store decimal.
-///
-/// Set with [`Recorder::radix`](crate::Recorder::radix).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-pub enum Radix {
-    /// Decimal.
-    #[default]
-    Dec,
-    /// Hexadecimal.
-    Hex,
-    /// Binary.
-    Bin,
-}
-
-/// The y-axis of int and real plots. Display only.
-///
-/// Set with [`Recorder::scale`](crate::Recorder::scale) or the sampler's
-/// [`Field::scale`](crate::Field::scale).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-pub enum Scale {
-    /// Evenly spaced values.
-    #[default]
-    Linear,
-    /// Symmetric log: linear within ±1, logarithmic beyond, so zero and negative values still
-    /// work. For values spanning several orders of magnitude.
-    SymLog,
-}
-
-/// How the plot of an int or real signal connects its values.
-///
-/// ```
-/// use wavesnap::{Interpolation, Recorder, Timebase};
-///
-/// let mut rec = Recorder::new(Timebase::ticks());
-/// let voltage = rec.real("sensor.voltage", 2);
-/// rec.interpolation(voltage, Interpolation::Linear);
-/// assert_eq!(rec.finish().decl(voltage.id()).display.interpolation, Interpolation::Linear);
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-pub enum Interpolation {
-    /// Each value holds until the next: a staircase. Right for values a program computes once
-    /// per cycle.
-    #[default]
-    Step,
-    /// Straight lines between the values. For samples of a continuous signal, e.g. a sensor.
-    Linear,
-}
-
-/// How a signal's values are shown. Doesn't affect which values are equal, but a changed hint is
-/// a difference ([`Note::Hints`](crate::Note::Hints)): the snapshot file changes with it.
-///
-/// ```
-/// use wavesnap::{Radix, Recorder, Timebase};
-///
-/// let mut rec = Recorder::new(Timebase::ticks());
-/// let pressure = rec.real("pump.pressure", 2);
-/// let status = rec.int::<u16>("plc.status_word");
-/// rec.unit(pressure, "bar");
-/// rec.radix(status, Radix::Hex);
-/// let recording = rec.finish();
-///
-/// assert_eq!(recording.decl(pressure.id()).display.unit.as_deref(), Some("bar"));
-/// assert_eq!(recording.decl(status.id()).display.radix, Radix::Hex);
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-pub struct DisplayHint {
-    /// Radix for integers.
-    pub radix: Radix,
-    /// Physical unit, e.g. `bar`.
-    pub unit: Option<Box<str>>,
-    /// Y-axis of int and real plots.
-    pub scale: Scale,
-    /// How int and real plots connect their values.
-    pub interpolation: Interpolation,
-    /// Draw this int or real signal as a guide line in the plot of the signal at this path
-    /// (e.g. a limit in the plot of the measured value) instead of in its own plot. Ignored if
-    /// that signal doesn't exist, isn't an int or real, or is a guide itself.
-    pub guide: Option<SignalPath>,
-}
-
-/// How a signal is compared.
-///
-/// The authority is the test code: when a test compares against a snapshot, the hints of the
-/// new recording are used. Snapshot files echo them so `cargo wavesnap` can show the
-/// same diff, but accepting a snapshot can never loosen a tolerance.
-///
-/// ```
-/// use wavesnap::{Recorder, Timebase};
-///
-/// let mut rec = Recorder::new(Timebase::ticks());
-/// let pressure = rec.real("pump.pressure", 2);
-/// rec.tolerance(pressure, 0.05); // ±0.05, i.e. ±5 units of the last decimal place
-/// let recording = rec.finish();
-/// assert_eq!(recording.decl(pressure.id()).compare.tolerance, 5);
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-pub struct CompareHint {
-    /// Allowed absolute difference of [`Kind::Real`] values, in units of the last decimal place.
-    pub tolerance: i64,
-}
-
-/// A signal's name, type and hints, as stored in a [`Recording`](crate::Recording).
+/// A signal's name, type, unit and tolerance, as stored in a [`Recording`](crate::Recording).
 ///
 /// Usually created by the [`Recorder`](crate::Recorder); read via
 /// [`Recording::signals`](crate::Recording::signals) or [`Recording::decl`](crate::Recording::decl).
@@ -367,7 +263,7 @@ pub struct CompareHint {
 ///
 /// let decl = SignalDecl::new(SignalPath::new("pump.on")?, Kind::Bool);
 /// assert_eq!(decl.path.as_str(), "pump.on");
-/// assert_eq!(decl.compare.tolerance, 0);
+/// assert_eq!((decl.unit, decl.tolerance), (None, 0));
 /// # Ok::<(), wavesnap::PathError>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -377,81 +273,63 @@ pub struct SignalDecl {
     pub path: SignalPath,
     /// Type.
     pub kind: Kind,
-    /// Display hints.
-    pub display: DisplayHint,
-    /// Compare hints.
-    pub compare: CompareHint,
+    /// Physical unit, e.g. `bar`. Part of the data: `2 s` and `2 ms` have the same number.
+    pub unit: Option<Box<str>>,
+    /// Allowed absolute difference of [`Kind::Real`] values, in units of the last decimal place.
+    ///
+    /// It decides how values are compared, and is not compared itself. The authority is the test:
+    /// when a test compares against a snapshot, the tolerance of the new recording is used.
+    /// Snapshot files repeat it, so that `cargo wavesnap` shows the same differences, but
+    /// accepting a snapshot can never loosen it.
+    pub tolerance: i64,
 }
 
 impl SignalDecl {
-    /// A declaration with default hints.
+    /// A declaration without unit and tolerance.
     #[must_use]
     pub fn new(path: SignalPath, kind: Kind) -> Self {
         Self {
             path,
             kind,
-            display: DisplayHint::default(),
-            compare: CompareHint::default(),
+            unit: None,
+            tolerance: 0,
         }
     }
 
-    /// Checks that the hints fit the kind. Snapshot files can't express others.
-    pub(crate) fn check_hints(&self) -> Result<(), String> {
-        let is_int = matches!(self.kind, Kind::Int { .. });
-        let is_real = matches!(self.kind, Kind::Real { .. });
-        let DisplayHint {
-            radix,
-            unit: _,
-            scale,
-            interpolation,
-            guide,
-        } = &self.display;
-        let misfit = if *radix != Radix::default() && !is_int {
-            Some(("radix", "an int"))
-        } else if *scale != Scale::default() && !(is_int || is_real) {
-            Some(("scale", "an int or real"))
-        } else if *interpolation != Interpolation::default() && !(is_int || is_real) {
-            Some(("interpolation", "an int or real"))
-        } else if guide.is_some() && !(is_int || is_real) {
-            Some(("guide", "an int or real"))
-        } else if self.compare.tolerance != 0 && !is_real {
-            Some(("tolerance", "a real"))
-        } else {
-            None
-        };
-        if let Some((hint, needed)) = misfit {
-            let kind = self.kind.keyword();
-            return Err(format!("{hint} needs {needed} signal, this one is {kind}"));
+    /// Checks that only reals have a tolerance. Snapshot files can't express others.
+    pub(crate) fn check_tolerance(&self) -> Result<(), String> {
+        match self.kind {
+            Kind::Real { .. } if self.tolerance < 0 => Err("negative tolerance".to_owned()),
+            Kind::Real { .. } => Ok(()),
+            _ if self.tolerance == 0 => Ok(()),
+            _ => Err(format!(
+                "tolerance needs a real signal, this one is {}",
+                self.kind.keyword()
+            )),
         }
-        Ok(())
     }
 
-    /// A value as wavesnap shows it in plots and readouts: ints in the signal's
-    /// [radix](DisplayHint::radix), reals with their precision, enum values as their label,
+    /// A value as text: ints in decimal, reals with their precision, enum values as their label,
     /// texts quoted where snapshot files quote them, `x` for undefined. A value that doesn't fit
     /// the signal's kind is shown in its `Debug` form.
     ///
     /// ```
-    /// use wavesnap::{Radix, Recorder, Tick, Timebase};
+    /// use wavesnap::{Recorder, Tick, Timebase};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
-    /// let status = rec.int::<u16>("plc.status");
     /// let pressure = rec.real("pump.pressure", 2);
-    /// rec.radix(status, Radix::Hex);
-    /// rec.set(status, 0x8001);
     /// rec.set(pressure, 1.5);
     /// let w = rec.finish();
     ///
-    /// let shown = |id| w.decl(id).format_value(w.value_at(id, Tick(0)));
-    /// assert_eq!(shown(status.id()), "0x8001");
-    /// assert_eq!(shown(pressure.id()), "1.50");
+    /// let id = pressure.id();
+    /// assert_eq!(w.decl(id).format_value(w.value_at(id, Tick(0))), "1.50");
     /// ```
     #[must_use]
     pub fn format_value(&self, value: &crate::Value) -> String {
         if self.kind.validate().is_err() || value.check_fits(&self.kind).is_err() {
             return format!("{value:?}");
         }
-        crate::render::value_text(self, value)
+        crate::render::value_text(self, Radix::Dec, value)
     }
 }
 

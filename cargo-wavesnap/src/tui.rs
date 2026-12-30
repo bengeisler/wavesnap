@@ -30,7 +30,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use wavesnap::render::{Drawing, TermOptions, draw, draw_diff};
-use wavesnap::{Diff, Recording, Tick};
+use wavesnap::{Diff, Recording, Tick, View};
 
 use crate::pending::{Pending, Problem, load, parse, read};
 use crate::review::Summary;
@@ -621,8 +621,8 @@ fn draw_selected(app: &mut App, width: usize) -> Option<Drawing> {
     let draw_now = |app: &App| {
         let opts = app.options(width);
         app.loaded().map(|loaded| match &loaded.old {
-            Some((old, diff)) => draw_diff(old, &loaded.new, diff, &opts),
-            None => draw(&loaded.new, &opts),
+            Some((old, diff)) => draw_diff(old, &loaded.new, diff, &View::default(), &opts),
+            None => draw(&loaded.new, &View::default(), &opts),
         })
     };
     let mut drawing = draw_now(app)?;
@@ -690,7 +690,7 @@ fn render_detail(app: &mut App, frame: &mut Frame, area: Rect) {
     let readout = readout(app, &drawing);
 
     let notes = notes_that_fit(&drawing.notes, usize::from(inner.height / 3).max(3));
-    let header = usize::from(drawing.description.is_some()) + drawing.lanes.len();
+    let header = usize::from(drawing.title.is_some()) + drawing.lanes.len();
     let [
         source_area,
         header_area,
@@ -787,10 +787,10 @@ fn render_notes(frame: &mut Frame, notes: &[String], area: Rect) {
     );
 }
 
-/// The description, then the marker and ruler lanes with the cursor column.
+/// The title, then the marker and ruler lanes with the cursor column.
 fn header_lines(drawing: &Drawing, cursor_columns: &[usize]) -> Vec<Line<'static>> {
     drawing
-        .description
+        .title
         .iter()
         .map(|d| Line::raw(d.clone()))
         .chain(
@@ -1276,19 +1276,19 @@ mod tests {
         let screen_text = screen(&mut app, 110, 30);
         assert_eq!(
             paths(&app),
-            ["pump.on", "pump.level"],
+            ["pump.level", "pump.on"],
             "differing signals only"
         );
-        assert!(screen_text.contains("pump.on @10"), "{screen_text}");
-        app.handle(Key::Down);
-        let screen_text = screen(&mut app, 110, 30);
         assert!(
             screen_text.contains("pump.level @10  accepted 0  new 0"),
             "{screen_text}"
         );
+        app.handle(Key::Down);
+        let screen_text = screen(&mut app, 110, 30);
+        assert!(screen_text.contains("pump.on @10"), "{screen_text}");
         app.handle(Key::Char('c'));
         let _ = screen(&mut app, 110, 30);
-        assert_eq!(paths(&app), ["pump.on", "pump.level", "pump.state"]);
+        assert_eq!(paths(&app), ["pump.level", "pump.on", "pump.state"]);
         app.handle(Key::Char('?'));
         assert!(screen(&mut app, 110, 30).contains("any key closes this help"));
         app.handle(Key::Char('x'));

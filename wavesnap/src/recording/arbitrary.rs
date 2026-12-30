@@ -12,11 +12,12 @@ use proptest::sample::Index;
 
 use super::Recording;
 use super::builder::{RecordingBuilder, SetOutcome};
-use crate::annotation::{Annotation, AnnotationKind, Edge, Trigger};
+use crate::annotation::Edge;
 use crate::format::{Header, Snapshot};
-use crate::signal::{Interpolation, Kind, Radix, Scale, SignalDecl, SignalId, SignalPath};
+use crate::signal::{Kind, SignalDecl, SignalId, SignalPath};
 use crate::time::{Tick, Timebase};
 use crate::value::Value;
+use crate::view::{Interpolation, Plot, Radix, Scale, View};
 
 const LABELS: [&str; 4] = ["Idle", "Run", "x", "a b"];
 
@@ -70,33 +71,17 @@ fn timebase() -> impl Strategy<Value = Timebase> {
     ]
 }
 
-/// A declaration for signal `i`: every other one inside group `grp`, random hints.
-fn decl(
-    i: usize,
-    kind: Kind,
-    unit: Option<&str>,
-    (hex, symlog, tolerance, linear): (bool, bool, bool, bool),
-) -> SignalDecl {
+/// A declaration for signal `i`: every other one inside group `grp`.
+fn decl(i: usize, kind: Kind, unit: Option<&str>, tolerance: bool) -> SignalDecl {
     let path = if i % 2 == 0 {
         format!("sig{i}")
     } else {
         format!("grp.sig{i}")
     };
     let mut decl = SignalDecl::new(SignalPath::new(&path).unwrap(), kind);
-    decl.display.unit = unit.map(Into::into);
-    if hex && matches!(decl.kind, Kind::Int { .. }) {
-        decl.display.radix = Radix::Hex;
-    }
-    if symlog && matches!(decl.kind, Kind::Int { .. } | Kind::Real { .. }) {
-        decl.display.scale = Scale::SymLog;
-    }
-    if linear && matches!(decl.kind, Kind::Int { .. } | Kind::Real { .. }) {
-        decl.display.interpolation = Interpolation::Linear;
-        // Also a guide; the target may not exist or fit, which renderers tolerate.
-        decl.display.guide = Some(SignalPath::new("sig0").unwrap());
-    }
+    decl.unit = unit.map(Into::into);
     if tolerance && matches!(decl.kind, Kind::Real { .. }) {
-        decl.compare.tolerance = 5;
+        decl.tolerance = 5;
     }
     decl
 }
@@ -111,8 +96,7 @@ pub(crate) fn build(
     build_with(timebase, decls, traces, end, |_| {})
 }
 
-/// [`build`], with `extra` adding a description, annotations and log entries before finishing. It
-/// starts at tick 0, as log entries may come before the last change.
+/// [`build`], with `extra` adding log entries before finishing.
 pub(crate) fn build_with(
     timebase: Timebase,
     decls: Vec<SignalDecl>,
@@ -156,43 +140,33 @@ fn canonical(base: u64, raw: Vec<(u64, Value)>) -> Vec<(Tick, Value)> {
     out
 }
 
-/// An edge fitting `kind`, picked by `pick`: rise, fall or change for bools; change or becoming
-/// a defined value of the domain otherwise.
-fn edge(kind: &Kind, pick: Index) -> Edge {
-    let mut options = match kind {
-        Kind::Bool => vec![Edge::Rise, Edge::Fall, Edge::Change],
-        _ => vec![Edge::Change],
-    };
-    options.extend(
-        domain(kind)
-            .into_iter()
-            .filter(|v| !v.is_undefined())
-            .map(Edge::Becomes),
-    );
+/// An edge of the signal at `path`, picked by `pick`. It fits, except for some that name another
+/// value or signal: drawings have to cope with those.
+fn edge(path: &str, kind: &Kind, pick: Index) -> Edge {
+    let mut options = vec![
+        Edge::change(path),
+        Edge::becomes(path, "nonsense"),
+        Edge::rise("missing"),
+    ];
+    if *kind == Kind::Bool {
+        options.extend([Edge::rise(path), Edge::fall(path)]);
+    }
+    options.extend(domain(kind).iter().filter_map(|v| match (v, kind) {
+        (Value::Bool(b), _) => Some(Edge::becomes(path, b)),
+        (Value::Int(i), _) => Some(Edge::becomes(path, i)),
+        (Value::Text(t), _) => Some(Edge::becomes(path, t)),
+        (Value::Enum(i), Kind::Enum { variants }) => {
+            Some(Edge::becomes(path, &variants[*i as usize]))
+        }
+        _ => None,
+    }));
     pick.get(&options).clone()
 }
 
-/// Arbitrary recordings with 0–4 signals of every kind, a description and markers and rulers on
-/// them.
+/// Arbitrary recordings with 0–4 signals of every kind and log entries.
 pub(crate) fn recording() -> impl Strategy<Value = Recording> {
-    let annotation = (
-        prop::sample::select(vec!["start", "a b", "x", ""]),
-        any::<bool>(),
-        [
-            any::<Index>(),
-            any::<Index>(),
-            any::<Index>(),
-            any::<Index>(),
-        ],
-    );
     (
         plain_recording(),
-        prop::option::of(prop::sample::select(vec![
-            "what it shows",
-            "x",
-            "line\nbreak",
-        ])),
-        vec(annotation, 0..3),
         vec(
             (
                 0..3u64,
@@ -201,12 +175,9 @@ pub(crate) fn recording() -> impl Strategy<Value = Recording> {
             0..4,
         ),
     )
-        .prop_map(|(w, description, annotations, log)| {
+        .prop_map(|(w, log)| {
             let traces: Vec<_> = w.ids().map(|id| w.trace(id).changes().to_vec()).collect();
             build_with(w.timebase(), w.signals().to_vec(), &traces, w.end(), |b| {
-                if let Some(d) = description {
-                    b.describe(d);
-                }
                 if let Some(last) = w.end().0.checked_sub(1) {
                     for (gap, text) in log {
                         let tick = (b.cursor().0 + gap).min(last);
@@ -214,39 +185,83 @@ pub(crate) fn recording() -> impl Strategy<Value = Recording> {
                         b.log(text).unwrap();
                     }
                 }
-                if w.signals().is_empty() {
-                    return;
-                }
-                let ids: Vec<SignalId> = w.ids().collect();
-                for (label, ruler, [s1, e1, s2, e2]) in annotations {
-                    let trigger = |s: Index, e: Index| {
-                        let id = *s.get(&ids);
-                        Trigger {
-                            id,
-                            edge: edge(&w.decl(id).kind, e),
-                        }
-                    };
-                    let kind = if ruler {
-                        AnnotationKind::Ruler(trigger(s1, e1), trigger(s2, e2))
-                    } else {
-                        AnnotationKind::Marker(trigger(s1, e1))
-                    };
-                    b.annotate(Annotation {
-                        label: label.into(),
-                        kind,
-                    })
-                    .unwrap();
-                }
             })
         })
 }
 
-/// Arbitrary recordings with 0–4 signals of every kind, without description and annotations.
+/// A recording with a view of it: any selection of signals, all options, some of which don't fit.
+pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
+    let looks = vec((any::<Index>(), 0..5u8, any::<Index>()), 0..6);
+    let edges = vec(
+        (
+            prop::sample::select(vec!["start", "a b", "x", ""]),
+            any::<bool>(),
+            [
+                any::<Index>(),
+                any::<Index>(),
+                any::<Index>(),
+                any::<Index>(),
+            ],
+        ),
+        0..3,
+    );
+    (
+        recording(),
+        prop::option::of(vec(
+            prop::sample::select(vec!["sig0", "grp", "sig2", "missing"]),
+            0..3,
+        )),
+        prop::option::of(prop::sample::select(vec!["what it shows", "x", ""])),
+        looks,
+        edges,
+    )
+        .prop_map(|(w, signals, title, looks, edges)| {
+            let mut plot = signals.map_or_else(Plot::all, Plot::of);
+            let mut radix = None;
+            if !w.signals().is_empty() {
+                let path = |i: Index| i.get(w.signals()).path.as_str();
+                for (signal, option, other) in looks {
+                    let signal = path(signal);
+                    plot = match option {
+                        0 => plot.scale(signal, Scale::SymLog),
+                        1 => plot.interpolation(signal, Interpolation::Linear),
+                        2 => plot.guide(signal, path(other)),
+                        _ => {
+                            radix =
+                                Some((signal, if option == 3 { Radix::Hex } else { Radix::Bin }));
+                            plot
+                        }
+                    };
+                }
+                for (label, ruler, [s1, e1, s2, e2]) in edges {
+                    let edge = |s: Index, e| {
+                        let decl = s.get(w.signals());
+                        edge(decl.path.as_str(), &decl.kind, e)
+                    };
+                    plot = if ruler {
+                        plot.ruler(label, edge(s1, e1), edge(s2, e2))
+                    } else {
+                        plot.marker(label, edge(s1, e1))
+                    };
+                }
+            }
+            let mut view = View::of(plot).legend("sig0", "the first signal");
+            if let Some((signal, radix)) = radix {
+                view = view.radix(signal, radix);
+            }
+            if let Some(title) = title {
+                view = view.title(title);
+            }
+            (w, view)
+        })
+}
+
+/// Arbitrary recordings with 0–4 signals of every kind, without log entries.
 fn plain_recording() -> impl Strategy<Value = Recording> {
     let signal = (
         kind(),
         prop::option::of(prop::sample::select(vec!["bar", "m s", ""])),
-        (any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>()),
+        any::<bool>(),
     );
     (
         vec(signal, 0..5),
@@ -271,7 +286,7 @@ fn plain_recording() -> impl Strategy<Value = Recording> {
             let decls: Vec<_> = signals
                 .into_iter()
                 .enumerate()
-                .map(|(i, (k, unit, flags))| decl(i, k, unit, flags))
+                .map(|(i, (k, unit, tolerance))| decl(i, k, unit, tolerance))
                 .collect();
             let traces: Vec<_> = raw.into_iter().map(|r| canonical(base, r)).collect();
             let last = traces
@@ -362,15 +377,8 @@ pub(crate) fn replace_value(w: &Recording, id: SignalId, index: usize, value: Va
     })
 }
 
-/// Gives the recording in `b` the description, markers, rulers and log of `w`, which must have the
-/// same signals in the same order.
+/// Gives the recording in `b` the log of `w`.
 pub(crate) fn copy_extras(w: &Recording, b: &mut RecordingBuilder) {
-    if let Some(d) = w.description() {
-        b.describe(d);
-    }
-    for a in w.annotations() {
-        b.annotate(a.clone()).unwrap();
-    }
     for entry in w.log() {
         b.advance(entry.tick).unwrap();
         b.log(&entry.text).unwrap();

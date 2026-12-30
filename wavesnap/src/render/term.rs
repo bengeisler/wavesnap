@@ -18,8 +18,8 @@ use super::plot::{
 use super::{Drawing, TermOptions};
 use crate::diff::Diff;
 use crate::recording::Recording;
-use crate::signal::Interpolation;
 use crate::time::{Tick, Timebase};
+use crate::view::{Interpolation, View};
 
 /// Widest label column; longer labels are cut with `…`.
 const MAX_LABEL: usize = 32;
@@ -128,7 +128,7 @@ impl Line {
 }
 
 /// Everything plots need to draw.
-struct View<'a> {
+struct Frame<'a> {
     columns: Vec<Column>,
     glyphs: &'a Glyphs,
     color: bool,
@@ -200,8 +200,8 @@ impl TermAxis {
     }
 }
 
-pub(super) fn recording(w: &Recording, opts: &TermOptions) -> Drawing {
-    let picture = Picture::of_recording(w);
+pub(super) fn recording(w: &Recording, view: &View, opts: &TermOptions) -> Drawing {
+    let picture = Picture::of_recording(w, view);
     if picture.tracks.is_empty() {
         return Drawing {
             plots: vec!["(no signals)".to_owned()],
@@ -211,8 +211,14 @@ pub(super) fn recording(w: &Recording, opts: &TermOptions) -> Drawing {
     draw(&picture, opts)
 }
 
-pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, opts: &TermOptions) -> Drawing {
-    let picture = Picture::of_diff(old, new, diff, opts.context);
+pub(super) fn diff(
+    old: &Recording,
+    new: &Recording,
+    diff: &Diff,
+    view: &View,
+    opts: &TermOptions,
+) -> Drawing {
+    let picture = Picture::of_diff(old, new, diff, view, opts.context);
     if picture.tracks.is_empty() {
         return empty(&picture);
     }
@@ -222,7 +228,7 @@ pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, opts: &TermOpt
 /// A drawing with only the picture's details.
 fn empty(picture: &Picture) -> Drawing {
     Drawing {
-        description: picture.description.clone(),
+        title: picture.title.clone(),
         lanes: Vec::new(),
         plots: Vec::new(),
         signals: Vec::new(),
@@ -294,15 +300,15 @@ fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
             wave_width,
         ),
     };
-    let view = View {
+    let frame = Frame {
         columns: axis.columns(),
         glyphs,
         color: opts.color,
         overlay: opts.overlay,
     };
-    let format = |line: &Line| format_line(line, label_width, tag_width, gutter_width, &view);
+    let format = |line: &Line| format_line(line, label_width, tag_width, gutter_width, &frame);
 
-    // Blank lines separate tracks, except between small ones in a plain view.
+    // Blank lines separate tracks, except between small ones in a plain frame.
     let separate_all = tracks
         .iter()
         .any(|t| t.changed.is_some() || t.sides.iter().any(|(_, r)| *r != Role::Only));
@@ -310,7 +316,7 @@ fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
     let mut signals = Vec::new();
     let mut previous_tall = false;
     for (i, (track, track_axes)) in tracks.iter().zip(&y_axes).enumerate() {
-        let track_lines = track_lines(&view, track, track_axes);
+        let track_lines = track_lines(&frame, track, track_axes);
         let tall = track_lines.len() > 2;
         if i > 0 && (separate_all || tall || previous_tall) {
             plots.push(String::new());
@@ -323,9 +329,9 @@ fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
     let lanes = picture
         .lanes
         .iter()
-        .map(|l| format(&lane_line(&view, l)))
+        .map(|l| format(&lane_line(&frame, l)))
         .collect();
-    let axis_lines = time_axis(&view, &axis, picture.timebase)
+    let axis_lines = time_axis(&frame, &axis, picture.timebase)
         .iter()
         .map(format)
         .collect();
@@ -333,7 +339,7 @@ fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
         .into_iter()
         .chain(picture.details.iter().cloned())
         .collect();
-    let columns = view
+    let columns = frame
         .columns
         .iter()
         .map(|c| match c {
@@ -342,7 +348,7 @@ fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
         })
         .collect();
     Drawing {
-        description: picture.description.clone(),
+        title: picture.title.clone(),
         lanes,
         plots,
         signals,
@@ -358,19 +364,19 @@ fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
 /// A marker or ruler lane: `▼` per marker, `├── 50 ms ──┤` per ruler measurement. A length that
 /// doesn't fit inside goes next to the bracket, and is left out if there is no room either: a
 /// cut-off number would be misread. A bracket that is open at the edge goes on outside.
-fn lane_line(view: &View, lane: &Lane) -> Line {
-    let mut cells = vec![BLANK; view.columns.len()];
-    let [open, fill, close, single] = view.glyphs.ruler;
+fn lane_line(frame: &Frame, lane: &Lane) -> Line {
+    let mut cells = vec![BLANK; frame.columns.len()];
+    let [open, fill, close, single] = frame.glyphs.ruler;
     let mut lengths = Vec::new();
     for item in &lane.items {
         match item {
             LaneItem::At(tick) => {
-                if let Some(i) = column_of(&view.columns, *tick) {
-                    cells[i].ch = view.glyphs.marker;
+                if let Some(i) = column_of(&frame.columns, *tick) {
+                    cells[i].ch = frame.glyphs.marker;
                 }
             }
             LaneItem::Span(range, length) => {
-                let Some(((a, starts), (b, ends))) = visible_span(&view.columns, range) else {
+                let Some(((a, starts), (b, ends))) = visible_span(&frame.columns, range) else {
                     continue;
                 };
                 for cell in &mut cells[a..=b] {
@@ -415,7 +421,7 @@ fn lane_line(view: &View, lane: &Lane) -> Line {
 }
 
 /// The lines of one track; `y_axes` in the order of [`Track::axes`].
-fn track_lines(view: &View, track: &Track, y_axes: &[TermAxis]) -> Vec<Line> {
+fn track_lines(frame: &Frame, track: &Track, y_axes: &[TermAxis]) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut label = Some(track.label.clone());
     let mut take_label = || label.take().unwrap_or_default();
@@ -429,9 +435,9 @@ fn track_lines(view: &View, track: &Track, y_axes: &[TermAxis]) -> Vec<Line> {
             &mut lines,
             &mut take_label,
             tag,
-            plot(view, axis, *side, &track.guides, &|_| paint),
+            plot(frame, axis, *side, &track.guides, &|_| paint),
         );
-        push_legend(&mut lines, view, axis);
+        push_legend(&mut lines, frame, axis);
     }
     if let Some((old, new, spans)) = track.changed {
         let in_span = |column: &Column| column_in(column, spans);
@@ -444,32 +450,32 @@ fn track_lines(view: &View, track: &Track, y_axes: &[TermAxis]) -> Vec<Line> {
         };
         let old_axis = next_axis();
         if old.category() == new.category() {
-            if view.color && view.overlay {
-                let rows = overlay(view, old_axis, old, new, &track.guides, &in_span);
+            if frame.color && frame.overlay {
+                let rows = overlay(frame, old_axis, old, new, &track.guides, &in_span);
                 push_rows(&mut lines, &mut take_label, "", rows);
             } else {
-                let rows = plot(view, old_axis, old, &track.guides, &|_| Paint::Dim);
+                let rows = plot(frame, old_axis, old, &track.guides, &|_| Paint::Dim);
                 push_rows(&mut lines, &mut take_label, "accepted", rows);
-                let rows = plot(view, old_axis, new, &track.guides, &new_paint);
+                let rows = plot(frame, old_axis, new, &track.guides, &new_paint);
                 push_rows(&mut lines, &mut take_label, "new", rows);
             }
-            push_legend(&mut lines, view, old_axis);
+            push_legend(&mut lines, frame, old_axis);
         } else {
             let new_axis = next_axis();
-            let rows = plot(view, old_axis, old, &track.guides, &|_| Paint::Dim);
+            let rows = plot(frame, old_axis, old, &track.guides, &|_| Paint::Dim);
             push_rows(&mut lines, &mut take_label, "accepted", rows);
-            push_legend(&mut lines, view, old_axis);
-            let rows = plot(view, new_axis, new, &track.guides, &new_paint);
+            push_legend(&mut lines, frame, old_axis);
+            let rows = plot(frame, new_axis, new, &track.guides, &new_paint);
             push_rows(&mut lines, &mut take_label, "new", rows);
-            push_legend(&mut lines, view, new_axis);
+            push_legend(&mut lines, frame, new_axis);
         }
-        let bar: Vec<Cell> = view
+        let bar: Vec<Cell> = frame
             .columns
             .iter()
             .map(|c| {
                 if in_span(c) {
                     Cell {
-                        ch: view.glyphs.differs,
+                        ch: frame.glyphs.differs,
                         paint: Paint::Red,
                     }
                 } else {
@@ -499,9 +505,9 @@ fn push_rows(
 }
 
 /// The text legend below a plot: one line per `#n` entry, cut to the plot width.
-fn push_legend(lines: &mut Vec<Line>, view: &View, axis: &TermAxis) {
+fn push_legend(lines: &mut Vec<Line>, frame: &Frame, axis: &TermAxis) {
     for entry in &axis.y.legend {
-        let text = truncate(entry, view.columns.len(), view.glyphs.ellipsis);
+        let text = truncate(entry, frame.columns.len(), frame.glyphs.ellipsis);
         let cells = text
             .chars()
             .map(|ch| Cell {
@@ -516,15 +522,15 @@ fn push_legend(lines: &mut Vec<Line>, view: &View, axis: &TermAxis) {
 /// Dots of one side as braille bits per cell, `[row][column]`. Sample-and-hold: horizontal
 /// runs, vertical lines at changes; or [linear](linear_canvas). Undefined values and ticks after
 /// the end have no dots.
-fn canvas(view: &View, axis: &TermAxis, side: Side) -> Vec<Vec<u8>> {
-    let mut cells = vec![vec![0u8; view.columns.len()]; axis.rows];
+fn canvas(frame: &Frame, axis: &TermAxis, side: Side) -> Vec<Vec<u8>> {
+    let mut cells = vec![vec![0u8; frame.columns.len()]; axis.rows];
     let mut set = |x: usize, y: usize| cells[y / 4][x / 2] |= BITS[y % 4][x % 2];
-    if side.decl().display.interpolation == Interpolation::Linear {
-        linear_canvas(view, axis, side, &mut set);
+    if side.look.interpolation == Interpolation::Linear {
+        linear_canvas(frame, axis, side, &mut set);
         return cells;
     }
     let mut previous: Option<usize> = None;
-    for (col, column) in view.columns.iter().enumerate() {
+    for (col, column) in frame.columns.iter().enumerate() {
         let y = side
             .value(column)
             .and_then(|v| axis.y.position(side.decl(), v))
@@ -551,7 +557,7 @@ const BITS: [[u8; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x8
 /// Straight lines between the samples, each at the first dot of its tick; the last sample of a
 /// run (before undefined values or the end) holds to the end of its tick. `set(x, y)` sets one
 /// dot.
-fn linear_canvas(view: &View, axis: &TermAxis, side: Side, set: &mut impl FnMut(usize, usize)) {
+fn linear_canvas(frame: &Frame, axis: &TermAxis, side: Side, set: &mut impl FnMut(usize, usize)) {
     // The run's last sample, and the last dot column of the run so far.
     let mut run: Option<((usize, usize), usize)> = None;
     let hold = |set: &mut dyn FnMut(usize, usize), run: Option<((usize, usize), usize)>| {
@@ -561,7 +567,7 @@ fn linear_canvas(view: &View, axis: &TermAxis, side: Side, set: &mut impl FnMut(
             }
         }
     };
-    for (col, column) in view.columns.iter().enumerate() {
+    for (col, column) in frame.columns.iter().enumerate() {
         let Some(y) = side
             .value(column)
             .and_then(|v| axis.y.position(side.decl(), v))
@@ -607,14 +613,14 @@ fn line(set: &mut impl FnMut(usize, usize), a: (usize, usize), b: (usize, usize)
 
 /// Dots of guide lines on a number axis: dotted (left dot column of each cell only), so they
 /// stay distinct from curves without colors. Empty on other axes.
-fn guide_dots(view: &View, axis: &TermAxis, guides: &[Side]) -> Vec<Vec<u8>> {
+fn guide_dots(frame: &Frame, axis: &TermAxis, guides: &[Side]) -> Vec<Vec<u8>> {
     const LEFT: u8 = 0x01 | 0x02 | 0x04 | 0x40;
-    let mut dots = vec![vec![0u8; view.columns.len()]; axis.rows];
+    let mut dots = vec![vec![0u8; frame.columns.len()]; axis.rows];
     if axis.y.level_count().is_some() {
         return dots;
     }
     for guide in guides {
-        for (row, cells) in canvas(view, axis, *guide).into_iter().enumerate() {
+        for (row, cells) in canvas(frame, axis, *guide).into_iter().enumerate() {
             for (col, bits) in cells.into_iter().enumerate() {
                 dots[row][col] |= bits & LEFT;
             }
@@ -625,36 +631,36 @@ fn guide_dots(view: &View, axis: &TermAxis, guides: &[Side]) -> Vec<Vec<u8>> {
 
 /// One side's plot, over its track's guides (dim where the curve leaves a cell empty).
 fn plot(
-    view: &View,
+    frame: &Frame,
     axis: &TermAxis,
     side: Side,
     guides: &[Side],
     paint: &dyn Fn(&Column) -> Paint,
 ) -> Vec<(String, Vec<Cell>)> {
-    let dots = canvas(view, axis, side);
-    let guide = guide_dots(view, axis, guides);
-    plot_rows(view, axis, |row, col| match dots[row][col] {
+    let dots = canvas(frame, axis, side);
+    let guide = guide_dots(frame, axis, guides);
+    plot_rows(frame, axis, |row, col| match dots[row][col] {
         0 => (guide[row][col], Paint::Dim),
-        bits => (bits | guide[row][col], paint(&view.columns[col])),
+        bits => (bits | guide[row][col], paint(&frame.columns[col])),
     })
 }
 
 /// Accepted and new in one plot: new on top; in differing columns new is red, and accepted is
 /// dim where new leaves a cell empty.
 fn overlay(
-    view: &View,
+    frame: &Frame,
     axis: &TermAxis,
     old: Side,
     new: Side,
     guides: &[Side],
     in_span: &dyn Fn(&Column) -> bool,
 ) -> Vec<(String, Vec<Cell>)> {
-    let old_dots = canvas(view, axis, old);
-    let new_dots = canvas(view, axis, new);
-    let guide = guide_dots(view, axis, guides);
-    plot_rows(view, axis, |row, col| {
+    let old_dots = canvas(frame, axis, old);
+    let new_dots = canvas(frame, axis, new);
+    let guide = guide_dots(frame, axis, guides);
+    plot_rows(frame, axis, |row, col| {
         let (o, n) = (old_dots[row][col], new_dots[row][col]);
-        match (n, in_span(&view.columns[col])) {
+        match (n, in_span(&frame.columns[col])) {
             (0, _) => (o | guide[row][col], Paint::Dim),
             (_, true) => (n, Paint::Red),
             (_, false) => (n, Paint::Plain),
@@ -664,18 +670,18 @@ fn overlay(
 
 /// Plot rows with the axis labels in the gutter; `cell(row, column)` gives bits and paint.
 fn plot_rows(
-    view: &View,
+    frame: &Frame,
     axis: &TermAxis,
     cell: impl Fn(usize, usize) -> (u8, Paint),
 ) -> Vec<(String, Vec<Cell>)> {
-    let g = view.glyphs;
+    let g = frame.glyphs;
     (0..axis.rows)
         .map(|row| {
             let gutter = match &axis.labels[row] {
                 Some(label) => format!("{label} {}", g.y_mark),
                 None => g.y_line.to_string(),
             };
-            let cells = (0..view.columns.len())
+            let cells = (0..frame.columns.len())
                 .map(|col| {
                     let (bits, paint) = cell(row, col);
                     let ch = match (bits, g.plot_dot) {
@@ -694,9 +700,9 @@ fn plot_rows(
 }
 
 /// Two lines: `└──┬────┬──` and the tick numbers below, at round steps.
-fn time_axis(view: &View, axis: &Axis, timebase: Timebase) -> Vec<Line> {
-    let g = view.glyphs;
-    let columns = &view.columns;
+fn time_axis(frame: &Frame, axis: &Axis, timebase: Timebase) -> Vec<Line> {
+    let g = frame.glyphs;
+    let columns = &frame.columns;
     let labels = TimeLabels::new(timebase, axis.full.end);
     let digits = labels.label(axis.full.end).len() as u64;
     let step = nice_step((digits + 2).div_ceil(axis.scale as u64));
@@ -752,12 +758,12 @@ fn format_line(
     label_width: usize,
     tag_width: usize,
     gutter_width: usize,
-    view: &View,
+    frame: &Frame,
 ) -> String {
     let mut label: String = line.label.chars().take(label_width).collect();
     if line.label.chars().count() > label_width {
         label.pop();
-        label.push(view.glyphs.ellipsis);
+        label.push(frame.glyphs.ellipsis);
     }
     let mut text = format!("{label:<label_width$} ");
     if tag_width > 0 {
@@ -771,7 +777,7 @@ fn format_line(
         .map_or(0, |i| i + 1);
     let mut current: Option<&str> = None;
     for cell in &line.cells[..last] {
-        let code = if view.color && cell.ch != ' ' {
+        let code = if frame.color && cell.ch != ' ' {
             cell.paint.code()
         } else {
             None
@@ -835,16 +841,15 @@ mod tests {
     use super::*;
     use crate::diff::diff as compute_diff;
     use crate::recording::arbitrary;
-    use crate::signal::Scale;
-    use crate::{Recorder, Timebase};
+    use crate::{Edge, Plot, Recorder, Scale};
 
     /// The drawings as text, as [`crate::render::terminal`] prints them.
     fn recording(w: &Recording, opts: &TermOptions) -> String {
-        super::recording(w, opts).to_string()
+        super::recording(w, &View::default(), opts).to_string()
     }
 
     fn diff(old: &Recording, new: &Recording, d: &Diff, opts: &TermOptions) -> String {
-        super::diff(old, new, d, opts).to_string()
+        super::diff(old, new, d, &View::default(), opts).to_string()
     }
 
     fn opts(width: usize) -> TermOptions {
@@ -908,14 +913,14 @@ mod tests {
         let mut rec = Recorder::new(Timebase::ticks());
         let lin = rec.int::<u32>("flow.linear");
         let log = rec.int::<u32>("flow.symlog");
-        rec.scale(log, Scale::SymLog);
         for (t, v) in (0u64..).zip([0u32, 1, 10, 100, 1000, 10_000, 100_000]) {
             rec.tick(t * 3);
             rec.set(lin, v);
             rec.set(log, v);
         }
         rec.tick(23);
-        insta::assert_snapshot!(recording(&rec.finish(), &opts(60)));
+        let view = View::of(Plot::all().scale("flow.symlog", Scale::SymLog));
+        insta::assert_snapshot!(super::recording(&rec.finish(), &view, &opts(60)));
     }
 
     #[test]
@@ -1001,7 +1006,7 @@ mod tests {
         let (old, new) = (make(2, true), make(3, false));
         let d = compute_diff(&old, &new);
         let paths = |o: &TermOptions| -> Vec<String> {
-            super::diff(&old, &new, &d, o)
+            super::diff(&old, &new, &d, &View::default(), o)
                 .signals
                 .into_iter()
                 .map(|(p, _)| p)
@@ -1022,7 +1027,7 @@ mod tests {
             range: Some(Tick(2)..Tick(6)),
             ..opts(60)
         };
-        let drawing = super::recording(&w, &o);
+        let drawing = super::recording(&w, &View::default(), &o);
         assert_eq!(drawing.shown, Tick(2)..Tick(6));
         assert_eq!(drawing.columns.len() % 4, 0);
         let per_tick = drawing.columns.len() / 4;
@@ -1063,7 +1068,6 @@ mod tests {
         // 0 at tick 0, 3 at tick 1, then 3; 1 row (4 dot rows) high.
         let mut rec = Recorder::new(Timebase::ticks());
         let n = rec.int::<u8>("n");
-        rec.interpolation(n, Interpolation::Linear);
         rec.set(n, 0);
         rec.tick(1);
         rec.set(n, 3);
@@ -1071,7 +1075,8 @@ mod tests {
             plot_rows: 1,
             ..opts(20)
         };
-        let text = recording(&rec.finish(), &o);
+        let view = View::of(Plot::all().interpolation("n", Interpolation::Linear));
+        let text = super::recording(&rec.finish(), &view, &o).to_string();
         let plot = text.lines().next().unwrap();
         // A slope over tick 0 instead of the staircase's vertical line, then flat on top.
         assert!(plot.ends_with("⣀⡤⠴⠚⠉⠉⠉⠉"), "{plot:?}");
@@ -1118,10 +1123,7 @@ mod tests {
         let names: Vec<String> = (0..20).map(|i| format!("S{i}")).collect();
         let state = rec.enumeration("state", &names);
         let w = rec.finish();
-        let side = Side {
-            w: &w,
-            id: state.id(),
-        };
+        let side = Side::new(&w, state.id(), &View::default());
         let axis = TermAxis::new(YAxis::new(&[side]), 4, '…');
         assert_eq!(axis.rows, 8);
         let positions: std::collections::HashSet<usize> =
@@ -1135,13 +1137,13 @@ mod tests {
         let draw_ruler = |ends: u64, period: u64, range: Option<Range<Tick>>| {
             let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
             let on = rec.bool("on");
-            rec.ruler("r", crate::Event::rise("on"), crate::Event::fall("on"));
             for t in 0..ends {
                 rec.tick(t);
                 rec.set(on, t % period >= period - 4 && t % period < period - 1);
             }
             let o = TermOptions { range, ..opts(40) };
-            super::recording(&rec.finish(), &o).lanes[0].clone()
+            let view = View::of(Plot::all().ruler("r", Edge::rise("on"), Edge::fall("on")));
+            super::recording(&rec.finish(), &view, &o).lanes[0].clone()
         };
         for ends in 20..34 {
             let line = draw_ruler(ends, 20, None);
@@ -1165,7 +1167,7 @@ mod tests {
             rec.tick(t);
             rec.set(note, &format!("a rather long message {t}"));
         }
-        let drawing = super::recording(&rec.finish(), &opts(80));
+        let drawing = super::recording(&rec.finish(), &View::default(), &opts(80));
         assert!(drawing.plots.len() < 80, "{} lines", drawing.plots.len());
     }
 
@@ -1191,18 +1193,17 @@ mod tests {
             plot_rows: usize::MAX,
             ..opts(80)
         };
-        let drawing = super::recording(&pump(3, None, 16), &o);
+        let drawing = super::recording(&pump(3, None, 16), &View::default(), &o);
         assert!(drawing.plots.len() < 1000);
     }
 
     #[test]
     fn control_characters_from_files_never_reach_the_terminal() {
         // Snapshot files may contain them, escaped; the parser accepts them.
-        let file = "---\nversion: 2\ndescription: \"line one\\nline \\u{1b}[31mtwo\"\ntime-unit: tick\n---\n\
+        let file = "---\nversion: 1\ntime-unit: tick\n---\n\
              signal n int u8 unit=\"a\\nb\"\n\
-             signal state enum \"Not\\nReady\"\n\
-             marker \"m\\u{1b}[2J\" n:change\n\n\
-             @0\n  n=1\n  state=\"Not\\nReady\"\n@1\n  n=2\nend @2\n";
+             signal state enum\n\n\
+             @0\n  n=1\n  state=\"Not\\nReady\\u{1b}[2J\"\n@1\n  n=2\nend @2\n";
         let w = file
             .parse::<crate::format::Snapshot>()
             .unwrap_or_else(|e| panic!("{e}"))
@@ -1212,10 +1213,11 @@ mod tests {
         let other = rec.finish();
         let d = compute_diff(&w, &other);
         for drawing in [
-            super::recording(&w, &opts(80)),
-            super::diff(&w, &other, &d, &opts(80)),
+            super::recording(&w, &View::default(), &opts(80)),
+            super::recording(&w, &View::of(Plot::of(["n"])), &opts(80)),
+            super::diff(&w, &other, &d, &View::default(), &opts(80)),
         ] {
-            let lines = (drawing.description.iter())
+            let lines = (drawing.title.iter())
                 .chain(&drawing.lanes)
                 .chain(&drawing.plots)
                 .chain(&drawing.axis)
@@ -1224,12 +1226,9 @@ mod tests {
                 assert!(!line.contains(char::is_control), "{line:?}");
             }
         }
-        let drawing = super::recording(&w, &opts(80));
-        let description = drawing.description.as_deref();
-        assert_eq!(description, Some("line one line \u{fffd}[31mtwo"));
         let id = w.lookup("state").unwrap();
         let shown = w.decl(id).format_value(w.value_at(id, Tick(0)));
-        assert_eq!(shown, "Not Ready");
+        assert_eq!(shown, "Not Ready\u{fffd}[2J");
     }
 
     fn strip_ansi(line: &str) -> String {
@@ -1254,14 +1253,15 @@ mod tests {
         /// drawing (notes) may be longer.
         #[test]
         fn lines_fit(
-            (a, b) in (arbitrary::recording(), arbitrary::recording()),
+            (a, view) in arbitrary::recording_and_view(),
+            b in arbitrary::recording(),
             width in 70usize..140,
             ascii in any::<bool>(),
             color in any::<bool>(),
         ) {
             let o = TermOptions { width, color, ascii, plot_rows: 3, ..TermOptions::default() };
             let d = compute_diff(&a, &b);
-            for drawing in [super::recording(&a, &o), super::diff(&a, &b, &d, &o)] {
+            for drawing in [super::recording(&a, &view, &o), super::diff(&a, &b, &d, &view, &o)] {
                 // Signal ranges are in order and inside the plot lines; columns match lines.
                 let mut end = 0;
                 for (_, lines) in &drawing.signals {
@@ -1273,8 +1273,10 @@ mod tests {
                     prop_assert!(plain.chars().count() <= drawing.plot_x + drawing.columns.len(), "{:?}", plain);
                 }
             }
-            for text in [recording(&a, &o), diff(&a, &b, &d, &o)] {
-                for line in text.lines() {
+            for drawing in [super::recording(&a, &view, &o), super::diff(&a, &b, &d, &view, &o)] {
+                let text = drawing.to_string();
+                let title = drawing.title.as_ref().map_or(0, |_| 1);
+                for line in text.lines().skip(title) {
                     prop_assert!(!line.ends_with(' '), "{:?}", line);
                     let plain = strip_ansi(line);
                     let is_detail = plain.contains(": ") || plain.starts_with("showing");

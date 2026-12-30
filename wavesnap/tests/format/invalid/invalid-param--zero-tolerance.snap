@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: invalid tolerance `0.00`, expected a positive number with 2 decimal places
+ --> invalid-param--zero-tolerance.wave:9:20
+  |
+9 | tolerance signal r 0.00
+  |                    ^^^^

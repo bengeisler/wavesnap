@@ -10,6 +10,7 @@ use crate::diff::{Diff, diff};
 use crate::format::Snapshot;
 use crate::recording::Recording;
 use crate::render::{self, TermOptions, terminal, terminal_diff};
+use crate::view::View;
 
 /// Compares `recording` with the accepted snapshot `name` and panics with a drawing of the
 /// differences if they differ.
@@ -42,14 +43,14 @@ use crate::render::{self, TermOptions, terminal, terminal_diff};
 /// | `no` (default if `CI` is set) | writes nothing | fails |
 ///
 /// When a snapshot matches, pending files left over from an earlier failure are removed and
-/// the accepted files stay untouched, even if the test moved to another line. A missing image
-/// is written then (unless `WAVESNAP_UPDATE=no`), so existing snapshots get one. The comparison
-/// rules are those of [`diff()`].
+/// the accepted snapshot stays untouched, even if the test moved to another line. Its image is
+/// written again if it is missing or `view` has changed (unless `WAVESNAP_UPDATE=no`). `view` never
+/// decides whether the test passes; the comparison rules are those of [`diff()`].
 ///
 /// # Example
 ///
 /// ```no_run
-/// use wavesnap::{Recorder, Timebase, assert_snapshot};
+/// use wavesnap::{Recorder, Timebase, View, assert_snapshot};
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// let on = rec.bool("pump.on");
@@ -57,7 +58,7 @@ use crate::render::{self, TermOptions, terminal, terminal_diff};
 ///     rec.tick(t);
 ///     rec.set(on, t >= 5);
 /// }
-/// assert_snapshot("startup", &rec.finish());
+/// assert_snapshot("startup", &rec.finish(), &View::default());
 /// ```
 ///
 /// If the accepted snapshot has the pump starting at tick 3, the test fails with:
@@ -82,8 +83,8 @@ use crate::render::{self, TermOptions, terminal, terminal_diff};
 /// If the snapshot differs or doesn't exist yet (unless `WAVESNAP_UPDATE=always`), and on the
 /// errors listed under [`check`].
 #[track_caller]
-pub fn assert_snapshot(name: &str, recording: &Recording) {
-    let outcome = check(name, recording);
+pub fn assert_snapshot(name: &str, recording: &Recording, view: &View) {
+    let outcome = check(name, recording, view);
     assert!(
         outcome.passed(),
         "{}",
@@ -95,16 +96,17 @@ pub fn assert_snapshot(name: &str, recording: &Recording) {
 /// of panicking on a mismatch.
 ///
 /// ```no_run
-/// use wavesnap::{Outcome, Recorder, Timebase, check};
+/// use wavesnap::{Outcome, Recorder, Timebase, View, check};
 ///
 /// let recording = Recorder::new(Timebase::ticks()).finish();
-/// match check("empty", &recording) {
+/// match check("empty", &recording, &View::default()) {
 ///     Outcome::Mismatch { diff, .. } => eprintln!("{} signals differ", diff.signals.len()),
 ///     other => assert!(other.passed()),
 /// }
 /// ```
 ///
 /// # Panics
+/// - `view` names a signal that isn't recorded, or an option that doesn't fit its signal.
 /// - `name` is empty or contains characters other than `A-Z a-z 0-9 _ -`.
 /// - The test file can't be found (the runtime looks for it relative to `CARGO_MANIFEST_DIR`
 ///   and its parent directories).
@@ -112,7 +114,10 @@ pub fn assert_snapshot(name: &str, recording: &Recording) {
 /// - The accepted snapshot can't be read or parsed, or a snapshot can't be written.
 #[track_caller]
 #[must_use]
-pub fn check(name: &str, recording: &Recording) -> Outcome {
+pub fn check(name: &str, recording: &Recording, view: &View) -> Outcome {
+    if let Err(e) = view.check(recording) {
+        panic!("wavesnap: the view of `{name}` doesn't fit: {e}");
+    }
     let caller = Location::caller();
     let files = SnapshotFiles::for_caller(caller.file(), name);
     let source = format!("{}:{}", caller.file(), caller.line());
@@ -120,7 +125,7 @@ pub fn check(name: &str, recording: &Recording) -> Outcome {
         env::var("WAVESNAP_UPDATE").ok().as_deref(),
         env::var("CI").ok().as_deref(),
     );
-    check_files(&files, name, &source, recording, mode)
+    check_files(&files, name, &source, recording, view, mode)
 }
 
 /// What [`check`] found and did.
@@ -148,6 +153,8 @@ pub enum Outcome {
         source: String,
         /// The recording to review.
         new: Recording,
+        /// How to show it.
+        view: View,
         /// Where it was written for review; `None` with `WAVESNAP_UPDATE=no`.
         pending: Option<PathBuf>,
     },
@@ -164,6 +171,8 @@ pub enum Outcome {
         old: Recording,
         /// The new recording.
         new: Recording,
+        /// How to show them.
+        view: View,
         /// `diff(old, new)`.
         diff: Diff,
         /// Where `new` was written for review; `None` with `WAVESNAP_UPDATE=no`.
@@ -207,13 +216,14 @@ impl Outcome {
                 name,
                 source,
                 new,
+                view,
                 pending,
             } => {
                 writeln!(out, "no accepted snapshot `{name}` ({source})")
                     .expect("writing to a String");
                 pending_line(&mut out, "new: ", pending);
                 out.push('\n');
-                out.push_str(&terminal(new, opts));
+                out.push_str(&terminal(new, view, opts));
             }
             Outcome::Mismatch {
                 name,
@@ -221,6 +231,7 @@ impl Outcome {
                 accepted,
                 old,
                 new,
+                view,
                 diff,
                 pending,
                 diff_image,
@@ -232,7 +243,7 @@ impl Outcome {
                     writeln!(out, "  image:    {}", image.display()).expect("writing to a String");
                 }
                 out.push('\n');
-                out.push_str(&terminal_diff(old, new, diff, opts));
+                out.push_str(&terminal_diff(old, new, diff, view, opts));
             }
         }
         let written = matches!(
@@ -394,6 +405,7 @@ fn check_files(
     name: &str,
     source: &str,
     recording: &Recording,
+    view: &View,
     mode: UpdateMode,
 ) -> Outcome {
     let mut snapshot = Snapshot::new(recording.clone());
@@ -417,7 +429,7 @@ fn check_files(
 
     let old = match fs::read_to_string(&files.accepted) {
         Ok(text) => match text.parse::<Snapshot>() {
-            Ok(old) => Some(old.recording),
+            Ok(old) => Some(old.recording.arranged_like(recording)),
             Err(e) => panic!(
                 "wavesnap: {}",
                 e.with_path(files.accepted_shown.display().to_string())
@@ -432,7 +444,7 @@ fn check_files(
         // A missing or outdated image (e.g. after a renderer change) is (re)written; docs may
         // include it, so it must show the accepted snapshot as rendered today.
         if mode != UpdateMode::No {
-            let image = render::svg(old);
+            let image = render::svg(old, view);
             if fs::read_to_string(files.image()).ok().as_deref() != Some(&image) {
                 write(&files.image(), &image);
             }
@@ -442,7 +454,7 @@ fn check_files(
     let (pending, diff_image) = match mode {
         UpdateMode::Always => {
             write(&files.accepted, &snapshot.to_string());
-            write(&files.image(), &render::svg(recording));
+            write(&files.image(), &render::svg(recording, view));
             remove_pending();
             return Outcome::Accepted {
                 path: files.accepted_shown.clone(),
@@ -450,9 +462,12 @@ fn check_files(
         }
         UpdateMode::New => {
             write(&files.pending, &snapshot.to_string());
-            write(&files.pending_image(), &render::svg(recording));
+            write(&files.pending_image(), &render::svg(recording, view));
             let diff_image = if let (Some(old), Some(diff)) = (&old, &diff) {
-                write(&files.diff_image(), &render::svg_diff(old, recording, diff));
+                write(
+                    &files.diff_image(),
+                    &render::svg_diff(old, recording, diff, view),
+                );
                 Some(files.accepted_shown.with_extension("diff.svg"))
             } else {
                 remove(&files.diff_image());
@@ -469,6 +484,7 @@ fn check_files(
             accepted: files.accepted_shown.clone(),
             old,
             new: recording.clone(),
+            view: view.clone(),
             diff,
             pending,
             diff_image,
@@ -477,6 +493,7 @@ fn check_files(
             name: name.to_owned(),
             source: source.to_owned(),
             new: recording.clone(),
+            view: view.clone(),
             pending,
         },
     }
@@ -489,7 +506,7 @@ fn fail(action: &str, path: &Path, e: &io::Error) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Recorder, Timebase};
+    use crate::{Plot, Recorder, Timebase};
 
     /// A fresh directory per test, removed on drop.
     struct TempDir(PathBuf);
@@ -530,7 +547,14 @@ mod tests {
     }
 
     fn run(files: &SnapshotFiles, w: &Recording, mode: UpdateMode) -> Outcome {
-        check_files(files, "startup", "tests/pump.rs:12", w, mode)
+        check_files(
+            files,
+            "startup",
+            "tests/pump.rs:12",
+            w,
+            &View::default(),
+            mode,
+        )
     }
 
     #[test]
@@ -590,6 +614,7 @@ mod tests {
             "startup",
             "tests/pump.rs:99",
             &pump(3),
+            &View::default(),
             UpdateMode::New,
         );
         assert_eq!(outcome, Outcome::Match);
@@ -599,6 +624,79 @@ mod tests {
             before,
             "source line not rewritten"
         );
+    }
+
+    /// What you give the view can't fail the test: only the image follows it.
+    #[test]
+    fn a_changed_view_passes_and_redraws_the_image() {
+        let dir = TempDir::new("view");
+        let files = dir.files();
+        let run =
+            |view: &View, mode| check_files(&files, "startup", "a.rs:1", &pump(3), view, mode);
+        run(&View::default(), UpdateMode::Always);
+        let read = || {
+            let read = |path: &Path| fs::read_to_string(path).unwrap();
+            (read(&files.accepted), read(&files.image()))
+        };
+        let (snapshot, image) = read();
+
+        let view = View::of(Plot::of([] as [&str; 0]))
+            .title("Nothing to see")
+            .legend("pump.on", "the main pump");
+        assert_eq!(run(&view, UpdateMode::No), Outcome::Match);
+        assert_eq!(read(), (snapshot.clone(), image.clone()), "nothing written");
+        assert_eq!(run(&view, UpdateMode::New), Outcome::Match);
+        let (snapshot_after, image_after) = read();
+        assert_eq!(snapshot_after, snapshot);
+        assert_ne!(image_after, image);
+        assert!(image_after.contains("not shown: pump.on"), "{image_after}");
+    }
+
+    #[test]
+    fn a_changed_tolerance_alone_passes() {
+        let record = |value, tolerance| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let level = rec.real("level", 2);
+            rec.tolerance(level, tolerance);
+            rec.set(level, value);
+            rec.finish()
+        };
+        let dir = TempDir::new("tolerance");
+        let files = dir.files();
+        run(&files, &record(1.0, 0.0), UpdateMode::Always);
+        let before = fs::read_to_string(&files.accepted).unwrap();
+        assert_eq!(
+            run(&files, &record(1.04, 0.05), UpdateMode::Always),
+            Outcome::Match
+        );
+        assert_eq!(fs::read_to_string(&files.accepted).unwrap(), before);
+        assert!(!run(&files, &record(1.04, 0.0), UpdateMode::No).passed());
+    }
+
+    /// The file has neither the order of signals nor that of labels; the accepted image keeps the
+    /// one of the test.
+    #[test]
+    fn accepted_images_keep_the_order_of_the_test() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let (z, a) = (rec.enumeration("z", ["Run", "Idle"]), rec.bool("a"));
+        rec.set(z, "Idle");
+        rec.set(a, true);
+        rec.tick(1);
+        rec.set(z, "Run");
+        let w = rec.finish();
+        let dir = TempDir::new("order");
+        let files = dir.files();
+        run(&files, &w, UpdateMode::Always);
+        let image = fs::read_to_string(files.image()).unwrap();
+        fs::remove_file(files.image()).unwrap();
+        assert_eq!(run(&files, &w, UpdateMode::New), Outcome::Match);
+        assert_eq!(fs::read_to_string(files.image()).unwrap(), image);
+    }
+
+    #[test]
+    #[should_panic(expected = "the view of `a` doesn't fit: there is no signal or group `pmup`")]
+    fn a_view_with_a_typo_panics() {
+        let _ = check("a", &pump(3), &View::of(Plot::of(["pmup"])));
     }
 
     #[test]
@@ -651,7 +749,7 @@ mod tests {
         // Accepted: image next to it, pending images gone.
         run(&files, &pump(3), UpdateMode::Always);
         let image = fs::read_to_string(files.image()).unwrap();
-        assert_eq!(image, render::svg(&pump(3)));
+        assert_eq!(image, render::svg(&pump(3), &View::default()));
         assert!(!exists(files.pending_image()));
 
         // Mismatch: pending image plus diff image; the accepted image stays.

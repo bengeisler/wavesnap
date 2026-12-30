@@ -39,10 +39,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use super::{LogEntry, Recording, Trace};
-use crate::annotation::{Annotation, AnnotationKind, Edge};
-use crate::signal::{
-    CompareHint, DisplayHint, Kind, KindError, SignalDecl, SignalId, SignalPath, validate_label,
-};
+use crate::signal::{Kind, KindError, SignalDecl, SignalId, SignalPath, validate_label};
 use crate::time::{Tick, Timebase};
 use crate::value::{UNDEFINED, Value, ValueError};
 
@@ -62,8 +59,6 @@ pub(crate) struct RecordingBuilder {
     groups: HashSet<Box<str>>,
     /// Where `set` writes. Only moves forward.
     cursor: Tick,
-    description: Option<Box<str>>,
-    annotations: Vec<Annotation>,
     /// Log entries in order; ticks never decrease.
     log: Vec<LogEntry>,
 }
@@ -93,8 +88,8 @@ pub(crate) enum BuildError {
         path: SignalPath,
         source: KindError,
     },
-    /// A hint that doesn't fit the signal's kind.
-    Hint {
+    /// A tolerance on a signal that isn't real.
+    Tolerance {
         path: SignalPath,
         message: String,
     },
@@ -112,11 +107,6 @@ pub(crate) enum BuildError {
         end: Tick,
         last_change: Tick,
     },
-    /// A marker or ruler whose edge doesn't fit its signal.
-    Annotation {
-        label: Box<str>,
-        message: String,
-    },
     /// A log entry that can't be written on one line as it is.
     Log(Box<str>),
 }
@@ -130,7 +120,7 @@ impl fmt::Display for BuildError {
                 "signal `{path}` conflicts with `{other}`: a signal can't also be a group"
             ),
             BuildError::Kind { path, source } => write!(f, "signal `{path}`: {source}"),
-            BuildError::Hint { path, message } => write!(f, "signal `{path}`: {message}"),
+            BuildError::Tolerance { path, message } => write!(f, "signal `{path}`: {message}"),
             BuildError::UnknownSignal(id) => {
                 write!(
                     f,
@@ -149,7 +139,6 @@ impl fmt::Display for BuildError {
                     "end {end} must be after the last change at {last_change}"
                 )
             }
-            BuildError::Annotation { label, message } => write!(f, "`{label}`: {message}"),
             BuildError::Log(text) => write!(
                 f,
                 "log entry {text:?}: must not be empty, start or end with whitespace, or contain \
@@ -169,8 +158,6 @@ impl RecordingBuilder {
             by_path: HashMap::new(),
             groups: HashSet::new(),
             cursor: Tick(0),
-            description: None,
-            annotations: Vec::new(),
             log: Vec::new(),
         }
     }
@@ -191,45 +178,6 @@ impl RecordingBuilder {
         Ok(())
     }
 
-    /// Sets the description.
-    pub(crate) fn describe(&mut self, text: &str) {
-        self.description = Some(text.into());
-    }
-
-    /// Adds a marker or ruler. Its triggers must refer to declared signals: rise and fall to
-    /// bool ones, `Becomes` to a defined value that fits.
-    pub(crate) fn annotate(&mut self, annotation: Annotation) -> Result<(), BuildError> {
-        let triggers = match &annotation.kind {
-            AnnotationKind::Marker(t) => vec![t],
-            AnnotationKind::Ruler(from, to) => vec![from, to],
-        };
-        for t in triggers {
-            let decl = self.decl(t.id)?;
-            let fail = |message: String| BuildError::Annotation {
-                label: annotation.label.clone(),
-                message,
-            };
-            match &t.edge {
-                Edge::Rise | Edge::Fall if decl.kind != Kind::Bool => {
-                    return Err(fail(format!(
-                        "rise and fall need a bool signal, `{}` is {}",
-                        decl.path,
-                        decl.kind.keyword()
-                    )));
-                }
-                Edge::Becomes(v) if v.is_undefined() => {
-                    return Err(fail("an edge can't become undefined".into()));
-                }
-                Edge::Becomes(v) => v
-                    .check_fits(&decl.kind)
-                    .map_err(|e| fail(format!("signal `{}`: {e}", decl.path)))?,
-                _ => {}
-            }
-        }
-        self.annotations.push(annotation);
-        Ok(())
-    }
-
     /// The tick `set` writes at.
     pub(crate) fn cursor(&self) -> Tick {
         self.cursor
@@ -247,17 +195,17 @@ impl RecordingBuilder {
             .ok_or(BuildError::UnknownSignal(id))
     }
 
-    /// Mutable access to a signal's display and compare hints, which may change at any time. They
-    /// must still fit the signal's kind afterwards ([`SignalDecl::check_hints`]).
-    pub(crate) fn hints_mut(
+    /// Mutable access to a signal's unit and tolerance, which may change at any time. The
+    /// tolerance must still fit the signal's kind afterwards ([`SignalDecl::check_tolerance`]).
+    pub(crate) fn unit_and_tolerance_mut(
         &mut self,
         id: SignalId,
-    ) -> Result<(&mut DisplayHint, &mut CompareHint), BuildError> {
+    ) -> Result<(&mut Option<Box<str>>, &mut i64), BuildError> {
         let decl = self
             .signals
             .get_mut(id.index())
             .ok_or(BuildError::UnknownSignal(id))?;
-        Ok((&mut decl.display, &mut decl.compare))
+        Ok((&mut decl.unit, &mut decl.tolerance))
     }
 
     /// The values of a real signal's change points, without undefined ones.
@@ -275,8 +223,8 @@ impl RecordingBuilder {
         let decl = &mut self.signals[id.index()];
         debug_assert!(matches!(decl.kind, Kind::Real { .. }));
         decl.kind = Kind::Real { prec };
-        debug_assert_eq!(decl.compare.tolerance % divisor, 0);
-        decl.compare.tolerance /= divisor;
+        debug_assert_eq!(decl.tolerance % divisor, 0);
+        decl.tolerance /= divisor;
         let trace = &mut self.traces[id.index()];
         for (_, value) in trace.iter_mut() {
             if let Value::Real(x) = value {
@@ -290,7 +238,7 @@ impl RecordingBuilder {
 
     /// Declares a signal. Allowed at any time; a late signal is `Undefined` before.
     ///
-    /// Checks, in this order: the kind is valid, the hints fit it, the path is new, the path is not a group of an
+    /// Checks, in this order: the kind is valid, the tolerance fits it, the path is new, the path is not a group of an
     /// existing signal (`a` after `a.b`), and no group of the path is an existing signal
     /// (`a.b` after `a`). Path hashing happens only here, never in `set`.
     pub(crate) fn declare(&mut self, decl: SignalDecl) -> Result<SignalId, BuildError> {
@@ -298,8 +246,8 @@ impl RecordingBuilder {
             path: decl.path.clone(),
             source,
         })?;
-        if let Err(message) = decl.check_hints() {
-            return Err(BuildError::Hint {
+        if let Err(message) = decl.check_tolerance() {
+            return Err(BuildError::Tolerance {
                 path: decl.path,
                 message,
             });
@@ -449,8 +397,6 @@ impl RecordingBuilder {
                 .into_iter()
                 .map(|changes| Trace { changes })
                 .collect(),
-            description: self.description,
-            annotations: self.annotations,
             log: self.log,
         };
         debug_assert_eq!(recording.check_invariants(), Ok(()));
@@ -475,13 +421,13 @@ mod tests {
     }
 
     #[test]
-    fn hints_must_fit_the_kind() {
+    fn only_reals_have_a_tolerance() {
         let mut b = builder();
-        let mut hex = bool_decl("on");
-        hex.display.radix = crate::Radix::Hex;
+        let mut on = bool_decl("on");
+        on.tolerance = 1;
         assert_eq!(
-            b.declare(hex).unwrap_err().to_string(),
-            "signal `on`: radix needs an int signal, this one is bool"
+            b.declare(on).unwrap_err().to_string(),
+            "signal `on`: tolerance needs a real signal, this one is bool"
         );
     }
 
@@ -911,13 +857,12 @@ mod tests {
                 BuildError::DuplicatePath(_) => "duplicate",
                 BuildError::PathConflict { .. } => "conflict",
                 BuildError::Kind { .. } => "kind",
-                BuildError::Hint { .. } => "hint",
+                BuildError::Tolerance { .. } => "tolerance",
                 BuildError::UnknownSignal(_) => "unknown",
                 BuildError::Value { .. } => "value",
                 BuildError::NotEnum(_) => "not_enum",
                 BuildError::TickBackwards { .. } => "backwards",
                 BuildError::EndTooEarly { .. } => "end",
-                BuildError::Annotation { .. } => "annotation",
                 BuildError::Log(_) => "log",
             }
         }

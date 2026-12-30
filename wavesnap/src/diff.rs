@@ -1,11 +1,10 @@
 //! Comparing two recordings: [`diff`]. The rules are documented on [`diff`].
 
-use crate::format::write::annotation_line;
 use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::recording::{LogEntry, Recording, Trace};
-use crate::signal::{CompareHint, DisplayHint, Kind, SignalDecl, SignalId, SignalPath};
+use crate::signal::{Kind, SignalDecl, SignalId, SignalPath};
 use crate::time::{Tick, Timebase};
 use crate::value::{UNDEFINED, Value};
 
@@ -13,24 +12,23 @@ use crate::value::{UNDEFINED, Value};
 ///
 /// # When two recordings differ
 ///
-/// A snapshot test fails exactly when writing the new recording would change the snapshot file,
-/// its metadata ([`Header`](crate::format::Header)) excluded, with two exceptions that make comparisons semantic rather than textual:
-///
-/// - **Reals within tolerance are equal.** `|old − new| ≤ tolerance`, with the tolerance taken
-///   from `new` (in a test, `new` comes from the test code, which is the authority).
-/// - **Enum label lists are not compared**, only values, by label. The list records labels in
-///   first-seen order, so it can differ without any value differing.
-///
-/// Everything else that changes the file is a difference:
+/// A snapshot test fails exactly if accepting the new recording would change the data in the
+/// [snapshot file](crate::format), except for **reals within tolerance**: they are equal if
+/// `|old − new| ≤ tolerance`, with the tolerance taken from `new` (in a test, `new` comes from the
+/// test code, which is the authority).
 ///
 /// | Difference | Reported as |
 /// |---|---|
 /// | values | [`Change::Changed`] with the [`spans`](Change::Changed::spans) where they differ |
 /// | a signal's kind (`int u8` → `int u16`, `prec=2` → `prec=3`) | [`Change::Changed`] with [`kind`](Change::Changed::kind) |
+/// | a signal's unit | [`Change::Changed`] with [`unit`](Change::Changed::unit) |
 /// | a signal only in one recording | [`Change::Added`], [`Change::Removed`] |
 /// | `end` | [`Diff::end`] |
 /// | log entries | [`Diff::log_removed`], [`Diff::log_added`] |
-/// | hints, timebase, description, markers and rulers, order of signals or log entries | [`Diff::notes`] |
+/// | timebase, order of log entries within a tick | [`Diff::notes`] |
+///
+/// The order of signals, the labels an enum could have, and tolerances are not compared, and
+/// neither is anything about the [`View`](crate::View).
 ///
 /// Values are compared on `[0, min(old end, new end))`; beyond that, only one recording has data
 /// and [`Diff::end`] reports it. When a kind changes, values are still compared where that
@@ -87,7 +85,6 @@ pub fn diff(old: &Recording, new: &Recording) -> Diff {
     }
 
     let mut signals = std::mem::take(&mut removed[0]);
-    let mut hint_notes = Vec::new();
     for new_id in new.ids() {
         let nd = new.decl(new_id);
         match old_ids.get(nd.path.as_str()) {
@@ -99,18 +96,12 @@ pub fn diff(old: &Recording, new: &Recording) -> Diff {
                 let od = old.decl(old_id);
                 let kind =
                     (!same_kind(&od.kind, &nd.kind)).then(|| (od.kind.clone(), nd.kind.clone()));
+                let unit = (od.unit != nd.unit).then(|| (od.unit.clone(), nd.unit.clone()));
                 let spans = spans(old.trace(old_id), od, new.trace(new_id), nd, limit);
-                if kind.is_some() || !spans.is_empty() {
+                if kind.is_some() || unit.is_some() || !spans.is_empty() {
                     signals.push(SignalDiff {
                         path: nd.path.clone(),
-                        change: Change::Changed { kind, spans },
-                    });
-                }
-                if od.display != nd.display || od.compare != nd.compare {
-                    hint_notes.push(Note::Hints {
-                        path: nd.path.clone(),
-                        display: (od.display.clone(), nd.display.clone()),
-                        compare: (od.compare, nd.compare),
+                        change: Change::Changed { kind, unit, spans },
                     });
                 }
             }
@@ -125,40 +116,6 @@ pub fn diff(old: &Recording, new: &Recording) -> Diff {
             new: new.timebase(),
         });
     }
-    let common = |w: &Recording, other: &HashMap<&str, SignalId>| -> Vec<SignalPath> {
-        w.signals()
-            .iter()
-            .filter(|d| other.contains_key(d.path.as_str()))
-            .map(|d| d.path.clone())
-            .collect()
-    };
-    if common(old, &new_ids) != common(new, &old_ids) {
-        notes.push(Note::SignalOrder);
-    }
-    notes.append(&mut hint_notes);
-    if old.description() != new.description() {
-        notes.push(Note::Description {
-            old: old.description().map(str::to_owned),
-            new: new.description().map(str::to_owned),
-        });
-    }
-    let lines = |w: &Recording| -> Vec<String> {
-        w.annotations()
-            .iter()
-            .map(|a| annotation_line(w, a))
-            .collect()
-    };
-    let (old_lines, new_lines) = (lines(old), lines(new));
-    if old_lines != new_lines {
-        let only = |a: &[String], b: &[String]| -> Vec<String> {
-            a.iter().filter(|l| !b.contains(l)).cloned().collect()
-        };
-        notes.push(Note::Annotations {
-            removed: only(&old_lines, &new_lines),
-            added: only(&new_lines, &old_lines),
-        });
-    }
-
     let (mut log_removed, mut log_added) = (Vec::new(), Vec::new());
     if old.log() != new.log() {
         log_removed = only(old.log(), new.log());
@@ -209,8 +166,7 @@ pub struct Diff {
     pub log_removed: Vec<LogEntry>,
     /// Log entries only in the new recording.
     pub log_added: Vec<LogEntry>,
-    /// Differences that only change how the recording is shown. They still fail a test, because
-    /// the snapshot file would change; notes say why.
+    /// Other differences.
     pub notes: Vec<Note>,
 }
 
@@ -285,36 +241,20 @@ pub enum Change {
     Added,
     /// Only in the old recording.
     Removed,
-    /// In both, with a different kind or different values.
+    /// In both, with a different kind, unit or values.
     #[non_exhaustive]
     Changed {
         /// `(old, new)` if the kind changed. Enum label lists are not compared.
         kind: Option<(Kind, Kind)>,
+        /// `(old, new)` if the unit changed.
+        #[allow(clippy::type_complexity, reason = "a pair of optional texts")]
+        unit: Option<(Option<Box<str>>, Option<Box<str>>)>,
         /// The longest stretches of ticks where the values differ, sorted and not touching.
         spans: Vec<Range<Tick>>,
     },
 }
 
-/// A difference that changes the snapshot file but not the values.
-///
-/// ```
-/// use wavesnap::{Note, Recorder, Timebase, diff};
-///
-/// let mut rec = Recorder::new(Timebase::ticks());
-/// rec.real("p", 2);
-/// let old = rec.finish();
-///
-/// let mut rec = Recorder::new(Timebase::ticks());
-/// let p = rec.real("p", 2);
-/// rec.unit(p, "bar");
-/// let new = rec.finish();
-///
-/// let d = diff(&old, &new);
-/// assert!(!d.is_empty());
-/// let [Note::Hints { path, display, .. }] = d.notes.as_slice() else { panic!() };
-/// assert_eq!(path.as_str(), "p");
-/// assert_eq!(display.1.unit.as_deref(), Some("bar"));
-/// ```
+/// A difference that isn't one of a signal or of a log entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Note {
@@ -325,34 +265,6 @@ pub enum Note {
         old: Timebase,
         /// After.
         new: Timebase,
-    },
-    /// Signals present in both recordings are declared in a different order.
-    SignalOrder,
-    /// A signal's display or compare hints changed.
-    #[non_exhaustive]
-    Hints {
-        /// The signal.
-        path: SignalPath,
-        /// `(old, new)` display hints.
-        display: (DisplayHint, DisplayHint),
-        /// `(old, new)` compare hints.
-        compare: (CompareHint, CompareHint),
-    },
-    /// The description changed.
-    #[non_exhaustive]
-    Description {
-        /// Before.
-        old: Option<String>,
-        /// After.
-        new: Option<String>,
-    },
-    /// Markers or rulers changed: the lines only in the old and only in the new file.
-    #[non_exhaustive]
-    Annotations {
-        /// Removed `marker`/`ruler` lines.
-        removed: Vec<String>,
-        /// Added `marker`/`ruler` lines.
-        added: Vec<String>,
     },
     /// The same log entries, in another order within a tick.
     LogOrder,
@@ -420,7 +332,7 @@ fn same_value(old: &Value, od: &SignalDecl, new: &Value, nd: &SignalDecl) -> boo
             let (Kind::Real { prec: pa }, Kind::Real { prec: pb }) = (&od.kind, &nd.kind) else {
                 unreachable!("recording invariant: real values only on real signals")
             };
-            reals_close(*a, *pa, *b, *pb, nd.compare.tolerance)
+            reals_close(*a, *pa, *b, *pb, nd.tolerance)
         }
         _ => false,
     }
@@ -446,9 +358,9 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::Recorder;
     use crate::format::Snapshot;
     use crate::recording::arbitrary;
-    use crate::{Radix, Recorder};
 
     #[test]
     fn reals_across_precisions() {
@@ -488,22 +400,41 @@ mod tests {
     }
 
     #[test]
-    fn notes() {
-        let mut rec = Recorder::new(Timebase::ticks());
-        rec.bool("a");
-        rec.int::<u8>("b");
-        let old = rec.finish();
-        let mut rec = Recorder::new(Timebase::cycles(std::time::Duration::from_millis(1)));
-        let b = rec.int::<u8>("b");
-        rec.bool("a");
-        rec.radix(b, Radix::Hex);
-        let new = rec.finish();
-        let d = diff(&old, &new);
+    fn the_timebase_differs_and_the_order_of_signals_does_not() {
+        let record = |timebase, paths: [&str; 2]| {
+            let mut rec = Recorder::new(timebase);
+            for path in paths {
+                rec.bool(path);
+            }
+            rec.finish()
+        };
+        let cycles = |ms| Timebase::cycles(std::time::Duration::from_millis(ms));
+        let old = record(cycles(1), ["a", "b"]);
+        assert!(diff(&old, &record(cycles(1), ["b", "a"])).is_empty());
+        let d = diff(&old, &record(cycles(2), ["b", "a"]));
         assert_eq!(d.signals, []);
-        assert!(matches!(
-            d.notes.as_slice(),
-            [Note::Timebase { .. }, Note::SignalOrder, Note::Hints { .. }]
-        ));
+        assert!(matches!(d.notes.as_slice(), [Note::Timebase { .. }]));
+    }
+
+    #[test]
+    fn units_differ_even_with_the_same_numbers() {
+        let record = |unit: Option<&str>| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let t = rec.int::<u8>("t");
+            if let Some(unit) = unit {
+                rec.unit(t, unit);
+            }
+            rec.set(t, 2);
+            rec.finish()
+        };
+        let d = diff(&record(Some("s")), &record(Some("ms")));
+        let Change::Changed { kind, unit, spans } = &d.signals[0].change else {
+            panic!("{d:?}")
+        };
+        assert_eq!((kind, spans.as_slice()), (&None, &[][..]));
+        assert_eq!(*unit, Some((Some("s".into()), Some("ms".into()))));
+        assert!(!diff(&record(None), &record(Some("s"))).is_empty());
+        assert!(diff(&record(Some("s")), &record(Some("s"))).is_empty());
     }
 
     #[test]
@@ -521,7 +452,7 @@ mod tests {
         rec.tick(5);
         let new = rec.finish();
         let d = diff(&old, &new);
-        let Change::Changed { kind, spans } = &d.signals[0].change else {
+        let Change::Changed { kind, spans, .. } = &d.signals[0].change else {
             panic!("{d:?}")
         };
         assert_eq!(*kind, Some((Kind::Bool, Kind::Text)));
@@ -562,31 +493,22 @@ mod tests {
         assert_eq!(*spans, [Tick(4)..Tick(5)]); // compared up to the shorter end only
     }
 
-    /// The body of a snapshot file: everything after the header.
-    fn body(w: &Recording) -> String {
+    /// The data of a snapshot file: the timebase, and everything from the declarations to the end.
+    fn data(w: &Recording) -> String {
         let text = Snapshot::new(w.clone()).to_string();
-        let start = text[4..].find("---\n").unwrap() + 8;
-        text[start..].to_owned()
-    }
-
-    /// The header lines that come from the recording.
-    fn recording_header(w: &Recording) -> Vec<String> {
-        Snapshot::new(w.clone())
-            .to_string()
+        let (header, body) = text[4..].split_once("---\n").unwrap();
+        let (body, _) = body.split_once("\nend ").unwrap();
+        let timebase: Vec<&str> = header
             .lines()
-            .filter(|l| {
-                ["description:", "time-unit:", "period:"]
-                    .iter()
-                    .any(|key| l.starts_with(key))
-            })
-            .map(String::from)
-            .collect()
+            .filter(|l| l.starts_with("time-unit:") || l.starts_with("period:"))
+            .collect();
+        format!("{}\n{body}\nend {}", timebase.join("\n"), w.end())
     }
 
     fn without_tolerance(w: &Recording) -> Recording {
         let mut signals = w.signals().to_vec();
         for s in &mut signals {
-            s.compare.tolerance = 0;
+            s.tolerance = 0;
         }
         let traces: Vec<_> = w.ids().map(|id| w.trace(id).changes().to_vec()).collect();
         arbitrary::build_with(w.timebase(), signals, &traces, w.end(), |b| {
@@ -612,7 +534,6 @@ mod tests {
         /// a kind change with equal values.
         Widen,
         Unit,
-        Radix,
         Timebase,
         LaterEnd,
         ReverseOrder,
@@ -649,22 +570,11 @@ mod tests {
             }
             Tweak::Unit => {
                 for decl in &mut signals {
-                    decl.display.unit = if decl.display.unit.is_some() {
+                    decl.unit = if decl.unit.is_some() {
                         None
                     } else {
                         Some("kPa".into())
                     };
-                }
-            }
-            Tweak::Radix => {
-                for decl in &mut signals {
-                    if matches!(decl.kind, Kind::Int { .. }) {
-                        decl.display.radix = if decl.display.radix == Radix::Hex {
-                            Radix::Dec
-                        } else {
-                            Radix::Hex
-                        };
-                    }
                 }
             }
             Tweak::Timebase => {
@@ -680,12 +590,8 @@ mod tests {
                 traces.reverse();
             }
         }
-        // Markers and rulers refer to signals by position and hold values of their kind.
-        let keep_extras = !matches!(tweak, Tweak::Widen | Tweak::ReverseOrder);
         let tweaked = arbitrary::build_with(timebase, signals, &traces, end, |b| {
-            if keep_extras {
-                arbitrary::copy_extras(w, b);
-            }
+            arbitrary::copy_extras(w, b);
         });
         (tweaked != *w).then_some(tweaked)
     }
@@ -696,7 +602,6 @@ mod tests {
         let tweak = prop_oneof![
             Just(Tweak::Widen),
             Just(Tweak::Unit),
-            Just(Tweak::Radix),
             Just(Tweak::Timebase),
             Just(Tweak::LaterEnd),
             Just(Tweak::ReverseOrder),
@@ -784,8 +689,9 @@ mod tests {
             let flip = |c: &Change| match c {
                 Change::Added => Change::Removed,
                 Change::Removed => Change::Added,
-                Change::Changed { kind, spans } => Change::Changed {
+                Change::Changed { kind, unit, spans } => Change::Changed {
                     kind: kind.clone().map(|(o, n)| (n, o)),
+                    unit: unit.clone().map(|(o, n)| (n, o)),
                     spans: spans.clone(),
                 },
             };
@@ -835,13 +741,12 @@ mod tests {
             }
         }
 
-        /// The fail rule: without tolerances (and with fixed enum label lists, as in these
-        /// strategies), a diff is empty exactly when the files are equal apart from the header.
+        /// The fail rule: without tolerances, a diff is empty exactly when the data in the files is
+        /// the same.
         #[test]
         fn empty_iff_file_unchanged((a, b) in pair()) {
             let (a, b) = (without_tolerance(&a), without_tolerance(&b));
-            let same_file = body(&a) == body(&b) && recording_header(&a) == recording_header(&b);
-            prop_assert_eq!(diff(&a, &b).is_empty(), same_file);
+            prop_assert_eq!(diff(&a, &b).is_empty(), data(&a) == data(&b));
         }
     }
 }

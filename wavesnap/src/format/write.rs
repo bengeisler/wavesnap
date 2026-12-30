@@ -1,17 +1,16 @@
 //! The writer: [`Snapshot`] → `.wave` text. See the [format docs](super) for the layout.
 //!
-//! Output is a pure function of the data: fixed header key order, signals in declaration order,
-//! changes merged by tick and within a tick in declaration order. Reals are written from their
-//! fixed-point integer, so no float formatting is involved anywhere.
+//! Output is a pure function of the data: fixed header key order, signals sorted by path, changes
+//! merged by tick and within a tick sorted by path. Reals are written from their fixed-point
+//! integer, so no float formatting is involved anywhere.
 
 use std::fmt::{self, Write};
 use std::time::Duration;
 
 use super::escape::write_escaped;
 use super::{FORMAT_VERSION, Snapshot};
-use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::recording::Recording;
-use crate::signal::{Interpolation, Kind, Radix, Scale, SignalDecl};
+use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::Tick;
 use crate::value::{Value, format_fixed};
 
@@ -21,19 +20,10 @@ pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::
     let w = &snapshot.recording;
 
     out.write_str("---\n")?;
-    // The lowest version that has what the file uses, so older readers read what they can.
-    let version = if !w.log().is_empty() {
-        FORMAT_VERSION
-    } else if !w.annotations().is_empty() {
-        2
-    } else {
-        1
-    };
-    writeln!(out, "version: {version}")?;
+    writeln!(out, "version: {FORMAT_VERSION}")?;
     let optional = [
         ("source", header.source.as_deref()),
         ("expression", header.expression.as_deref()),
-        ("description", w.description()),
     ];
     for (key, value) in optional {
         if let Some(value) = value {
@@ -49,20 +39,17 @@ pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::
     }
     out.write_str("---\n")?;
 
-    for decl in w.signals() {
-        write_decl(out, decl)?;
-    }
-    for annotation in w.annotations() {
-        out.write_str(&annotation_line(w, annotation))?;
-        out.write_char('\n')?;
+    let ids = sorted_ids(w);
+    for &id in &ids {
+        write_decl(out, w.decl(id))?;
     }
     out.write_char('\n')?;
 
     // Merge the per-signal traces and the log into one time-ordered list; the stable sort keeps
-    // declaration order within a tick, and the log after the changes, in its order.
-    let mut lines: Vec<(Tick, BodyItem)> = w
-        .ids()
-        .flat_map(|id| {
+    // the order of signals within a tick, and the log after the changes, in its order.
+    let mut lines: Vec<(Tick, BodyItem)> = ids
+        .iter()
+        .flat_map(|&id| {
             let decl = w.decl(id);
             w.trace(id)
                 .changes()
@@ -88,39 +75,33 @@ pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::
         }
         out.write_char('\n')?;
     }
-    writeln!(out, "end {}", w.end())
+    writeln!(out, "end {}", w.end())?;
+
+    let mut first = true;
+    for decl in ids.iter().map(|&id| w.decl(id)) {
+        if let (Kind::Real { prec }, 1..) = (&decl.kind, decl.tolerance) {
+            if first {
+                out.write_char('\n')?;
+                first = false;
+            }
+            let tolerance = format_fixed(decl.tolerance, *prec);
+            writeln!(out, "tolerance signal {} {tolerance}", decl.path)?;
+        }
+    }
+    Ok(())
+}
+
+/// All signals sorted by path. The order in which a test declares them is not data.
+pub(super) fn sorted_ids(w: &Recording) -> Vec<SignalId> {
+    let mut ids: Vec<SignalId> = w.ids().collect();
+    ids.sort_by(|a, b| w.decl(*a).path.cmp(&w.decl(*b).path));
+    ids
 }
 
 /// A line under a tick.
 enum BodyItem<'a> {
     Change(&'a SignalDecl, &'a Value),
     Log(&'a str),
-}
-
-/// `marker <label> <event>` or `ruler <label> <from> <to>`, without line break.
-pub(crate) fn annotation_line(w: &Recording, annotation: &Annotation) -> String {
-    let mut line = String::new();
-    let (keyword, triggers) = match &annotation.kind {
-        AnnotationKind::Marker(at) => ("marker", vec![at]),
-        AnnotationKind::Ruler(from, to) => ("ruler", vec![from, to]),
-    };
-    line.push_str(keyword);
-    line.push(' ');
-    write_escaped(&mut line, &annotation.label).expect("writing to a String");
-    for trigger in triggers {
-        let decl = w.decl(trigger.id);
-        let _ = write!(line, " {}", decl.path);
-        match &trigger.edge {
-            Edge::Rise => line.push_str(":rise"),
-            Edge::Fall => line.push_str(":fall"),
-            Edge::Change => line.push_str(":change"),
-            Edge::Becomes(value) => {
-                line.push('=');
-                write_value(&mut line, decl, value).expect("writing to a String");
-            }
-        }
-    }
-    line
 }
 
 /// `key: value` with the value quoted as needed.
@@ -130,44 +111,17 @@ fn write_kv(out: &mut impl Write, key: &str, value: &str) -> fmt::Result {
     out.write_char('\n')
 }
 
-/// `signal <path> <kind> [params] [hints]`.
+/// `signal <path> <kind> [params] [unit]`.
 fn write_decl(out: &mut impl Write, decl: &SignalDecl) -> fmt::Result {
     write!(out, "signal {} {}", decl.path, decl.kind.keyword())?;
     match &decl.kind {
         Kind::Int { signed, bits } => write!(out, " {}{bits}", if *signed { 'i' } else { 'u' })?,
-        Kind::Enum { variants } => {
-            for label in variants {
-                out.write_char(' ')?;
-                write_escaped(out, label)?;
-            }
-        }
         Kind::Real { prec } => write!(out, " prec={prec}")?,
-        Kind::Bool | Kind::Text => {}
+        Kind::Bool | Kind::Enum { .. } | Kind::Text => {}
     }
-    if let Some(unit) = &decl.display.unit {
+    if let Some(unit) = &decl.unit {
         out.write_str(" unit=")?;
         write_escaped(out, unit)?;
-    }
-    match decl.display.radix {
-        Radix::Dec => {}
-        Radix::Hex => out.write_str(" radix=hex")?,
-        Radix::Bin => out.write_str(" radix=bin")?,
-    }
-    match decl.display.scale {
-        Scale::Linear => {}
-        Scale::SymLog => out.write_str(" scale=symlog")?,
-    }
-    match decl.display.interpolation {
-        Interpolation::Step => {}
-        Interpolation::Linear => out.write_str(" interp=linear")?,
-    }
-    if let Some(target) = &decl.display.guide {
-        write!(out, " guide={target}")?;
-    }
-    if let Kind::Real { prec } = decl.kind {
-        if decl.compare.tolerance != 0 {
-            write!(out, " tol={}", format_fixed(decl.compare.tolerance, prec))?;
-        }
     }
     out.write_char('\n')
 }
@@ -212,10 +166,9 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::Event;
     use crate::format::Header;
     use crate::recording::arbitrary;
-    use crate::{Radix, Recorder, Recording, Timebase};
+    use crate::{Recorder, Recording, Timebase};
 
     #[test]
     fn module_doc_example_is_accurate() {
@@ -224,16 +177,8 @@ mod tests {
         let level = rec.int::<u8>("pump.level");
         let pressure = rec.real("pump.pressure", 2);
         let state = rec.enumeration("pump.state", ["Idle", "Run"]);
-        rec.radix(level, Radix::Hex);
         rec.unit(pressure, "bar");
         rec.tolerance(pressure, 0.05);
-        rec.describe("pump starts after 3 cycles");
-        rec.marker("start", Event::rise("pump.on"));
-        rec.ruler(
-            "spin-up",
-            Event::rise("pump.on"),
-            Event::becomes("pump.state", "Run"),
-        );
         for t in 0..10 {
             rec.tick(t);
             let running = t >= 3;
@@ -285,10 +230,7 @@ mod tests {
         let c = rec.real("c", 0);
         rec.text("d");
         rec.enumeration("e", ["Idle", "x", "a b", "k=v"]);
-        rec.enumeration("f", [] as [&str; 0]);
-        let g = rec.int::<u8>("g");
         rec.unit(c, "m s");
-        rec.radix(g, Radix::Bin);
         assert_eq!(
             decl_lines(&rec.finish()),
             [
@@ -296,9 +238,7 @@ mod tests {
                 "signal b int u64",
                 r#"signal c real prec=0 unit="m s""#,
                 "signal d text",
-                r#"signal e enum Idle "x" "a b" "k=v""#,
-                "signal f enum",
-                "signal g int u8 radix=bin",
+                "signal e enum",
             ]
         );
     }
@@ -327,28 +267,39 @@ mod tests {
             [
                 "@0",
                 "  b=1",
+                r#"  e="a b""#,
                 "  i=-170141183460469231731687303715884105728",
                 "  r=-0.05",
                 r#"  t="x""#,
-                r#"  e="a b""#,
                 "@1",
                 "  b=x",
-                r#"  t="""#,
                 "  e=Störung",
+                r#"  t="""#,
                 "end @2",
             ]
         );
     }
 
     #[test]
-    fn within_a_tick_declaration_order_wins() {
-        let mut rec = Recorder::new(Timebase::ticks());
-        let a = rec.bool("a");
-        let b = rec.bool("b");
-        rec.set(b, true);
-        rec.set(a, true);
-        let text = Snapshot::new(rec.finish()).to_string();
-        assert!(text.contains("@0\n  a=1\n  b=1\n"), "{text}");
+    fn the_order_of_declarations_is_not_in_the_file() {
+        let record = |paths: [&str; 3]| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            for path in paths {
+                let signal = rec.real(path, 1);
+                rec.tolerance(signal, 0.5);
+                rec.set(signal, 1.0);
+            }
+            Snapshot::new(rec.finish()).to_string()
+        };
+        let text = record(["b", "a.b", "c"]);
+        assert_eq!(text, record(["a.b", "c", "b"]));
+        let (_, rest) = text.split_once("signal ").unwrap();
+        assert_eq!(
+            rest,
+            "a.b real prec=1\nsignal b real prec=1\nsignal c real prec=1\n\n\
+             @0\n  a.b=1.0\n  b=1.0\n  c=1.0\nend @1\n\n\
+             tolerance signal a.b 0.5\ntolerance signal b 0.5\ntolerance signal c 0.5\n"
+        );
     }
 
     #[test]
@@ -360,14 +311,13 @@ mod tests {
         };
         header.insert_extra("zeta", "1").unwrap();
         header.insert_extra("alpha", "").unwrap();
-        let mut rec = Recorder::new(Timebase::ticks());
-        rec.describe("what it shows");
+        let rec = Recorder::new(Timebase::ticks());
         let snapshot = Snapshot {
             header,
             recording: rec.finish(),
         };
         let text = snapshot.to_string();
-        let head: Vec<_> = text.lines().take(8).collect();
+        let head: Vec<_> = text.lines().take(7).collect();
         assert_eq!(
             head,
             [
@@ -375,7 +325,6 @@ mod tests {
                 "version: 1",
                 r#"source: "tests/a b.rs:1""#,
                 r#"expression: "multi\nline""#,
-                r#"description: "what it shows""#,
                 "time-unit: tick",
                 "zeta: 1",
                 r#"alpha: """#,
@@ -416,20 +365,18 @@ mod tests {
             for line in &lines {
                 prop_assert!(!line.ends_with(' '), "trailing space: {line:?}");
             }
-            // Signals first, then markers and rulers.
-            let annotations = lines[close + 1..blank]
-                .iter()
-                .position(|l| !l.starts_with("signal "))
-                .map_or(blank, |i| close + 1 + i);
-            for line in &lines[close + 1..annotations] {
+            for line in &lines[close + 1..blank] {
                 prop_assert!(line.starts_with("signal "), "{line:?}");
             }
-            for line in &lines[annotations..blank] {
-                prop_assert!(line.starts_with("marker ") || line.starts_with("ruler "), "{line:?}");
+            // The body, then the tolerances after another blank line.
+            let end = lines.iter().position(|l| l.starts_with("end @")).unwrap();
+            if let Some((blank, tolerances)) = lines[end + 1..].split_first() {
+                prop_assert!(blank.is_empty() && !tolerances.is_empty());
+                for line in tolerances {
+                    prop_assert!(line.starts_with("tolerance signal "), "{line:?}");
+                }
             }
-            let (last, body) = lines[blank + 1..].split_last().unwrap();
-            prop_assert!(last.starts_with("end @"), "{last:?}");
-            for line in body {
+            for line in &lines[blank + 1..end] {
                 let tick = line.strip_prefix('@').is_some_and(|t| t.parse::<u64>().is_ok());
                 let change = line.strip_prefix("  ").is_some_and(|c| c.contains('='));
                 let log = line.strip_prefix("  * ").is_some_and(|t| !t.is_empty());

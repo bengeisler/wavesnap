@@ -8,22 +8,19 @@
 //!
 //! ```text
 //! ---
-//! version: 3
+//! version: 1
 //! source: tests/pump.rs:42
-//! description: "pump starts after 3 cycles"
 //! time-unit: cycle
 //! period: 10ms
 //! ---
+//! signal pump.level int u8
 //! signal pump.on bool
-//! signal pump.level int u8 radix=hex
-//! signal pump.pressure real prec=2 unit=bar tol=0.05
-//! signal pump.state enum Idle Run
-//! marker start pump.on:rise
-//! ruler spin-up pump.on:rise pump.state=Run
+//! signal pump.pressure real prec=2 unit=bar
+//! signal pump.state enum
 //!
 //! @0
-//!   pump.on=0
 //!   pump.level=0
+//!   pump.on=0
 //!   pump.pressure=0.00
 //!   pump.state=Idle
 //! @3
@@ -32,22 +29,30 @@
 //!   pump.state=Run
 //!   * set params.speed = 50, was 0
 //! end @10
+//!
+//! tolerance signal pump.pressure 0.05
 //! ```
 //!
 //! # Sections
 //!
 //! 1. **Header** between `---` lines: `key: value`, flat, no nesting. Keys in this order, optional
-//!    ones omitted: `version`, `source`, `expression`, `description`, `time-unit`, `period`, then
-//!    extra keys ([`Header::insert_extra`]) in insertion order. The description and timebase
-//!    belong to the [`Recording`] and are compared; the rest is metadata.
-//! 2. **Declarations:** one `signal <path> <kind>` line per signal, in declaration order; then
-//!    one line per [marker or ruler](#markers-and-rulers), in declaration order.
+//!    ones omitted: `version`, `source`, `expression`, `time-unit`, `period`, then extra keys
+//!    ([`Header::insert_extra`]) in insertion order. The timebase belongs to the [`Recording`] and
+//!    is compared; the rest is metadata.
+//! 2. **Declarations:** one `signal <path> <kind>` line per signal, sorted by path.
 //! 3. A blank line.
 //! 4. **Body:** `@<tick>` lines with strictly increasing ticks, each followed by its changes as
-//!    `  <path>=<value>` (two spaces), in declaration order, then its [log
-//!    entries](#log) as `  * <text>`, in their order. Only ticks with changes or log entries
-//!    appear.
+//!    `  <path>=<value>` (two spaces), sorted by path, then its [log entries](#log) as
+//!    `  * <text>`, in their order. Only ticks with changes or log entries appear.
 //! 5. **End:** `end @<tick>`, the exclusive end of the recording.
+//! 6. **Tolerances**, if there are any: a blank line, and one `tolerance signal <path> <value>` line
+//!    per real signal that has one, sorted by path.
+//!
+//! Everything from the declarations to the end is **data**: a test fails exactly if it would change,
+//! except for values within the tolerance. That is why signals are sorted, and the labels an enum
+//! could have aren't listed. Tolerances repeat what the test says, so that `cargo wavesnap`
+//! compares in the same way. The test is the authority, so a changed tolerance alone doesn't fail it.
+//! How a recording is shown ([`View`](crate::View)) isn't in the file.
 //!
 //! # Declarations
 //!
@@ -55,41 +60,25 @@
 //! |---|---|
 //! | bool | `signal <path> bool` |
 //! | int | `signal <path> int u8` (`u1`..`u127`, `i1`..`i128`) |
-//! | enum | `signal <path> enum <label> <label> …` (variant order = index order) |
+//! | enum | `signal <path> enum` |
 //! | real | `signal <path> real prec=<n>` |
 //! | text | `signal <path> text` |
 //!
-//! Optional hints follow in this order, each only when not default: `unit=<text>`,
-//! `radix=hex|bin` (ints), `scale=symlog`, `interp=linear`, `guide=<path>` (ints and reals),
-//! `tol=<decimal>` (reals). They repeat what the test says: a comparison uses the tolerance of the
-//! test, not the one in the file. A changed hint still counts as a difference, as the file changes.
-//!
-//! # Markers and rulers
-//!
-//! | Line | Meaning |
-//! |---|---|
-//! | `marker <label> <event>` | a labelled line at every occurrence of the event |
-//! | `ruler <label> <from> <to>` | the distance from each `from` to the next `to`, unless `from` occurs again first |
-//!
-//! An event is `<path>:rise` or `<path>:fall` (bool signals), `<path>:change`, or
-//! `<path>=<value>` (the signal changes to the value). A change from `x` is not an event. The
-//! positions and distances are not stored; they follow from the signals. Files with markers or
-//! rulers are version 2.
+//! With a unit, ` unit=<text>` follows.
 //!
 //! # Log
 //!
 //! A log entry is text at a tick: what happened, such as an alarm raised or a command given
 //! (see [`Recorder::log`](crate::Recorder::log)). It is written as is, the rest of the line after
 //! `  * `, so it can't be empty, start or end with whitespace, or contain control characters.
-//! Log entries are compared like values. Files with log entries are version 3; files with
-//! neither log entries nor markers and rulers are version 1.
+//! Log entries are compared like values.
 //!
 //! # Values
 //!
 //! | Kind | Value |
 //! |---|---|
 //! | bool | `0`, `1` |
-//! | int | decimal, also for `radix=hex` signals |
+//! | int | decimal |
 //! | enum | the variant label |
 //! | real | fixed point with exactly `prec` decimals: `1.50`, `-0.05` |
 //! | text | the text |
@@ -144,20 +133,11 @@ pub use error::ParseError;
 
 use crate::recording::Recording;
 
-/// The newest version of the file format this crate reads and writes. Files are written with the
-/// lowest version that has what they use: 1 without markers, rulers and log entries, 2 with
-/// markers or rulers, 3 with log entries.
-pub const FORMAT_VERSION: u32 = 3;
+/// The version of the file format this crate reads and writes.
+pub const FORMAT_VERSION: u32 = 1;
 
 /// Header keys with a fixed meaning; extra keys must not use them.
-const RESERVED_KEYS: [&str; 6] = [
-    "version",
-    "source",
-    "expression",
-    "description",
-    "time-unit",
-    "period",
-];
+const RESERVED_KEYS: [&str; 5] = ["version", "source", "expression", "time-unit", "period"];
 
 /// A snapshot file: metadata plus the recording.
 ///
@@ -260,8 +240,7 @@ impl FromStr for Snapshot {
 
 /// Snapshot metadata. Never affects comparison.
 ///
-/// The timebase and description are part of the [`Recording`]; the header holds where the
-/// snapshot came from.
+/// The timebase is part of the [`Recording`]; the header holds where the snapshot came from.
 ///
 /// ```
 /// use wavesnap::format::Header;
@@ -303,7 +282,7 @@ impl Header {
     ///
     /// # Errors
     /// If `key` is not `[a-z0-9]` followed by `[a-z0-9-]*`, or is a reserved key (`version`,
-    /// `source`, `expression`, `description`, `time-unit`, `period`).
+    /// `source`, `expression`, `time-unit`, `period`).
     pub fn insert_extra(&mut self, key: &str, value: &str) -> Result<(), HeaderKeyError> {
         let valid = key.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
             && key

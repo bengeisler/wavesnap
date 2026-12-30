@@ -34,6 +34,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
+use wavesnap::View;
 use wavesnap::render::{TermOptions, terminal, terminal_diff};
 
 use crate::pending::{Pending, Problem, find, load, matching, workspace_root};
@@ -166,7 +167,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Show { file } => {
             let shown = file.display().to_string();
             let snapshot = load(&file, &shown)?;
-            print!("{}", terminal(&snapshot.recording, &opts));
+            print!("{}", terminal(&snapshot.recording, &View::default(), &opts));
             Ok(ExitCode::SUCCESS)
         }
         Command::Diff { old, new } => {
@@ -179,7 +180,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             print!(
                 "{}",
-                terminal_diff(&old.recording, &new.recording, &diff, &opts)
+                terminal_diff(
+                    &old.recording,
+                    &new.recording,
+                    &diff,
+                    &View::default(),
+                    &opts
+                )
             );
             Ok(ExitCode::FAILURE)
         }

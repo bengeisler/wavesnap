@@ -2,7 +2,7 @@
 //! and passes. (Mismatches and update modes are unit-tested in `src/runtime.rs`, where they can
 //! write to a temporary directory.)
 
-use wavesnap::{Recorder, Timebase, assert_snapshot};
+use wavesnap::{Recorder, Timebase, View, assert_snapshot};
 
 #[test]
 fn matches_the_accepted_snapshot() {
@@ -14,5 +14,5 @@ fn matches_the_accepted_snapshot() {
         rec.set(on, t >= 3);
         rec.set(state, if t >= 3 { "Run" } else { "Idle" });
     }
-    assert_snapshot("pump", &rec.finish());
+    assert_snapshot("pump", &rec.finish(), &View::default());
 }

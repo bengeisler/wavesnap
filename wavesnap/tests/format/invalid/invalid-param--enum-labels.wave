@@ -2,11 +2,8 @@
 version: 1
 time-unit: tick
 ---
-signal a bool
-signal b int u8
 signal e enum Idle Run
-signal r real prec=2
 
 @0
-  e=Stop
+  e=Idle
 end @1

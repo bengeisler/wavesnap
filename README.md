@@ -1,16 +1,18 @@
 # wavesnap
 
-Snapshot testing for waveforms: signals over time, as `insta` does for values. A test records
-its signals into a waveform and compares it with the accepted snapshot, a text file next to
-the test (`.wave`, diffable in review) with an SVG image beside it. On a difference the test
-fails with a drawing of the accepted and the new waveform, and `cargo wavesnap review`
-accepts or rejects the change.
+Snapshot testing for what a system does over time, as `insta` does it for values. A test records
+its signals and compares them with the accepted snapshot, a text file next to the test (`.wave`)
+with an SVG image beside it. If something changed, the test fails and draws both, and
+`cargo wavesnap review` accepts or rejects the change.
+
+The recording decides whether a test passes. How it is shown is up to you, and never makes a test
+fail.
 
 Made for cyclic control logic (scan cycles, timers, motors, sensors), but nothing in it is
 domain specific.
 
 ```rust
-use wavesnap::{Recorder, Timebase, assert_snapshot};
+use wavesnap::{Plot, Recorder, Timebase, View, assert_snapshot};
 
 #[test]
 fn startup() {
@@ -20,7 +22,8 @@ fn startup() {
         rec.tick(t);
         rec.set(on, t >= 3);
     }
-    assert_snapshot("startup", &rec.finish());
+    let view = View::of(Plot::all()).title("The pump starts after three ticks");
+    assert_snapshot("startup", &rec.finish(), &view);
 }
 ```
 
