@@ -94,7 +94,8 @@ values are compared by label.
 
 A `Duration` without a unit gets the largest unit in which all its values are whole, so that it reads
 like the time axis. With a tolerance, the unit comes from the tolerance instead. Otherwise a tiny,
-tolerated difference could change the unit.
+tolerated difference could change the unit. A given unit converts the value, and only time units are
+accepted: a picture must not show 50 ms as 0.050 ms.
 
 Markers and rulers are attached to signal edges instead of ticks, so they can't go stale. Only their
 declarations are stored; positions and lengths follow from the signals.

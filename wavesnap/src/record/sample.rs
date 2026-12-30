@@ -467,10 +467,10 @@ impl<V: SampleValue> Field<'_, '_, V> {
         self
     }
 
-    /// Physical unit shown in renders.
+    /// Physical unit shown in renders. A [`Duration`] is converted to it.
     ///
     /// # Panics
-    /// If `unit` contains control characters.
+    /// If `unit` contains control characters, or isn't `s`, `ms`, `us` or `ns` for a [`Duration`].
     #[allow(
         clippy::return_self_not_must_use,
         reason = "dropping the guard writes the value; `s.field(..).prec(2);` must not warn"
@@ -660,37 +660,54 @@ impl Writer<'_, '_> {
         self.fixed(
             opts,
             v.map(|x| {
-                move |prec, path: &SignalPath| {
-                    quantize(x, prec).map_err(|e| format!("signal `{path}`: {x}: {e}"))
+                move |prec, decl: &SignalDecl| {
+                    quantize(x, prec).map_err(|e| format!("signal `{}`: {x}: {e}", decl.path))
                 }
             }),
         );
     }
 
-    /// A duration as a real in seconds, with the field's unit and precision. Without either, in
-    /// nanoseconds; [`Recorder::finish`] then picks the unit. Exact: computed from the
-    /// nanoseconds, rounded half to even.
+    /// A duration as a real in the field's unit and precision. Without precision, it is recorded
+    /// in nanoseconds, and [`Recorder::finish`] picks the precision, and the unit if there is none.
+    /// Exact: computed from the nanoseconds, rounded half to even.
     fn duration(&mut self, v: Option<Duration>) {
         let mut opts = self.opts.clone();
-        let auto = opts.prec.is_none() && opts.unit.is_none();
-        opts.prec.get_or_insert(if auto { 9 } else { 3 });
-        opts.unit.get_or_insert_with(|| "s".into());
+        let unit = opts.unit.take();
+        let nanos_per_unit = unit.as_deref().map_or(Ok(NANOS_PER_SEC), |unit| {
+            nanos_per(unit).ok_or_else(|| no_time_unit(&self.sampler.path, unit))
+        });
+        let nanos_per_unit = nanos_per_unit.unwrap_or_else(|e| fail_at(self.location, e));
+        let deferred = opts.prec.is_none();
+        if deferred {
+            opts.prec = Some(9);
+            opts.unit = Some("s".into());
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "powers of ten up to 10^9 are exact"
+            )]
+            let units_per_sec = (NANOS_PER_SEC / nanos_per_unit) as f64;
+            opts.tolerance = opts.tolerance.map(|t| t / units_per_sec);
+        } else {
+            opts.unit = Some(unit.clone().unwrap_or_else(|| "s".into()));
+        }
         let id = self.fixed(
             &opts,
             v.map(|d| {
-                move |prec, path: &SignalPath| {
-                    duration_fixed(d, prec)
-                        .ok_or_else(|| format!("signal `{path}`: {d:?} is too long"))
+                move |prec, decl: &SignalDecl| {
+                    // The declared unit: options count on the first sample only.
+                    let unit = decl.display.unit.as_deref().unwrap_or("s");
+                    let nanos = nanos_per(unit).ok_or_else(|| no_time_unit(&decl.path, unit))?;
+                    duration_fixed(d, nanos, prec)
+                        .ok_or_else(|| format!("signal `{}`: {d:?} is too long", decl.path))
                 }
             }),
         );
         let rec = &mut *self.sampler.rec;
-        let nanos = rec
-            .builder
-            .decl(id)
-            .is_ok_and(|d| d.kind == Kind::Real { prec: 9 });
-        if auto && nanos {
-            rec.durations.insert(id);
+        let in_nanos = rec.builder.decl(id).is_ok_and(|d| {
+            d.kind == Kind::Real { prec: 9 } && d.display.unit.as_deref() == Some("s")
+        });
+        if deferred && in_nanos {
+            rec.durations.entry(id).or_insert(unit);
         }
     }
 
@@ -699,7 +716,7 @@ impl Writer<'_, '_> {
     fn fixed(
         &mut self,
         opts: &Opts,
-        convert: Option<impl FnOnce(u8, &SignalPath) -> Result<i64, String>>,
+        convert: Option<impl FnOnce(u8, &SignalDecl) -> Result<i64, String>>,
     ) -> SignalId {
         let prec = opts.prec;
         let pos = self.sampler.resolve(
@@ -726,7 +743,7 @@ impl Writer<'_, '_> {
                         format_args!("signal `{}` is not real", decl.path),
                     );
                 };
-                match convert(prec, &decl.path) {
+                match convert(prec, decl) {
                     Ok(q) => Value::Real(q),
                     Err(e) => fail_at(self.location, e),
                 }
@@ -790,7 +807,7 @@ mod sealed {
 /// | `usize`, `isize` | int, 64 bits on every platform |
 /// | `u128` | int with 127 bits; panics for larger values |
 /// | `f32`, `f64` | real; needs [`.prec(n)`](Field::prec) |
-/// | [`Duration`] | real; the largest of `s`, `ms`, `us`, `ns` in which all values are whole, or in which the [`tolerance`](Field::tolerance) is; seconds if [`unit`](Field::unit) or [`prec`](Field::prec) is set |
+/// | [`Duration`] | real; the largest of `s`, `ms`, `us`, `ns` in which all values are whole, or in which the [`tolerance`](Field::tolerance) is; or in the given [`unit`](Field::unit) |
 /// | `str`, `String`, `char` | text |
 /// | `Option<T>` | as `T`; `None` → [`Value::Undefined`] |
 /// | `[T; N]`, `[T]`, `Vec<T>` | one signal per element: `name.0`, `name.1`, …; elements that disappear become undefined |
@@ -921,29 +938,63 @@ impl SampleValue for str {
     }
 }
 
+const NANOS_PER_SEC: i64 = 1_000_000_000;
+
+/// The units of durations with their nanoseconds, largest first.
+const TIME_UNITS: [(&str, i64); 4] = [
+    ("s", NANOS_PER_SEC),
+    ("ms", 1_000_000),
+    ("us", 1_000),
+    ("ns", 1),
+];
+
+/// The nanoseconds of a time unit; `None` for any other unit. Accepts both characters for `µ`.
+fn nanos_per(unit: &str) -> Option<i64> {
+    let unit = match unit {
+        "\u{b5}s" | "\u{3bc}s" => "us",
+        unit => unit,
+    };
+    TIME_UNITS
+        .iter()
+        .find(|(name, _)| *name == unit)
+        .map(|(_, nanos)| *nanos)
+}
+
+fn no_time_unit(path: impl fmt::Display, unit: &str) -> String {
+    format!("signal `{path}`: a Duration can't be shown in {unit:?}; use s, ms, us or ns")
+}
+
 /// The largest of s, ms, us and ns in which all `nanos` are whole: `(unit, nanoseconds per
 /// unit)`.
 pub(crate) fn duration_unit(nanos: impl IntoIterator<Item = i64>) -> (&'static str, i64) {
-    const UNITS: [(&str, i64); 4] = [
-        ("s", 1_000_000_000),
-        ("ms", 1_000_000),
-        ("us", 1_000),
-        ("ns", 1),
-    ];
     let mut i = 0;
     for x in nanos {
-        while x % UNITS[i].1 != 0 {
+        while x % TIME_UNITS[i].1 != 0 {
             i += 1;
         }
     }
-    UNITS[i]
+    TIME_UNITS[i]
 }
 
-/// `d` in seconds × 10^prec, rounded half to even; `None` outside `i64`.
-fn duration_fixed(d: Duration, prec: u8) -> Option<i64> {
-    let divisor = 10u128.pow(9 - u32::from(prec.min(9)));
-    let nanos = d.as_nanos();
-    let (q, r) = (nanos / divisor, nanos % divisor);
+/// The decimals that all `nanos` need in `unit`: `(prec, nanoseconds per last decimal)`.
+pub(crate) fn duration_prec(unit: &str, nanos: impl IntoIterator<Item = i64>) -> (u8, i64) {
+    let mut last = nanos_per(unit).expect("checked when declared");
+    let mut prec = 0;
+    for x in nanos {
+        while x % last != 0 {
+            last /= 10;
+            prec += 1;
+        }
+    }
+    (prec, last)
+}
+
+/// `d` in units of `nanos_per_unit` × 10^prec, rounded half to even; `None` outside `i64`.
+fn duration_fixed(d: Duration, nanos_per_unit: i64, prec: u8) -> Option<i64> {
+    // At most 2^64 s × 10^9 × 10^9, which fits.
+    let scaled = d.as_nanos() * 10u128.pow(u32::from(prec));
+    let divisor = u128::try_from(nanos_per_unit).expect("units are positive");
+    let (q, r) = (scaled / divisor, scaled % divisor);
     let up = r * 2 > divisor || (r * 2 == divisor && q % 2 == 1);
     i64::try_from(q + u128::from(up)).ok()
 }
@@ -951,9 +1002,11 @@ fn duration_fixed(d: Duration, prec: u8) -> Option<i64> {
 impl sealed::Sealed for Duration {}
 /// Sampled as a real in the largest of `s`, `ms`, `us` and `ns` in which all recorded values
 /// are whole. With a [`tolerance`](Field::tolerance), in the largest unit in which that is whole,
-/// rounded half to even: then the unit doesn't depend on differences the tolerance allows. With
-/// [`unit`](Field::unit) or [`prec`](Field::prec) set: in seconds, unit `s` and 3 decimals unless
-/// set.
+/// rounded half to even: then the unit doesn't depend on differences the tolerance allows.
+///
+/// [`unit`](Field::unit) sets the unit: `s`, `ms`, `us` (or `µs`) or `ns`. The value is converted, and
+/// a tolerance is in this unit as well. [`prec`](Field::prec) sets the decimals, in seconds without a
+/// unit; with a unit only, there are as many as the values, or else the tolerance, need.
 ///
 /// ```
 /// use std::time::Duration;
@@ -1525,28 +1578,85 @@ mod tests {
     }
 
     #[test]
-    fn durations_are_exact_seconds() {
+    fn durations_are_exact() {
         use super::super::sample::duration_fixed;
-        assert_eq!(duration_fixed(Duration::from_millis(1500), 3), Some(1500));
-        assert_eq!(duration_fixed(Duration::from_micros(1500), 3), Some(2)); // tie → even
-        assert_eq!(duration_fixed(Duration::from_micros(2500), 3), Some(2)); // tie → even
-        assert_eq!(duration_fixed(Duration::from_nanos(2_500_001), 3), Some(3));
-        assert_eq!(duration_fixed(Duration::from_nanos(7), 9), Some(7));
-        assert_eq!(duration_fixed(Duration::from_secs(90), 0), Some(90));
-        assert_eq!(duration_fixed(Duration::MAX, 9), None);
+        let sec = |d, prec| duration_fixed(d, 1_000_000_000, prec);
+        assert_eq!(sec(Duration::from_millis(1500), 3), Some(1500));
+        assert_eq!(sec(Duration::from_micros(1500), 3), Some(2)); // tie → even
+        assert_eq!(sec(Duration::from_micros(2500), 3), Some(2)); // tie → even
+        assert_eq!(sec(Duration::from_nanos(2_500_001), 3), Some(3));
+        assert_eq!(sec(Duration::from_nanos(7), 9), Some(7));
+        assert_eq!(sec(Duration::from_secs(90), 0), Some(90));
+        assert_eq!(sec(Duration::MAX, 9), None);
+        assert_eq!(duration_fixed(Duration::MAX, 1, 9), None);
+        assert_eq!(
+            duration_fixed(Duration::from_micros(1250), 1_000_000, 1),
+            Some(12)
+        );
+        assert_eq!(duration_fixed(Duration::from_nanos(7), 1, 2), Some(700));
+    }
+
+    /// Records `ds` as `d`, one per tick, and returns the lines about it in the snapshot file.
+    fn duration_lines(ds: &[Duration], sample: fn(&mut Sampler, Duration)) -> String {
+        let mut rec = Recorder::new(Timebase::ticks());
+        for (t, d) in (0..).zip(ds) {
+            rec.tick(t);
+            rec.sample_with("", d, |s, d| sample(s, *d));
+        }
+        let text = crate::format::Snapshot::new(rec.finish()).to_string();
+        let lines: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("signal d") || l.starts_with("d="))
+            .collect();
+        lines.join(" | ")
     }
 
     #[test]
-    fn duration_unit_and_prec_can_be_set() {
-        let mut rec = Recorder::new(Timebase::ticks());
-        rec.sample_with("", &Duration::from_micros(1250), |s, d| {
-            s.field("d", *d).prec(6).unit("seconds");
-        });
-        let w = rec.finish();
-        let id = w.lookup("d").unwrap();
-        assert_eq!(w.decl(id).kind, Kind::Real { prec: 6 });
-        assert_eq!(w.decl(id).display.unit.as_deref(), Some("seconds"));
-        assert_eq!(w.value_at(id, Tick(0)), &Value::Real(1250));
+    fn durations_are_converted_to_their_unit() {
+        let us = Duration::from_micros;
+        let lines = |sample| duration_lines(&[us(50_000), us(1_500)], sample);
+        assert_eq!(
+            lines(|s, d| drop(s.field("d", d).unit("ms"))),
+            "signal d real prec=1 unit=ms | d=50.0 | d=1.5"
+        );
+        assert_eq!(
+            lines(|s, d| drop(s.field("d", d).unit("s"))),
+            "signal d real prec=4 unit=s | d=0.0500 | d=0.0015"
+        );
+        assert_eq!(
+            lines(|s, d| drop(s.field("d", d).unit("µs"))),
+            "signal d real prec=0 unit=µs | d=50000 | d=1500"
+        );
+        assert_eq!(
+            lines(|s, d| drop(s.field("d", d).unit("ms").prec(0))),
+            "signal d real prec=0 unit=ms | d=50 | d=2"
+        );
+        assert_eq!(
+            lines(|s, d| drop(s.field("d", d).prec(3))),
+            "signal d real prec=3 unit=s | d=0.050 | d=0.002"
+        );
+    }
+
+    #[test]
+    fn a_duration_tolerance_is_in_its_unit() {
+        let lines = |sample| duration_lines(&[Duration::from_micros(50_260)], sample);
+        assert_eq!(
+            lines(|s, d| drop(s.field("d", d).unit("ms").tolerance(0.5))),
+            "signal d real prec=1 unit=ms tol=0.5 | d=50.3"
+        );
+        assert_eq!(
+            lines(|s, d| drop(s.field("d", d).unit("ms").prec(2).tolerance(0.5))),
+            "signal d real prec=2 unit=ms tol=0.50 | d=50.26"
+        );
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "signal `d`: a Duration can't be shown in \"bar\"; use s, ms, us or ns"
+    )]
+    fn durations_need_a_time_unit() {
+        duration_lines(&[Duration::ZERO], |s, d| drop(s.field("d", d).unit("bar")));
     }
 
     #[test]

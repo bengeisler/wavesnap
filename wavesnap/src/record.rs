@@ -6,7 +6,7 @@
 
 mod sample;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::marker::PhantomData;
 use std::panic::Location;
@@ -69,9 +69,9 @@ pub struct Recorder {
     samplers: HashMap<String, sample::SamplerState>,
     /// Markers and rulers, resolved in [`finish`](Self::finish) when all signals are known.
     annotations: Vec<PendingAnnotation>,
-    /// `Duration` signals without unit or precision, recorded in nanoseconds;
-    /// [`finish`](Self::finish) picks their unit.
-    durations: BTreeSet<SignalId>,
+    /// `Duration` signals without precision, recorded in nanoseconds, with their unit if given;
+    /// [`finish`](Self::finish) picks what is missing.
+    durations: BTreeMap<SignalId, Option<Box<str>>>,
 }
 
 /// A typed handle to a declared signal. Cheap to copy.
@@ -309,7 +309,7 @@ impl Recorder {
         Self {
             builder: WaveformBuilder::new(timebase),
             samplers: HashMap::new(),
-            durations: BTreeSet::new(),
+            durations: BTreeMap::new(),
             annotations: Vec::new(),
         }
     }
@@ -861,16 +861,22 @@ impl Recorder {
     #[track_caller]
     pub fn finish(mut self) -> Waveform {
         // First, as events refer to values in the final unit.
-        for id in std::mem::take(&mut self.durations) {
-            let tolerance = self.decl(id).compare.tolerance;
-            let (unit, divisor) = if tolerance > 0 {
-                sample::duration_unit([tolerance])
-            } else {
-                sample::duration_unit(self.builder.reals(id))
+        for (id, unit) in std::mem::take(&mut self.durations) {
+            // With a tolerance, the values don't matter: tiny differences must not change the file.
+            let nanos: Vec<i64> = match self.decl(id).compare.tolerance {
+                0 => self.builder.reals(id).collect(),
+                tolerance => vec![tolerance],
             };
-            self.builder.rescale_real(id, 0, divisor);
+            let (unit, prec, divisor) = if let Some(unit) = unit {
+                let (prec, divisor) = sample::duration_prec(&unit, nanos);
+                (unit, prec, divisor)
+            } else {
+                let (unit, divisor) = sample::duration_unit(nanos);
+                (unit.into(), 0, divisor)
+            };
+            self.builder.rescale_real(id, prec, divisor);
             let (display, _) = ok(self.builder.hints_mut(id));
-            display.unit = Some(unit.into());
+            display.unit = Some(unit);
         }
         for pending in std::mem::take(&mut self.annotations) {
             let resolved: Result<Vec<Trigger>, String> =
