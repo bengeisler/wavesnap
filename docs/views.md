@@ -363,16 +363,31 @@ tolerance signal temp 0.5
 
 The format starts again at version 1, as no earlier one was released.
 
-### Images in pull requests
+### Where the change list is shown
 
-A reviewer on GitHub sees the committed SVG image of the new state, next to the old one, and the changed
-lines of the `.wave` file. The change list and the marked picture are in the output of the failing test
-and in the HTML report.
+A failing test prints it, above the picture. The review tool and the HTML report show it as well. It is
+not part of `ton.svg`: that image shows one state, and is still there when the change is long merged.
 
-Nothing checks today that the image shows the data. It will contain a hash of the recording it shows. If
-that isn't the accepted one, the test fails on CI: the image is wrong, not just old-fashioned. A new
-style or legend doesn't change the hash. This finds forgotten commits and bad merges, not an image
-edited on purpose.
+### Comparing images
+
+The images are made to be laid over each other, as in the onion skin view of GitHub:
+
+- **What didn't change stays in place.** A tick has a fixed width, so a longer recording only adds to the
+  right. Today, the whole time axis is rescaled. A table can't do this: a new row moves the rows below
+  it, and a view side by side suits it better.
+- **A change that isn't visible leaves a sign.** A small mark in the corner, such as `data 3f9a2c`, is a
+  hash of the recording. If only the mark differs, the picture doesn't show what changed. The changed
+  lines of the `.wave` file do.
+
+The mark also shows if an image belongs to another recording, after a forgotten commit or a bad merge.
+A test that may not write files, as on CI, fails then: the image is wrong, not just old-fashioned. A new
+style or legend doesn't change the mark. An image edited on purpose isn't noticed.
+
+### Other tools
+
+Everything a review needs is in files: the accepted and the new recording, both images and
+`ton.review`. So `cargo wavesnap` is only one way to look at them. An editor extension can show the same,
+for example both images as an onion skin next to the change list.
 
 ## Limits
 
@@ -429,7 +444,8 @@ Costly to change afterwards are only the `.wave` format and what fails a test. T
 representations can change in any 0.x version.
 
 Later: several representations in one view, free shapes as a block, arrows for the edges of signals,
-states on the lifelines of a sequence diagram, messages that take time, overviews of long recordings.
+states on the lifelines of a sequence diagram, messages that take time, overviews of long recordings, an
+extension for VS Code.
 
 ## Rejected
 
