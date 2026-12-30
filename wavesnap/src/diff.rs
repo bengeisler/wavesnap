@@ -672,6 +672,7 @@ mod tests {
         let removed = diff(&logged(&[(1, "a")]), &logged(&[]));
         assert_eq!((removed.log_removed.len(), removed.log_added.len()), (1, 0));
         assert!(!removed.is_empty());
+        assert_eq!(removed.notes, [], "removed, not reordered");
     }
 
     proptest! {

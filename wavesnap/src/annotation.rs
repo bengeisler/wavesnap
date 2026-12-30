@@ -273,6 +273,22 @@ mod tests {
         assert_eq!(measure(two, fall()), [Tick(2)..Tick(3), Tick(5)..Tick(5)]);
     }
 
+    /// An end at the tick of the next start belongs to that one: from tick 1 there is no end before
+    /// `from` occurs again.
+    #[test]
+    fn an_end_at_the_next_start_belongs_to_it() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let (from, to) = (rec.bool("from"), rec.bool("to"));
+        for t in 0..5 {
+            rec.tick(t);
+            rec.set(from, t == 1 || t == 3);
+            rec.set(to, t >= 3);
+        }
+        let w = rec.finish();
+        let at = |path| resolve(&w, &Edge::rise(path)).unwrap();
+        assert_eq!(measure(&w, &at("from"), &at("to")), [Tick(3)..Tick(3)]);
+    }
+
     #[test]
     fn edges_must_fit_the_signal() {
         let w = recording();
