@@ -38,8 +38,8 @@ for t in 0..40 {
     rec.tick(t);
     batch.scan();
     rec.sample_with("", &batch, sample_batch);      // signals
-    for m in batch.sent() {
-        rec.message(m.from, m.to, &m.text);         // events
+    if let Some(cmd) = batch.valve_command() {      // events
+        rec.message_with("plc", "valve", "open", cmd, sample_open);
     }
 }
 
@@ -51,7 +51,14 @@ let view = View::new()
     .sequence(["plc", "valve", "heater"]);
 
 assert_snapshot("batch", &rec.finish(), &view);
+
+fn sample_open(s: &mut Sampler, cmd: &Open) {
+    sample!(s, cmd => { position: unit("%"), ramp: unit("ms") });
+}
 ```
+
+Every test names its view, if only as `&View::default()`: choosing the representation is part of
+writing the test.
 
 ## Data
 
@@ -59,18 +66,25 @@ A **recording** has two kinds of data:
 
 - **Signals** hold a value until it changes: bool, int, real, enum, text.
 - **Events** happen at one tick. They keep their order, also within a tick. There are two kinds:
-  - a **message** has a sender, a receiver and a text;
+  - a **message** has a sender, a receiver, a name and any number of fields;
   - a **log entry** is a text.
 
 A message is one moment. Where sending and receiving are separate moments that matter, record two.
-Its content is one text, compared exactly. A number that needs a tolerance belongs in a signal.
+
+**Fields** are typed like signals, with the same kinds, units and tolerances, and are recorded with
+the same `sample!` mapping. So `speed=50` and `speed=50.0` are different, and a measured value in a
+telegram can have a tolerance. A field has one kind wherever a message of that name is sent;
+anything else panics, as a bug in the test. A field may be missing from some messages.
+`rec.message(from, to, name)` records a message without fields.
+
+Names of messages, fields and participants follow the rules for signal names.
 
 ### What is compared
 
 | Compared: a change fails the test | Not compared |
 |---|---|
 | values, events and their order | radix, scale, interpolation, guide lines |
-| which signals exist, and their kinds | title, legend, markers, rulers |
+| which signals and fields exist, and their kinds | title, legend, markers, rulers |
 | units, and the time per tick | panels, their order and options |
 | the end of the recording | order of signals and of enum labels |
 | | tolerance (it decides *how* to compare) |
@@ -114,7 +128,7 @@ the last value and the number of changes, and the extremes if they lie outside.
 
 ```text
             plc                     valve                   heater
-  0.3s       ├── open ──────────────►│                       │
+  0.3s       ├── open ──────────────►│                       │      position=80 %  ramp=500 ms
   0.4s       │◄─ opened ─────────────┤                       │
   1.1s       ├── close ─────────────►│                       │
   1.1s       ├── on ────────────────────────────────────────►│
@@ -158,9 +172,13 @@ twice, and everything after it is 0.2 s later:
   1.3s       ├── on ────────────────────────────────────────►│
 ```
 
-- **Messages** are matched by sender, receiver and text, in order.
+- **Messages** are matched by sender, receiver and name, in order. A changed field is shown as such,
+  `position 80 → 60 %`, not as one message gone and one new.
 - **Signals** are compared step by step if the view has a step table: steps are matched by name, and
   values are compared relative to the start of their step. Otherwise they are compared by tick.
+
+Among several possible matches, those with equal content win. Otherwise one more `read` in front of
+twenty others would make each of them look changed: 21 notes in the prototype instead of 2.
 
 The matching only explains. Whether the test passes is always decided tick by tick.
 
@@ -176,13 +194,13 @@ Each place is still marked.
 
 1. **Views can't change the result.** Comparing takes two recordings and the tolerances, never a
    view. The types ensure it.
-2. **A change report is complete.** Applied to the old recording, it gives exactly the new one. It is
-   empty exactly if the two are equal.
+2. **A change report is complete.** Applied to the old recording, it gives the new one, except for
+   differences within the tolerance. It is empty exactly if the test passes.
 3. **A first picture is complete.** Every value is covered by a mark or by a stated omission.
 4. **A picture depends only on the file** and the version of wavesnap.
 
-Rule 2 was tried on prototypes of the message list and of the step table with one signal, on
-200 000 random pairs each. The others are untested.
+Rule 2 was tried on prototypes, without tolerances: messages with fields, and a step table with one
+signal, on 200 000 random pairs each. The others are untested.
 
 ## The file
 
@@ -198,6 +216,8 @@ signal level real prec=1 unit=l
 signal seq.step enum
 signal temp real prec=1 unit=°C
 signal valve bool
+field open.position int u8 unit=%
+field open.ramp int u16 unit=ms
 
 @0
   heater=0
@@ -208,14 +228,14 @@ signal valve bool
 @3
   seq.step=Fill
   valve=1
-  plc -> valve: open
+  plc -> valve: open position=80 ramp=500
 @4
   level=1.0
   valve -> plc: opened
   * operator confirmed
 end @40
 
-tolerance temp 0.5
+tolerance signal temp 0.5
 
 view
 title "Batch: fill, heat, drain"
@@ -227,8 +247,8 @@ sequence plc valve heater
 ```
 
 - **Data** goes up to `end`. A test fails exactly if this part would change, except for values within
-  the tolerance. That is why signals are sorted by name and enum labels aren't listed: the order of
-  declarations is not data.
+  the tolerance. That is why signals and fields are sorted by name and enum labels aren't listed: the
+  order of declarations is not data.
 - **Tolerances** repeat what the test says, so that the review tool compares the same way. The test
   is the authority.
 - **The view** is everything after `view`.
@@ -264,6 +284,8 @@ that may differ in the last digit, so that has to be checked.
 | `Waveform` | `Recording` |
 | `assert_waveform(name, &waveform)` | `assert_snapshot(name, &recording, &view)` |
 | `rec.radix`, `scale`, `interpolation`, `guide`, `describe`, `marker`, `ruler` | methods of the view |
+| the same options in `sample!` | methods of the view; `prec`, `unit` and `tolerance` stay |
+| | `rec.message`, `rec.message_with` |
 | `rec.unit`, `tolerance`, `log` | stay |
 | `Event::rise(..)`, for markers and rulers | `Edge::rise(..)`, as "event" now means a message or log entry |
 
@@ -274,7 +296,7 @@ Each step leaves everything working:
 1. Separate data, tolerances and view: types, comparison, file format, rewriting on a pass.
 2. Exact values in change reports, stated omissions, and rules 1 and 3 as tests.
 3. The step table, with changes described step by step.
-4. Messages and the sequence diagram.
+4. Messages with fields, and the sequence diagram.
 5. `cargo wavesnap check`, and the counts when accepting.
 6. Release.
 
@@ -290,13 +312,7 @@ messages that take time.
 - **A list of everything hidden at the end of the picture.** Nobody reads it. Omissions are stated
   where they are.
 - **A checksum of the data in the image.** An edited image would keep it. Redrawing finds both.
-
-## Open questions
-
-1. **Is one text enough for a message?** The alternative is a name with separate fields, so that
-   `start speed=50` → `start speed=60` is shown as one changed field instead of one message gone and
-   one new.
-2. **Does every test have to name its view?** Proposed: yes, `&View::default()` at least, as choosing
-   the representation is part of writing the test.
-3. **Is moving the drawing options out of `sample!` acceptable?** The rule about recorder and view
-   becomes simple, but `pressure: prec(2).unit("bar").scale(..)` is split into two places.
+- **Messages as plain text.** `start speed=50` → `start speed=60` would be one message gone and one
+  new, and a number in it could have no tolerance.
+- **Drawing options next to the recorded values** (`pressure: prec(2).unit("bar").scale(..)`). It is
+  shorter, but blurs the rule that the recorder can fail a test and the view can't.
