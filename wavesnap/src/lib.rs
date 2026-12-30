@@ -42,7 +42,7 @@
 //! # Concepts
 //!
 //! - **Time** is discrete: [`Tick`]s, starting at 0. A [`Timebase`] says what a tick means in
-//!   real time; it is only used for display.
+//!   real time, for display.
 //! - **Signals** have a name ([`SignalPath`], dots form groups), a [`Kind`] and display/compare
 //!   hints, bundled in a [`SignalDecl`].
 //! - **Values** ([`Value`]) are stored as change points only (sample-and-hold). Every signal
@@ -50,7 +50,7 @@
 //! - **Reals** are fixed-point numbers. Floats are rounded once, when recorded (half to even,
 //!   based on the exact binary value), so comparisons and files are exact and platform-independent.
 //! - A [`Waveform`] is immutable and always **canonical**: the same signal history always has
-//!   exactly one representation. Derived `==` therefore compares histories.
+//!   exactly one representation. [`diff()`] compares two waveforms the way a snapshot test does.
 //!
 //! # Recording
 //!

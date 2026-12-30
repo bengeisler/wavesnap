@@ -13,7 +13,7 @@ use std::ops::Range;
 use super::layout::{Axis, Column, Piece};
 use super::plot::{
     Lane, LaneItem, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, nice_step,
-    starts_sample,
+    starts_sample, truncate, visible_span,
 };
 use super::{Drawing, TermOptions};
 use crate::diff::Diff;
@@ -27,6 +27,10 @@ const MAX_LABEL: usize = 32;
 const MIN_WAVE: usize = 10;
 /// Discrete axes with up to this many levels get one row per level.
 const ROW_PER_LEVEL: usize = 8;
+/// Most rows of a discrete plot: 128 levels at their own height, more share dots.
+const MAX_LEVEL_ROWS: usize = 32;
+/// Most rows of an int or real plot, whatever [`TermOptions::plot_rows`] says.
+const MAX_PLOT_ROWS: usize = 256;
 
 /// The characters to draw with.
 struct Glyphs {
@@ -153,13 +157,14 @@ struct TermAxis {
 
 impl TermAxis {
     /// Continuous axes get `plot_rows` rows; discrete ones a row per level up to
-    /// [`ROW_PER_LEVEL`] levels, else four levels per row (one braille dot row each).
-    fn new(y: YAxis, plot_rows: usize) -> Self {
+    /// [`ROW_PER_LEVEL`] levels, else four levels per row (one braille dot row each), up to
+    /// [`MAX_LEVEL_ROWS`] rows.
+    fn new(y: YAxis, plot_rows: usize, ellipsis: char) -> Self {
         let (rows, row_per_level) = match y.level_count() {
             None if y.is_flat() => (1, false),
             None => (plot_rows, false),
             Some(n) if n <= ROW_PER_LEVEL => (n.max(1), true),
-            Some(n) => (n.div_ceil(4).max(ROW_PER_LEVEL), false),
+            Some(n) => (n.div_ceil(4).clamp(ROW_PER_LEVEL, MAX_LEVEL_ROWS), false),
         };
         let mut axis = TermAxis {
             y,
@@ -171,7 +176,7 @@ impl TermAxis {
         for (position, text) in ticks {
             let row = axis.dot_row(position) / 4;
             if axis.labels[row].is_none() {
-                axis.labels[row] = Some(text);
+                axis.labels[row] = Some(truncate(&text, axis.y.label_width(), ellipsis));
             }
         }
         axis
@@ -246,14 +251,14 @@ fn label_width(picture: &Picture) -> usize {
 /// Lays out the time axis and draws all tracks and the time axis.
 fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
     let glyphs = if opts.ascii { &ASCII } else { &UNICODE };
-    let plot_rows = opts.plot_rows.max(1);
+    let plot_rows = opts.plot_rows.clamp(1, MAX_PLOT_ROWS);
     let tracks = &picture.tracks;
     let y_axes: Vec<Vec<TermAxis>> = tracks
         .iter()
         .map(|t| {
             t.axes()
                 .into_iter()
-                .map(|y| TermAxis::new(y, plot_rows))
+                .map(|y| TermAxis::new(y, plot_rows, glyphs.ellipsis))
                 .collect()
         })
         .collect();
@@ -350,52 +355,60 @@ fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
     }
 }
 
-/// A marker or ruler lane: `▼` per marker, `├── 50 ms ──┤` per ruler measurement (the
-/// length after the bracket if it doesn't fit inside).
+/// A marker or ruler lane: `▼` per marker, `├── 50 ms ──┤` per ruler measurement. A length that
+/// doesn't fit inside goes next to the bracket, and is left out if there is no room either: a
+/// cut-off number would be misread. A bracket that is open at the edge goes on outside.
 fn lane_line(view: &View, lane: &Lane) -> Line {
-    let g = view.glyphs;
     let mut cells = vec![BLANK; view.columns.len()];
-    let mut put = |i: usize, ch: char| {
-        if let Some(cell) = cells.get_mut(i) {
-            cell.ch = ch;
-        }
-    };
+    let [open, fill, close, single] = view.glyphs.ruler;
+    let mut lengths = Vec::new();
     for item in &lane.items {
         match item {
             LaneItem::At(tick) => {
                 if let Some(i) = column_of(&view.columns, *tick) {
-                    put(i, g.marker);
+                    cells[i].ch = view.glyphs.marker;
                 }
             }
             LaneItem::Span(range, length) => {
-                let (Some(a), Some(b)) = (
-                    column_of(&view.columns, range.start),
-                    column_of(&view.columns, range.end),
-                ) else {
+                let Some(((a, starts), (b, ends))) = visible_span(&view.columns, range) else {
                     continue;
                 };
-                let [open, fill, close, single] = g.ruler;
-                if a == b {
-                    put(a, single);
-                } else {
-                    put(a, open);
-                    for i in a + 1..b {
-                        put(i, fill);
-                    }
-                    put(b, close);
+                for cell in &mut cells[a..=b] {
+                    cell.ch = fill;
                 }
-                let text = format!(" {length} ");
-                let len = text.chars().count();
-                let inside = b.saturating_sub(a + 1);
-                let from = if inside >= len + 2 {
-                    a + 1 + (inside - len) / 2
-                } else {
-                    b + 1
-                };
-                for (j, ch) in text.chars().enumerate() {
-                    put(from + j, ch);
+                if starts {
+                    cells[a].ch = open;
                 }
+                if ends {
+                    cells[b].ch = if a == b && starts { single } else { close };
+                }
+                lengths.push((a, b, length));
             }
+        }
+    }
+    for (a, b, length) in lengths {
+        let len = length.chars().count();
+        // With a blank on each side.
+        let text = format!(" {length} ");
+        let inside = b.saturating_sub(a + 1);
+        // Blank, or beyond the edge.
+        let free = |from: usize, to: usize| {
+            let to = to.min(cells.len());
+            cells[from.min(to)..to].iter().all(|c| c.ch == ' ')
+        };
+        let from = if inside >= len + 4 {
+            a + 1 + (inside - (len + 2)) / 2
+        } else if b + 1 + len < cells.len() && free(b + 1, b + len + 3) {
+            b + 1
+        } else if a > len && free(a - len - 1, a) && (a < len + 2 || free(a - len - 2, a)) {
+            a - len - 1
+        } else {
+            continue;
+        };
+        // On the left, the text starts without its first blank: there may be no column for it.
+        let text = if from < a { &text[1..] } else { &text[..] };
+        for (cell, ch) in cells[from..].iter_mut().zip(text.chars()) {
+            cell.ch = ch;
         }
     }
     Line::new(lane.label.clone(), "", String::new(), cells)
@@ -488,7 +501,7 @@ fn push_rows(
 /// The text legend below a plot: one line per `#n` entry, cut to the plot width.
 fn push_legend(lines: &mut Vec<Line>, view: &View, axis: &TermAxis) {
     for entry in &axis.y.legend {
-        let text = super::plot::truncate(entry, view.columns.len(), view.glyphs.ellipsis);
+        let text = truncate(entry, view.columns.len(), view.glyphs.ellipsis);
         let cells = text
             .chars()
             .map(|ch| Cell {
@@ -1109,11 +1122,114 @@ mod tests {
             w: &w,
             id: state.id(),
         };
-        let axis = TermAxis::new(YAxis::new(&[side]), 4);
+        let axis = TermAxis::new(YAxis::new(&[side]), 4, '…');
         assert_eq!(axis.rows, 8);
         let positions: std::collections::HashSet<usize> =
             (0..20).map(|i| axis.dot_row(f64::from(i))).collect();
         assert_eq!(positions.len(), 20, "every level has its own dot row");
+    }
+
+    #[test]
+    fn ruler_lengths_are_whole_or_left_out() {
+        // Pulses of 3 cycles (30 ms), `period` apart.
+        let draw_ruler = |ends: u64, period: u64, range: Option<Range<Tick>>| {
+            let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
+            let on = rec.bool("on");
+            rec.ruler("r", crate::Event::rise("on"), crate::Event::fall("on"));
+            for t in 0..ends {
+                rec.tick(t);
+                rec.set(on, t % period >= period - 4 && t % period < period - 1);
+            }
+            let o = TermOptions { range, ..opts(40) };
+            super::waveform(&rec.finish(), &o).lanes[0].clone()
+        };
+        for ends in 20..34 {
+            let line = draw_ruler(ends, 20, None);
+            assert!(
+                !line.contains("30") || line.contains("30 ms"),
+                "{ends}: {line:?}"
+            );
+        }
+        let close = draw_ruler(30, 5, None);
+        assert!(!close.contains('3'), "no room between them: {close:?}");
+        // The end at tick 19 is not shown: the bracket is open, the length on the left.
+        let cut = draw_ruler(40, 20, Some(Tick(0)..Tick(18)));
+        assert!(cut.ends_with("30 ms ├─"), "{cut:?}");
+    }
+
+    #[test]
+    fn many_levels_are_limited() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let note = rec.text("note");
+        for t in 0..5000 {
+            rec.tick(t);
+            rec.set(note, &format!("a rather long message {t}"));
+        }
+        let drawing = super::waveform(&rec.finish(), &opts(80));
+        assert!(drawing.plots.len() < 80, "{} lines", drawing.plots.len());
+    }
+
+    #[test]
+    fn ascii_cuts_labels_with_ascii() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let state = rec.enumeration("state", ["WaitingForTheOperator"]);
+        rec.set(state, "WaitingForTheOperator");
+        let o = TermOptions {
+            ascii: true,
+            ..opts(60)
+        };
+        let text = waveform(&rec.finish(), &o);
+        assert!(
+            text.is_ascii() && text.contains("WaitingForTheOp~ +"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn huge_options_are_clamped() {
+        let o = TermOptions {
+            plot_rows: usize::MAX,
+            ..opts(80)
+        };
+        let drawing = super::waveform(&pump(3, None, 16), &o);
+        assert!(drawing.plots.len() < 1000);
+    }
+
+    #[test]
+    fn control_characters_from_files_never_reach_the_terminal() {
+        // Snapshot files may contain them, escaped; the parser accepts them.
+        let file = "---\nversion: 2\ndescription: \"line one\\nline \\u{1b}[31mtwo\"\ntime-unit: tick\n---\n\
+             signal n int u8 unit=\"a\\nb\"\n\
+             signal state enum \"Not\\nReady\"\n\
+             marker \"m\\u{1b}[2J\" n:change\n\n\
+             @0\n  n=1\n  state=\"Not\\nReady\"\n@1\n  n=2\nend @2\n";
+        let w = file
+            .parse::<crate::format::Snapshot>()
+            .unwrap_or_else(|e| panic!("{e}"))
+            .waveform;
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.bool("n");
+        let other = rec.finish();
+        let d = compute_diff(&w, &other);
+        for drawing in [
+            super::waveform(&w, &opts(80)),
+            super::diff(&w, &other, &d, &opts(80)),
+        ] {
+            let lines = (drawing.description.iter())
+                .chain(&drawing.lanes)
+                .chain(&drawing.plots)
+                .chain(&drawing.axis)
+                .chain(&drawing.notes);
+            for line in lines {
+                assert!(!line.contains(char::is_control), "{line:?}");
+            }
+        }
+        let drawing = super::waveform(&w, &opts(80));
+        let description = drawing.description.as_deref();
+        assert_eq!(description, Some("line one line \u{fffd}[31mtwo"));
+        let id = w.lookup("state").unwrap();
+        let shown = w.decl(id).format_value(w.value_at(id, Tick(0)));
+        assert_eq!(shown, "Not Ready");
     }
 
     fn strip_ansi(line: &str) -> String {

@@ -1,5 +1,5 @@
 ---
-source: crates/wavesnap/tests/format.rs
+source: wavesnap/tests/format.rs
 ---
 error: end @3 must be after the last change at @3
   --> end-too-early.wave:14:6

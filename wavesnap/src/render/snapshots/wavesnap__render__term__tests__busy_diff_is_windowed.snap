@@ -1,5 +1,5 @@
 ---
-source: crates/wavesnap/src/render/term.rs
+source: wavesnap/src/render/term.rs
 expression: "diff(&old, &new, &compute_diff(&old, &new), &opts(60))"
 ---
 clk  accepted 1 ┤ ⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆⡖⡆

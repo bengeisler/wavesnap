@@ -23,14 +23,22 @@
 //!   y-axis labels in the gutter:
 //!   - ints and reals: [`TermOptions::plot_rows`] high (one row if the value never changes),
 //!     labelled with the smallest and largest value and round values in between, linear or
-//!     [`Scale::SymLog`](crate::Scale::SymLog) (labels at powers of ten);
+//!     [`Scale::SymLog`](crate::Scale::SymLog) (labels at powers of ten). With
+//!     [`Interpolation::Linear`](crate::Interpolation::Linear), straight lines join the values
+//!     instead of steps;
 //!   - bools: two levels, `0` and `1`;
 //!   - enums: one level per variant, labelled with its name;
 //!   - texts: one level per distinct text, in order of first appearance; labelled with the text
 //!     if all texts are short, else `#0`, `#1`, … with one legend line per text below the plot.
 //!
-//!   Up to 8 levels get a row each; more share rows (4 levels per row). Undefined values (`x`)
-//!   leave a gap. With [`TermOptions::ascii`], plots use `*`.
+//!   Up to 8 levels get a row each; more share rows (4 levels per row, at most 32 rows), and with
+//!   very many, only some are labelled. Undefined values (`x`) leave a gap. With
+//!   [`TermOptions::ascii`], plots use `*`.
+//! - **Guides** (see [`Recorder::guide`](crate::Recorder::guide)) are drawn as dotted lines in the
+//!   plot of their target, which grows to include them, with their values labelled (up to 16) and
+//!   their names below.
+//! - **Description, markers and rulers** go above the plots: a line of text, then one lane per
+//!   marker (`▼`) and ruler (`├── 50 ms ──┤`). A ruler's length is left out where it doesn't fit.
 //! - **Time axis** at the bottom, with round tick numbers and the time unit.
 //! - **Width:** if every tick fits, ticks get 1–4 columns each. Otherwise quiet stretches (no
 //!   change in any shown signal) are folded to `⋯` on the axis, and if that's not enough, a
@@ -39,7 +47,12 @@
 //! - **Diffs:** only differing signals. Accepted and new plot one above the other (tags
 //!   `accepted`/`new`) on a shared y-axis, `━` under the ticks where they differ; with colors,
 //!   both in one plot (accepted dim, new red where it differs). Below: kind changes, a different
-//!   end, and other differences such as hints.
+//!   end, differing log entries, and other differences such as hints.
+//! - **Log entries** of a plain view are listed below the axis, with their time.
+//!
+//! Control characters (a snapshot file may contain them) are never printed: line breaks become
+//! spaces, others `�`. Widths are counted in characters, so characters that take two columns in a
+//! terminal, such as CJK, shift the rest of their line.
 
 mod layout;
 mod plot;
@@ -54,24 +67,29 @@ use crate::diff::Diff;
 use crate::time::Tick;
 use crate::waveform::Waveform;
 
-/// How to draw for the terminal.
+/// How to draw for the terminal. Start from [`default`](Self::default) or
+/// [`from_env`](Self::from_env) and change what you need; every field has a method of the same
+/// name.
 ///
 /// ```
 /// use wavesnap::render::TermOptions;
 ///
-/// let opts = TermOptions { width: 60, ..TermOptions::default() };
-/// assert!(!opts.color && !opts.ascii);
+/// let opts = TermOptions::default().width(60).color(true);
+/// assert_eq!(opts.width, 60);
+/// assert!(opts.color && !opts.ascii);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 #[allow(clippy::struct_excessive_bools, reason = "independent options")]
 pub struct TermOptions {
-    /// Maximum line width in columns, labels included.
+    /// Line width in columns, labels included. Plots are at least 10 columns wide, however
+    /// little room the labels leave, and notes and the description are never cut.
     pub width: usize,
     /// Use ANSI colors: accepted values dim, new values red where they differ.
     pub color: bool,
     /// Use ASCII instead of Unicode block, box and braille characters.
     pub ascii: bool,
-    /// Height of int and real plots in rows. Each row has 4 levels (braille dots).
+    /// Height of int and real plots in rows, 1 to 256. Each row has 4 levels (braille dots).
     pub plot_rows: usize,
     /// Show only these ticks, as wide as fits (zoomed in). `None`: all ticks, with quiet
     /// stretches folded and, if that's not enough, a window around the first difference.
@@ -145,6 +163,64 @@ impl TermOptions {
             ..Self::default()
         }
     }
+
+    /// Sets [`width`](Self#structfield.width).
+    #[must_use]
+    pub fn width(mut self, width: usize) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// Sets [`color`](Self#structfield.color).
+    #[must_use]
+    pub fn color(mut self, color: bool) -> Self {
+        self.color = color;
+        self
+    }
+
+    /// Sets [`ascii`](Self#structfield.ascii).
+    #[must_use]
+    pub fn ascii(mut self, ascii: bool) -> Self {
+        self.ascii = ascii;
+        self
+    }
+
+    /// Sets [`plot_rows`](Self#structfield.plot_rows).
+    #[must_use]
+    pub fn plot_rows(mut self, plot_rows: usize) -> Self {
+        self.plot_rows = plot_rows;
+        self
+    }
+
+    /// Sets [`range`](Self#structfield.range): a range of ticks, or `None` for all.
+    ///
+    /// ```
+    /// use wavesnap::Tick;
+    /// use wavesnap::render::TermOptions;
+    ///
+    /// let opts = TermOptions::default().range(Tick(25)..Tick(35));
+    /// assert_eq!(opts.range, Some(Tick(25)..Tick(35)));
+    /// assert_eq!(opts.range(None).range, None);
+    /// ```
+    #[must_use]
+    pub fn range(mut self, range: impl Into<Option<Range<Tick>>>) -> Self {
+        self.range = range.into();
+        self
+    }
+
+    /// Sets [`context`](Self#structfield.context).
+    #[must_use]
+    pub fn context(mut self, context: bool) -> Self {
+        self.context = context;
+        self
+    }
+
+    /// Sets [`overlay`](Self#structfield.overlay).
+    #[must_use]
+    pub fn overlay(mut self, overlay: bool) -> Self {
+        self.overlay = overlay;
+        self
+    }
 }
 
 /// Draws all signals of a waveform.
@@ -164,7 +240,7 @@ impl TermOptions {
 ///     rec.set(level, if running { (t as u16 - 3).min(4) * 25 } else { 0 });
 ///     rec.set(state, if running { "Run" } else { "Idle" });
 /// }
-/// let opts = TermOptions { width: 60, plot_rows: 3, ..TermOptions::default() };
+/// let opts = TermOptions::default().width(60).plot_rows(3);
 /// let text = terminal(&rec.finish(), &opts);
 /// assert_eq!(text.lines().collect::<Vec<_>>(), [
 ///     "pump.on       1 ┤         ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
@@ -211,7 +287,7 @@ pub fn terminal(waveform: &Waveform, opts: &TermOptions) -> String {
 ///     rec.finish()
 /// }
 /// let (old, new) = (record(3), record(5));
-/// let opts = TermOptions { width: 60, plot_rows: 3, ..TermOptions::default() };
+/// let opts = TermOptions::default().width(60).plot_rows(3);
 /// let text = terminal_diff(&old, &new, &diff(&old, &new), &opts);
 /// assert_eq!(text.lines().collect::<Vec<_>>(), [
 ///     "pump.on    accepted    1 ┤      ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
@@ -244,7 +320,7 @@ pub fn terminal_diff(old: &Waveform, new: &Waveform, diff: &Diff, opts: &TermOpt
 
 /// A terminal drawing in parts, for interactive views that scroll the plots but keep the time
 /// axis in place, or that mark a time cursor. [`terminal`] and [`terminal_diff`] print it
-/// whole: plots, axis, notes.
+/// whole: description, lanes, plots, axis, notes.
 ///
 /// ```
 /// use wavesnap::render::{TermOptions, draw};
@@ -257,7 +333,7 @@ pub fn terminal_diff(old: &Waveform, new: &Waveform, diff: &Diff, opts: &TermOpt
 /// rec.set(on, true);
 /// rec.set(level, 7);
 /// rec.tick(9);
-/// let opts = TermOptions { width: 40, ..TermOptions::default() };
+/// let opts = TermOptions::default().width(40);
 /// let drawing = draw(&rec.finish(), &opts);
 ///
 /// // pump.on: 2 rows; pump.level: 1 row, as it only ever has one value.
@@ -283,8 +359,8 @@ pub struct Drawing {
     pub signals: Vec<(String, Range<usize>)>,
     /// The time axis below the plots: marks, and tick numbers with the time unit.
     pub axis: Vec<String>,
-    /// Lines below the axis: what is not shown (windowing), kind changes, a different end, other
-    /// differences.
+    /// Lines below the axis: what is not shown (windowing), log entries (in diffs, the differing
+    /// ones), kind changes, a different end, other differences.
     pub notes: Vec<String>,
     /// The character column where plots start (after labels, tags and y labels).
     pub plot_x: usize,
@@ -338,13 +414,13 @@ pub fn draw(waveform: &Waveform, opts: &TermOptions) -> Drawing {
 /// let d = diff(&old, &new);
 ///
 /// // Only differing signals by default; `context` adds the others.
-/// let opts = TermOptions { width: 60, ..TermOptions::default() };
+/// let opts = TermOptions::default().width(60);
 /// assert_eq!(draw_diff(&old, &new, &d, &opts).signals.len(), 1);
-/// let opts = TermOptions { context: true, ..opts };
+/// let opts = opts.context(true);
 /// assert_eq!(draw_diff(&old, &new, &d, &opts).signals.len(), 2);
 ///
 /// // `range` zooms in: here 10 ticks over the plot width.
-/// let opts = TermOptions { range: Some(Tick(25)..Tick(35)), ..opts };
+/// let opts = opts.range(Tick(25)..Tick(35));
 /// let drawing = draw_diff(&old, &new, &d, &opts);
 /// assert_eq!(drawing.shown, Tick(25)..Tick(35));
 /// ```

@@ -130,11 +130,13 @@ pub enum Outcome {
     /// The snapshot matches.
     Match,
     /// `WAVESNAP_UPDATE=always`: the snapshot was missing or differed and has been written.
+    #[non_exhaustive]
     Accepted {
         /// The written snapshot.
         path: PathBuf,
     },
     /// There is no accepted snapshot yet.
+    #[non_exhaustive]
     New {
         /// The snapshot's name.
         name: String,
@@ -146,6 +148,7 @@ pub enum Outcome {
         pending: Option<PathBuf>,
     },
     /// The snapshot differs.
+    #[non_exhaustive]
     Mismatch {
         /// The snapshot's name.
         name: String,

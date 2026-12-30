@@ -6,18 +6,18 @@ keywords = ["snapshot", "testing", "waveform", "cargo-subcommand"]
 categories = ["development-tools::testing", "development-tools::cargo-plugins"]
 edition.workspace = true
 license.workspace = true
-readme = "../README.md"
 repository.workspace = true
-rust-version.workspace = true
+# Higher than the library's: ratatui needs it.
+rust-version = "1.88"
 
 [dependencies]
-clap.workspace = true
+clap = { version = "4.6.10", features = ["derive"] }
 console = { version = "0.16.6", default-features = false, features = ["std"] }
 ratatui = "0.30.2"
 wavesnap = { version = "0.1.0", path = "../wavesnap" }
 
 [dev-dependencies]
-insta = "1.49.0"
+insta.workspace = true
 
 [lints]
 workspace = true

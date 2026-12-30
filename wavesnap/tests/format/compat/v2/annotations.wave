@@ -1,0 +1,23 @@
+---
+version: 2
+description: "pump starts, then runs 30 cycles"
+time-unit: cycle
+period: 10ms
+---
+signal pump.on bool
+signal pump.state enum Idle Run
+marker start pump.on:rise
+marker "state change" pump.state:change
+ruler "run time" pump.state=Run pump.state=Idle
+
+@0
+  pump.on=0
+  pump.state=Idle
+@3
+  pump.on=1
+@5
+  pump.state=Run
+@35
+  pump.on=0
+  pump.state=Idle
+end @40

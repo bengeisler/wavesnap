@@ -14,7 +14,7 @@
 //! The builder never decides whether something is acceptable for its caller. It reports what
 //! happened via [`SetOutcome`] and [`BuildError`]:
 //!
-//! | Event | Recorder | Parser (planned) |
+//! | Event | Recorder | Parser |
 //! |---|---|---|
 //! | [`SetOutcome::Unchanged`] | ignore | error: file not canonical |
 //! | [`SetOutcome::Replaced`] | ignore: last write wins | error: duplicate assignment |
@@ -38,7 +38,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use super::{Trace, Waveform};
+use super::{LogEntry, Trace, Waveform};
 use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::signal::{
     CompareHint, DisplayHint, Kind, KindError, SignalDecl, SignalId, SignalPath, validate_label,
@@ -65,7 +65,7 @@ pub(crate) struct WaveformBuilder {
     description: Option<Box<str>>,
     annotations: Vec<Annotation>,
     /// Log entries in order; ticks never decrease.
-    log: Vec<(Tick, Box<str>)>,
+    log: Vec<LogEntry>,
 }
 
 /// What a [`WaveformBuilder::set`] did.
@@ -92,6 +92,11 @@ pub(crate) enum BuildError {
     Kind {
         path: SignalPath,
         source: KindError,
+    },
+    /// A hint that doesn't fit the signal's kind.
+    Hint {
+        path: SignalPath,
+        message: String,
     },
     UnknownSignal(SignalId),
     Value {
@@ -125,6 +130,7 @@ impl fmt::Display for BuildError {
                 "signal `{path}` conflicts with `{other}`: a signal can't also be a group"
             ),
             BuildError::Kind { path, source } => write!(f, "signal `{path}`: {source}"),
+            BuildError::Hint { path, message } => write!(f, "signal `{path}`: {message}"),
             BuildError::UnknownSignal(id) => {
                 write!(
                     f,
@@ -178,7 +184,10 @@ impl WaveformBuilder {
         if !valid {
             return Err(BuildError::Log(text.into()));
         }
-        self.log.push((self.cursor, text.into()));
+        self.log.push(LogEntry {
+            tick: self.cursor,
+            text: text.into(),
+        });
         Ok(())
     }
 
@@ -238,8 +247,8 @@ impl WaveformBuilder {
             .ok_or(BuildError::UnknownSignal(id))
     }
 
-    /// Mutable access to a signal's display and compare hints. Hints never affect invariants,
-    /// so they may change at any time.
+    /// Mutable access to a signal's display and compare hints, which may change at any time. They
+    /// must still fit the signal's kind afterwards ([`SignalDecl::check_hints`]).
     pub(crate) fn hints_mut(
         &mut self,
         id: SignalId,
@@ -260,24 +269,28 @@ impl WaveformBuilder {
     }
 
     /// Changes a real signal to `prec` decimal places, dividing its values and tolerance by
-    /// `divisor`, which must divide all of them exactly (so values stay distinct and canonical).
+    /// `divisor`. The tolerance must be a multiple of it; values are rounded half to even, and
+    /// change points that end up without a change are dropped.
     pub(crate) fn rescale_real(&mut self, id: SignalId, prec: u8, divisor: i64) {
         let decl = &mut self.signals[id.index()];
         debug_assert!(matches!(decl.kind, Kind::Real { .. }));
         decl.kind = Kind::Real { prec };
         debug_assert_eq!(decl.compare.tolerance % divisor, 0);
         decl.compare.tolerance /= divisor;
-        for (_, value) in &mut self.traces[id.index()] {
+        let trace = &mut self.traces[id.index()];
+        for (_, value) in trace.iter_mut() {
             if let Value::Real(x) = value {
-                debug_assert_eq!(*x % divisor, 0);
-                *x /= divisor;
+                let (q, r) = (x.div_euclid(divisor), x.rem_euclid(divisor));
+                let up = r > divisor - r || (r == divisor - r && q % 2 != 0);
+                *x = q + i64::from(up);
             }
         }
+        trace.dedup_by(|next, kept| next.1 == kept.1);
     }
 
     /// Declares a signal. Allowed at any time; a late signal is `Undefined` before.
     ///
-    /// Checks, in this order: the kind is valid, the path is new, the path is not a group of an
+    /// Checks, in this order: the kind is valid, the hints fit it, the path is new, the path is not a group of an
     /// existing signal (`a` after `a.b`), and no group of the path is an existing signal
     /// (`a.b` after `a`). Path hashing happens only here, never in `set`.
     pub(crate) fn declare(&mut self, decl: SignalDecl) -> Result<SignalId, BuildError> {
@@ -285,14 +298,21 @@ impl WaveformBuilder {
             path: decl.path.clone(),
             source,
         })?;
+        if let Err(message) = decl.check_hints() {
+            return Err(BuildError::Hint {
+                path: decl.path,
+                message,
+            });
+        }
         if self.by_path.contains_key(&decl.path) {
             return Err(BuildError::DuplicatePath(decl.path));
         }
         if self.groups.contains(decl.path.as_str()) {
             let prefix = format!("{}.", decl.path);
             let other = self
-                .by_path
-                .keys()
+                .signals
+                .iter()
+                .map(|d| &d.path)
                 .find(|p| p.as_str().starts_with(&prefix))
                 .expect("group exists only with a member")
                 .clone();
@@ -413,7 +433,7 @@ impl WaveformBuilder {
             .traces
             .iter()
             .filter_map(|t| t.last().map(|(tick, _)| *tick))
-            .chain(self.log.last().map(|(tick, _)| *tick))
+            .chain(self.log.last().map(|entry| entry.tick))
             .max();
         if let Some(last_change) = last_change {
             if end <= last_change {
@@ -452,6 +472,53 @@ mod tests {
 
     fn builder() -> WaveformBuilder {
         WaveformBuilder::new(Timebase::ticks())
+    }
+
+    #[test]
+    fn hints_must_fit_the_kind() {
+        let mut b = builder();
+        let mut hex = bool_decl("on");
+        hex.display.radix = crate::Radix::Hex;
+        assert_eq!(
+            b.declare(hex).unwrap_err().to_string(),
+            "signal `on`: radix needs an int signal, this one is bool"
+        );
+    }
+
+    #[test]
+    fn conflicts_name_the_first_signal_of_the_group() {
+        let mut b = builder();
+        for p in ["a.b", "a.c", "a.d"] {
+            b.declare(bool_decl(p)).unwrap();
+        }
+        assert_eq!(
+            b.declare(bool_decl("a")),
+            Err(BuildError::PathConflict {
+                path: path("a"),
+                other: path("a.b")
+            })
+        );
+    }
+
+    #[test]
+    fn rescaling_rounds_and_drops_lost_changes() {
+        let mut b = builder();
+        let decl = SignalDecl::new(path("d"), Kind::Real { prec: 3 });
+        let d = b.declare(decl).unwrap();
+        for (t, v) in (0..).zip([1000, 1001, 2500, 3500, 3501]) {
+            b.advance(Tick(t)).unwrap();
+            b.set(d, Value::Real(v)).unwrap();
+        }
+        b.rescale_real(d, 0, 1000);
+        let w = b.finish(Tick(5)).unwrap();
+        assert_eq!(
+            w.trace(d).changes(),
+            [
+                (Tick(0), Value::Real(1)),
+                (Tick(2), Value::Real(2)),
+                (Tick(3), Value::Real(4)),
+            ]
+        );
     }
 
     #[test]
@@ -844,6 +911,7 @@ mod tests {
                 BuildError::DuplicatePath(_) => "duplicate",
                 BuildError::PathConflict { .. } => "conflict",
                 BuildError::Kind { .. } => "kind",
+                BuildError::Hint { .. } => "hint",
                 BuildError::UnknownSignal(_) => "unknown",
                 BuildError::Value { .. } => "value",
                 BuildError::NotEnum(_) => "not_enum",

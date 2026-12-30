@@ -9,7 +9,7 @@
 //! | `cargo wavesnap pending` | list pending snapshots (`new` or `changed`) |
 //! | `cargo wavesnap review` | interactive review: list, diff, time cursor, zoom (keys: `?`, see the `tui` module) |
 //! | `cargo wavesnap review --plain` | one diff at a time, press `a`ccept `r`eject `s`kip `q`uit (`A`/`R`/`S`: all remaining); also when piped |
-//! | `cargo wavesnap accept [FILTER]` | accept all pending snapshots whose path contains `FILTER` |
+//! | `cargo wavesnap accept [FILTER]` | accept all pending snapshots whose path contains `FILTER` (a whole path selects just that one) |
 //! | `cargo wavesnap reject [FILTER]` | delete them instead |
 //! | `cargo wavesnap report [--open]` | write an HTML page with all pending snapshots (images, `.wave` diffs, commands) to `target/wavesnap/report.html` |
 //! | `cargo wavesnap show FILE` | draw a snapshot file |
@@ -22,7 +22,7 @@
 //! `target` and hidden directories. Drawings fit the terminal width (`COLUMNS` overrides it)
 //! and use colors on a terminal (`NO_COLOR`, `CLICOLOR_FORCE`).
 //!
-//! Exit codes: 0 success, 1 tests failed or `diff` found differences, 2 error.
+//! Exit codes: 0 success, 1 `diff` found differences, 2 error.
 
 mod pending;
 mod report;
@@ -36,7 +36,7 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand};
 use wavesnap::render::{TermOptions, terminal, terminal_diff};
 
-use crate::pending::{Pending, find, load, matching, workspace_root};
+use crate::pending::{Pending, Problem, find, load, matching, workspace_root};
 
 /// Invoked as `cargo wavesnap ...`: cargo passes `wavesnap` as the first argument.
 #[derive(Parser)]
@@ -135,18 +135,18 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             );
             Ok(ExitCode::SUCCESS)
         }
-        Command::Accept { filter } => resolve(
+        Command::Accept { filter } => Ok(resolve(
             &pending_in(&root())?,
             filter.as_deref(),
             "accepted",
-            Pending::accept,
-        ),
-        Command::Reject { filter } => resolve(
+            |p| p.accept(None),
+        )),
+        Command::Reject { filter } => Ok(resolve(
             &pending_in(&root())?,
             filter.as_deref(),
             "rejected",
             Pending::reject,
-        ),
+        )),
         Command::Report { output, open } => {
             let root = root();
             let pending = pending_in(&root)?;
@@ -186,13 +186,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
     }
 }
 
-/// Accepts or rejects the pending snapshots matching `filter`.
+/// Accepts or rejects the pending snapshots matching `filter`. One that fails doesn't stop the
+/// others.
 fn resolve(
     all: &[Pending],
     filter: Option<&str>,
     done: &str,
-    action: fn(&Pending) -> io::Result<()>,
-) -> Result<ExitCode, String> {
+    action: fn(&Pending) -> Result<(), Problem>,
+) -> ExitCode {
     let selected = matching(all.to_vec(), filter);
     if selected.is_empty() {
         println!(
@@ -200,11 +201,17 @@ fn resolve(
             filter.map_or(String::new(), |f| format!(" match `{f}`"))
         );
     }
+    let mut code = ExitCode::SUCCESS;
     for p in &selected {
-        action(p).map_err(|e| format!("{}: {e}", p.shown))?;
-        println!("{done} {}", p.shown);
+        match action(p) {
+            Ok(()) => println!("{done} {}", p.shown),
+            Err(e) => {
+                eprintln!("error: {}: {e}", p.shown);
+                code = ExitCode::from(2);
+            }
+        }
     }
-    Ok(ExitCode::SUCCESS)
+    code
 }
 
 /// One line per pending snapshot, plus how to review them.
@@ -233,20 +240,24 @@ fn open_in_browser(path: &std::path::Path) -> Result<(), String> {
     } else {
         std::process::Command::new("xdg-open")
     };
-    command
+    let status = command
         .arg(path)
         .status()
-        .map_err(|e| format!("can't open `{}`: {e}", path.display()))
-        .map(|_| ())
+        .map_err(|e| format!("can't open `{}`: {e}", path.display()))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("can't open `{}`: {status}", path.display()))
+    }
 }
 
 /// Terminal options for stdout; the width is the terminal's unless `COLUMNS` is set.
 fn term_options() -> TermOptions {
     let mut opts = TermOptions::from_env_for(&io::stdout());
-    if std::env::var_os("COLUMNS").is_none() {
-        if let Some((_, width)) = console::Term::stdout().size_checked() {
-            opts.width = usize::from(width);
-        }
+    if std::env::var_os("COLUMNS").is_none()
+        && let Some((_, width)) = console::Term::stdout().size_checked()
+    {
+        opts.width = usize::from(width);
     }
     opts
 }

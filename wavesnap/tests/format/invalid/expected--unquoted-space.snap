@@ -1,5 +1,5 @@
 ---
-source: crates/wavesnap/tests/format.rs
+source: wavesnap/tests/format.rs
 ---
 error: expected end of line (values with spaces are quoted)
  --> expected--unquoted-space.wave:3:10

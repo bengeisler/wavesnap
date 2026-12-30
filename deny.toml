@@ -1,0 +1,16 @@
+# Checks of the dependencies, run by CI. Locally:
+# cargo install --locked cargo-deny && cargo deny check advisories licenses sources
+[graph]
+all-features = true
+
+# Security advisories from https://rustsec.org, also unmaintained and yanked crates.
+[advisories]
+yanked = "deny"
+
+# Every license here is permissive. Look at a new one before adding it.
+[licenses]
+allow = ["Apache-2.0", "MIT", "Unicode-3.0", "Zlib"]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

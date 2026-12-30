@@ -120,7 +120,11 @@ impl ParseError {
     /// ```
     #[must_use]
     pub fn message(&self) -> String {
-        self.0.kind.to_string()
+        // The message may quote the file, whose escapes can produce anything.
+        let kind = self.0.kind.to_string();
+        kind.chars()
+            .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+            .collect()
     }
 
     #[cfg(test)]
@@ -152,7 +156,7 @@ impl fmt::Display for ParseError {
         let number = line.to_string();
         let pad = " ".repeat(number.len());
         let path = path.as_deref().unwrap_or("<snapshot>");
-        writeln!(f, "error: {kind}")?;
+        writeln!(f, "error: {}", self.message())?;
         writeln!(f, "{pad}--> {path}:{line}:{}", self.column())?;
         writeln!(f, "{pad} |")?;
 
@@ -270,8 +274,10 @@ impl ErrorKind {
                 BuildError::EndTooEarly { .. } => "end-too-early",
                 BuildError::Annotation { .. } => "invalid-edge",
                 BuildError::Log(_) => "invalid-log",
-                // Prevented by earlier checks: ids come from lookup, ticks are checked first.
-                BuildError::UnknownSignal(_)
+                // Prevented by earlier checks: ids come from lookup, hints and ticks are checked
+                // first.
+                BuildError::Hint { .. }
+                | BuildError::UnknownSignal(_)
                 | BuildError::NotEnum(_)
                 | BuildError::TickBackwards { .. } => "unreachable",
             },
@@ -292,7 +298,7 @@ impl ErrorKind {
 
     /// Every reachable tag. Keep in sync with [`Self::tag`].
     #[cfg(test)]
-    pub(crate) const TAGS: [&'static str; 34] = [
+    pub(crate) const TAGS: [&'static str; 35] = [
         "expected",
         "unexpected-eof",
         "unterminated-quote",
@@ -315,6 +321,7 @@ impl ErrorKind {
         "value-out-of-range",
         "end-too-early",
         "invalid-log",
+        "invalid-edge",
         "change-before-tick",
         "empty-tick",
         "tick-not-increasing",
