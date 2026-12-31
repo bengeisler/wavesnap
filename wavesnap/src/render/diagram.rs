@@ -44,7 +44,7 @@ pub(super) struct Arrow {
 impl Arrow {
     pub(super) fn deviates(&self) -> bool {
         let parts = self.items.iter().flat_map(|item| &item.0);
-        parts.into_iter().any(|(_, tone)| *tone == Tone::Within)
+        parts.into_iter().any(|(_, tone)| *tone == Tone::Allowed)
     }
 
     pub(super) fn differs(&self) -> bool {
@@ -69,12 +69,12 @@ pub(super) enum Tone {
     Name,
     Field,
     Value,
-    /// Both, if the tolerance allows that they aren't the same.
-    Within,
     /// An accepted value that differs.
     Old,
     /// The new one.
     New,
+    /// After both: the tolerance, if it allows that.
+    Allowed,
 }
 
 /// The terminal has an arrow between two values, as colors may be missing.
@@ -86,9 +86,8 @@ enum Medium {
 
 impl Item {
     fn differs(&self) -> bool {
-        self.0
-            .iter()
-            .any(|(_, tone)| matches!(tone, Tone::Old | Tone::New))
+        let has = |tone| self.0.iter().any(|(_, t)| *t == tone);
+        (has(Tone::Old) || has(Tone::New)) && !has(Tone::Allowed)
     }
 
     fn has_both(&self) -> bool {
@@ -334,14 +333,14 @@ impl Layout {
                         x += between.chars().count();
                     }
                     let code = all.unwrap_or(match tone {
-                        Tone::Name | Tone::Value | Tone::Within => "",
-                        Tone::Field => DIM,
+                        Tone::Name | Tone::Value => "",
+                        Tone::Field | Tone::Allowed => DIM,
                         Tone::Old => OLD,
                         Tone::New => NEW,
                     });
                     // As many characters as before, as the place is reserved.
-                    if opts.ascii && *tone == Tone::Within {
-                        canvas.put(x, &text.replace('→', ">").replace('±', "~"), code);
+                    if opts.ascii && *tone == Tone::Allowed {
+                        canvas.put(x, &text.replace('±', "~"), code);
                     } else {
                         canvas.put(x, text, code);
                     }
@@ -389,8 +388,10 @@ pub(super) fn svg(grid: &Grid) -> String {
     let cell_width = |cell: &Shown| match cell {
         Shown::Nothing => 0,
         Shown::Same(cell) => chars(&cell.text),
-        Shown::Within(text) => chars(text),
-        Shown::Differs(old, new) => chars(old) + 1 + chars(new),
+        Shown::Differs(old, new, allowed) => {
+            let allowed = allowed.as_ref().map_or(0, |a| 1 + chars(a));
+            chars(old) + 1 + chars(new) + allowed
+        }
     };
     // Where each column of cells starts.
     let mut columns = Vec::new();
@@ -577,15 +578,16 @@ fn row(
                 let class = if cell.is_start() { "muted" } else { "" };
                 text(body, x, base + 4.0, all.unwrap_or(class), &cell.text);
             }
-            Shown::Within(within) => {
-                text(body, x, base + 4.0, all.unwrap_or(""), within);
-            }
-            Shown::Differs(old, new) => {
+            Shown::Differs(old, new, allowed) => {
                 let gap = (old.chars().count() + 1) as f64 * CHAR;
                 wash(body, "gone", x, base + 4.0, old.chars().count());
                 wash(body, "fresh", x + gap, base + 4.0, new.chars().count());
                 text(body, x, base + 4.0, "gone struck", old);
                 text(body, x + gap, base + 4.0, "fresh strong", new);
+                if let Some(allowed) = allowed {
+                    let gap = gap + (new.chars().count() + 1) as f64 * CHAR;
+                    text(body, x + gap, base + 4.0, "muted", allowed);
+                }
             }
         }
     }
@@ -611,8 +613,8 @@ fn row(
                     (Tone::Name, Some(_)) | (Tone::New, None) => "fresh strong",
                     (_, Some(class)) => class,
                     (Tone::Name, None) => "strong",
-                    (Tone::Field, None) => "muted",
-                    (Tone::Value | Tone::Within, None) => "",
+                    (Tone::Field | Tone::Allowed, None) => "muted",
+                    (Tone::Value, None) => "",
                     (Tone::Old, None) => "gone struck",
                 };
                 if let (Tone::Old | Tone::New, None) = (tone, all) {

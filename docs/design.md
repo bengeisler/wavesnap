@@ -149,8 +149,8 @@ way.
 be exact once it has settled. `sample!` evaluates it at each sample, so it can depend on the state. Then
 that state should be recorded as well: if it lasts longer in the new recording, so does the tolerance.
 
-In a table or at an arrow, there is no band. An allowed deviation is written without color: `1.18 → 1.20
-(±0.05)`. Red and green are for what fails there.
+In a table or at an arrow, there is no band. A difference is a difference there as well, in red and green,
+and the tolerance follows if it allows it: `1.18 → 1.20 (±0.05)`.
 
 There is no tolerance in time (an edge some ticks later).
 
