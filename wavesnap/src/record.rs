@@ -171,6 +171,12 @@ pub trait IntType: SignalType {
     const BITS: u8;
 }
 
+/// Types whose signals are numbers, which can have a [tolerance](Recorder::tolerance): the integer
+/// types (see [`IntType`]) and [`Real`].
+pub trait Numeric: SignalType {}
+
+impl Numeric for Real {}
+
 impl sealed::Sealed for bool {}
 impl SignalType for bool {
     type Arg<'a> = bool;
@@ -205,6 +211,7 @@ impl SignalType for Enum {
 
 macro_rules! int_type {
     ($($t:ty: $signed:expr),*) => {$(
+        impl Numeric for $t {}
         impl sealed::Sealed for $t {}
         impl SignalType for $t {
             type Arg<'a> = $t;
@@ -226,6 +233,7 @@ int_type!(u8: false, u16: false, u32: false, u64: false, i8: true, i16: true, i3
 /// it.
 macro_rules! size_type {
     ($($t:ty: $signed:expr),*) => {$(
+        impl Numeric for $t {}
         impl sealed::Sealed for $t {}
         impl SignalType for $t {
             type Arg<'a> = $t;
@@ -318,14 +326,25 @@ impl Recorder {
 
     fn apply_tolerance(&mut self, id: SignalId, tolerance: f64) -> Result<(), String> {
         let decl = self.builder.decl(id).map_err(|e| e.to_string())?;
-        let Kind::Real { prec } = decl.kind else {
+        let Some(decimals) = decl.kind.decimals() else {
             return Err(format!(
-                "signal `{}` is a {}, tolerance needs a real signal",
+                "signal `{}` is a {}, only numbers have a tolerance",
                 decl.path,
                 decl.kind.keyword()
             ));
         };
-        let units = quantize(tolerance, prec).map_err(|e| format!("tolerance {tolerance}: {e}"))?;
+        // Rounded, it would be another one than the test says, or none at all.
+        if matches!(decl.kind, Kind::Int { .. })
+            && tolerance.is_finite()
+            && tolerance.fract() != 0.0
+        {
+            return Err(format!(
+                "signal `{}` is an int, its tolerance must be a whole number, got {tolerance}",
+                decl.path
+            ));
+        }
+        let units =
+            quantize(tolerance, decimals).map_err(|e| format!("tolerance {tolerance}: {e}"))?;
         if units < 0 {
             return Err(format!("tolerance must not be negative, got {tolerance}"));
         }
@@ -484,10 +503,11 @@ impl Recorder {
         *current = Some(unit.into());
     }
 
-    /// Sets the allowed absolute difference when comparing, rounded to the signal's `prec`.
+    /// Sets the allowed absolute difference of an int or real signal when comparing. For reals, it is
+    /// rounded to the signal's `prec`.
     ///
     /// Values within the tolerance of the accepted snapshot count as equal. The default is 0:
-    /// exact match after rounding. The test, not the snapshot file, is the authority, see
+    /// exact match, for reals after rounding. The test, not the snapshot file, is the authority, see
     /// [`SignalDecl::tolerance`](crate::SignalDecl::tolerance).
     ///
     /// ```
@@ -496,14 +516,19 @@ impl Recorder {
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let p = rec.real("pump.pressure", 2);
     /// rec.tolerance(p, 0.05);
-    /// assert_eq!(rec.finish().decl(p.id()).tolerance, 5); // in units of 0.01
+    /// let raw = rec.int::<u16>("pump.raw_level");
+    /// rec.tolerance(raw, 50);
+    /// let recording = rec.finish();
+    /// assert_eq!(recording.decl(p.id()).tolerance, 5); // in units of 0.01
+    /// assert_eq!(recording.decl(raw.id()).tolerance, 50);
     /// ```
     ///
     /// # Panics
-    /// If `tolerance` is negative, NaN or infinite, or `signal` belongs to another recorder.
+    /// If `tolerance` is negative, NaN or infinite, or not a whole number for an int signal, or
+    /// `signal` belongs to another recorder.
     #[track_caller]
-    pub fn tolerance(&mut self, signal: Signal<Real>, tolerance: f64) {
-        ok(self.apply_tolerance(signal.id, tolerance));
+    pub fn tolerance<T: Numeric>(&mut self, signal: Signal<T>, tolerance: impl Into<f64>) {
+        ok(self.apply_tolerance(signal.id, tolerance.into()));
     }
 
     /// Moves the cursor to tick `t`. Staying at the current tick is a no-op, and ticks may be
@@ -857,6 +882,24 @@ mod tests {
         let mut r = rec();
         let e = r.enumeration("e", [] as [&str; 0]);
         r.set(e, "");
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "signal `raw` is an int, its tolerance must be a whole number, got 0.5"
+    )]
+    fn panics_on_a_fractional_tolerance_of_an_int() {
+        let mut r = Recorder::new(Timebase::ticks());
+        let raw = r.int::<u16>("raw");
+        r.tolerance(raw, 0.5);
+    }
+
+    #[test]
+    #[should_panic(expected = "tolerance must not be negative, got -3")]
+    fn panics_on_a_negative_tolerance_of_an_int() {
+        let mut r = Recorder::new(Timebase::ticks());
+        let raw = r.int::<u16>("raw");
+        r.tolerance(raw, -3);
     }
 
     #[test]

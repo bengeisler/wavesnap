@@ -13,7 +13,7 @@ use std::ops::Range;
 use super::layout::{Axis, Column, Piece};
 use super::plot::{
     LaneItem, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, nice_step,
-    starts_sample, truncate, visible_span,
+    same_type, starts_sample, truncate, visible_span,
 };
 use crate::diff::Diff;
 use crate::recording::Recording;
@@ -138,7 +138,8 @@ fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
     if let Some((old, new, spans)) = track.changed {
         if old.category() == new.category() {
             let shared = axes.next().expect("shared axis");
-            let tolerance = new.decl().tolerance > 0 && !shared.is_flat();
+            let comparable = same_type(old.decl(), new.decl()) && !shared.is_flat();
+            let tolerance = new.decl().tolerance > 0 && comparable;
             specs.push(PlotSpec {
                 axis: shared,
                 curves: vec![(old, Style::Old), (new, Style::New)],
@@ -1135,6 +1136,26 @@ mod tests {
     }
 
     #[test]
+    fn ints_have_a_band_as_well() {
+        let record = |values: [u16; 3]| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let raw = rec.int::<u16>("raw");
+            rec.tolerance(raw, 50);
+            for (t, v) in (0..).zip(values) {
+                rec.tick(t);
+                rec.set(raw, v);
+            }
+            rec.finish()
+        };
+        let (old, new) = (record([200; 3]), record([240, 0, 400]));
+        let svg = diff(&old, &new, &compute_diff(&old, &new), &View::default());
+        assert_eq!(
+            band_of(&svg, 0.0, 400.0).unwrap(),
+            [(0.0, 250.0), (3.0, 250.0), (3.0, 150.0), (0.0, 150.0)]
+        );
+    }
+
+    #[test]
     fn a_wide_tolerance_stays_in_its_plot() {
         // The axis goes from 1.0 to 2.3; 0.8 would be below it, further than the padding.
         let svg = pressure(Interpolation::Step, &[1.0, 1.0, 2.3], 1);
@@ -1156,6 +1177,19 @@ mod tests {
         };
         assert!(!has_band(&svg));
         assert!(has_band(&pressure(Interpolation::Step, &[1.0, 0.5], 1)));
+
+        // An int and a real are never equal, so a tolerance doesn't matter.
+        let mut rec = Recorder::new(Timebase::ticks());
+        let p = rec.int::<u8>("p");
+        rec.set(p, 1);
+        let old = rec.finish();
+        let mut rec = Recorder::new(Timebase::ticks());
+        let p = rec.real("p", 1);
+        rec.tolerance(p, 0.2);
+        rec.set(p, 2.0);
+        let new = rec.finish();
+        let d = compute_diff(&old, &new);
+        assert!(!has_band(&diff(&old, &new, &d, &View::default())));
 
         // Only the unit differs, and the value never changes: there is nothing to compare.
         let constant = |unit| {

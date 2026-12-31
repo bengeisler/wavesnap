@@ -846,23 +846,25 @@ impl YAxis {
     }
 
     /// The lowest and highest position that the tolerance of `new` allows where the accepted recording
-    /// has `value`; `None` if either isn't a real. May reach beyond the axis.
+    /// has `value`; `None` unless both are ints or both reals. May reach beyond the axis.
     pub(super) fn tolerated(
         &self,
         old: &SignalDecl,
         value: &Value,
         new: &SignalDecl,
     ) -> Option<(f64, f64)> {
-        let (Value::Real(_), Kind::Real { prec }) = (value, &new.kind) else {
+        if !same_type(old, new) {
             return None;
-        };
+        }
         let tolerance = Number {
             units: i128::from(new.tolerance),
-            prec: *prec,
+            prec: new.kind.decimals()?,
         };
         let (units, tolerance, prec) = Number::of(old, value)?.aligned(tolerance)?;
         let place = |units| self.place(Number { units, prec });
-        Some((place(units - tolerance), place(units + tolerance)))
+        let low = units.saturating_sub(tolerance);
+        let high = units.saturating_add(tolerance);
+        Some((place(low), place(high)))
     }
 
     /// `position` as a fraction from the bottom (0) to the top (1); 0.5 on a flat axis.
@@ -873,6 +875,11 @@ impl YAxis {
             0.5
         }
     }
+}
+
+/// Whether both are ints, both reals, and so on: values of different types are never equal.
+pub(super) fn same_type(a: &SignalDecl, b: &SignalDecl) -> bool {
+    std::mem::discriminant(&a.kind) == std::mem::discriminant(&b.kind)
 }
 
 /// The key of a bool, enum or text value on a discrete axis: `0`/`1`, the label, the text.

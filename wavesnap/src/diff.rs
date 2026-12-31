@@ -13,7 +13,7 @@ use crate::value::{UNDEFINED, Value};
 /// # When two recordings differ
 ///
 /// A snapshot test fails exactly if accepting the new recording would change the data in the
-/// [snapshot file](crate::format), except for **reals within tolerance**: they are equal if
+/// [snapshot file](crate::format), except for **numbers within tolerance**: ints and reals are equal if
 /// `|old − new| ≤ tolerance`, with the tolerance taken from `new` (in a test, `new` comes from the
 /// test code, which is the authority).
 ///
@@ -325,7 +325,7 @@ fn same_value(old: &Value, od: &SignalDecl, new: &Value, nd: &SignalDecl) -> boo
     match (old, new) {
         (Value::Undefined, Value::Undefined) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
-        (Value::Int(a), Value::Int(b)) => a == b,
+        (Value::Int(a), Value::Int(b)) => a.abs_diff(*b) <= u128::from(nd.tolerance.unsigned_abs()),
         (Value::Text(a), Value::Text(b)) => a == b,
         (Value::Enum(a), Value::Enum(b)) => label(od, *a) == label(nd, *b),
         (Value::Real(a), Value::Real(b)) => {
@@ -653,6 +653,24 @@ pub(crate) mod tests {
         };
         let d = diff(&log(&entries), &log(&entries[1..]));
         assert_eq!((d.log_removed.len(), d.log_added.len()), (1, 0));
+    }
+
+    #[test]
+    fn ints_within_the_tolerance_are_equal() {
+        let raw = |value: i128, tolerance: i32| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let raw = rec.int::<i128>("raw");
+            rec.tolerance(raw, tolerance);
+            rec.set(raw, value);
+            rec.finish()
+        };
+        let equal = |old, new, tolerance| diff(&raw(old, 0), &raw(new, tolerance)).is_empty();
+        assert!(equal(1000, 1050, 50) && equal(1000, 950, 50) && equal(-20, 30, 50));
+        assert!(!equal(1000, 1051, 50) && !equal(1000, 949, 50));
+        assert!(!equal(1000, 1001, 0));
+        assert!(!equal(i128::MIN, i128::MAX, 50), "the distance fits");
+        // The tolerance of the old recording doesn't count.
+        assert!(!diff(&raw(1000, 50), &raw(1001, 0)).is_empty());
     }
 
     #[test]

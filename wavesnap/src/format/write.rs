@@ -79,12 +79,12 @@ pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::
 
     let mut first = true;
     for decl in ids.iter().map(|&id| w.decl(id)) {
-        if let (Kind::Real { prec }, 1..) = (&decl.kind, decl.tolerance) {
+        if let (Some(decimals), 1..) = (decl.kind.decimals(), decl.tolerance) {
             if first {
                 out.write_char('\n')?;
                 first = false;
             }
-            let tolerance = format_fixed(decl.tolerance, *prec);
+            let tolerance = format_fixed(decl.tolerance, decimals);
             writeln!(out, "tolerance signal {} {tolerance}", decl.path)?;
         }
     }

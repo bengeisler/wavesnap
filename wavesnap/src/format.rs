@@ -46,7 +46,7 @@
 //!    `  * <text>`, in their order. Only ticks with changes or log entries appear.
 //! 5. **End:** `end @<tick>`, the exclusive end of the recording.
 //! 6. **Tolerances**, if there are any: a blank line, and one `tolerance signal <path> <value>` line
-//!    per real signal that has one, sorted by path.
+//!    per int or real signal that has one, sorted by path.
 //!
 //! Everything from the declarations to the end is **data**: a test fails exactly if it would change,
 //! except for values within the tolerance. That is why signals are sorted, and the labels an enum

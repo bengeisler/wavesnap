@@ -476,8 +476,8 @@ impl<V: SampleValue> Field<'_, '_, V> {
         self
     }
 
-    /// Allowed absolute difference when comparing a real signal, rounded to its `prec` (see
-    /// [`Recorder::tolerance`]). The default is 0: exact match after rounding.
+    /// Allowed absolute difference when comparing an int or real signal, for reals rounded to `prec`
+    /// (see [`Recorder::tolerance`]). The default is 0: exact match, for reals after rounding.
     ///
     /// ```
     /// use wavesnap::{Recorder, Timebase};
@@ -488,13 +488,14 @@ impl<V: SampleValue> Field<'_, '_, V> {
     /// assert_eq!(w.decl(w.lookup("p").unwrap()).tolerance, 5);
     /// ```
     ///
-    /// With the [`sample!`](crate::sample!) macro: `pressure: prec(2).tolerance(0.05)`.
+    /// With the [`sample!`](crate::sample!) macro: `pressure: prec(2).tolerance(0.05)`, or
+    /// `raw_level: tolerance(50)` for an integer, whose tolerance must be a whole number.
     #[allow(
         clippy::return_self_not_must_use,
         reason = "dropping the guard writes the value; `s.field(..).prec(2);` must not warn"
     )]
-    pub fn tolerance(mut self, tolerance: f64) -> Self {
-        self.opts.tolerance = Some(tolerance);
+    pub fn tolerance(mut self, tolerance: impl Into<f64>) -> Self {
+        self.opts.tolerance = Some(tolerance.into());
         self
     }
 }
@@ -1436,20 +1437,33 @@ mod tests {
 
     #[test]
     fn macro_accepts_tolerance_modifier() {
-        struct P {
+        struct Values {
             p: f64,
+            raw: u16,
+            raws: [Option<i32>; 2],
         }
         let mut rec = Recorder::new(Timebase::ticks());
-        rec.sample_with("", &P { p: 1.0 }, |s, v| {
-            crate::sample!(s, v => { p: prec(1).tolerance(0.3) });
+        let values = Values {
+            p: 1.0,
+            raw: 7,
+            raws: [Some(1), None],
+        };
+        rec.sample_with("", &values, |s, v| {
+            crate::sample!(s, v => { p: prec(1).tolerance(0.3), raw: tolerance(50), raws: tolerance(2) });
         });
         let w = rec.finish();
-        assert_eq!(w.decl(w.lookup("p").unwrap()).tolerance, 3);
+        let tolerances: Vec<_> = (w.signals().iter())
+            .map(|d| (d.path.as_str(), d.tolerance))
+            .collect();
+        assert_eq!(
+            tolerances,
+            [("p", 3), ("raw", 50), ("raws.0", 2), ("raws.1", 2)]
+        );
     }
 
     #[test]
-    #[should_panic(expected = "signal `b` is a bool, tolerance needs a real signal")]
-    fn chained_tolerance_on_non_real_panics() {
+    #[should_panic(expected = "signal `b` is a bool, only numbers have a tolerance")]
+    fn chained_tolerance_on_a_bool_panics() {
         let mut rec = Recorder::new(Timebase::ticks());
         rec.sample_with("", &true, |s, v| {
             s.field("b", *v).tolerance(0.1);

@@ -45,3 +45,4 @@ end @18446744073709551615
 
 tolerance signal count 2
 tolerance signal level 0.05
+tolerance signal mask 50

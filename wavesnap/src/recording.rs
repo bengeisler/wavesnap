@@ -29,7 +29,7 @@ use crate::value::{UNDEFINED, Value};
 /// - per trace: ticks strictly increasing, all before `end`
 /// - per trace: no value equals its predecessor; the first change is not `Undefined`
 ///   (every signal implicitly starts [`Value::Undefined`] at tick 0)
-/// - every value fits its signal's kind; only reals have a tolerance
+/// - every value fits its signal's kind; only ints and reals have a tolerance
 /// - log entries are in order, all before `end`
 ///
 /// `==` compares everything, including tolerances and the order of signals and enum labels. For what

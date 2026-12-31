@@ -88,7 +88,7 @@ pub(crate) enum BuildError {
         path: SignalPath,
         source: KindError,
     },
-    /// A tolerance on a signal that isn't real.
+    /// A tolerance on a signal that isn't a number.
     Tolerance {
         path: SignalPath,
         message: String,
@@ -421,14 +421,28 @@ mod tests {
     }
 
     #[test]
-    fn only_reals_have_a_tolerance() {
+    fn only_numbers_have_a_tolerance() {
         let mut b = builder();
         let mut on = bool_decl("on");
         on.tolerance = 1;
         assert_eq!(
             b.declare(on).unwrap_err().to_string(),
-            "signal `on`: tolerance needs a real signal, this one is bool"
+            "signal `on`: only numbers have a tolerance, this one is bool"
         );
+        let mut raw = SignalDecl::new(
+            path("raw"),
+            Kind::Int {
+                signed: false,
+                bits: 16,
+            },
+        );
+        raw.tolerance = -1;
+        assert_eq!(
+            b.declare(raw.clone()).unwrap_err().to_string(),
+            "signal `raw`: negative tolerance"
+        );
+        raw.tolerance = 1;
+        assert!(b.declare(raw).is_ok());
     }
 
     #[test]

@@ -187,6 +187,15 @@ impl Kind {
         }
     }
 
+    /// The decimal places of a number, 0 for ints; `None` if it isn't one.
+    pub(crate) fn decimals(&self) -> Option<u8> {
+        match self {
+            Kind::Int { .. } => Some(0),
+            Kind::Real { prec } => Some(*prec),
+            Kind::Bool | Kind::Enum { .. } | Kind::Text => None,
+        }
+    }
+
     /// Checks the kind's limits: int widths, `prec ≤ MAX_PREC`, enum labels non-empty and unique.
     ///
     /// Called by the builder on every declaration and by `Recording::check_invariants`.
@@ -275,7 +284,8 @@ pub struct SignalDecl {
     pub kind: Kind,
     /// Physical unit, e.g. `bar`. Part of the data: `2 s` and `2 ms` have the same number.
     pub unit: Option<Box<str>>,
-    /// Allowed absolute difference of [`Kind::Real`] values, in units of the last decimal place.
+    /// Allowed absolute difference of numbers ([`Kind::Int`] and [`Kind::Real`]), in units of the last
+    /// decimal place.
     ///
     /// It decides how values are compared, and is not compared itself. The authority is the test:
     /// when a test compares against a snapshot, the tolerance of the new recording is used.
@@ -296,14 +306,14 @@ impl SignalDecl {
         }
     }
 
-    /// Checks that only reals have a tolerance. Snapshot files can't express others.
+    /// Checks that only numbers have a tolerance. Snapshot files can't express others.
     pub(crate) fn check_tolerance(&self) -> Result<(), String> {
-        match self.kind {
-            Kind::Real { .. } if self.tolerance < 0 => Err("negative tolerance".to_owned()),
-            Kind::Real { .. } => Ok(()),
+        match self.kind.decimals() {
             _ if self.tolerance == 0 => Ok(()),
-            _ => Err(format!(
-                "tolerance needs a real signal, this one is {}",
+            Some(_) if self.tolerance < 0 => Err("negative tolerance".to_owned()),
+            Some(_) => Ok(()),
+            None => Err(format!(
+                "only numbers have a tolerance, this one is {}",
                 self.kind.keyword()
             )),
         }

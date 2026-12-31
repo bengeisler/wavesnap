@@ -47,7 +47,7 @@ pub(crate) fn domain(kind: &Kind) -> Vec<Value> {
     match kind {
         Kind::Bool => values.extend([Value::Bool(false), Value::Bool(true)]),
         Kind::Int { signed: true, .. } => {
-            values.extend([-128, 0, 127].map(Value::Int));
+            values.extend([-128, 0, 4, 127].map(Value::Int));
         }
         Kind::Int { signed: false, .. } => {
             values.extend([0, 1, i128::MAX].map(Value::Int));
@@ -80,7 +80,7 @@ fn decl(i: usize, kind: Kind, unit: Option<&str>, tolerance: bool) -> SignalDecl
     };
     let mut decl = SignalDecl::new(SignalPath::new(&path).unwrap(), kind);
     decl.unit = unit.map(Into::into);
-    if tolerance && matches!(decl.kind, Kind::Real { .. }) {
+    if tolerance && decl.kind.decimals().is_some() {
         decl.tolerance = 5;
     }
     decl

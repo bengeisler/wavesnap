@@ -131,6 +131,10 @@ exactly if accepting would change the data in the file**, except for values with
 The tolerance comes from the test, not from the file. Otherwise accepting a snapshot could loosen it
 unnoticed. It decides how to compare, so changing it alone is no difference.
 
+**Every number can have a tolerance**, ints as well: raw values of analog inputs fluctuate like reals.
+The default is 0, as counters and step numbers have to match. A fraction for an int is an error, since
+rounding it to 0 would go unnoticed.
+
 A passing test doesn't rewrite its snapshot, not even within the tolerance. Values can't creep that
 way.
 

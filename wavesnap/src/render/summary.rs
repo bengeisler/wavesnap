@@ -6,7 +6,7 @@ use std::ops::Range;
 use super::plot::{TimeLabels, kind_text, log_line, one_line, quoted, timebase_text};
 use crate::diff::{Change, Diff, Note};
 use crate::recording::Recording;
-use crate::signal::{Kind, SignalId};
+use crate::signal::SignalId;
 use crate::time::{Tick, Timebase};
 use crate::value::{Value, format_fixed};
 
@@ -83,12 +83,8 @@ fn largest_difference(
     spans: &[Range<Tick>],
 ) -> Option<String> {
     let (o, n) = (old.lookup(path)?, new.lookup(path)?);
-    let prec = |w: &Recording, id: SignalId| match w.decl(id).kind {
-        Kind::Real { prec } => Some(prec),
-        Kind::Int { .. } => Some(0),
-        _ => None,
-    };
-    let (old_prec, new_prec) = (prec(old, o)?, prec(new, n)?);
+    let decimals = |w: &Recording, id: SignalId| w.decl(id).kind.decimals();
+    let (old_prec, new_prec) = (decimals(old, o)?, decimals(new, n)?);
     let digits = old_prec.max(new_prec);
     // Fits: i64 times at most 10⁹.
     let scaled = |value: &Value, prec: u8| match value {

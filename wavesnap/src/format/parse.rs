@@ -229,26 +229,24 @@ fn tolerance(line: &str, builder: &mut RecordingBuilder) -> Result<(), LineError
         )
     };
     let id = builder.lookup(parsed.path).ok_or_else(unknown)?;
-    let Ok(&SignalDecl {
-        kind: Kind::Real { prec },
-        ..
-    }) = builder.decl(id)
-    else {
+    let decl = builder.decl(id).map_err(|_| unknown())?;
+    let Some(decimals) = decl.kind.decimals() else {
         return Err(invalid(
             &parsed.path_span,
-            "only real signals have a tolerance".into(),
+            "only numbers have a tolerance".into(),
         ));
     };
     let value = parsed.value;
-    let units = parse_fixed(&value.text, prec)
+    let units = parse_fixed(&value.text, decimals)
         .filter(|units| *units > 0)
         .ok_or_else(|| {
+            let expected = match decimals {
+                0 => "a positive whole number".to_owned(),
+                n => format!("a positive number with {n} decimal places"),
+            };
             invalid(
                 &value.span,
-                format!(
-                    "invalid tolerance `{}`, expected a positive number with {prec} decimal places",
-                    value.text
-                ),
+                format!("invalid tolerance `{}`, expected {expected}", value.text),
             )
         })?;
     let (_, tolerance) = builder.unit_and_tolerance_mut(id).map_err(|_| unknown())?;

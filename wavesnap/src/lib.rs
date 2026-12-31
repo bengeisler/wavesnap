@@ -139,7 +139,7 @@ pub use diff::{Change, Diff, Note, SignalDiff, diff};
 #[doc(hidden)]
 pub use record::autoref as __private;
 pub use record::{
-    Enum, Field, IntType, Real, Recorder, SampleValue, Sampler, Signal, SignalType, Text,
+    Enum, Field, IntType, Numeric, Real, Recorder, SampleValue, Sampler, Signal, SignalType, Text,
 };
 pub use recording::{LogEntry, Recording, Trace};
 pub use runtime::{Outcome, assert_snapshot, check};
