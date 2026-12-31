@@ -526,8 +526,7 @@ Each step leaves everything working:
 3. The core of the pictures: sections, rows, blocks. `Plot` moves onto it. Still missing: the blocks `span` and
    `band`.
 4. `Table`.
-5. Messages with fields, and `Sequence`. Still missing: a solution for very many messages, such as cyclic
-   telegrams, of which only the changes matter.
+5. Messages with fields, and `Sequence`. Very many, such as cyclic telegrams, are an overview over time.
 6. `ton.review` (done), and the counts when accepting.
 7. The examples, as far as they aren't there yet.
 8. Release.

@@ -80,7 +80,9 @@
 //!   both in one plot (where they differ, accepted red and new green). Below: which signals
 //!   differ and where (`q: differs 110–130 ms`), and what else does: kinds, units, the end, log
 //!   entries.
-//! - **Log entries** of a plain view are listed below the axis, with their time.
+//! - **Log entries** have numbers above the plots, with a line through them, and are listed below the axis.
+//! - **Very many messages** are an overview over time with sequence diagrams of what is unusual, see
+//!   [`Sequence`](crate::Sequence#very-many-messages).
 //!
 //! Control characters (a snapshot file may contain them) are never printed: line breaks become
 //! spaces, others `�`. Widths are counted in characters, so characters that take two columns in a
@@ -98,6 +100,7 @@ mod summary;
 mod svg;
 mod table;
 mod term;
+mod traffic;
 
 use std::io::IsTerminal;
 use std::ops::Range;
@@ -108,6 +111,7 @@ use crate::representation::Output;
 use crate::time::Tick;
 use crate::view::View;
 use table::Grid;
+use traffic::Traffic;
 
 /// The three kinds of pictures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -407,7 +411,7 @@ pub fn terminal_diff(
 
 /// A terminal drawing in parts, for interactive views that scroll the plots but keep the time
 /// axis in place, or that mark a time cursor. [`terminal`] and [`terminal_diff`] print it
-/// whole: title, lanes, plots, axis, close-ups, notes.
+/// whole: title, lanes, plots, axis, notes, close-ups.
 ///
 /// ```
 /// use wavesnap::render::{TermOptions, draw};
@@ -445,12 +449,14 @@ pub struct Drawing {
     /// The rows of a table, or the plot lines of all signals, with blank lines between them; with ANSI colors if
     /// [`TermOptions::color`] is set.
     pub plots: Vec<String>,
-    /// Each signal's path and its lines in [`plots`](Self::plots), top to bottom.
+    /// Each signal's path and its lines in [`plots`](Self::plots), top to bottom. In an overview of very many
+    /// messages, the names of the curves.
     pub signals: Vec<(String, Range<usize>)>,
     /// The time axis below the plots: marks, and tick numbers with the time unit.
     pub axis: Vec<String>,
-    /// Below the axis, the places that are too narrow in the plots, each with its own axis, see
-    /// [`TermOptions::close_ups`].
+    /// Below the notes, the places that are too narrow in the plots, each with its own axis, see
+    /// [`TermOptions::close_ups`]. In an overview of very many messages, always the sequence diagrams of what
+    /// is unusual.
     pub close_ups: Vec<String>,
     /// Lines at the bottom: the log, and what is not shown, or in diffs, everything that differs; then the
     /// legend. With ANSI colors like the plots.
@@ -466,7 +472,7 @@ pub struct Drawing {
 }
 
 impl std::fmt::Display for Drawing {
-    /// Title, legend, lanes, plots, axis, close-ups and notes, one line each.
+    /// Title, legend, lanes, plots, axis, notes and close-ups, one line each.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let lines = self
             .title
@@ -476,8 +482,8 @@ impl std::fmt::Display for Drawing {
             .chain(&self.plots);
         for line in lines
             .chain(&self.axis)
-            .chain(&self.close_ups)
             .chain(&self.notes)
+            .chain(&self.close_ups)
         {
             writeln!(f, "{line}")?;
         }
@@ -488,6 +494,9 @@ impl std::fmt::Display for Drawing {
 /// [`terminal`] in parts, see [`Drawing`].
 #[must_use]
 pub fn draw(recording: &Recording, view: &View, opts: &TermOptions) -> Drawing {
+    if let Some(traffic) = Traffic::of(None, recording, view) {
+        return traffic.terminal(opts);
+    }
     match Kind::of(view, &[recording]) {
         Kind::Text | Kind::Diagram => Grid::of_recording(recording, view).terminal(opts),
         Kind::Curves => term::recording(recording, view, opts),
@@ -533,6 +542,9 @@ pub fn draw_diff(
     view: &View,
     opts: &TermOptions,
 ) -> Drawing {
+    if let Some(traffic) = Traffic::of(Some((old, diff)), new, view) {
+        return traffic.terminal(opts);
+    }
     match Kind::of(view, &[old, new]) {
         Kind::Text | Kind::Diagram => Grid::of_diff(old, new, diff, view).terminal(opts),
         Kind::Curves => term::diff(old, new, diff, view, opts),
@@ -589,6 +601,9 @@ impl Document {
 /// ```
 #[must_use]
 pub fn document(recording: &Recording, view: &View) -> Document {
+    if let Some(traffic) = Traffic::of(None, recording, view) {
+        return traffic.image();
+    }
     match Kind::of(view, &[recording]) {
         Kind::Text => Document::new("md", Grid::of_recording(recording, view).markdown()),
         Kind::Diagram => Document::new("svg", Grid::of_recording(recording, view).svg()),
@@ -639,6 +654,9 @@ pub(crate) fn shows_another(image: &str, recording: &Recording) -> bool {
 /// ```
 #[must_use]
 pub fn document_diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> Document {
+    if let Some(traffic) = Traffic::of(Some((old, diff)), new, view) {
+        return traffic.image();
+    }
     match Kind::of(view, &[old, new]) {
         Kind::Text => Document::new("html", Grid::of_diff(old, new, diff, view).html()),
         Kind::Diagram => Document::new("svg", Grid::of_diff(old, new, diff, view).svg()),

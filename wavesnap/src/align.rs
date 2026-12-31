@@ -12,6 +12,34 @@ pub(crate) enum Pair {
     New(usize),
 }
 
+/// Matches `n` elements with `m` others like [`align`], but if these are too many, those that `anchors` have in
+/// common first, and then only what is between them. `anchors` are pairs in ascending order.
+pub(crate) fn align_many(
+    n: usize,
+    m: usize,
+    anchors: impl FnOnce() -> Vec<(usize, usize)>,
+    equal: impl Fn(usize, usize) -> Option<usize>,
+) -> Vec<Pair> {
+    if n.saturating_mul(m) <= MAX_PAIRS {
+        return align(n, m, equal);
+    }
+    let mut pairs = Vec::new();
+    let (mut from_i, mut from_j) = (0, 0);
+    for (i, j) in anchors().into_iter().chain([(n, m)]) {
+        let between = align(i - from_i, j - from_j, |a, b| equal(from_i + a, from_j + b));
+        pairs.extend(between.into_iter().map(|pair| match pair {
+            Pair::Both(a, b) => Pair::Both(from_i + a, from_j + b),
+            Pair::Gone(a) => Pair::Gone(from_i + a),
+            Pair::New(b) => Pair::New(from_j + b),
+        }));
+        if i < n {
+            pairs.push(Pair::Both(i, j));
+        }
+        (from_i, from_j) = (i + 1, j + 1);
+    }
+    pairs
+}
+
 /// Matches `n` elements with `m` others in their order, so that as much as possible is equal. `equal`
 /// says how much; `None` if two can't belong together.
 pub(crate) fn align(
@@ -65,6 +93,41 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    /// Without the anchors, a missing one shifts all that follow.
+    #[test]
+    fn many_elements_are_matched_around_anchors() {
+        let old: Vec<u32> = (0..3000).collect();
+        let new: Vec<u32> = old
+            .iter()
+            .copied()
+            .filter(|x| ![700, 2000, 2001].contains(x))
+            .chain([9])
+            .collect();
+        let anchors = || {
+            let in_new = |x: &u32| new.iter().position(|y| y == x);
+            let far = old.iter().filter(|x| **x % 100 == 50);
+            far.filter_map(|x| Some((*x as usize, in_new(x)?)))
+                .collect()
+        };
+        let equal = |i: usize, j: usize| Some(usize::from(old[i] == new[j]) * 10);
+        let pairs = align_many(old.len(), new.len(), anchors, equal);
+        let gone: Vec<_> = pairs
+            .iter()
+            .filter(|p| matches!(p, Pair::Gone(_)))
+            .collect();
+        assert_eq!(
+            gone,
+            [&Pair::Gone(700), &Pair::Gone(2000), &Pair::Gone(2001)]
+        );
+        assert_eq!(pairs.last(), Some(&Pair::New(new.len() - 1)));
+        assert_eq!(pairs.len(), 3001);
+        let in_order = |pair: &[Pair]| match (pair[0], pair[1]) {
+            (Pair::Both(a, b), Pair::Both(c, d)) => a < c && b < d,
+            _ => true,
+        };
+        assert!(pairs.windows(2).all(in_order));
+    }
 
     #[test]
     fn elements_are_matched_by_key_and_content() {

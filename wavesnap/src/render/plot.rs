@@ -15,6 +15,7 @@ use super::log::{Entry, entries, that_fit};
 use super::markers::Marker;
 use super::names::Names;
 use super::summary::{Visible, summary, within_tolerance};
+use super::traffic::Extras;
 use crate::annotation::Annotation;
 use crate::diff::{Change, Diff, deviations};
 use crate::format::escape::write_escaped;
@@ -236,6 +237,12 @@ pub(super) struct Track<'a> {
     pub(super) changed: Option<(Side<'a>, Side<'a>, &'a [Range<Tick>])>,
     /// Signals drawn as guide lines in this track's plots (int and real tracks only).
     pub(super) guides: Vec<Side<'a>>,
+    /// A second line below the label.
+    pub(super) sub: Option<String>,
+    /// What a time between messages usually is, with its label.
+    pub(super) usual: Option<(Value, String)>,
+    /// Nothing is unusual, so it needs little room.
+    pub(super) is_low: bool,
 }
 
 impl<'a> Track<'a> {
@@ -247,6 +254,9 @@ impl<'a> Track<'a> {
             sides: vec![(side, role)],
             changed: None,
             guides: Vec::new(),
+            sub: None,
+            usual: None,
+            is_low: false,
         }
     }
 
@@ -264,6 +274,9 @@ impl<'a> Track<'a> {
             sides: Vec::new(),
             changed: Some((old, new, spans)),
             guides: Vec::new(),
+            sub: None,
+            usual: None,
+            is_low: false,
         }
     }
 
@@ -280,6 +293,9 @@ impl<'a> Track<'a> {
             sides: Vec::new(),
             changed: Some((old, new, spans)),
             guides: Vec::new(),
+            sub: None,
+            usual: None,
+            is_low: false,
         }
     }
 
@@ -291,6 +307,17 @@ impl<'a> Track<'a> {
             sides: Vec::new(),
             changed: Some((old, new, spans)),
             guides: Vec::new(),
+            sub: None,
+            usual: None,
+            is_low: false,
+        }
+    }
+
+    /// The label, and what is below or next to it.
+    pub(super) fn label_lines(&self) -> Vec<String> {
+        match &self.sub {
+            Some(sub) if self.is_low => vec![format!("{} {sub}", self.label)],
+            sub => [&self.label].into_iter().chain(sub).cloned().collect(),
         }
     }
 
@@ -311,6 +338,9 @@ impl<'a> Track<'a> {
             all.extend_from_slice(sides);
             let mut axis = YAxis::with_limits(&all, limits, for_image);
             axis.label_guides(if numeric { &self.guides } else { &[] });
+            if self.usual.is_some() {
+                axis.shorten_labels();
+            }
             if numeric && !self.guides.is_empty() {
                 let paths: Vec<String> = self
                     .guides
@@ -423,6 +453,8 @@ pub(super) struct Picture<'a> {
     /// Log entries, and a line about those there is no room for.
     pub(super) log: Vec<Entry>,
     more_log: Option<String>,
+    /// In an overview of messages, what isn't a curve.
+    pub(super) extras: Option<Extras>,
     /// Lines below the drawing: what is not shown, messages, the legend. See [`notes`](Self::notes).
     details: Vec<String>,
     differences: Option<Differences<'a>>,
@@ -483,7 +515,63 @@ struct Differences<'a> {
 impl<'a> Picture<'a> {
     /// Labels for the time axis.
     pub(super) fn time_labels(&self) -> TimeLabels {
-        TimeLabels::new(self.timebase, self.full.end)
+        let step = self.step();
+        let end = Tick(self.full.end.0.saturating_mul(step));
+        TimeLabels::new(self.timebase, end).in_steps(step)
+    }
+
+    /// Labels for the times of log entries.
+    pub(super) fn log_labels(&self) -> TimeLabels {
+        self.time_labels().in_steps(1)
+    }
+
+    fn step(&self) -> u64 {
+        self.extras.as_ref().map_or(1, |extras| extras.step)
+    }
+
+    /// The log entries with their places on the time axis.
+    pub(super) fn placed_log(&self) -> Vec<Entry> {
+        let step = self.step();
+        let place = |tick: Tick| Tick(tick.0 / step);
+        (self.log.iter().cloned())
+            .map(|mut entry| {
+                entry.old = entry.old.map(place);
+                entry.new = entry.new.map(place);
+                entry
+            })
+            .collect()
+    }
+
+    /// Whether every tick has a column, as something changes all the time.
+    pub(super) fn is_dense(&self) -> bool {
+        self.extras.is_some()
+    }
+
+    /// Makes it an overview of messages: `notes` are all lines below it.
+    pub(super) fn show_messages(
+        &mut self,
+        title: Option<String>,
+        short: Vec<(String, String)>,
+        notes: Vec<String>,
+        extras: Extras,
+    ) {
+        self.title = title;
+        self.short = short;
+        for (.., part) in &extras.parts {
+            for entry in &part.short {
+                if !self.short.contains(entry) {
+                    self.short.push(entry.clone());
+                }
+            }
+        }
+        self.details = notes;
+        self.differences = None;
+        self.extras = Some(extras);
+    }
+
+    /// The log of these recordings.
+    pub(super) fn show_log(&mut self, old: Option<&Recording>, new: &Recording) {
+        (self.log, self.more_log) = that_fit(entries(old, new));
     }
 
     /// The signals of a recording that `view` shows.
@@ -516,6 +604,7 @@ impl<'a> Picture<'a> {
             timebase: w.timebase(),
             log,
             more_log,
+            extras: None,
             details,
             differences: None,
         }
@@ -604,6 +693,7 @@ impl<'a> Picture<'a> {
             timebase: new.timebase(),
             log,
             more_log,
+            extras: None,
             details: legend(view.view).collect(),
             differences: Some(Differences {
                 old,
@@ -969,6 +1059,17 @@ impl YAxis {
             ends: 0,
             guides: 0,
             legend,
+        }
+    }
+
+    /// `8` instead of `8.000`: the decimals are only there for the shortest times.
+    fn shorten_labels(&mut self) {
+        for (_, label) in self
+            .ticks
+            .iter_mut()
+            .filter(|(_, label)| label.contains('.'))
+        {
+            *label = label.trim_end_matches('0').trim_end_matches('.').to_owned();
         }
     }
 
@@ -1460,6 +1561,8 @@ pub(super) struct TimeLabels {
     timebase: Timebase,
     /// Unit name and nanoseconds per unit, if the period is known.
     unit: Option<(&'static str, u128)>,
+    /// How many ticks a labelled one stands for.
+    step: u64,
 }
 
 impl TimeLabels {
@@ -1481,11 +1584,21 @@ impl TimeLabels {
                 .find(|&(_, scale)| span >= 10 * scale)
                 .unwrap_or(UNITS[3])
         });
-        Self { timebase, unit }
+        Self {
+            timebase,
+            unit,
+            step: 1,
+        }
+    }
+
+    /// For an axis on which a tick stands for `step` ones.
+    fn in_steps(self, step: u64) -> Self {
+        Self { step, ..self }
     }
 
     /// `40` (ticks, or ms if the unit is ms), `2.5`.
     pub(super) fn label(&self, tick: Tick) -> String {
+        let tick = Tick(tick.0.saturating_mul(self.step));
         let (Some((_, scale)), Some(period)) = (self.unit, self.timebase.period) else {
             return tick.0.to_string();
         };
@@ -1505,6 +1618,7 @@ impl TimeLabels {
             return format!("{} {unit}", self.label(Tick(ticks)));
         }
         let name = self.timebase.unit.as_str();
+        let ticks = ticks.saturating_mul(self.step);
         if ticks == 1 {
             format!("1 {name}")
         } else {

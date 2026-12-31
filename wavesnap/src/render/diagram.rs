@@ -8,6 +8,7 @@
 use std::fmt::Write as _;
 
 use super::TermOptions;
+use super::log::{RADIUS, number};
 use super::names::Columns;
 use super::svg::{CHAR, FONT, MARGIN, n, page, text, wrap, wrapped};
 use super::table::{ASCII_EXCEEDED, EXCEEDED, Grid, Line, Mark, NEW, OLD, Shown};
@@ -152,7 +153,9 @@ fn need(arrow: &Arrow, medium: Medium) -> (usize, usize) {
         .map(|text| text.chars().count() + EXPLAINS.chars().count());
     let explanation = explanation.max().unwrap_or(0);
     let longest = longest.max(explanation.min(MIN_LOG));
-    (longest + around, one_line.max(explanation) + around)
+    // On an arrow, some of its line should be seen as well.
+    let line = if medium == Medium::Terminal { 2 } else { 0 };
+    (longest + around, one_line.max(explanation) + around + line)
 }
 
 impl Layout {
@@ -382,6 +385,12 @@ impl Layout {
         canvas.finish(false)
     }
 
+    /// Time passes: the lines of the participants are dotted.
+    pub(super) fn pause(&self, opts: &TermOptions) -> Option<String> {
+        let canvas = Canvas::new(self, if opts.ascii { ':' } else { '┊' });
+        (!self.lanes.is_empty()).then(|| canvas.finish(opts.color))
+    }
+
     /// Where the recording ends: so do the lines of the participants, if there are any.
     pub(super) fn end(&self, opts: &TermOptions) -> Vec<String> {
         if self.lanes.is_empty() {
@@ -414,7 +423,31 @@ impl Layout {
             .collect()
     }
 
-    /// The lines of a message: its label, then the arrow.
+    /// From one participant to the other. The line is dim, so that the text on it stands out.
+    fn arrow(
+        &self,
+        canvas: &mut Canvas,
+        arrow: &Arrow,
+        all: Option<&'static str>,
+        [dash, right, left, corner]: [char; 4],
+    ) {
+        let (a, b) = (self.lanes[arrow.from], self.lanes[arrow.to]);
+        let (line, head) = (all.unwrap_or(DIM), all.unwrap_or(""));
+        if a == b {
+            canvas.put(a + 1, &left.to_string(), head);
+            canvas.put(a + 2, &format!("{dash}{corner}"), line);
+            return;
+        }
+        let (from, to) = (a.min(b) + 1, a.max(b));
+        canvas.put(from, &dash.to_string().repeat(to - from), line);
+        if a < b {
+            canvas.put(to - 1, &right.to_string(), head);
+        } else {
+            canvas.put(from, &left.to_string(), head);
+        }
+    }
+
+    /// The lines of a message: its label on the arrow, or above it if it is longer.
     pub(super) fn lines(&self, arrow: &Arrow, mark: Mark, opts: &TermOptions) -> Vec<String> {
         let [lane, dash, right, left, corner] = if opts.ascii {
             ['|', '-', '>', '<', '+']
@@ -426,9 +459,15 @@ impl Layout {
             Mark::Gone => Some(OLD),
             Mark::New => Some(NEW),
         };
+        let labels = self.label(arrow);
+        // A label of one line stands on the arrow, otherwise it is above.
+        let is_on_arrow = labels.len() == 1 && arrow.from != arrow.to;
         let mut lines = Vec::new();
-        for (start, items) in self.label(arrow) {
+        for (start, items) in labels {
             let mut canvas = Canvas::new(self, lane);
+            if is_on_arrow {
+                self.arrow(&mut canvas, arrow, all, [dash, right, left, corner]);
+            }
             let mut x = start;
             // Not through the label.
             canvas.put(x.saturating_sub(1), " ", "");
@@ -477,18 +516,11 @@ impl Layout {
             }
             lines.push(canvas.finish(opts.color));
         }
-        let mut canvas = Canvas::new(self, lane);
-        let (a, b) = (self.lanes[arrow.from], self.lanes[arrow.to]);
-        let code = all.unwrap_or("");
-        let dashes = |count: usize| dash.to_string().repeat(count);
-        if arrow.from == arrow.to {
-            canvas.put(a + 1, &format!("{left}{dash}{corner}"), code);
-        } else if a < b {
-            canvas.put(a + 1, &format!("{}{right}", dashes(b - a - 2)), code);
-        } else {
-            canvas.put(b + 1, &format!("{left}{}", dashes(a - b - 2)), code);
+        if !is_on_arrow {
+            let mut canvas = Canvas::new(self, lane);
+            self.arrow(&mut canvas, arrow, all, [dash, right, left, corner]);
+            lines.push(canvas.finish(opts.color));
         }
-        lines.push(canvas.finish(opts.color));
         for (start, first, text) in self.explanations(arrow) {
             let mark = match (first, opts.ascii) {
                 (false, _) => "  ",
@@ -521,30 +553,53 @@ const CSS: &str = "\
 .wavesnap .arrow.gone{stroke:var(--ws-gone);stroke-dasharray:4 3;fill:none}.wavesnap .head.gone{fill:var(--ws-gone)}\
 .wavesnap .arrow.fresh{stroke:var(--ws-fresh);fill:none}.wavesnap .head.fresh{fill:var(--ws-fresh)}";
 
+/// Where the columns and the participants of a diagram are.
+struct Places {
+    /// Where each column of cells starts, in characters.
+    columns: Vec<usize>,
+    /// Where the participants start.
+    left: usize,
+    layout: Layout,
+}
+
+impl Places {
+    /// `indent`: free on the left, in characters. `most`: how wide it should be at most.
+    fn new(grid: &Grid, indent: usize, most: usize) -> Self {
+        let chars = |s: &str| s.chars().count();
+        let mut columns = Vec::new();
+        // Rows that are gone or new have a sign in front, as in any diff.
+        let mut left = indent + if grid.has_signs() { 2 } else { 0 };
+        for (c, heading) in grid.headings.iter().enumerate() {
+            let widest = grid.lines.iter().map(|line| width_of(&line.cells[c])).max();
+            columns.push(left);
+            left += chars(heading).max(widest.unwrap_or(0)) + 3;
+        }
+        let layout = Layout::new(
+            &grid.lanes,
+            grid.arrows(),
+            grid.longest_log(),
+            most.saturating_sub(left),
+            Medium::Svg,
+        );
+        Self {
+            columns,
+            left,
+            layout,
+        }
+    }
+
+    fn width(&self) -> usize {
+        self.left + self.layout.width
+    }
+}
+
 /// The SVG image of a grid with messages.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 pub(super) fn svg(grid: &Grid) -> String {
-    let chars = |s: &str| s.chars().count();
-    // Where each column of cells starts.
-    let mut columns = Vec::new();
-    // Rows that are gone or new have a sign in front, as in any diff.
-    let mut left = if grid.has_signs() { 2 } else { 0 };
-    for (c, heading) in grid.headings.iter().enumerate() {
-        let widest = grid.lines.iter().map(|line| width_of(&line.cells[c])).max();
-        columns.push(left);
-        left += chars(heading).max(widest.unwrap_or(0)) + 3;
-    }
-    let layout = Layout::new(
-        &grid.lanes,
-        grid.arrows(),
-        grid.longest_log(),
-        SVG_CHARS.saturating_sub(left),
-        Medium::Svg,
-    );
+    let places = Places::new(grid, 0, SVG_CHARS);
     let legend = Columns::new(&grid.short, SVG_CHARS);
-    let width_chars = (left + layout.width).max(legend.width).max(60);
+    let width_chars = places.width().max(legend.width).max(60);
     let width = 2.0 * MARGIN + width_chars as f64 * CHAR;
-    let x_of = |chars: usize| MARGIN + chars as f64 * CHAR;
 
     let mut body = String::new();
     let mut y = MARGIN;
@@ -560,45 +615,7 @@ pub(super) fn svg(grid: &Grid) -> String {
         colors(&mut body, y, grid.has_failing_values());
         y += 8.0;
     }
-
-    y += 22.0;
-    for (heading, x) in grid.headings.iter().zip(&columns) {
-        text(&mut body, x_of(*x), y, "muted", heading);
-    }
-    let lane_x: Vec<f64> = layout.lanes.iter().map(|x| x_of(left + x)).collect();
-    for (name, x) in grid.lanes.iter().zip(&lane_x) {
-        let half = chars(name) as f64 * CHAR / 2.0;
-        let _ = write!(
-            body,
-            r#"<rect class="box" x="{}" y="{}" width="{}" height="20"/>"#,
-            n(x - half - 6.0),
-            n(y - 14.0),
-            n(2.0 * half + 12.0)
-        );
-        text(&mut body, x - half, y, "", name);
-    }
-    y += 6.0;
-    // Up to where the line of each participant is drawn. It leaves out labels.
-    let mut drawn = vec![y; lane_x.len()];
-    for line in &grid.lines {
-        y = row(
-            &mut body, line, &layout, &columns, &lane_x, &mut drawn, y, width,
-        );
-    }
-    let ends = grid.lines.last().is_some_and(|line| line.is_end);
-    if !ends {
-        y += 12.0;
-    }
-    for (x, from) in lane_x.iter().zip(&drawn) {
-        lane(&mut body, *x, *from, y);
-        if ends {
-            let (left, right) = (n(x - 7.0), n(x + 7.0));
-            let _ = write!(body, r#"<path class="end" d="M{left} {}H{right}"/>"#, n(y));
-        }
-    }
-    if ends {
-        y += 8.0;
-    }
+    y = rows(&mut body, grid, &places, y + 22.0, width);
     y += 4.0;
     for entry in &grid.log {
         text(&mut body, MARGIN, y + FONT + 6.0, "muted", "log");
@@ -607,8 +624,99 @@ pub(super) fn svg(grid: &Grid) -> String {
     for note in &grid.notes {
         y = wrapped(&mut body, MARGIN, y, width, 4.0, note);
     }
-    let styles = format!("{COLORS}{CSS}");
-    page(width, y + MARGIN, &body, &styles, grid.mark.as_deref())
+    page(width, y + MARGIN, &body, &styles(), grid.mark.as_deref())
+}
+
+pub(super) fn styles() -> String {
+    format!("{COLORS}{CSS}")
+}
+
+/// Parts of a diagram with their letters from `y` on, next to each other if two are at most `width` wide.
+/// Returns the y below them, and how wide the image has to be.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+pub(super) fn parts<'a>(
+    body: &mut String,
+    parts: impl Iterator<Item = (char, &'a Grid)>,
+    mut y: f64,
+    width: f64,
+) -> (f64, f64) {
+    // Between the letter and the first column.
+    const INDENT: usize = 3;
+    let half = (width - 2.0 * MARGIN) / 2.0;
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a few hundred characters"
+    )]
+    let most = ((half / CHAR) as usize).saturating_sub(4);
+    let mut all = width;
+    // Up to where a row is taken, and how low it reaches.
+    let (mut x, mut bottom) = (0.0, y);
+    for (letter, grid) in parts {
+        let places = Places::new(grid, INDENT, most);
+        let own = 2.0 * MARGIN + places.width() as f64 * CHAR;
+        if x > 0.0 && x + own > width {
+            (x, y) = (0.0, bottom);
+        }
+        let mut content = String::new();
+        let top = 40.0;
+        number(&mut content, "", MARGIN + RADIUS, top - 4.0, letter);
+        let end = rows(&mut content, grid, &places, top, own);
+        let _ = write!(
+            body,
+            r#"<g transform="translate({} {})">{content}</g>"#,
+            n(x),
+            n(y),
+        );
+        bottom = f64::max(bottom, y + end);
+        all = all.max(x + own);
+        x += own.max(half + MARGIN);
+    }
+    (bottom, all)
+}
+
+/// The headings on the baseline `y`, and the rows below them, up to `width`. Returns the y below them.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn rows(body: &mut String, grid: &Grid, places: &Places, mut y: f64, width: f64) -> f64 {
+    let Places {
+        columns,
+        left,
+        layout,
+    } = places;
+    let x_of = |chars: usize| MARGIN + chars as f64 * CHAR;
+    for (heading, x) in grid.headings.iter().zip(columns) {
+        text(body, x_of(*x), y, "muted", heading);
+    }
+    let lane_x: Vec<f64> = layout.lanes.iter().map(|x| x_of(left + x)).collect();
+    for (name, x) in grid.lanes.iter().zip(&lane_x) {
+        let half = name.chars().count() as f64 * CHAR / 2.0;
+        let _ = write!(
+            body,
+            r#"<rect class="box" x="{}" y="{}" width="{}" height="20"/>"#,
+            n(x - half - 6.0),
+            n(y - 14.0),
+            n(2.0 * half + 12.0)
+        );
+        text(body, x - half, y, "", name);
+    }
+    y += 6.0;
+    // Up to where the line of each participant is drawn. It leaves out labels.
+    let mut drawn = vec![y; lane_x.len()];
+    for line in &grid.lines {
+        y = row(body, line, layout, columns, &lane_x, &mut drawn, y, width);
+    }
+    let ends = grid.lines.last().is_some_and(|line| line.is_end);
+    if !ends {
+        y += 12.0;
+    }
+    for (x, from) in lane_x.iter().zip(&drawn) {
+        lane(body, *x, *from, y);
+        if ends {
+            let (left, right) = (n(x - 7.0), n(x + 7.0));
+            let _ = write!(body, r#"<path class="end" d="M{left} {}H{right}"/>"#, n(y));
+        }
+    }
+    if ends { y + 8.0 } else { y }
 }
 
 /// The explanations of abbreviations. Returns the y below them.
@@ -1044,18 +1152,14 @@ mod tests {
         assert_eq!(
             lines(&text),
             [
-                "  @ [ms]  Δ [ms]      plc                                       valve",
-                "  300     300          │  open  position 80 %  ramp 500 → 700 ms  │",
-                "                       │─────────────────────────────────────────►│",
-                "  1100    600 → 800    │                  opened                  │",
-                "                       │◄─────────────────────────────────────────│",
-                "  1100    0            │                                          │   tick",
-                "                       │                                          │◄─┘",
-                "- 1400    500          │                  closed                  │",
-                "                       │◄─────────────────────────────────────────│",
-                "+ 1600    500          │                  fault                   │",
-                "                       │◄─────────────────────────────────────────│",
-                "  2010    610 → 410    ┴                                          ┴",
+                "  @ [ms]  Δ [ms]      plc                                         valve",
+                "  300     300          │── open  position 80 %  ramp 500 → 700 ms ─►│",
+                "  1100    600 → 800    │◄───────────────── opened ──────────────────│",
+                "  1100    0            │                                            │   tick",
+                "                       │                                            │◄─┘",
+                "- 1400    500          │◄───────────────── closed ──────────────────│",
+                "+ 1600    500          │◄───────────────── fault ───────────────────│",
+                "  2010    610 → 410    ┴                                            ┴",
             ]
         );
     }
@@ -1146,9 +1250,9 @@ mod tests {
         // The longest field, 5 around it, in one gap or shared by two.
         assert_eq!(lanes(&[arrow(0, 1, &[20, 4])], 3, 0), (vec![1, 26, 38], 40));
         assert_eq!(lanes(&[arrow(2, 0, &[26])], 3, 0), (vec![1, 17, 32], 34));
-        // One line needs 20 + 2 + 4 + 5; there is room for 3 more than the least.
+        // One line needs 20 + 2 + 4 + 5, and 2 of the arrow; there is room for 3 more than the least.
         let two = [arrow(0, 1, &[20, 4])];
-        assert_eq!(lanes(&two, 2, 100).0, [1, 32]);
+        assert_eq!(lanes(&two, 2, 100).0, [1, 34]);
         assert_eq!(lanes(&two, 2, 30).0, [1, 29]);
         // A message to oneself needs room on the right: a hook of 4, and 2 after the text.
         assert_eq!(lanes(&[arrow(1, 1, &[7, 7])], 2, 0), (vec![1, 13], 27));
@@ -1383,15 +1487,12 @@ mod tests {
             text(false).lines().collect::<Vec<_>>(),
             [
                 "@ [tick]  Δ [tick]   a           b                   c",
-                "0         0          │   start   │                   │",
-                "                     │──────────►│                   │",
-                "0         0          │       refused  reason 7       │",
-                "                     │◄──────────────────────────────│",
+                "0         0          │── start ─►│                   │",
+                "0         0          │◄───── refused  reason 7 ──────│",
                 "                     │   ↳ The guard door has been   │",
                 "                     │     open for a while, so      │",
                 "                     │     nothing moves             │",
-                "0         0          │       refused  reason 7       │",
-                "                     │◄──────────────────────────────│",
+                "0         0          │◄───── refused  reason 7 ──────│",
                 "                     │   ↳ The guard door has been   │",
                 "                     │     open for a while, so      │",
                 "                     │     nothing moves             │",

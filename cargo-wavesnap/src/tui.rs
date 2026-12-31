@@ -32,11 +32,13 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use wavesnap::render::{Drawing, TermOptions, draw, draw_diff};
-use wavesnap::{Diff, Recording, Tick, View};
+use wavesnap::{Diff, MessageDiff, Recording, Tick, View};
 
 use crate::pending::{Pending, Problem, load, parse, read};
 use crate::review::Summary;
 
+/// Messages that differ are one place if they are at most this many ticks apart.
+const NEAR: u64 = 10;
 /// The most ticks a zoomed view can show: the library draws no more.
 const MOST_TICKS: u64 = 20_000;
 
@@ -147,6 +149,8 @@ pub(crate) struct App {
     signals: Vec<(String, Range<usize>)>,
     /// How many plot lines or rows there are.
     lines: usize,
+    /// How many of them are above the time axis. Sequence diagrams of parts follow.
+    timed: usize,
     /// Whether a table is shown: rows instead of a time axis.
     is_table: bool,
     /// Visible plot lines.
@@ -170,6 +174,7 @@ impl App {
             shown: Tick(0)..Tick(0),
             signals: Vec::new(),
             lines: 0,
+            timed: 0,
             is_table: false,
             height: usize::MAX,
         };
@@ -223,7 +228,10 @@ impl App {
     /// The differing spans of the signals in both recordings, and the ticks only one of them
     /// covers, sorted by start.
     fn spans(&self) -> Vec<Range<Tick>> {
-        let Some((_, diff)) = self.loaded().and_then(|l| l.old.as_ref()) else {
+        let Some(loaded) = self.loaded() else {
+            return Vec::new();
+        };
+        let (new, Some((old, diff))) = (&loaded.new, &loaded.old) else {
             return Vec::new();
         };
         let mut spans: Vec<Range<Tick>> = diff
@@ -235,6 +243,7 @@ impl App {
             })
             .flatten()
             .chain(diff.end.map(|(old, new)| old.min(new)..old.max(new)))
+            .chain(message_spans(old, new, diff))
             .collect();
         spans.sort_by_key(|s| s.start);
         spans
@@ -513,6 +522,24 @@ impl App {
     }
 }
 
+/// The ticks of messages that differ. Those that follow each other closely are one.
+fn message_spans(old: &Recording, new: &Recording, diff: &Diff) -> Vec<Range<Tick>> {
+    let mut ticks: Vec<Tick> = (diff.messages.iter())
+        .flat_map(|m| match m {
+            MessageDiff::Removed(i) => vec![old.messages()[*i].tick],
+            MessageDiff::Added(j) => vec![new.messages()[*j].tick],
+            MessageDiff::Changed { old: i, new: j, .. } => {
+                vec![old.messages()[*i].tick, new.messages()[*j].tick]
+            }
+            _ => Vec::new(),
+        })
+        .collect();
+    ticks.sort_unstable();
+    let near = ticks.chunk_by(|a, b| b.0 - a.0 <= NEAR);
+    near.map(|run| run[0]..Tick(run[run.len() - 1].0 + 1))
+        .collect()
+}
+
 /// Runs the app on the real terminal until it quits.
 pub(crate) fn run(pending: Vec<Pending>) -> io::Result<Summary> {
     let mut app = App::new(pending);
@@ -659,6 +686,12 @@ fn draw_selected(app: &mut App, width: usize) -> Option<Drawing> {
         drawing = draw_now(app)?;
     }
     app.shown = drawing.shown.clone();
+    app.timed = drawing.plots.len();
+    if !drawing.close_ups.is_empty() {
+        drawing.plots.append(&mut drawing.close_ups);
+        let parts = app.timed..drawing.plots.len();
+        drawing.signals.push(("messages".to_owned(), parts));
+    }
     // Other signals may be shown than before (`c`): keep the focus on the same one.
     let focused = app.signals.get(app.signal).map(|(path, _)| path);
     app.signal = focused
@@ -797,7 +830,8 @@ fn render_plots(
         .take(height)
         .map(|(i, line)| {
             let label_focus = focused.as_ref().is_some_and(|l| l.start == i);
-            styled(line, cursor_columns, label_focus.then_some(drawing.plot_x))
+            let cursor = if i < app.timed { cursor_columns } else { &[] };
+            styled(line, cursor, label_focus.then_some(drawing.plot_x))
         })
         .collect();
     if drawing.signals.is_empty() && !app.is_table {
@@ -856,6 +890,11 @@ fn readout(app: &App, drawing: &Drawing) -> Line<'static> {
         Span::raw(format!(" {}  ", app.cursor)),
     ];
     let new = value(&loaded.new);
+    let is_known = |w: &Recording| w.lookup(path).is_some();
+    if !is_known(&loaded.new) && !loaded.old.as_ref().is_some_and(|(old, _)| is_known(old)) {
+        // Made from messages.
+        return Line::from(spans);
+    }
     match &loaded.old {
         Some((old, _)) => {
             let old = value(old);
@@ -1067,6 +1106,50 @@ mod tests {
             &wavesnap::review::write(&view, Some(&old), &new),
         );
         App::new(find(&dir.0).unwrap())
+    }
+
+    /// The sequence diagrams follow the curves, and `n` goes to the messages that differ.
+    #[test]
+    fn very_many_messages() {
+        let polled = |lost: &[u64]| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            for t in (0..2000).step_by(10).filter(|t| !lost.contains(t)) {
+                rec.tick(t);
+                rec.message("plc", "drive", "ask");
+            }
+            rec.tick(1999);
+            rec.finish()
+        };
+        let (old, new) = (polled(&[]), polled(&[500, 1500]));
+        let view = View::of(wavesnap::Sequence::all());
+        let dir = TempDir::new("tui-messages");
+        dir.write("s/a.wave", &Snapshot::new(old.clone()).to_string());
+        dir.write("s/a.wave.new", &Snapshot::new(new.clone()).to_string());
+        let review = wavesnap::review::write(&view, Some(&old), &new);
+        dir.write("s/a.review", &review);
+        let mut app = App::new(find(&dir.0).unwrap());
+        assert_eq!(app.cursor, Tick(500));
+        let text = screen(&mut app, 90, 16);
+        assert!(
+            text.contains("ask Δ [tick]") && !text.contains("- 500"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("accepted —"),
+            "a curve has no recorded value\n{text}"
+        );
+        app.handle(Key::Char('n'));
+        assert_eq!(app.cursor, Tick(1500));
+        app.handle(Key::Char('+'));
+        let text = screen(&mut app, 90, 16);
+        assert!(app.shown.contains(&Tick(1500)) && app.shown.end.0 - app.shown.start.0 <= 1000);
+        assert!(text.contains("ask Δ [tick]"), "{text}");
+        for _ in 0..10 {
+            app.handle(Key::Down);
+            let _ = screen(&mut app, 90, 16);
+        }
+        let text = screen(&mut app, 90, 16);
+        assert!(text.contains("- 500") && text.contains("ask ──"), "{text}");
     }
 
     #[test]

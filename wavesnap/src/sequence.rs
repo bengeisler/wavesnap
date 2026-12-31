@@ -14,8 +14,23 @@ use crate::view::one_line;
 /// was sent (`@`), and how long after the one before (`Δ`). In a picture of differences, only the latter is compared:
 /// if one message is late, so are all that follow. The lines of the participants end where the recording does.
 ///
-/// Fields stand above the arrow, in as many lines as they need. [Log](crate::Recorder::log) entries stand
-/// between the messages, across all participants.
+/// Fields stand above the arrow, in as many lines as they need. In the terminal, they are on the arrow if there
+/// is room, and dotted lines mean that much time passes. [Log](crate::Recorder::log) entries stand between the
+/// messages, across all participants.
+///
+/// # Very many messages
+///
+/// If there are more than 100 and some of them are cyclic, such as the telegrams of a fieldbus, the diagram is an
+/// overview over time instead:
+///
+/// - For each cyclic message, a curve shows how long ago the last one was (`Δ`). It has a peak where one is
+///   missing. A message is cyclic if three of four come after about the same time.
+/// - The fields that change are curves as well. Messages without a cycle are marks.
+/// - Below are sequence diagrams (`A`, `B`, …) of what is unusual, with those who are concerned: the first gap
+///   and the longest one, where a gap is more than one and a half times the usual cycle. In a picture of
+///   differences, they are where something differs, and always at the first difference.
+///
+/// See the example of a [watchdog](crate::examples::watchdog).
 ///
 /// ```
 /// use wavesnap::render::{TermOptions, terminal};
@@ -32,12 +47,10 @@ use crate::view::one_line;
 /// let view = View::of(Sequence::of(["plc", "valve"]));
 /// let text = terminal(&rec.finish(), &view, &TermOptions::default().width(50));
 /// assert_eq!(text.lines().collect::<Vec<_>>(), [
-///     "@ [ms]  Δ [ms]   plc                    valve",
-///     "300     300       │  open  position 80 %  │",
-///     "                  │──────────────────────►│",
-///     "900     600       │        opened         │",
-///     "                  │◄──────────────────────│",
-///     "910     10        ┴                       ┴",
+///     "@ [ms]  Δ [ms]   plc                      valve",
+///     "300     300       │── open  position 80 % ─►│",
+///     "900     600       │◄─────── opened ─────────│",
+///     "910     10        ┴                         ┴",
 /// ]);
 /// ```
 ///
@@ -94,13 +107,11 @@ impl Sequence {
     /// let sequence = Sequence::all().explain("refused.reason", 7, "The guard door is open");
     /// let text = terminal(&rec.finish(), &View::of(sequence), &TermOptions::default());
     /// assert_eq!(text.lines().collect::<Vec<_>>(), [
-    ///     "@ [tick]  Δ [tick]   plc                         drive",
-    ///     "0         0           │           start            │",
-    ///     "                      │───────────────────────────►│",
-    ///     "0         0           │     refused  reason 7      │",
-    ///     "                      │◄───────────────────────────│",
-    ///     "                      │  ↳ The guard door is open  │",
-    ///     "1         1           ┴                            ┴",
+    ///     "@ [tick]  Δ [tick]   plc                           drive",
+    ///     "0         0           │─────────── start ───────────►│",
+    ///     "0         0           │◄──── refused  reason 7 ──────│",
+    ///     "                      │   ↳ The guard door is open   │",
+    ///     "1         1           ┴                              ┴",
     /// ]);
     /// ```
     ///

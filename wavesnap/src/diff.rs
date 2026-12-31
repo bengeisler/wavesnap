@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 
-use crate::align::{Pair, align};
+use crate::align::{Pair, align, align_many};
 use crate::recording::{LogEntry, Message, Recording, Trace};
 use crate::signal::{Kind, SignalDecl, SignalId, SignalPath, Tolerance};
 use crate::time::{Tick, Timebase};
@@ -235,7 +235,28 @@ fn messages(old: &Recording, new: &Recording) -> Vec<MessageDiff> {
     let start = (0..a.len().min(b.len()))
         .take_while(|&i| same(i, i))
         .count();
-    let pairs = align(a.len() - start, b.len() - start, |i, j| {
+    // Of very many, those that are the same at the same time.
+    let anchors = || {
+        let (mut i, mut j) = (start, start);
+        let mut anchors = Vec::new();
+        while i < a.len() && j < b.len() {
+            let tick = b[j].tick;
+            // Others can come first at the same time.
+            let found = (j..b.len())
+                .take_while(|&j| a[i].tick == tick && b[j].tick == tick)
+                .find(|&j| same(i, j));
+            if let Some(j) = found {
+                anchors.push((i - start, j - start));
+            }
+            match found {
+                Some(found) => (i, j) = (i + 1, found + 1),
+                None if a[i].tick <= tick => i += 1,
+                None => j += 1,
+            }
+        }
+        anchors
+    };
+    let pairs = align_many(a.len() - start, b.len() - start, anchors, |i, j| {
         let (i, j) = (i + start, j + start);
         let matches = a[i].from == b[j].from && a[i].to == b[j].to && a[i].name == b[j].name;
         // What a message says counts more than when it was sent.
@@ -991,6 +1012,33 @@ pub(crate) mod tests {
             messages(&opened(&[(1, 80), (3, 50), (4, 7), (5, 20)])),
             [Added(4), Added(5)]
         );
+    }
+
+    /// However many follow, only the one that is missing differs.
+    #[test]
+    fn one_of_very_many_messages_is_missing() {
+        let polled = |lost: &[u64]| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            for t in 0..5000 {
+                rec.tick(t);
+                if !lost.contains(&t) {
+                    rec.message("a", "b", "ask");
+                    rec.message("b", "a", "answer");
+                }
+            }
+            rec.finish()
+        };
+        let d = diff(&polled(&[]), &polled(&[100, 4000]));
+        let removed = [200, 201, 8000, 8001].map(MessageDiff::Removed);
+        assert_eq!(d.messages, removed);
+        let d = diff(&polled(&[100]), &polled(&[4000]));
+        let expected = [
+            MessageDiff::Added(200),
+            MessageDiff::Added(201),
+            MessageDiff::Removed(7998),
+            MessageDiff::Removed(7999),
+        ];
+        assert_eq!(d.messages, expected);
     }
 
     /// Of several messages with the same name, those with equal fields belong together, or else those

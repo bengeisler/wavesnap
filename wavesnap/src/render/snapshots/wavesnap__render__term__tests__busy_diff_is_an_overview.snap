@@ -16,6 +16,8 @@ q    accepted 1 ┤
                                                  ━
                 └┬────┬────┬─────┬────┬────┬─────┬────┬─────
 tick             0    50   100   150  200  250   300  350
+clk: differs ticks 200–399
+q: differs tick 300
 
 A
 q    accepted 1 ┤
@@ -25,5 +27,3 @@ q    accepted 1 ┤
                                  ━━━━
                 └┬───────┬───────┬───────┬───────┬───
 tick             296     298     300     302     304
-clk: differs ticks 200–399
-q: differs tick 300

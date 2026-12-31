@@ -18,6 +18,7 @@
 //! | [SPI](spi) | reading the ID of a flash memory |
 //! | [Debounce](debounce) | a button that bounces |
 //! | [EtherCAT](ethercat) | starting a device that is configured wrongly at first; as a sequence diagram |
+//! | [Watchdog](watchdog) | a drive stops if cyclic telegrams are missing; as an overview of 480 messages |
 //!
 //! # Pictures in your own documentation
 //!
@@ -43,3 +44,4 @@ pub mod step_sequence;
 pub mod tof;
 pub mod ton;
 pub mod tp;
+pub mod watchdog;

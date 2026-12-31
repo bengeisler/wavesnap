@@ -168,7 +168,7 @@ impl Axis {
             axis.scale = (width / len).clamp(1, MAX_ZOOM);
             axis.pieces = vec![Piece::Ticks(start..end)];
         } else {
-            let end = end.min(Tick(start.0 + most.max(width) as u64));
+            let end = end.min(Tick(start.0.saturating_add(most.max(width) as u64)));
             axis.pieces = vec![Piece::Ticks(start..end)];
         }
         axis

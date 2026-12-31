@@ -7,6 +7,7 @@
 //! - **gutter:** y-axis labels (`320 ┤`, `Run ┤`), the corner of the time axis, else blank.
 //! - **cells:** one char and color per column.
 
+mod lanes;
 mod markers;
 
 use std::fmt::Write as _;
@@ -23,10 +24,12 @@ use super::plot::{
     spans_apart, start_of, starts_sample, ticks_of, truncate,
 };
 use super::svg::{CHAR, Label, MOST_COLUMNS, time_labels};
+use super::traffic::Lane;
 use super::{Drawing, TermOptions};
 use crate::diff::Diff;
 use crate::recording::Recording;
-use crate::time::{Tick, Timebase};
+use crate::time::Tick;
+use crate::value::Value;
 use crate::view::{Interpolation, View};
 
 /// Widest label column; longer labels are cut with `…`.
@@ -182,6 +185,7 @@ struct Frame<'a> {
     cells: usize,
     glyphs: &'a Glyphs,
     color: bool,
+    ascii: bool,
     overlay: bool,
 }
 
@@ -193,6 +197,7 @@ impl<'a> Frame<'a> {
             columns,
             glyphs,
             color: opts.color,
+            ascii: opts.ascii,
             overlay: opts.overlay,
         }
     }
@@ -254,6 +259,8 @@ struct TermAxis {
     row_per_level: bool,
     /// Gutter label per row, top to bottom; placed in [`YAxis::ticks_by_priority`] order.
     labels: Vec<Option<String>>,
+    /// What is lower is drawn here: a curve that goes up and down all the time would be an area.
+    least: Option<f64>,
 }
 
 impl TermAxis {
@@ -272,6 +279,7 @@ impl TermAxis {
             rows,
             row_per_level,
             labels: vec![None; rows],
+            least: None,
         };
         let ticks = axis.y.ticks_by_priority();
         for (position, text) in ticks {
@@ -281,6 +289,30 @@ impl TermAxis {
             }
         }
         axis
+    }
+
+    /// The axes of a track.
+    fn of(track: &Track, plot_rows: usize, ellipsis: char) -> Vec<Self> {
+        let is_time = track.usual.is_some();
+        let sides = track.all_sides();
+        let axis = |y: YAxis| {
+            let mut axis = Self::new(y, plot_rows, ellipsis);
+            if let (Some((usual, label)), Some(side)) = (&track.usual, sides.first()) {
+                axis.least = axis.y.position(side.decl(), usual);
+                if track.is_low {
+                    (axis.rows, axis.row_per_level) = (1, true);
+                    axis.labels = vec![Some(label.clone())];
+                }
+            }
+            axis
+        };
+        track.axes(is_time).into_iter().map(axis).collect()
+    }
+
+    /// Where a value of `side` is, or none if it is undefined.
+    fn dot_row_of(&self, side: Side, value: &Value) -> Option<usize> {
+        let position = self.y.position(side.decl(), value)?;
+        Some(self.dot_row(self.least.map_or(position, |least| position.max(least))))
     }
 
     /// Dot row, counted from the top, of an axis position.
@@ -348,9 +380,11 @@ fn empty(picture: &Picture, opts: &TermOptions) -> Drawing {
 
 /// Width of the label column: track labels, and the time axis caption.
 fn label_width(picture: &Picture) -> usize {
-    let tracks = picture.tracks.iter().map(|t| &t.label);
+    let tracks = picture.tracks.iter().flat_map(Track::label_lines);
+    let lanes = picture.extras.iter().flat_map(|extras| &extras.lanes);
     let log = (!picture.log.is_empty()).then_some(LOG.len());
     tracks
+        .chain(lanes.flat_map(|lane| [lane.label.clone(), lane.sub.clone()]))
         .map(|l| l.chars().count())
         .chain(log)
         .chain([picture.time_labels().caption().chars().count()])
@@ -360,18 +394,13 @@ fn label_width(picture: &Picture) -> usize {
 }
 
 /// Lays out the time axis and draws all tracks and the time axis.
-fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
+pub(super) fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
     let glyphs = if opts.ascii { &ASCII } else { &UNICODE };
     let plot_rows = opts.plot_rows.clamp(1, MAX_PLOT_ROWS);
     let tracks = &picture.tracks;
     let y_axes: Vec<Vec<TermAxis>> = tracks
         .iter()
-        .map(|t| {
-            t.axes(false)
-                .into_iter()
-                .map(|y| TermAxis::new(y, plot_rows, glyphs.ellipsis))
-                .collect()
-        })
+        .map(|track| TermAxis::of(track, plot_rows, glyphs.ellipsis))
         .collect();
 
     let label_width = label_width(picture);
@@ -396,21 +425,7 @@ fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
     let plot_x = label_width + 1 + if tag_width > 0 { tag_width + 1 } else { 0 } + gutter_width;
     let wave_width = opts.width.saturating_sub(plot_x).max(MIN_WAVE);
 
-    let axis = match &opts.range {
-        Some(range) => Axis::range(
-            picture.full.clone(),
-            range.clone(),
-            wave_width,
-            MOST_COLUMNS,
-        ),
-        None => Axis::overview(
-            picture.full.clone(),
-            &picture.events(),
-            picture.focus,
-            wave_width,
-            MOST_COLUMNS,
-        ),
-    };
+    let axis = axis_of(picture, opts, wave_width);
     let frame = Frame::new(&axis, wave_width, glyphs, opts);
     let format = |line: &Line| format_line(line, label_width, tag_width, gutter_width, &frame);
 
@@ -424,17 +439,27 @@ fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
             rows.connect_above(&frame, marker, run, &ends);
         }
     }
-    above.extend(log_lines(&frame, &picture.log));
+    rows.add_log(&frame, &picture.placed_log());
+    above.extend(
+        picture
+            .extras
+            .iter()
+            .find_map(|extras| lanes::letters(&frame, extras)),
+    );
+    above.extend(log_lines(&frame, &picture.placed_log()));
     let mut close_up_lines = Vec::new();
     for close_up in &close_ups {
         let ticks = close_up.around();
         let axis = Axis::range(picture.full.clone(), ticks, wave_width, MOST_COLUMNS);
         let frame = Frame::new(&axis, wave_width, glyphs, opts);
         let lines = close_up.lines(picture, &frame, &y_axes[close_up.track]);
-        let axis = time_axis(&frame, &axis, picture.timebase);
+        let axis = time_axis(&frame, &axis, &picture.time_labels());
         close_up_lines.extend(lines.iter().chain(&axis).map(format));
     }
-    let axis_lines = time_axis(&frame, &axis, picture.timebase)
+    if let Some(extras) = &picture.extras {
+        close_up_lines.extend(lanes::parts(extras, opts));
+    }
+    let axis_lines = time_axis(&frame, &axis, &picture.time_labels())
         .iter()
         .map(format)
         .collect();
@@ -459,6 +484,15 @@ fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
     }
 }
 
+fn axis_of(picture: &Picture, opts: &TermOptions, width: usize) -> Axis {
+    let full = picture.full.clone();
+    match &opts.range {
+        Some(range) => Axis::range(full, range.clone(), width, MOST_COLUMNS),
+        None if picture.is_dense() => Axis::range(full.clone(), full, width, usize::MAX),
+        None => Axis::overview(full, &picture.events(), picture.focus, width, MOST_COLUMNS),
+    }
+}
+
 /// The tracks one below the other, with the lines of each signal.
 fn all_tracks<'a>(
     picture: &Picture<'a>,
@@ -475,6 +509,9 @@ fn all_tracks<'a>(
     let mut signals = Vec::new();
     let mut previous_tall = false;
     for (i, (track, track_axes)) in tracks.iter().zip(y_axes).enumerate() {
+        if let Some(extras) = picture.extras.as_ref().filter(|extras| extras.after == i) {
+            add_lanes(&mut rows, frame, &extras.lanes);
+        }
         let letter = (close_ups.iter())
             .find(|c| c.track == i)
             .and_then(|c| c.letter_line(frame));
@@ -485,8 +522,12 @@ fn all_tracks<'a>(
             .collect();
         let mut of_track = Rows::default();
         track_lines(&mut of_track, frame, track, track_axes, &markers);
+        for (line, label) in of_track.lines.iter_mut().zip(track.label_lines()) {
+            line.label = label;
+        }
         let tall = of_track.lines.len() > 2;
-        if i > 0 && (separate_all || tall || previous_tall) {
+        let is_apart = separate_all || tall || previous_tall;
+        if i > 0 && is_apart && track.usual.is_none() {
             rows.lines.push(Line::empty());
         }
         previous_tall = tall;
@@ -499,9 +540,29 @@ fn all_tracks<'a>(
                 plot.row += first;
                 plot
             }));
-        signals.push((track.path.clone(), start..rows.lines.len()));
+        let name = if picture.is_dense() {
+            track.label_lines().join(" ")
+        } else {
+            track.path.clone()
+        };
+        signals.push((name, start..rows.lines.len()));
+    }
+    if let Some(extras) = picture
+        .extras
+        .as_ref()
+        .filter(|extras| extras.after == tracks.len())
+    {
+        add_lanes(&mut rows, frame, &extras.lanes);
     }
     (rows, signals)
+}
+
+/// Below the time between messages.
+fn add_lanes(rows: &mut Rows, frame: &Frame, lanes: &[Lane]) {
+    for lane in lanes {
+        rows.lines.push(Line::empty());
+        rows.lines.extend(lanes::lines(frame, lane));
+    }
 }
 
 /// A place where a signal differs, but that is too narrow in the plots.
@@ -514,7 +575,7 @@ struct CloseUp {
 
 /// The first such place of each signal, in the order of time.
 fn close_ups(picture: &Picture, frame: &Frame, axis: &Axis, opts: &TermOptions) -> Vec<CloseUp> {
-    if !opts.close_ups || opts.range.is_some() {
+    if !opts.close_ups || opts.range.is_some() || picture.is_dense() {
         return Vec::new();
     }
     let shown = axis.shown();
@@ -613,7 +674,7 @@ fn log_lines(frame: &Frame, log: &[Entry]) -> Vec<Line> {
 
 /// What the numbers mean. Without plots, there are none.
 fn log_notes(picture: &Picture, opts: &TermOptions, with_numbers: bool) -> Vec<String> {
-    let labels = picture.time_labels();
+    let labels = picture.log_labels();
     let width = picture.log.len().to_string().len();
     (picture.log.iter().zip(1..))
         .map(|(entry, number)| {
@@ -758,10 +819,7 @@ fn canvas(frame: &Frame, axis: &TermAxis, side: Side) -> Vec<Vec<u8>> {
     }
     let mut previous: Option<usize> = None;
     for (col, column) in frame.columns.iter().enumerate() {
-        let y = side
-            .value(column)
-            .and_then(|v| axis.y.position(side.decl(), v))
-            .map(|p| axis.dot_row(p));
+        let y = side.value(column).and_then(|v| axis.dot_row_of(side, v));
         let (from, to) = frame.dots_of(col);
         for x in from..=to {
             if let Some(y) = y {
@@ -795,11 +853,7 @@ fn linear_canvas(frame: &Frame, axis: &TermAxis, side: Side, set: &mut impl FnMu
         }
     };
     for (col, column) in frame.columns.iter().enumerate() {
-        let Some(y) = side
-            .value(column)
-            .and_then(|v| axis.y.position(side.decl(), v))
-            .map(|p| axis.dot_row(p))
-        else {
+        let Some(y) = side.value(column).and_then(|v| axis.dot_row_of(side, v)) else {
             hold(set, run.take());
             continue;
         };
@@ -932,10 +986,9 @@ fn plot_rows(
 }
 
 /// Two lines: `└──┬────┬──` and the tick numbers below, at round steps.
-fn time_axis(frame: &Frame, axis: &Axis, timebase: Timebase) -> Vec<Line> {
+fn time_axis(frame: &Frame, axis: &Axis, labels: &TimeLabels) -> Vec<Line> {
     let g = frame.glyphs;
     let columns = &frame.columns;
-    let labels = TimeLabels::new(timebase, axis.full.end);
     let digits = labels.label(axis.full.end).len() as u64;
     // Ticks per cell can be more or less than one.
     let (count, cells) = (columns.len() as u64, frame.cells.max(1) as u64);
@@ -976,7 +1029,7 @@ fn time_axis(frame: &Frame, axis: &Axis, timebase: Timebase) -> Vec<Line> {
             let is_alone = !(near.into_iter().flatten()).any(|i| folded.get(i) == Some(&true));
             mark.ch = if is_alone { g.gap } else { g.folded };
         }
-        for (cell, tick) in overview_labels(frame, &labels, &piece_starts, step) {
+        for (cell, tick) in overview_labels(frame, labels, &piece_starts, step) {
             marks[cell].ch = g.axis_mark;
             for (number, ch) in numbers[cell..].iter_mut().zip(labels.label(tick).chars()) {
                 number.ch = ch;
@@ -1052,8 +1105,13 @@ fn format_line(
     gutter_width: usize,
     frame: &Frame,
 ) -> String {
-    let mut label: String = line.label.chars().take(label_width).collect();
-    if line.label.chars().count() > label_width {
+    let own = if frame.ascii {
+        line.label.replace('Δ', "dt").replace('→', "->")
+    } else {
+        line.label.clone()
+    };
+    let mut label: String = own.chars().take(label_width).collect();
+    if own.chars().count() > label_width {
         label.pop();
         label.push(frame.glyphs.ellipsis);
     }
@@ -1130,7 +1188,7 @@ mod tests {
     use super::*;
     use crate::diff::diff as compute_diff;
     use crate::recording::arbitrary;
-    use crate::{Plot, Recorder, Scale};
+    use crate::{Plot, Recorder, Scale, Timebase};
 
     /// The drawings as text, as [`crate::render::terminal`] prints them.
     fn recording(w: &Recording, opts: &TermOptions) -> String {

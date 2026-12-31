@@ -47,7 +47,7 @@ Every arrow except the `Recorder` is a pure function over public, read-only data
 | `format` | the `.wave` format: writer, parser, errors |
 | `diff` | comparison |
 | `align` | matching two sequences, such as the rows of two tables |
-| `render` | pictures: `table` for everything made of rows, `diagram` for messages next to them; for curves `layout` (time axis), `plot` and `markers` (what to draw), `term` and `svg` (how); `summary` names what differs |
+| `render` | pictures: `table` for everything made of rows, `diagram` for messages next to them; for curves `layout` (time axis), `plot` and `markers` (what to draw), `term` and `svg` (how); `traffic` makes curves from very many messages; `summary` names what differs |
 | `runtime` | `assert_snapshot`, `check`, snapshot files |
 | `review` | the file that tells `cargo wavesnap` how a test shows its recordings |
 
@@ -254,6 +254,11 @@ well: one representation is easier to read than several.
   of an image doesn't depend on the data. For the same reason, the text always starts on the left and the
   length stands behind it: two images laid over each other can be read. In the terminal, where nothing is laid
   over each other, the text is on the bracket.
+- **Very many messages are curves.** An arrow each would hide the one that is missing among thousands. The time
+  since the last message of a kind is a curve with a peak there, however long the recording is. It is an
+  ordinary signal, made from the messages, so differences and the terminal need nothing new. What counts as
+  unusual needs no settings: a gap of more than one and a half times the median. The sequence diagrams below
+  are parts of the whole one, made of the same rows.
 - **What is open is said**: a stretch that the recording cuts off has an arrow and "at least".
 - **The whole recording is shown**, in the terminal too. If the ticks don't fit, quiet stretches are folded; if
   that isn't enough, several ticks share a column. It shows all of their values, so no pulse can vanish, and

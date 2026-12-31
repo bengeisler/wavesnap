@@ -3,6 +3,7 @@
 
 use super::{BLANK, Cell, Frame, Line, Paint, TermAxis};
 use crate::annotation::Stretch;
+use crate::render::log::Entry;
 use crate::render::markers::{Marker, Run, Tone};
 use crate::render::plot::{Side, Track, start_of, ticks_of};
 use crate::render::svg::wrap;
@@ -68,7 +69,7 @@ impl<'a> Rows<'a> {
                     let curve = self.curve(marker, run.tone, &end);
                     // Nothing to point at.
                     let Some(from) = curve else { continue };
-                    self.connect(end.cell, Some(from), from + 1..row, frame, run.tone);
+                    self.connect(end.cell, Some(from), from + 1..row, frame, paint(run.tone));
                 }
             }
         }
@@ -85,7 +86,23 @@ impl<'a> Rows<'a> {
         for end in ends {
             let curve = self.curve(marker, run.tone, end);
             let to = curve.unwrap_or(self.lines.len());
-            self.connect(end.cell, curve, 0..to, frame, run.tone);
+            self.connect(end.cell, curve, 0..to, frame, paint(run.tone));
+        }
+    }
+
+    /// A line through all rows where something was logged.
+    pub(super) fn add_log(&mut self, frame: &Frame, log: &[Entry]) {
+        for entry in log {
+            let ticks = if entry.differs() {
+                [(entry.old, Paint::Red), (entry.new, Paint::Green)]
+            } else {
+                [(entry.new, Paint::Dim), (None, Paint::Dim)]
+            };
+            for (tick, paint) in ticks {
+                if let Some(cell) = tick.and_then(|tick| frame.cell_at(tick)) {
+                    self.connect(cell, None, 0..self.lines.len(), frame, paint);
+                }
+            }
         }
     }
 
@@ -112,9 +129,8 @@ impl<'a> Rows<'a> {
         dot: Option<usize>,
         rows: std::ops::Range<usize>,
         frame: &Frame,
-        tone: Tone,
+        paint: Paint,
     ) {
-        let paint = paint(tone);
         for line in &mut self.lines[rows] {
             line.cells.resize(line.cells.len().max(frame.cells), BLANK);
             if line.cells[cell].is_free() {
@@ -594,6 +610,7 @@ mod tests {
                 "                          full 2× 500 ticks, 1 open",
                 "                   └┬─────┬──────┬──────┬─────┬──────┬──────",
                 "tick                0     500    1000   1500  2000   2500",
+                "level: differs ticks 1200–1202",
                 "",
                 "A",
                 "level accepted 900 ┤",
@@ -606,7 +623,6 @@ mod tests {
                 "                                too high 3 ticks",
                 "                   └┬─────┬─────┬─────┬─────┬────────",
                 "tick                1196  1198  1200  1202  1204",
-                "level: differs ticks 1200–1202",
             ]
         );
         let count = |opts: &TermOptions| draw(opts).matches("too high").count();

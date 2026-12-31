@@ -7,6 +7,7 @@
 //! `prefers-color-scheme: dark` variant; the SVG can be inlined into rustdoc and then follows
 //! its theme.
 
+mod lanes;
 mod markers;
 
 use std::collections::HashSet;
@@ -18,7 +19,7 @@ use markers::{Rect, STYLES, line_around};
 
 use super::close_up::{self, CloseUp};
 use super::diagram::COLORS;
-use super::diagram::legend_svg;
+use super::diagram::{self, legend_svg};
 use super::layout::{Axis, Column, GAP_WIDTH, Piece};
 use super::log::{self, Entry, RADIUS};
 use super::names::Columns;
@@ -58,11 +59,14 @@ const NUMBER_HEIGHT: f64 = 96.0;
 const LEVEL_GAP: f64 = 24.0;
 const MAX_DISCRETE_HEIGHT: f64 = 192.0;
 /// Widest track label, in characters; longer ones are cut.
-const MAX_LABEL: usize = 32;
+pub(super) const MAX_LABEL: usize = 32;
 /// Characters per line that free text (title, notes) has at least.
 const MIN_TEXT: usize = 40;
 /// Space above and below a plot inside its track, and between tracks.
 const PAD: f64 = 8.0;
+/// Height of a plot in which nothing is unusual, and of the row of letters above an overview.
+const LOW_HEIGHT: f64 = 14.0;
+const LETTER_ROW: f64 = 2.0 * RADIUS + 4.0;
 /// Y labels closer than this to the previous one are left out.
 const MIN_LABEL_GAP: f64 = 12.0;
 /// Time labels are at least this far apart.
@@ -139,6 +143,8 @@ pub(super) struct PlotSpec<'a> {
     pub(super) fails: &'a [Range<Tick>],
     /// The accepted and the new side, if values may differ by a tolerance.
     tolerance: Option<(Side<'a>, Side<'a>)>,
+    /// Its only label, if it is low.
+    low: Option<(f64, String)>,
 }
 
 pub(super) fn recording(w: &Recording, view: &View) -> String {
@@ -166,6 +172,7 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
             apart: Vec::new(),
             fails: &[],
             tolerance: None,
+            low: None,
         });
     }
     if let Some((old, new, spans)) = track.changed {
@@ -178,6 +185,7 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
                 apart: spans_apart(old, new, spans),
                 fails: spans,
                 tolerance: has_band(old, new).then_some((old, new)),
+                low: None,
             });
         } else {
             for (side, style, caption) in [(old, Style::Old, "accepted"), (new, Style::New, "new")]
@@ -189,9 +197,16 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
                     apart: spans.to_vec(),
                     fails: spans,
                     tolerance: None,
+                    low: None,
                 });
             }
         }
+    }
+    for spec in specs.iter_mut().filter(|_| track.is_low) {
+        spec.low = track.usual.as_ref().and_then(|(usual, label)| {
+            let (side, _) = spec.curves.first()?;
+            Some((spec.axis.position(side.decl(), usual)?, label.clone()))
+        });
     }
     // Guides go under the curves of number plots.
     for spec in &mut specs {
@@ -207,6 +222,9 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
 #[allow(clippy::cast_precision_loss, reason = "a few levels")]
 fn plot_height(spec: &PlotSpec) -> f64 {
     let axis = &spec.axis;
+    if spec.low.is_some() {
+        return LOW_HEIGHT;
+    }
     match axis.level_count() {
         None if axis.is_flat() => LEVEL_GAP,
         None if axis.has_guides() || spec.tolerance.is_some() => 2.0 * NUMBER_HEIGHT,
@@ -218,9 +236,11 @@ fn plot_height(spec: &PlotSpec) -> f64 {
 /// Where the plots start, right of the track and y labels.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 fn plot_start(picture: &Picture, tracks: &[(&Track, Vec<PlotSpec>)]) -> f64 {
+    let lanes = picture.extras.iter().flat_map(|extras| &extras.lanes);
     let label_chars = tracks
         .iter()
-        .map(|(t, _)| &t.label)
+        .flat_map(|(t, _)| t.label_lines())
+        .chain(lanes.flat_map(|lane| [lane.label.clone(), lane.sub.clone()]))
         .map(|l| l.chars().count().min(MAX_LABEL))
         .max()
         .unwrap_or(0)
@@ -241,19 +261,13 @@ pub(super) const SVG_START: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" cl
 /// The whole SVG document.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 /// `mark`: of the recording, if there is only one.
-fn draw(picture: &Picture, mark: Option<&str>) -> String {
+pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
     let tracks: Vec<(&Track, Vec<PlotSpec>)> =
         picture.tracks.iter().map(|t| (t, plots(t))).collect();
 
     let plot_x = plot_start(picture, &tracks);
 
-    let axis = Axis::overview(
-        picture.full.clone(),
-        &picture.events(),
-        picture.focus,
-        COLUMNS,
-        MOST_COLUMNS,
-    );
+    let axis = axis_of(picture);
     let columns = axis.columns();
     let column_width = width_of_columns(columns.len(), axis.scale);
     let plot_width = column_width * columns.len() as f64;
@@ -282,8 +296,15 @@ fn draw(picture: &Picture, mark: Option<&str>) -> String {
     for marker in picture.markers.iter().filter(|m| m.track.is_none()) {
         y = markers.place(marker, &frame, y);
     }
+    let parts = picture.extras.iter().flat_map(|extras| &extras.parts);
+    if parts.clone().next().is_some() {
+        y += LETTER_ROW;
+        let places = parts.clone().map(|(letter, tick, _)| (letter, tick));
+        lanes::letters(&mut body, &frame, places, y - LETTER_ROW / 2.0);
+    }
     let x_of = |tick| column_of(&columns, tick).map(|i| plot_x + i as f64 * column_width);
-    let numbers = Numbers::new(&picture.log, x_of, |_| NUMBER);
+    let log = picture.placed_log();
+    let numbers = Numbers::new(&log, x_of, |_| NUMBER);
     let numbers_top = y;
     y += numbers.rows as f64 * NUMBER;
     let guides_top = y;
@@ -291,14 +312,9 @@ fn draw(picture: &Picture, mark: Option<&str>) -> String {
     let mut plots = String::new();
     // On top of all lines.
     let mut letters = String::new();
-    let close_ups = CloseUp::all(
-        &tracks,
-        &picture.markers,
-        &frame,
-        &axis.shown(),
-        &picture.full,
-    );
-    for (track, specs) in &tracks {
+    let close_ups = close_ups_of(picture, &tracks, &frame, &axis);
+    for (k, (track, specs)) in tracks.iter().enumerate() {
+        y = draw_lanes(&mut plots, picture, &frame, k, y);
         if let Some(close_up) = close_ups.iter().find(|c| c.is_of(track)) {
             // The letter stands above the plot.
             y += close_up.mark(&mut letters, &frame, y);
@@ -308,13 +324,17 @@ fn draw(picture: &Picture, mark: Option<&str>) -> String {
             let top = y;
             y = draw_plot(&mut plots, &frame, spec, label, y);
             markers.add_plot(track, spec, &frame, top, y);
+            if i == 0 {
+                draw_sub(&mut plots, track, top + PAD);
+            }
         }
         for marker in picture.markers.iter().filter(|m| m.is_below(track)) {
             y = markers.place(marker, &frame, y);
         }
-        y += PAD;
+        y += if track.is_low { 0.0 } else { PAD };
     }
-    draw_moved(&mut body, &frame, &picture.log, guides_top, y);
+    y = draw_lanes(&mut plots, picture, &frame, tracks.len(), y);
+    draw_moved(&mut body, &frame, &log, guides_top, y);
     body.push_str(&plots);
     draw_numbers(
         &mut body,
@@ -328,9 +348,13 @@ fn draw(picture: &Picture, mark: Option<&str>) -> String {
     let labels = picture.time_labels();
     body.push_str(&letters);
     y = time_axis(&mut body, &axis, &frame, y, &labels, &labels.caption());
-    y = write_log(&mut body, &picture.log, &labels, y, width);
+    y = write_log(&mut body, &picture.log, &picture.log_labels(), y, width);
     let part = (axis.is_windowed()).then(|| labels.part(&axis.shown(), &axis.full));
-    let mut signals = visible(&tracks, &frame, &axis.shown());
+    let mut signals = if picture.is_dense() {
+        HashSet::new()
+    } else {
+        visible(&tracks, &frame, &axis.shown())
+    };
     signals.extend(close_ups.iter().filter_map(CloseUp::says_it_all));
     let visible = Visible {
         signals,
@@ -340,13 +364,53 @@ fn draw(picture: &Picture, mark: Option<&str>) -> String {
         y = wrapped(&mut body, MARGIN, y, width, 4.0, &note);
     }
     y = close_up::draw(&mut body, &close_ups, &labels, y, width);
-    let has_markers = !picture.markers.is_empty();
-    let has_colors = has_markers || !picture.log.is_empty() || !close_ups.is_empty();
-    let styles = [(has_markers, STYLES), (has_colors, COLORS)];
-    let styles: String = (styles.into_iter().filter(|(is_used, _)| *is_used))
-        .map(|(_, style)| style)
-        .collect();
+    let grids = parts.map(|(letter, _, grid)| (*letter, grid));
+    (y, width) = diagram::parts(&mut body, grids, y, width);
+    let styles = styles_of(picture, !close_ups.is_empty());
     page(width, y + MARGIN, &body, &styles, mark)
+}
+
+/// The styles of what is in it, in addition to those of all images.
+fn styles_of(picture: &Picture, has_close_ups: bool) -> String {
+    let has_markers = !picture.markers.is_empty();
+    let markers = if has_markers { STYLES } else { "" };
+    if picture.is_dense() {
+        return format!("{markers}{}", diagram::styles());
+    }
+    let has_colors = has_markers || !picture.log.is_empty() || has_close_ups;
+    format!("{markers}{}", if has_colors { COLORS } else { "" })
+}
+
+/// An overview of messages has parts of a sequence diagram instead.
+fn close_ups_of<'a>(
+    picture: &'a Picture,
+    tracks: &'a [(&'a Track<'a>, Vec<PlotSpec>)],
+    frame: &Frame,
+    axis: &Axis,
+) -> Vec<CloseUp<'a>> {
+    if picture.is_dense() {
+        return Vec::new();
+    }
+    CloseUp::all(
+        tracks,
+        &picture.markers,
+        frame,
+        &axis.shown(),
+        &picture.full,
+    )
+}
+
+/// The second line of a label, or what is next to it if there is no room below.
+#[allow(clippy::cast_precision_loss, reason = "a few characters")]
+fn draw_sub(body: &mut String, track: &Track, top: f64) {
+    let Some(sub) = &track.sub else { return };
+    let (x, y) = if track.is_low {
+        let label = track.label.chars().count() + 1;
+        (label as f64 * CHAR, FONT * 0.8)
+    } else {
+        (0.0, FONT * 2.0)
+    };
+    text(body, MARGIN + x, top + y, "muted", sub);
 }
 
 /// Returns the y below the title.
@@ -359,6 +423,33 @@ fn write_title(body: &mut String, title: Option<&str>, mut y: f64, width: f64) -
         y += FONT + PAD;
     }
     y
+}
+
+/// All ticks if possible.
+fn axis_of(picture: &Picture) -> Axis {
+    if picture.is_dense() {
+        return Axis::range(
+            picture.full.clone(),
+            picture.full.clone(),
+            COLUMNS,
+            usize::MAX,
+        );
+    }
+    Axis::overview(
+        picture.full.clone(),
+        &picture.events(),
+        picture.focus,
+        COLUMNS,
+        MOST_COLUMNS,
+    )
+}
+
+/// The rows of messages that stand below so many tracks. Returns the y below them.
+fn draw_lanes(body: &mut String, picture: &Picture, frame: &Frame, below: usize, y: f64) -> f64 {
+    match &picture.extras {
+        Some(extras) if extras.after == below => lanes::draw(body, frame, &extras.lanes, y),
+        _ => y,
+    }
 }
 
 #[allow(clippy::cast_precision_loss, reason = "a few thousand columns")]
@@ -545,7 +636,10 @@ pub(super) fn draw_plot(
     }
     let y_of = |position: f64| top + (1.0 - spec.axis.fraction(position)) * height;
     // Values closer than MIN_LABEL_GAP to an already placed one are left out.
-    let ticks = spec.axis.ticks_by_priority();
+    let ticks = match &spec.low {
+        Some(tick) => vec![tick.clone()],
+        None => spec.axis.ticks_by_priority(),
+    };
     let mut placed: Vec<f64> = Vec::new();
     for (position, tick_label) in &ticks {
         let ty = y_of(*position);
