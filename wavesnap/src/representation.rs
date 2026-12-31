@@ -130,7 +130,8 @@ impl Cut {
 
 impl Recording {
     /// A cut at every change of one of these signals, and at tick 0. The name of a group stands for
-    /// all its signals. The key is the value of the first signal.
+    /// all its signals. The key is the value of the first signal without a
+    /// [tolerance](crate::Recorder::tolerance), as the others needn't be the same in both recordings.
     ///
     /// ```
     /// use wavesnap::{Cut, Recorder, Tick, Timebase};
@@ -163,7 +164,8 @@ impl Recording {
         ticks.sort_unstable();
         ticks.dedup();
         let key = |tick| {
-            ids.first().map_or_else(String::new, |id| {
+            let mut exact = ids.iter().filter(|id| self.decl(**id).tolerance.is_zero());
+            exact.next().map_or_else(String::new, |id| {
                 value_text(self.decl(*id), Radix::Dec, self.value_at(*id, tick))
             })
         };

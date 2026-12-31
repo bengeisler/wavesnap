@@ -152,6 +152,54 @@ pub(super) fn spans_apart(old: Side, new: Side, spans: &[Range<Tick>]) -> Vec<Ra
     deviations((old.w, old.id), (new.w, new.id))
 }
 
+/// The lowest and highest number that the tolerance of `new` allows at `tick`, where the accepted recording
+/// has `value`; `None` unless both are ints or both reals.
+fn allowed(old: &SignalDecl, value: &Value, new: &SignalDecl, tick: Tick) -> Option<[Number; 2]> {
+    if !same_type(old, new) {
+        return None;
+    }
+    let tolerance = Number {
+        units: i128::from(new.tolerance.at(tick)),
+        prec: new.kind.decimals()?,
+    };
+    let (units, tolerance, prec) = Number::of(old, value)?.aligned(tolerance)?;
+    let mut low = units.saturating_sub(tolerance);
+    if matches!(new.kind, Kind::Int { signed: false, .. }) {
+        low = low.max(0);
+    }
+    let high = units.saturating_add(tolerance);
+    Some([low, high].map(|units| Number { units, prec }))
+}
+
+/// Whether a changed signal has a band: numbers that aren't all the same, with a tolerance.
+pub(super) fn has_band(old: Side, new: Side) -> bool {
+    !new.decl().tolerance.is_zero()
+        && same_type(old.decl(), new.decl())
+        && !spans_apart(old, new, &[]).is_empty()
+}
+
+/// All that the tolerance of a changed signal allows, each with a side that can write it.
+fn limits<'a>(old: Side<'a>, new: Side<'a>) -> Vec<(Side<'a>, Value)> {
+    if !has_band(old, new) {
+        return Vec::new();
+    }
+    let tolerance = &new.decl().tolerance;
+    let ticks = old.w.trace(old.id).changes().iter().map(|(t, _)| *t);
+    let mut limits = Vec::new();
+    for tick in ticks.chain(tolerance.changes().iter().map(|(t, _)| *t)) {
+        let numbers = (old.value_at(tick)).and_then(|v| allowed(old.decl(), v, new.decl(), tick));
+        for number in numbers.into_iter().flatten() {
+            let is_old = old.decl().kind.decimals() == Some(number.prec);
+            let value = match new.decl().kind {
+                Kind::Real { .. } => i64::try_from(number.units).ok().map(Value::Real),
+                _ => Some(Value::Int(number.units)),
+            };
+            limits.extend(value.map(|value| (if is_old { old } else { new }, value)));
+        }
+    }
+    limits
+}
+
 /// How a one-sided track appears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Role {
@@ -203,11 +251,11 @@ impl<'a> Track<'a> {
     }
 
     /// The y-axes in drawing order: one per one-sided side, then one shared by accepted and
-    /// new (same category) or one each.
-    pub(super) fn axes(&self) -> Vec<YAxis> {
+    /// new (same category) or one each. `with_bands`, there is room for what the tolerance allows.
+    pub(super) fn axes(&self, with_bands: bool) -> Vec<YAxis> {
         // Guides share the axis of number plots, so they fit in; they come first, because the
         // last side decides the scale.
-        let with_guides = |sides: &[Side<'a>]| -> YAxis {
+        let with_guides = |sides: &[Side<'a>], limits: &[(Side<'a>, Value)]| -> YAxis {
             let numeric = sides.iter().all(|s| s.category() == Category::Number);
             let mut all = if numeric {
                 self.guides.clone()
@@ -215,7 +263,7 @@ impl<'a> Track<'a> {
                 Vec::new()
             };
             all.extend_from_slice(sides);
-            let mut axis = YAxis::new(&all);
+            let mut axis = YAxis::with_limits(&all, limits);
             axis.label_guides(if numeric { &self.guides } else { &[] });
             if numeric && !self.guides.is_empty() {
                 let paths: Vec<String> = self
@@ -227,13 +275,22 @@ impl<'a> Track<'a> {
             }
             axis
         };
-        let mut axes: Vec<YAxis> = self.sides.iter().map(|(s, _)| with_guides(&[*s])).collect();
+        let mut axes: Vec<YAxis> = self
+            .sides
+            .iter()
+            .map(|(s, _)| with_guides(&[*s], &[]))
+            .collect();
         if let Some((old, new, _)) = self.changed {
             if old.category() == new.category() {
-                axes.push(with_guides(&[old, new]));
+                let limits = if with_bands {
+                    limits(old, new)
+                } else {
+                    Vec::new()
+                };
+                axes.push(with_guides(&[old, new], &limits));
             } else {
-                axes.push(with_guides(&[old]));
-                axes.push(with_guides(&[new]));
+                axes.push(with_guides(&[old], &[]));
+                axes.push(with_guides(&[new], &[]));
             }
         }
         axes
@@ -460,15 +517,14 @@ impl<'a> Picture<'a> {
         }
         let shown = view.curves.select(new);
         let mut within = Vec::new();
-        for n in shown.iter().map(|id| Side::new(new, *id, view)) {
+        for &id in &shown {
+            let n = Side::new(new, id, view);
             let path = n.decl().path.as_str();
-            let Some(o) = Side::find(old, path, view).filter(|_| !n.decl().tolerance.is_zero())
-            else {
+            let Some(line) = within_tolerance(old, new, diff, id) else {
                 continue;
             };
-            let apart = spans_apart(o, n, &[]);
-            if !apart.is_empty() && diff.signals.iter().all(|s| s.path != n.decl().path) {
-                within.push(within_tolerance(old, new, path, &apart));
+            if let Some(o) = Side::find(old, path, view) {
+                within.push(line);
                 tracks.push((path.to_owned(), Track::changed(o, n, &[], view)));
             }
         }
@@ -684,10 +740,16 @@ pub(super) struct YAxis {
 impl YAxis {
     /// An axis for `sides` (all of one category; the last one is the new side and decides the
     /// scale and the order of enum variants).
+    #[cfg(test)]
     pub(super) fn new(sides: &[Side]) -> Self {
+        Self::with_limits(sides, &[])
+    }
+
+    /// The same, with room for these numbers.
+    fn with_limits(sides: &[Side], limits: &[(Side, Value)]) -> Self {
         let last = sides.last().expect("at least one side");
         match last.category() {
-            Category::Number => Self::numeric(sides, *last),
+            Category::Number => Self::numeric(sides, limits, *last),
             Category::Bool => Self::discrete(&["0", "1"], false),
             Category::Enum => {
                 let mut known = HashSet::new();
@@ -732,10 +794,10 @@ impl YAxis {
         }
     }
 
-    /// Ints and reals: from the smallest to the largest defined value of all sides, labelled
+    /// Ints and reals: from the smallest to the largest defined value of all sides and `limits`, labelled
     /// at both ends, at round values in between (linear) or at powers of ten (symlog). `last` (the
     /// new side) decides the scale and how labels are written.
-    fn numeric(sides: &[Side], last: Side) -> Self {
+    fn numeric(sides: &[Side], limits: &[(Side, Value)], last: Side) -> Self {
         let scale = last.look.scale;
         let mut axis = YAxis {
             low: 0.0,
@@ -750,19 +812,21 @@ impl YAxis {
         };
         // The smallest and largest number, with the value as recorded for its label.
         let mut ends: Option<[(Number, Side, &Value); 2]> = None;
-        for side in sides {
-            for (_, value) in side.w.trace(side.id).changes() {
-                let Some(x) = Number::of(side.decl(), value) else {
-                    continue;
-                };
-                let this = (x, *side, value);
-                let [low, high] = ends.get_or_insert([this, this]);
-                if x.compare(low.0) == Ordering::Less {
-                    *low = this;
-                }
-                if x.compare(high.0) == Ordering::Greater {
-                    *high = this;
-                }
+        let recorded = sides.iter().flat_map(|side| {
+            let changes = side.w.trace(side.id).changes().iter();
+            changes.map(|(_, value)| (*side, value))
+        });
+        for (side, value) in recorded.chain(limits.iter().map(|(side, value)| (*side, value))) {
+            let Some(x) = Number::of(side.decl(), value) else {
+                continue;
+            };
+            let this = (x, side, value);
+            let [low, high] = ends.get_or_insert([this, this]);
+            if x.compare(low.0) == Ordering::Less {
+                *low = this;
+            }
+            if x.compare(high.0) == Ordering::Greater {
+                *high = this;
             }
         }
         let Some([low, high]) = ends else {
@@ -927,7 +991,7 @@ impl YAxis {
     }
 
     /// The lowest and highest position that the tolerance of `new` allows at `tick`, where the accepted
-    /// recording has `value`; `None` unless both are ints or both reals. May reach beyond the axis.
+    /// recording has `value`; `None` unless both are ints or both reals.
     pub(super) fn tolerated(
         &self,
         old: &SignalDecl,
@@ -935,18 +999,8 @@ impl YAxis {
         new: &SignalDecl,
         tick: Tick,
     ) -> Option<(f64, f64)> {
-        if !same_type(old, new) {
-            return None;
-        }
-        let tolerance = Number {
-            units: i128::from(new.tolerance.at(tick)),
-            prec: new.kind.decimals()?,
-        };
-        let (units, tolerance, prec) = Number::of(old, value)?.aligned(tolerance)?;
-        let place = |units| self.place(Number { units, prec });
-        let low = units.saturating_sub(tolerance);
-        let high = units.saturating_add(tolerance);
-        Some((place(low), place(high)))
+        let [low, high] = allowed(old, value, new, tick)?;
+        Some((self.place(low), self.place(high)))
     }
 
     /// `position` as a fraction from the bottom (0) to the top (1); 0.5 on a flat axis.
@@ -1518,7 +1572,7 @@ mod tests {
         let paths: Vec<&str> = picture.tracks.iter().map(|t| t.path.as_str()).collect();
         assert_eq!(paths, ["value"]);
         assert_eq!(picture.tracks[0].guides.len(), 1);
-        let axis = &picture.tracks[0].axes()[0];
+        let axis = &picture.tracks[0].axes(false)[0];
         assert_eq!(
             (axis.low, axis.high),
             (0.0, 4.0),
@@ -1540,7 +1594,7 @@ mod tests {
         let w = rec.finish();
         let view = View::of(Plot::all().guide("limit", "value"));
         let picture = Picture::of_recording(&w, &view);
-        let axis = &picture.tracks[0].axes()[0];
+        let axis = &picture.tracks[0].axes(false)[0];
         let labels: Vec<String> = axis
             .ticks_by_priority()
             .into_iter()
@@ -1867,7 +1921,7 @@ mod tests {
             }
             let w = rec.finish();
             let view = View::of(Plot::all().guide("guide", "value"));
-            Picture::of_recording(&w, &view).tracks[0].axes()[0].guides
+            Picture::of_recording(&w, &view).tracks[0].axes(false)[0].guides
         };
         assert_eq!(labels(5), 4, "the largest is the end of the axis");
         assert_eq!(labels(1000), 0);

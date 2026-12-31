@@ -10,6 +10,10 @@ use crate::view::check_names;
 /// differences, rows are compared by the value of the **first** signal, so name the one that tells
 /// where the process is, such as the step.
 ///
+/// Signals with a [tolerance](crate::Recorder::tolerance) are the exception, as noise would start rows of
+/// its own: they have the value at the start of a row, and `…` if there are others in it. If all signals
+/// have one, every change starts a row after all.
+///
 /// ```
 /// use wavesnap::render::{TermOptions, terminal};
 /// use wavesnap::{Recorder, Table, Timebase, View};
@@ -56,7 +60,17 @@ impl Table {
 
 impl Representation for Table {
     fn sections(&self, recording: &Recording) -> Vec<Cut> {
-        recording.cuts_at_changes(&self.signals)
+        let signals = recording.expand(&self.signals);
+        // Noise would start rows that the other recording doesn't have.
+        let is_exact = |path: &&String| {
+            (recording.lookup(path)).is_some_and(|id| recording.decl(id).tolerance.is_zero())
+        };
+        let exact: Vec<&String> = signals.iter().filter(is_exact).collect();
+        if exact.is_empty() {
+            recording.cuts_at_changes(&signals)
+        } else {
+            recording.cuts_at_changes(exact)
+        }
     }
 
     fn draw(&self, section: &Section, row: &mut Row) {

@@ -463,6 +463,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn where_a_tolerance_is_zero() {
+        let mut tolerance = Tolerance::default();
+        let exact = |tolerance: &Tolerance, from, to| -> Vec<(u64, u64)> {
+            let spans = tolerance.exact_in(&[Tick(from)..Tick(to)]);
+            spans.iter().map(|s| (s.start.0, s.end.0)).collect()
+        };
+        assert_eq!(exact(&tolerance, 1, 9), [(1, 9)]);
+        for (tick, units) in [(2, 5), (4, 0), (6, 1), (8, 0)] {
+            tolerance.set_from(Tick(tick), units);
+        }
+        assert_eq!(exact(&tolerance, 0, 10), [(0, 2), (4, 6), (8, 10)]);
+        assert_eq!(exact(&tolerance, 4, 6), [(4, 6)], "changes at both ends");
+        assert_eq!(exact(&tolerance, 4, 8), [(4, 6)]);
+        assert_eq!(exact(&tolerance, 2, 4), []);
+    }
+
+    #[test]
     fn valid_paths() {
         for p in ["a", "valves.0", "a_b.c1", "A.B.C", "_"] {
             assert!(SignalPath::new(p).is_ok(), "{p}");

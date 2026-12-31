@@ -10,7 +10,7 @@ use super::names::{Columns, Names};
 use super::plot::{
     TimeLabels, event_lines, left_out, legend, log_line, one_line, same_type, value_text,
 };
-use super::summary::{Visible, summary};
+use super::summary::{Visible, summary, within_tolerance};
 use super::svg::{DARK, LIGHT};
 use super::{Drawing, TermOptions};
 use crate::align::{Pair, align};
@@ -20,7 +20,7 @@ use crate::representation::{Block, Output};
 use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::Tick;
 use crate::value::Value;
-use crate::view::View;
+use crate::view::{Radix, View};
 
 /// Cells of a bar.
 const BAR: usize = 10;
@@ -99,6 +99,14 @@ pub(super) struct Cell {
 }
 
 impl Cell {
+    /// The signal whose value it shows.
+    fn signal(&self) -> Option<SignalId> {
+        match self.data {
+            Data::Value(id, ..) => Some(id),
+            _ => None,
+        }
+    }
+
     /// Whether it says when a row starts, which is never compared.
     pub(super) fn is_start(&self) -> bool {
         matches!(self.data, Data::Start | Data::End)
@@ -481,6 +489,8 @@ pub(super) enum Shown {
     /// No such cell in this row.
     Nothing,
     Same(Cell),
+    /// Accepted and new, if they aren't the same but the tolerance allows it: `1.18 → 1.20 (±0.05)`.
+    Within(String),
     /// Accepted and new.
     Differs(String, String),
 }
@@ -519,6 +529,12 @@ impl Line {
             || self.cells.iter().any(|c| matches!(c, Shown::Differs(..)))
             || self.arrow.as_ref().is_some_and(Arrow::differs)
     }
+
+    /// Whether something isn't the same although the tolerance allows it.
+    fn deviates(&self) -> bool {
+        self.cells.iter().any(|c| matches!(c, Shown::Within(_)))
+            || self.arrow.as_ref().is_some_and(Arrow::deviates)
+    }
 }
 
 /// Everything a renderer writes.
@@ -550,6 +566,16 @@ fn participants(sides: &[&Side]) -> Vec<Box<str>> {
         }
     }
     all
+}
+
+/// `1.18 → 1.20 (±0.05)`, for two values that aren't the same although the tolerance allows it.
+fn within(old: &str, new: &str, decl: &SignalDecl, radix: Radix, tolerance: i64) -> String {
+    let tolerance = match decl.kind {
+        Kind::Real { .. } => Value::Real(tolerance),
+        _ => Value::Int(tolerance.into()),
+    };
+    let tolerance = value_text(decl, radix, &tolerance);
+    format!("{old} → {new} (±{tolerance})")
 }
 
 /// The arrow of a row, for a message of the accepted recording, the new one, or both.
@@ -588,12 +614,22 @@ fn arrow(
     let find = |fields: &[(&SignalDecl, &Value)], decl: &SignalDecl| {
         fields.iter().position(|(d, _)| d.path == decl.path)
     };
+    let tolerance = |decl: &SignalDecl| field_tolerance(decl, message.index);
     for &(decl, value) in &message.fields {
         let values = match find(&before.fields, decl).map(|i| before.fields[i]) {
-            Some((od, ov))
-                if same_value(ov, od, value, decl, field_tolerance(decl, message.index)) =>
-            {
+            Some((od, ov)) if same_value(ov, od, value, decl, 0) => {
                 vec![(decl, value, Tone::Value)]
+            }
+            Some((od, ov)) if same_value(ov, od, value, decl, tolerance(decl)) => {
+                let radix = side.view.radix_of_field(decl);
+                let (_, unit) = names.field(decl);
+                let new = value_text(decl, radix, value);
+                let new = unit.map_or_else(|| new.clone(), |unit| format!("{new} {unit}"));
+                let old = value_text(od, radix, ov);
+                let text = within(&old, &new, decl, radix, tolerance(decl));
+                let name = names.field(decl).0;
+                items.push(Item(vec![(name, Tone::Field), (text, Tone::Within)]));
+                continue;
             }
             Some((od, ov)) => vec![(od, ov, Tone::Old), (decl, value, Tone::New)],
             None => vec![(decl, value, Tone::New)],
@@ -736,10 +772,6 @@ impl Grid {
                 .map(|c| c.map_or(Shown::Nothing, Shown::Same))
                 .collect(),
         };
-        let text = |c: &Option<Cell>| {
-            c.as_ref()
-                .map_or_else(|| "–".to_owned(), |c| c.text.clone())
-        };
         let lines: Vec<Line> = pairs
             .into_iter()
             .map(|pair| match pair {
@@ -756,11 +788,7 @@ impl Grid {
                     is_end: b.rows[j].is_end,
                     arrow: arrow(old_message(i), new_message(j), &who, &names),
                     cells: (old_cells[i].iter().zip(&new_cells[j]))
-                        .map(|(x, y)| match y {
-                            _ if !same(x, y) => Shown::Differs(text(x), text(y)),
-                            Some(cell) => Shown::Same(cell.clone()),
-                            None => Shown::Nothing,
-                        })
+                        .map(|(x, y)| compare.shown(x.as_ref(), y.as_ref(), view))
                         .collect(),
                 },
             })
@@ -768,6 +796,12 @@ impl Grid {
         let differs = lines.iter().any(Line::differs);
         let visible = visible(&a, &b, &columns, diff, differs);
         let mut notes = summary(old, new, diff, &visible);
+        let shown: BTreeSet<usize> = (new_cells.iter().flatten().flatten())
+            .filter_map(Cell::signal)
+            .map(SignalId::index)
+            .collect();
+        let shown = shown.into_iter().map(SignalId::from_index);
+        notes.extend(shown.filter_map(|id| within_tolerance(old, new, diff, id)));
         notes.extend(legend(view));
         let headings = (columns.iter())
             .map(|c| c.heading(&[new, old], &names, time_unit))
@@ -824,6 +858,7 @@ impl Grid {
                     .map(|cell| match cell {
                         Shown::Nothing => String::new(),
                         Shown::Same(cell) => markdown_text(&cell.text),
+                        Shown::Within(text) => markdown_text(text),
                         Shown::Differs(old, new) => {
                             format!("~~{}~~ **{}**", markdown_text(old), markdown_text(new))
                         }
@@ -878,6 +913,7 @@ impl Grid {
             for cell in &line.cells {
                 let _ = match (cell, line.mark) {
                     (Shown::Nothing, _) => write!(out, "<td></td>"),
+                    (Shown::Within(text), _) => write!(out, "<td>{}</td>", html_text(text)),
                     (Shown::Same(cell), Mark::Same) => {
                         let class = if cell.data == Data::Start {
                             " class=\"muted\""
@@ -1004,6 +1040,12 @@ impl Grid {
             .filter(|&i| all || !self.is_diff || near(i))
             .take(if all { usize::MAX } else { MAX_ROWS })
             .collect();
+        // What the tolerance allows as well, but never in place of a difference.
+        let deviates = |i: &usize| self.lines[*i].deviates() && !shown.contains(i);
+        let free = MAX_ROWS.saturating_sub(shown.len());
+        let more: Vec<usize> = (0..self.lines.len()).filter(deviates).take(free).collect();
+        shown.extend(more);
+        shown.sort_unstable();
         // Always how far it goes.
         let end = self.lines.iter().position(|line| line.is_end);
         shown.extend(end.filter(|end| !shown.contains(end)));
@@ -1032,6 +1074,14 @@ fn written(cell: &Shown, mark: Mark, opts: &TermOptions) -> (usize, String) {
                 Mark::New => paint(&cell.text, NEW),
             };
             (width(&cell.text), text)
+        }
+        (Shown::Within(text), _) => {
+            let text = if opts.ascii {
+                text.replace('→', arrow).replace('±', "+-")
+            } else {
+                text.clone()
+            };
+            (width(&text), text)
         }
         (Shown::Differs(old, new), _) => (
             width(old) + width(new) + width(arrow) + 2,
@@ -1074,6 +1124,27 @@ struct Compare<'a> {
 }
 
 impl Compare<'_> {
+    /// What a row shows of two cells.
+    fn shown(&self, x: Option<&Cell>, y: Option<&Cell>, view: &View) -> Shown {
+        if !self.same(x, y) {
+            let text = |c: Option<&Cell>| c.map_or_else(|| "–".to_owned(), |c| c.text.clone());
+            return Shown::Differs(text(x), text(y));
+        }
+        let (Some(x), Some(y)) = (x, y) else {
+            return Shown::Nothing;
+        };
+        if let (Data::Value(old_id, from, _), Data::Value(new_id, to, _)) = (&x.data, &y.data) {
+            let (od, nd) = (self.old.decl(*old_id), self.new.decl(*new_id));
+            let a = self.old.value_at(*old_id, *from);
+            let b = self.new.value_at(*new_id, *to);
+            if !same_value(a, od, b, nd, 0) {
+                let radix = view.radix_of(nd.path.as_str());
+                return Shown::Within(within(&x.text, &y.text, nd, radix, nd.tolerance.at(*to)));
+            }
+        }
+        Shown::Same(y.clone())
+    }
+
     /// Whether two cells show the same. Values may differ by the tolerance.
     fn same(&self, x: Option<&Cell>, y: Option<&Cell>) -> bool {
         let (x, y) = match (x, y) {
@@ -1626,6 +1697,111 @@ mod tests {
         // The value at the start is the same, but not that there is another one later.
         assert_eq!(differing(&count(&[1, 1, 3, 3, 12, 13], 0)), 3);
         assert_eq!(differing(&count(&[1, 1, 3, 3, 14, 14], 1)), 3);
+    }
+
+    /// A noisy signal starts no rows, so the steps are the same in both.
+    #[test]
+    fn noise_starts_no_rows() {
+        let record = |noise: &[f64], only: bool| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let (p, step) = (rec.real("p", 1), rec.int::<u8>("step"));
+            rec.tolerance(p, 0.5);
+            for (t, x) in (0..).zip(noise) {
+                rec.tick(t);
+                rec.set(p, 1.0 + x);
+                rec.set(step, if only { 0 } else { u8::from(t >= 2) });
+            }
+            rec.finish()
+        };
+        let rows = |names: &[&str]| {
+            let new = record(&[0.1, 0.1, 0.3, 0.0], false);
+            let grid = grid(&record(&[0.0; 4], false), &new, &View::of(Table::of(names)));
+            assert!(!grid.lines.iter().any(Line::differs));
+            terminal(&grid)
+        };
+        // Also if it is the first one.
+        assert_eq!(
+            rows(&["p", "step"]),
+            [
+                "@ [tick]  for [tick]  p                   step",
+                "0         2           1.0 → 1.1 (±0.5)    0",
+                "2         2           1.0 → 1.3 … (±0.5)  1",
+                "4         ■",
+                "p: differs within the tolerance (by at most 0.3)",
+            ]
+        );
+        // There is nothing else to go by.
+        let one = Grid::of_recording(
+            &record(&[0.1, 0.2, 0.2, 0.3], true),
+            &View::of(Table::of(["p"])),
+        );
+        assert_eq!(one.lines.len(), 4, "three values and the end");
+    }
+
+    /// What the tolerance allows is shown, but doesn't look like a difference.
+    #[test]
+    fn deviations_within_the_tolerance_are_written() {
+        let record = |pressure: f64, on: bool, position: u8| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let (step, lamp) = (rec.int::<u8>("step"), rec.bool("on"));
+            let p = rec.real("p", 2);
+            rec.tolerance(p, 0.05);
+            rec.set(step, 1);
+            rec.set(p, 1.0);
+            rec.set(lamp, false);
+            rec.tick(3);
+            rec.set(step, 2);
+            rec.set(p, pressure);
+            rec.set(lamp, on);
+            rec.message_with("a", "b", "open", &position, |s, p| {
+                s.field("position", *p).unit("%").tolerance(2);
+            });
+            rec.finish()
+        };
+        let view = View::of(Table::of(["step", "p", "on"]));
+        let old = record(2.0, true, 80);
+        let grid = |new: &Recording, view: &View| grid(&old, new, view);
+        let new = record(2.04, false, 81);
+        let lines = terminal(&grid(&new, &view));
+        assert_eq!(
+            lines[1..],
+            [
+                "0         3           1     1.00                 0",
+                "3         1           2     2.00 → 2.04 (±0.05)  1 → 0",
+                "4         ■",
+                "p: differs within the tolerance (by at most 0.04)",
+            ]
+        );
+        let ascii = TermOptions::default().ascii(true);
+        let text = grid(&new, &view).terminal(&ascii).plots.join("\n");
+        assert!(text.contains("2.00 -> 2.04 (+-0.05)  1 -> 0"), "{text}");
+        let html = grid(&new, &view).html();
+        assert!(html.contains("<td>2.00 → 2.04 (±0.05)</td>"));
+        assert!(
+            !grid(&record(2.04, true, 81), &view)
+                .lines
+                .iter()
+                .any(Line::differs)
+        );
+        // The same for the fields of messages.
+        let view = View::of(crate::Sequence::all());
+        let all = TermOptions::default().context(true);
+        let texts = |position| {
+            let grid = grid(&record(2.0, true, position), &view);
+            (
+                grid.terminal(&all).plots.join("\n"),
+                grid.lines.iter().any(Line::differs),
+            )
+        };
+        let (text, differs) = texts(81);
+        assert!(
+            text.contains("position 80 → 81 % (±2)") && !differs,
+            "{text}"
+        );
+        let (text, differs) = texts(80);
+        assert!(text.contains("position 80 %") && !differs, "{text}");
+        let (text, differs) = texts(83);
+        assert!(text.contains("position 80 → 83 %") && !text.contains('±') && differs);
     }
 
     #[test]

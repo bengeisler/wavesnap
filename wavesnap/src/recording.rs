@@ -604,6 +604,23 @@ mod tests {
     }
 
     #[test]
+    fn tolerances_are_canonical() {
+        let check = |sections: &[(u64, i64)], end| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            rec.int::<u8>("n");
+            let mut w = rec.finish();
+            w.end = Tick(end);
+            for &(tick, units) in sections {
+                w.signals[0].tolerance.set_from(Tick(tick), units);
+            }
+            w.check_invariants().is_ok()
+        };
+        assert!(check(&[(0, 1), (3, 2)], 4));
+        assert!(!check(&[(0, 1), (3, 2)], 3), "at the end");
+        assert!(check(&[(0, 1)], 0), "from the start");
+    }
+
+    #[test]
     fn arranging_keeps_the_values() {
         let record = |paths: [&str; 3], labels: [&str; 2]| {
             let mut rec = Recorder::new(Timebase::ticks());

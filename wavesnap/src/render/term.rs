@@ -267,7 +267,7 @@ fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
     let y_axes: Vec<Vec<TermAxis>> = tracks
         .iter()
         .map(|t| {
-            t.axes()
+            t.axes(false)
                 .into_iter()
                 .map(|y| TermAxis::new(y, plot_rows, glyphs.ellipsis))
                 .collect()

@@ -14,8 +14,8 @@ use super::diagram::legend_svg;
 use super::layout::{Axis, Column, Piece};
 use super::names::Columns;
 use super::plot::{
-    LaneItem, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, nice_step,
-    same_type, spans_apart, start_of, starts_sample, truncate, visible_span,
+    LaneItem, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, has_band,
+    nice_step, spans_apart, start_of, starts_sample, truncate, visible_span,
 };
 use crate::diff::Diff;
 use crate::recording::Recording;
@@ -105,9 +105,8 @@ struct PlotSpec<'a> {
     caption: Option<&'static str>,
     /// Where the curves are apart, so each has its own color.
     apart: Vec<Range<Tick>>,
-    /// Where the background is gray, as a small difference can't be seen in the curves. With a tolerance,
-    /// the new curve leaves the band there.
-    shaded: Vec<Range<Tick>>,
+    /// Where the test fails, as the values differ by more than the tolerance. The background is gray there.
+    fails: &'a [Range<Tick>],
     /// The accepted and the new side, if values may differ by a tolerance.
     tolerance: Option<(Side<'a>, Side<'a>)>,
 }
@@ -122,7 +121,7 @@ pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -
 
 /// The plots of a track, see [`PlotSpec`].
 fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
-    let mut axes = track.axes().into_iter();
+    let mut axes = track.axes(true).into_iter();
     let mut specs = Vec::new();
     for (side, role) in &track.sides {
         let (style, caption) = match role {
@@ -135,26 +134,20 @@ fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
             curves: vec![(*side, style)],
             caption,
             apart: Vec::new(),
-            shaded: Vec::new(),
+            fails: &[],
             tolerance: None,
         });
     }
     if let Some((old, new, spans)) = track.changed {
         if old.category() == new.category() {
             let shared = axes.next().expect("shared axis");
-            let comparable = same_type(old.decl(), new.decl()) && !shared.is_flat();
-            let tolerance = !new.decl().tolerance.is_zero() && comparable;
             specs.push(PlotSpec {
                 axis: shared,
                 curves: vec![(old, Style::Old), (new, Style::New)],
                 caption: None,
                 apart: spans_apart(old, new, spans),
-                shaded: if tolerance {
-                    new.decl().tolerance.exact_in(spans)
-                } else {
-                    spans.to_vec()
-                },
-                tolerance: tolerance.then_some((old, new)),
+                fails: spans,
+                tolerance: has_band(old, new).then_some((old, new)),
             });
         } else {
             for (side, style, caption) in [(old, Style::Old, "accepted"), (new, Style::New, "new")]
@@ -164,7 +157,7 @@ fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
                     curves: vec![(side, style)],
                     caption: Some(caption),
                     apart: spans.to_vec(),
-                    shaded: spans.to_vec(),
+                    fails: spans,
                     tolerance: None,
                 });
             }
@@ -256,7 +249,7 @@ fn draw(picture: &Picture, legend: bool) -> String {
     if legend {
         let specs = || tracks.iter().flat_map(|(_, specs)| specs);
         let areas = [
-            ("differs", specs().any(|s| !s.shaded.is_empty())),
+            ("differs", specs().any(|s| !s.fails.is_empty())),
             ("tolerance", specs().any(|s| s.tolerance.is_some())),
         ];
         let areas = areas.iter().filter(|(_, drawn)| *drawn);
@@ -442,7 +435,7 @@ fn draw_plot(
     if let Some(caption) = spec.caption {
         text(body, MARGIN, top + FONT * 1.9, "muted", caption);
     }
-    for run in runs(columns, |c| column_in(c, &spec.shaded)) {
+    for run in runs(columns, |c| column_in(c, spec.fails)) {
         let _ = write!(
             body,
             r#"<rect class="differs" x="{}" y="{}" width="{}" height="{}"/>"#,
@@ -479,13 +472,12 @@ fn draw_plot(
         );
     }
     if let Some((old, new)) = spec.tolerance {
-        let within = |position| y_of(position).clamp(top - PAD, top + height + PAD);
         let linear = old.look.interpolation == Interpolation::Linear;
         let d = band(columns, column_width, plot_x, linear, |c| {
             let (low, high) =
                 spec.axis
                     .tolerated(old.decl(), old.value(c)?, new.decl(), start_of(c))?;
-            Some((within(high), within(low)))
+            Some((y_of(high), y_of(low)))
         });
         let _ = write!(body, r#"<path class="tolerance" d="{d}"/>"#);
     }
@@ -863,6 +855,7 @@ fn write_legend<'a>(body: &mut String, x: f64, y: f64, areas: impl Iterator<Item
     }
     for class in areas {
         let meaning = match class {
+            "differs" => "fails",
             "tolerance" => "accepted ± tolerance",
             other => other,
         };
@@ -1246,19 +1239,23 @@ mod tests {
         svg
     }
 
-    /// The background says where values differ, unless a band does.
+    /// The background says where the test fails, with and without a band.
     #[test]
-    fn only_plots_without_a_tolerance_are_shaded() {
+    fn plots_are_shaded_where_the_test_fails() {
         let shaded = |svg: &str| {
             let (legend, plot) = svg.split_once("class=\"grid\"").unwrap();
             let count = |s: &str| s.matches("class=\"differs\"").count();
             // One in the legend exactly if there is one in a plot; the background is drawn first.
             assert_eq!(count(plot), 0);
-            assert_eq!(legend.contains(">differs<"), count(legend) > 0);
+            assert_eq!(legend.contains(">fails<"), count(legend) > 0);
             count(legend)
         };
         assert_eq!(
             shaded(&pressure(Interpolation::Step, &[1.0, 0.5, 2.5], 1)),
+            2
+        );
+        assert_eq!(
+            shaded(&pressure(Interpolation::Step, &[1.0, 1.1, 1.9], 1)),
             0
         );
         let record = |last: f64| {
@@ -1319,7 +1316,7 @@ mod tests {
             !svg.contains("the tolerance") && !svg.contains("<path class=\"tolerance"),
             "{svg}"
         );
-        // The background is gray only where there is no tolerance: one area, and one in the legend.
+        // The background is gray where the test fails: one area, and one in the legend.
         let svg = draw(&record(&[1.0, 2.6, 3.1], false), &View::default());
         assert_eq!(svg.matches("class=\"differs\"").count(), 2);
         assert!(
@@ -1398,12 +1395,28 @@ mod tests {
     }
 
     #[test]
-    fn a_wide_tolerance_stays_in_its_plot() {
-        // The axis goes from 1.0 to 2.3; 0.8 would be below it, further than the padding.
-        let svg = pressure(Interpolation::Step, &[1.0, 1.0, 2.3], 1);
-        let band = band_of(&svg, 1.0, 2.3).unwrap();
-        let lowest = band.iter().map(|c| c.1).fold(f64::INFINITY, f64::min);
-        assert!(lowest < 1.0 && lowest > 0.8, "{band:?}");
+    fn the_axis_has_room_for_the_band() {
+        // The values go from 1.0 to 2.1, the band from 0.8 to 2.2.
+        for (prec, zeros) in [(1, ""), (3, "00")] {
+            let svg = pressure(Interpolation::Step, &[1.0, 1.0, 2.1], prec);
+            let band = band_of(&svg, 0.8, 2.2).unwrap();
+            let ends = [f64::min, f64::max].map(|f| band.iter().map(|c| c.1).reduce(f).unwrap());
+            assert_eq!(ends, [0.8, 2.2]);
+            for label in ["0.8", "2.2"].map(|label| format!(">{label}{zeros}<")) {
+                assert!(svg.contains(&label), "{label}: {svg}");
+            }
+        }
+        // An unsigned int has no values below 0.
+        let record = |value: u8| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let n = rec.int::<u8>("n");
+            rec.tolerance(n, 5);
+            rec.set(n, value);
+            rec.finish()
+        };
+        let (old, new) = (record(3), record(9));
+        let svg = diff(&old, &new, &compute_diff(&old, &new), &View::default());
+        assert!(svg.contains(">0<") && svg.contains(">9<") && !svg.contains(">-2<"));
     }
 
     #[test]
@@ -1614,21 +1627,13 @@ mod tests {
         let classes_of: Vec<&str> = drawn.iter().map(|(c, _)| c.as_str()).collect();
         assert_eq!(classes_of, ["tolerance", "gone-line", "new", "fresh-line"]);
         let exact = curves(&old, &record(&[0, 0, 6, 9, 9], 0), &view);
-        // A plot with a band is higher.
-        let from_to = |d: &str| {
-            let start = d[1..].split_once(' ').unwrap().0.to_owned();
-            (
-                start,
-                d.split_once('H')
-                    .unwrap()
-                    .1
-                    .split_once('V')
-                    .unwrap()
-                    .0
-                    .to_owned(),
-            )
+        // Its labels and height are others.
+        let length = |d: &str| {
+            let number = |text: &str| text.parse::<f64>().unwrap();
+            let start = number(d[1..].split_once(' ').unwrap().0);
+            number(d.split_once('H').unwrap().1.split_once('V').unwrap().0) - start
         };
-        assert_eq!(from_to(&drawn[1].1), from_to(&exact[0].1));
+        assert!((length(&drawn[1].1) - length(&exact[0].1)).abs() < 0.1);
         let none = Recorder::new(Timebase::ticks()).finish();
         assert_eq!(classes(&old, &none), ["gone-line"]);
         assert_eq!(classes(&none, &old), ["fresh-line"]);

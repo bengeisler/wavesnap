@@ -9,9 +9,9 @@ use super::plot::{
     TimeLabels, kind_text, log_line, message_text, one_line, quoted, same_type, timebase_text,
     value_text,
 };
-use crate::diff::{Change, Diff, MessageDiff, Note, field_name};
+use crate::diff::{Change, Diff, MessageDiff, Note, deviations, field_name};
 use crate::recording::Recording;
-use crate::signal::Kind;
+use crate::signal::{Kind, SignalId};
 use crate::time::{Tick, Timebase};
 use crate::value::{Value, format_fixed};
 use crate::view::Radix;
@@ -180,16 +180,26 @@ fn places(labels: &TimeLabels, spans: &[Range<Tick>]) -> String {
     }
 }
 
-/// The line for a signal whose values are apart in `spans`, but nowhere by more than the tolerance.
+/// The line for a signal of `new` whose values aren't the same, but nowhere differ by more than the
+/// tolerance.
 pub(super) fn within_tolerance(
     old: &Recording,
     new: &Recording,
-    path: &str,
-    spans: &[Range<Tick>],
-) -> String {
-    let most = largest_difference(old, new, path, spans);
+    diff: &Diff,
+    id: SignalId,
+) -> Option<String> {
+    let decl = new.decl(id);
+    if decl.tolerance.is_zero() || diff.signals.iter().any(|s| s.path == decl.path) {
+        return None;
+    }
+    let path = decl.path.as_str();
+    let spans = deviations((old, old.lookup(path)?), (new, id));
+    if spans.is_empty() {
+        return None;
+    }
+    let most = largest_difference(old, new, path, &spans);
     let most = most.map_or_else(String::new, |m| format!(" (by at most {m})"));
-    format!("{path}: differs within the tolerance{most}")
+    Some(format!("{path}: differs within the tolerance{most}"))
 }
 
 /// The largest difference between the values of the signal within `spans`, with its unit. `None` if

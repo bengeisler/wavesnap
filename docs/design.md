@@ -149,6 +149,9 @@ way.
 be exact once it has settled. `sample!` evaluates it at each sample, so it can depend on the state. Then
 that state should be recorded as well: if it lasts longer in the new recording, so does the tolerance.
 
+In a table or at an arrow, there is no band. An allowed deviation is written without color: `1.18 → 1.20
+(±0.05)`. Red and green are for what fails there.
+
 There is no tolerance in time (an edge some ticks later).
 
 Messages are a sequence and are compared like the lines of a text: matched by sender, receiver and name in
@@ -189,8 +192,8 @@ can't show: 36.0 and 35.9 look the same in a curve.
 A tolerance is drawn as a band around the accepted curve, so it is visible where the new one leaves it.
 Within the band, the curves are red and green as well wherever they are apart: the colors say that values
 aren't the same, the band says whether that is allowed. For the same reason, a signal that only differs
-within its tolerance is drawn if the test fails because of another one. Where there is no band, the
-background is gray where values differ, as 36.0 and 35.9 look the same. The band doesn't stretch the y-axis: the band is cut at the edge of the plot, the new curve never is. The terminal
+within its tolerance is drawn if the test fails because of another one. The
+background is gray where the test fails, in every plot. The y-axis has room for the band, and is labelled at its limits. The terminal
 has too few dots for it.
 
 Values are compared at the same time, nothing is shifted to make it match. A list that recognized shifts
