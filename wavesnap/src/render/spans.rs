@@ -181,5 +181,17 @@ mod tests {
         // `second  5 ticks`, and `whole  9 ticks`.
         assert_eq!(levels(&spans, 1, 3), [0, 18, 35]);
         assert_eq!(levels(&[], 1, 3), [0]);
+        assert!(spans.iter().all(|span| span.mark == Mark::Same));
+
+        // Also if the longer one is at the top.
+        let all = [measured("long", [0, 5], 5), measured("short", [3, 4], 1)];
+        let spans = super::spans(None, &all, &labels);
+        let names: Vec<(&str, usize)> = spans.iter().map(|s| (&*s.label, s.level)).collect();
+        assert_eq!(names, [("short", 0), ("long", 1)]);
+
+        // `long  7 → 5 ticks`
+        let old = [measured("long", [0, 5], 7)];
+        let spans = super::spans(Some(&old), &all[..1], &labels);
+        assert_eq!(spans[0].width(3), 17);
     }
 }

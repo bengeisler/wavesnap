@@ -184,6 +184,25 @@ pub(super) mod tests {
         );
     }
 
+    /// What has started before the first column has no start there that could differ.
+    #[test]
+    fn states_that_go_on() {
+        let (old, new) = (record(&[("a", 2), ("b", 6)]), record(&[("a", 3), ("b", 5)]));
+        let view = View::default();
+        let shown = Shown::new(&view, &new, None);
+        let [a, b] = [&old, &new].map(|w| Side::find(w, "state", &shown).unwrap());
+        let columns = Axis::range(Tick(0)..Tick(8), Tick(3)..Tick(8), 5, 5).columns();
+        let is_shared = |side, other| {
+            let states = states(side, Some(other), &YAxis::new(&[a, b]), &columns, |_| false);
+            states
+                .iter()
+                .map(|s| (s.columns.clone(), s.is_shared))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(is_shared(a, b), [(0..5, true)]);
+        assert_eq!(is_shared(b, a), [(0..5, false)]);
+    }
+
     #[test]
     fn too_many_names_are_a_crowd() {
         let alone = hang(&[(0.0, 5.0), (6.0, 9.0)]);
