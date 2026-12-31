@@ -74,24 +74,25 @@ const MIN_TIME_GAP: f64 = 48.0;
 
 /// Light and dark colors, as CSS custom properties. One hue for the data, as every plot shows one
 /// signal. In a picture of differences, colors mean the same everywhere: what is gone is red, what is
-/// new is green, and what both have is as usual.
+/// new is green, and what both have is gray (`--ws-data`, see [`RULES`]).
 pub(super) const LIGHT: &str = "--ws-bg:#ffffff;--ws-fg:#191919;--ws-muted:#666666;--ws-grid:#e7e7e7;\
---ws-new:#2370cd;--ws-gone:#c62f30;--ws-fresh:#0b7a1e";
+--ws-blue:#2370cd;--ws-same:#6e7781;--ws-gone:#c62f30;--ws-fresh:#0b7a1e";
 pub(super) const DARK: &str = "--ws-bg:#191919;--ws-fg:#efefef;--ws-muted:#9c9c9c;--ws-grid:#303030;\
---ws-new:#519ced;--ws-gone:#f07f80;--ws-fresh:#3fbf52";
+--ws-blue:#519ced;--ws-same:#8d96a0;--ws-gone:#f07f80;--ws-fresh:#3fbf52";
 
 /// Every selector is scoped to the root's `wavesnap` class, so an SVG inlined into a page
 /// (e.g. rustdoc) styles only itself. Colors follow `prefers-color-scheme`, or a page's
 /// `data-theme` attribute on the root element (as rustdoc sets it), where the background is
 /// left to the page.
 const RULES: &str = "\
+.wavesnap{--ws-data:var(--ws-blue)}.wavesnap.diff{--ws-data:var(--ws-same)}\
 .wavesnap text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;fill:var(--ws-fg)}\
 .wavesnap .muted{fill:var(--ws-muted)}.wavesnap .grid{stroke:var(--ws-grid);stroke-width:1}\
-.wavesnap .new{fill:none;stroke:var(--ws-new);stroke-width:1}\
+.wavesnap .new{fill:none;stroke:var(--ws-data);stroke-width:1}\
 .wavesnap .gone-line{fill:none;stroke:var(--ws-gone);stroke-width:1;stroke-dasharray:4 3}\
 .wavesnap .fresh-line{fill:none;stroke:var(--ws-fresh);stroke-width:1}\
-.wavesnap .differs{fill:var(--ws-muted);fill-opacity:.12}\
-.wavesnap .tolerance{fill:var(--ws-new);fill-opacity:.15}\
+.wavesnap .differs{fill:var(--ws-fresh);fill-opacity:.12}.wavesnap .differs.gone{fill:var(--ws-gone)}\
+.wavesnap .tolerance{fill:var(--ws-blue);fill-opacity:.15}\
 .wavesnap .axis{stroke:var(--ws-muted);stroke-width:1}\
 .wavesnap .guide{stroke:var(--ws-muted);stroke-width:1;stroke-dasharray:3 3;opacity:.7}\
 .wavesnap .guide-line{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-dasharray:4 3}\
@@ -139,12 +140,25 @@ pub(super) struct PlotSpec<'a> {
     pub(super) caption: Option<&'static str>,
     /// Where the curves are apart, so each has its own color.
     apart: Vec<Range<Tick>>,
-    /// Where the test fails, as the values differ by more than the tolerance. The background is gray there.
+    /// Where the test fails, as the values differ by more than the tolerance. The background is colored there.
     pub(super) fails: &'a [Range<Tick>],
     /// The accepted and the new side, if values may differ by a tolerance.
     tolerance: Option<(Side<'a>, Side<'a>)>,
     /// Its only label, if it is low.
     low: Option<(f64, String)>,
+}
+
+impl PlotSpec<'_> {
+    /// Whether only one of the recordings has the signal, so the test fails.
+    fn is_alone(&self) -> bool {
+        (self.curves.iter()).any(|(_, style)| matches!(style, Style::Gone | Style::Fresh))
+    }
+
+    /// Whether it shows only the accepted values.
+    fn is_accepted(&self) -> bool {
+        (self.curves.iter())
+            .all(|(_, style)| matches!(style, Style::Old | Style::Gone | Style::Guide))
+    }
 }
 
 pub(super) fn recording(w: &Recording, view: &View) -> String {
@@ -256,7 +270,7 @@ fn plot_start(picture: &Picture, tracks: &[(&Track, Vec<PlotSpec>)]) -> f64 {
 }
 
 /// How every image starts, by which wavesnap knows that it wrote it.
-pub(super) const SVG_START: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" class=\"wavesnap\"";
+pub(super) const SVG_START: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" class=\"wavesnap";
 
 /// The whole SVG document.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
@@ -307,7 +321,6 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
     let numbers = Numbers::new(&log, x_of, |_| NUMBER);
     let numbers_top = y;
     y += numbers.rows as f64 * NUMBER;
-    let guides_top = y;
     // The background goes first, but reaches as far down as the plots do.
     let mut plots = String::new();
     // On top of all lines.
@@ -334,7 +347,6 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
         y += if track.is_low { 0.0 } else { PAD };
     }
     y = draw_lanes(&mut plots, picture, &frame, tracks.len(), y);
-    draw_moved(&mut body, &frame, &log, guides_top, y);
     body.push_str(&plots);
     draw_numbers(
         &mut body,
@@ -462,7 +474,8 @@ fn width_of_columns(count: usize, scale: usize) -> f64 {
     fixed_width(PLOT_WIDTH * scale / count as f64) / scale
 }
 
-/// The whole document, with styles in addition to those of all images.
+/// The whole document, with styles in addition to those of all images. Without the `mark` of a recording, it
+/// shows the differences between two.
 pub(super) fn page(
     width: f64,
     mut height: f64,
@@ -479,8 +492,9 @@ pub(super) fn page(
         // Half a pixel off, as lines 1 px wide on whole coordinates are sharp then.
         // The line break after the root tag makes the SVG one raw HTML block in Markdown, so it
         // can be inlined into rustdoc with `#[doc = include_str!(..)]`.
-        "{SVG_START} width=\"{w}\" height=\"{h}\" \
+        "{SVG_START}{class}\" width=\"{w}\" height=\"{h}\" \
          viewBox=\"-0.5 -0.5 {w} {h}\" style=\"max-width:100%;height:auto\">",
+        class = if mark.is_some() { "" } else { " diff" },
         w = n(width),
         h = n(height),
     );
@@ -508,7 +522,8 @@ fn areas_drawn(
     log: &[Entry],
 ) -> impl Iterator<Item = &'static str> {
     let specs = || tracks.iter().flat_map(|(_, specs)| specs);
-    let fails = specs().any(|s| !s.fails.is_empty()) || log.iter().any(|e| e.moved().is_some());
+    let fails =
+        specs().any(|s| !s.fails.is_empty() || s.is_alone()) || log.iter().any(Entry::differs);
     let tolerance = specs().any(|s| s.tolerance.is_some());
     (fails.then_some("differs").into_iter()).chain(tolerance.then_some("tolerance"))
 }
@@ -526,24 +541,6 @@ fn write_log(body: &mut String, log: &[Entry], labels: &TimeLabels, mut y: f64, 
         y = entry.svg(body, labels, MARGIN + 24.0, y, width);
     }
     y
-}
-
-/// The gray background from where an entry was to where it is now.
-#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
-fn draw_moved(body: &mut String, frame: &Frame, log: &[Entry], top: f64, bottom: f64) {
-    for (old, new) in log.iter().filter_map(Entry::moved) {
-        let ticks = [old.min(new)..old.max(new)];
-        for run in runs(frame.columns, |c| column_in(c, &ticks)) {
-            let _ = write!(
-                body,
-                r#"<rect class="differs" x="{}" y="{}" width="{}" height="{}"/>"#,
-                n(frame.plot_x + run.start as f64 * frame.column_width),
-                n(top),
-                n((run.end - run.start) as f64 * frame.column_width),
-                n(bottom - top),
-            );
-        }
-    }
 }
 
 /// The numbers of log entries, each with a line through all plots.
@@ -624,10 +621,15 @@ pub(super) fn draw_plot(
     if let Some(caption) = spec.caption {
         text(body, MARGIN, top + FONT * 1.9, "muted", caption);
     }
-    for (from, to) in areas(frame, spec, |c| column_in(c, spec.fails)) {
+    let class = if spec.is_accepted() {
+        "differs gone"
+    } else {
+        "differs"
+    };
+    for (from, to) in areas(frame, spec, |c| spec.is_alone() || column_in(c, spec.fails)) {
         let _ = write!(
             body,
-            r#"<rect class="differs" x="{}" y="{}" width="{}" height="{}"/>"#,
+            r#"<rect class="{class}" x="{}" y="{}" width="{}" height="{}"/>"#,
             n(from),
             n(y),
             n(to - from),
@@ -1190,7 +1192,7 @@ fn write_legend<'a>(body: &mut String, x: f64, y: f64, areas: impl Iterator<Item
     for (class, meaning) in [
         ("gone-line", "accepted"),
         ("fresh-line", "new"),
-        ("new", "both"),
+        ("new", "unchanged"),
     ] {
         entry(
             format!(r#"<path class="{class}" d="M{{x}} {mid}H{{to}}"/>"#),
@@ -1931,6 +1933,26 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The test fails because of them, but there is nothing to see closer.
+    #[test]
+    fn signals_of_only_one_recording_have_a_background() {
+        let record = |name: &str| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let (n, on) = (rec.int::<u8>(name), rec.bool("on"));
+            rec.set(n, 1);
+            rec.set(on, true);
+            rec.tick(9);
+            rec.set(n, 2);
+            rec.finish()
+        };
+        let (old, new) = (record("a"), record("b"));
+        let svg = diff(&old, &new, &compute_diff(&old, &new), &View::default());
+        let areas = |class: &str| svg.matches(&format!("<rect class=\"{class}\"")).count();
+        assert_eq!(areas("differs"), 1 + 1, "one in the legend");
+        assert_eq!(areas("differs gone"), 1);
+        assert!(!svg.contains(">A<"), "no close-up");
     }
 
     /// The background is as wide as the lines are apart: from the last sample that is the same to the next.

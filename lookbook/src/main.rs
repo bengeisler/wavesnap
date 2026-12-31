@@ -93,7 +93,7 @@ fn changes(page: &mut Page) {
         "changes",
         "What changed?",
         "The inlet closes late, the heater is weak, and an answer is missing. \
-         Red was accepted, green is new, and gray is where the test fails.",
+         Red was accepted, green is new, and the background is colored where the test fails.",
     );
     let (old, new) = (batch(GOOD, What::Signals), batch(BAD, What::Signals));
     page.picture("Plot", &changed(&old, &new, &plot()));

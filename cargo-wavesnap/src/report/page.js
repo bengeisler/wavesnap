@@ -284,14 +284,7 @@ function pairValues(table) {
 function alignPairs(svg) {
   if (!svg) return;
   const number = (node, name) => Number(node.getAttribute(name));
-  const fails = [...svg.querySelectorAll("rect.fails")];
-  const isIn = (inner, outer) => {
-    const [x, y] = ["x", "y"].map((name) => number(inner, name) - number(outer, name));
-    return x > -1 && y > -1 && x < number(outer, "width") && y < number(outer, "height");
-  };
-  const values = [...svg.querySelectorAll("rect.area:not(.fails)")].filter((r) => number(r, "height") <= 16);
-  // Only what fails has a background.
-  for (const value of values) value.classList.toggle("passes", !fails.some((area) => isIn(value, area)));
+  const values = [...svg.querySelectorAll("rect.area")].filter((r) => number(r, "height") <= 16);
   for (const old of svg.querySelectorAll("text.struck")) {
     let now = old.nextElementSibling;
     while (now && !now.matches("text.fresh")) now = now.nextElementSibling;

@@ -178,12 +178,12 @@ section.as-data > :is(.body, .terms, .line, .error) { display: none; }
 .still svg { display: block; max-width: 100%; height: auto; margin: -12px 0 -4px -12px; }
 .still svg.wavesnap {
   --ws-bg: transparent !important; --ws-fg: var(--fg) !important; --ws-muted: var(--muted) !important;
-  --ws-grid: var(--marked) !important; --ws-new: var(--same) !important; --ws-gone: var(--old) !important;
+  --ws-grid: var(--marked) !important; --ws-data: var(--same) !important; --ws-gone: var(--old) !important;
   --ws-fresh: var(--new) !important;
 }
 .still svg .area.gone { fill: var(--del) !important; fill-opacity: 1 !important; }
 .still svg .area.fresh { fill: var(--add) !important; fill-opacity: 1 !important; }
-.still svg :is(.fails, .passes, .mark) { display: none; }
+.still svg .mark { display: none; }
 .still svg .gone { opacity: var(--is-old); }
 .still svg .fresh { opacity: var(--is-new); }
 .still svg .without-gone { opacity: calc(1 - var(--is-old)); }

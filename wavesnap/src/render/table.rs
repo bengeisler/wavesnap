@@ -998,10 +998,9 @@ fn lines_of_both(
 }
 
 impl Grid {
-    /// Whether two values or times next to each other differ by more than allowed.
-    pub(super) fn has_failing_values(&self) -> bool {
-        let in_place = self.lines.iter().filter(|line| line.mark == Mark::Same);
-        in_place.into_iter().any(Line::differs)
+    /// Whether something has the background of what makes the test fail.
+    pub(super) fn has_failures(&self) -> bool {
+        self.lines.iter().any(Line::differs) || self.log.iter().any(Entry::differs)
     }
 
     pub(super) fn of_recording(w: &Recording, view: &View) -> Self {
@@ -1212,9 +1211,11 @@ impl Grid {
             let _ = writeln!(out, "<p class=\"muted\">{short} = {meaning}</p>");
         }
         if self.is_diff {
-            out.push_str("<p class=\"muted\"><del>0</del> accepted <ins>1</ins> new");
-            if self.has_failing_values() {
-                out.push_str(" <span class=\"fails key\"> </span> fails");
+            out.push_str("<p class=\"muted key\"><span><del>0</del> accepted</span><span><ins>1</ins> new</span>");
+            if self.has_failures() {
+                out.push_str(
+                    "<span><span class=\"fails\"><del>0</del> <ins>1</ins></span> fails</span>",
+                );
             }
             out.push_str("</p>\n");
         }
@@ -1490,13 +1491,13 @@ body{margin:12px;background:var(--ws-bg);color:var(--ws-fg);font:13px/1.5 ui-mon
 p{margin:4px 0}.muted,th{color:var(--ws-muted);font-weight:400}\
 table{border-collapse:collapse;margin:8px 0}th,td{text-align:left;padding:3px 20px 3px 8px;border-bottom:1px solid var(--ws-grid);white-space:pre}\
 th{border-color:var(--ws-muted)}\
-del,ins{padding:1px 4px;border-radius:3px}del{color:var(--ws-gone);background:color-mix(in srgb,var(--ws-gone) 12%,transparent)}\
-ins{color:var(--ws-fresh);background:color-mix(in srgb,var(--ws-fresh) 12%,transparent);font-weight:600;text-decoration:none}\
+del,ins{padding:1px 4px;border-radius:3px}del{color:var(--ws-gone)}\
+ins{color:var(--ws-fresh);font-weight:600;text-decoration:none}\
+.fails del{background:color-mix(in srgb,var(--ws-gone) 12%,transparent)}.fails ins{background:color-mix(in srgb,var(--ws-fresh) 12%,transparent)}\
 .gone{color:var(--ws-gone);background:color-mix(in srgb,var(--ws-gone) 12%,transparent)}\
 .fresh{color:var(--ws-fresh);background:color-mix(in srgb,var(--ws-fresh) 12%,transparent)}\
-tr.gone del,tr.fresh ins{padding:0;background:none;font-weight:400;text-decoration:none}\
-.muted ins{margin-left:12px}\
-.fails{background:color-mix(in srgb,var(--ws-muted) 20%,transparent);padding:5px 6px;margin:0 -6px;white-space:pre}.fails.key{padding:1px 4px;margin:0 0 0 12px}";
+tr.gone del,tr.fresh ins{padding:0;font-weight:400;text-decoration:none}\
+.key>*{margin-right:16px}";
 
 /// Compares the cells of matched rows.
 struct Compare<'a> {
@@ -2163,7 +2164,7 @@ mod tests {
         assert_eq!(one.lines.len(), 4, "three values and the end");
     }
 
-    /// Gray is behind what fails, with or without a tolerance.
+    /// What fails has a background, with or without a tolerance.
     #[test]
     fn failing_cells_are_marked() {
         let record = |pressure: f64, on: bool| {
@@ -2186,7 +2187,7 @@ mod tests {
         let cell = "<td><span class=\"fails\"><del>2.00</del> <ins>2.06</ins> \
                     <span class=\"muted\">(±0.05)</span></span></td>";
         assert!(
-            html.contains(cell) && html.contains("> fails</p>"),
+            html.contains(cell) && html.contains("</span> fails</span></p>"),
             "{html}"
         );
         assert!(failing.markdown().contains("~~2.00~~ **2.06** (±0.05) ✗ |"));

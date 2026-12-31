@@ -3,7 +3,7 @@
 use std::fmt::{Display, Write as _};
 
 use super::TermOptions;
-use super::diagram::{fails, pair, wash};
+use super::diagram::{pair, wash};
 use super::plot::{TimeLabels, one_line};
 use super::svg::{CHAR, FONT, MARGIN, n, text, wrap};
 use super::table::{Mark, NEW, OLD, html_text};
@@ -128,8 +128,7 @@ impl Entry {
         };
         let mut start = x;
         let first = if let Some(old) = old {
-            fails(body, x, y, count(&old) + 1 + count(&time));
-            pair(body, x, y, [&old, &time], None);
+            pair(body, x, y, [&old, &time], None, true);
             start += (count(&old) + count(&time) + 3) as f64 * CHAR;
             self.text.clone()
         } else {
@@ -483,7 +482,8 @@ mod tests {
             "one in the legend"
         );
         assert_eq!(count("class=\"fresh-line\" d=\"M"), 1 + 2);
-        assert_eq!(count("class=\"differs\""), 1 + 1);
+        // Only the signals have a background, but the texts below do as well.
+        assert_eq!(count("class=\"differs\""), 1, "in the legend");
         assert!(svg.contains(">fails<"));
         // Without a log, the image doesn't change.
         assert!(

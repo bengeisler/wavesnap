@@ -34,7 +34,7 @@ const LENGTHS: usize = 24;
 const MIN_LINE: usize = 20;
 
 pub(super) const STYLES: &str = "\
-.wavesnap .explains{fill:var(--ws-new);fill-opacity:.1}.wavesnap .dot{fill:var(--ws-new)}.wavesnap .bar{fill:var(--ws-fg)}\
+.wavesnap .explains{fill:var(--ws-data);fill-opacity:.1}.wavesnap .dot{fill:var(--ws-data)}.wavesnap .bar{fill:var(--ws-fg)}\
 .wavesnap .guide.gone{stroke:var(--ws-gone)}.wavesnap .guide.fresh{stroke:var(--ws-fresh)}\
 .wavesnap .ruler.gone{stroke:var(--ws-gone);stroke-dasharray:4 3}.wavesnap .ruler.fresh{stroke:var(--ws-fresh)}\
 .wavesnap .ruler.tip{fill:none;stroke-dasharray:none}";
