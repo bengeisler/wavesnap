@@ -142,16 +142,17 @@ unnoticed. It decides how to compare, so changing it alone is no difference.
 The default is 0, as counters and step numbers have to match. A tolerance with more
 decimals than the signal is an error, for ints any fraction: rounding it to 0 would go unnoticed.
 
-A passing test doesn't rewrite its snapshot, not even within the tolerance. Values can't creep that
-way.
+A passing test doesn't rewrite the values in its snapshot, not even within the tolerance. They can't creep that
+way. It does write its tolerances, except on CI. They are part of the diff of a pull request then, and once a larger
+one is merged, the next branch isn't told about it again.
 
 **A tolerance applies until the next one**, like a value, as a signal may be noisy while it rises and has to
 be exact once it has settled. `sample!` evaluates it at each sample, so it can depend on the state. Then
 that state should be recorded as well: if it lasts longer in the new recording, so does the tolerance.
 
 In a table or at an arrow, there is no band. A difference is a difference there as well, in red and green,
-and the tolerance of the signal follows: `1.18 → 1.20 (±0.05)`. Here too, the background is gray where the
-test fails. The terminal has no gray, so a sign follows a tolerance that is exceeded: `1.18 → 1.29 (±0.05) ✗`.
+and the tolerance of the signal follows: `1.18 → 1.20 (±0.05)`. Here too, the values have a background where the
+test fails. The terminal has none, so a sign follows a tolerance that is exceeded: `1.18 → 1.29 (±0.05) ✗`.
 Without a tolerance, every difference fails.
 
 There is no tolerance in time (an edge some ticks later).
@@ -311,8 +312,8 @@ is plain JavaScript in `cargo-wavesnap/src/report/`, without a build step.
 `--base REV` compares with the snapshots of another commit: the merge base of `REV` and `HEAD`. `git show` writes
 them to `target/wavesnap/base`, and `WAVESNAP_BASE` tells the tests to compare with those, and to write everything
 there. So it isn't another way to compare, and the project isn't touched. Each test also leaves what it has
-recorded (`.wave.checked`), even if it is the same. That tells which snapshots are still checked. A matching
-snapshot isn't written again when a tolerance changes, so only this shows a larger one.
+recorded (`.wave.checked`), even if it is the same. That tells which snapshots are still checked, and with which
+tolerances.
 
 ## Tests
 

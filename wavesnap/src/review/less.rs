@@ -85,6 +85,13 @@ pub(crate) fn as_strict_as(old: &Recording, new: &Recording) -> Recording {
     })
 }
 
+/// `old`, but with the tolerances of `new`.
+pub(crate) fn with_tolerances_of(old: &Recording, new: &Recording) -> Recording {
+    old.with_tolerances(|decl| {
+        find(new, decl).map_or_else(|| decl.tolerance.clone(), |d| d.tolerance.clone())
+    })
+}
+
 /// The signal or field of the same name.
 fn find<'a>(w: &'a Recording, decl: &SignalDecl) -> Option<&'a SignalDecl> {
     let is_it = |d: &&SignalDecl| d.path == decl.path;

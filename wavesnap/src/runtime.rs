@@ -48,10 +48,11 @@ use crate::view::View;
 /// `cargo wavesnap review --base main` runs the tests as well, but compares with the snapshots of another branch.
 /// Then no test fails because of a snapshot, and none of the files above is changed.
 ///
-/// When a snapshot matches, pending files left over from an earlier failure are removed and
-/// the accepted snapshot stays untouched, even if the test moved to another line. Its picture is
-/// written again if it is missing or `view` has changed (unless `WAVESNAP_UPDATE=no`). `view` never
-/// decides whether the test passes; the comparison rules are those of [`diff()`].
+/// When a snapshot matches, pending files left over from an earlier failure are removed. The accepted values
+/// stay, also where the new ones are only within tolerance, and so does the line of the test. Unless
+/// `WAVESNAP_UPDATE=no`, two things follow the test: the tolerances in the snapshot, so a pull request shows a
+/// changed one, and the picture, if it is missing or `view` has changed. `view` never decides whether the test
+/// passes; the comparison rules are those of [`diff()`].
 ///
 /// # Example
 ///
@@ -438,6 +439,15 @@ impl SnapshotFiles {
         }
     }
 
+    /// Writes the accepted snapshot, of which only the tolerances have changed. Its header stays.
+    fn write_tolerances(&self, recording: &Recording) {
+        let text =
+            fs::read_to_string(&self.accepted).unwrap_or_else(|e| fail("read", &self.accepted, &e));
+        let mut snapshot: Snapshot = text.parse().expect("parsed before");
+        snapshot.recording = recording.clone();
+        write(&self.accepted, &snapshot.to_string());
+    }
+
     /// Removes everything that only exists while a snapshot waits for review.
     fn remove_pending(&self) {
         remove(&self.pending);
@@ -564,7 +574,11 @@ fn check_files(
         // A missing or outdated picture (e.g. after a renderer change) is (re)written; docs may
         // include it, so it must show the accepted snapshot as rendered today.
         if mode != UpdateMode::No {
-            write_picture(old);
+            let updated = review::with_tolerances_of(old, recording);
+            if updated != *old {
+                files.write_tolerances(&updated);
+            }
+            write_picture(&updated);
             return Outcome::Match;
         }
         return check_picture(files, name, source, old);
@@ -893,6 +907,59 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_passing_test_updates_only_the_tolerances() {
+        let dir = TempDir::new("tolerances");
+        let files = dir.files();
+        let level = |value: f64, tolerance: &[(u64, f64)]| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let level = rec.real("level", 1);
+            rec.set(level, value);
+            for &(tick, tolerance) in tolerance {
+                rec.tick(tick);
+                rec.tolerance(level, tolerance);
+            }
+            rec.tick(9);
+            rec.finish()
+        };
+        let text = || fs::read_to_string(&files.accepted).unwrap();
+        let check = |recording: &Recording, mode| {
+            let view = View::default();
+            check_files(
+                &files,
+                "startup",
+                "tests/pump.rs:99",
+                recording,
+                &view,
+                mode,
+            )
+        };
+        run(&files, &level(2.0, &[(0, 0.5)]), UpdateMode::Always);
+        let before = text();
+        assert!(
+            before.ends_with("\ntolerance signal level 0.5\n"),
+            "{before}"
+        );
+
+        let looser = level(2.4, &[(0, 1.0), (4, 3.0)]);
+        assert!(check(&looser, UpdateMode::No).passed());
+        assert_eq!(text(), before, "CI writes nothing");
+
+        // Neither the value nor the line of the test.
+        assert!(check(&looser, UpdateMode::New).passed());
+        let after = before.replace("level 0.5\n", "level 1.0 @4 3.0\n");
+        assert_eq!(text(), after);
+        // The test decides, not the file.
+        assert!(!check(&level(2.4, &[]), UpdateMode::No).passed());
+
+        assert!(check(&level(2.0, &[]), UpdateMode::Always).passed());
+        assert_eq!(text(), before.replace("\ntolerance signal level 0.5\n", ""));
+
+        // What fails, waits for the review.
+        assert!(!check(&level(9.0, &[(0, 0.5)]), UpdateMode::New).passed());
+        assert!(!text().contains("tolerance"));
+    }
+
     /// What you give the view can't fail the test: only the image follows it.
     #[test]
     fn a_changed_view_passes_and_redraws_the_image() {
@@ -980,27 +1047,6 @@ mod tests {
         let dir = TempDir::new("remove");
         remove(&dir.0.join("isn't there"));
         remove(&dir.0); // a directory
-    }
-
-    #[test]
-    fn a_changed_tolerance_alone_passes() {
-        let record = |value, tolerance| {
-            let mut rec = Recorder::new(Timebase::ticks());
-            let level = rec.real("level", 2);
-            rec.tolerance(level, tolerance);
-            rec.set(level, value);
-            rec.finish()
-        };
-        let dir = TempDir::new("tolerance");
-        let files = dir.files();
-        run(&files, &record(1.0, 0.0), UpdateMode::Always);
-        let before = fs::read_to_string(&files.accepted).unwrap();
-        assert!(matches!(
-            run(&files, &record(1.04, 0.05), UpdateMode::Always),
-            Outcome::Match
-        ));
-        assert_eq!(fs::read_to_string(&files.accepted).unwrap(), before);
-        assert!(!run(&files, &record(1.04, 0.0), UpdateMode::No).passed());
     }
 
     /// The file has neither the order of signals nor that of labels; the accepted image keeps the

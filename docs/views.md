@@ -349,7 +349,7 @@ differences is always right, as the tool makes it from the two `.wave` files.
 and drawing options aren't in these files, so they don't show them.
 
 If a test passes but its picture changed, because of a new legend or a new version of wavesnap, the
-image is rewritten, as today. The `.wave` file isn't touched.
+image is rewritten, as today. The `.wave` file isn't touched, unless a tolerance has changed.
 
 ### The data file
 
@@ -385,9 +385,8 @@ tolerance signal temp 0.5
 - A test fails exactly if the part up to `end` would change, except for values within the tolerance.
   That is why signals and fields are sorted by name and enum labels aren't listed: the order of
   declarations is not data.
-- The tolerances repeat what the test said when the snapshot was accepted. The test is the authority;
-  the review uses those of the new recording. A passing test never rewrites the file, so values can't
-  creep.
+- The tolerances repeat what the test says. The test is the authority; the review uses those of the new
+  recording. A passing test writes them if they have changed, but never the values, so those can't creep.
 - On CI nothing is written.
 
 The format starts again at version 1, as no earlier one was released.

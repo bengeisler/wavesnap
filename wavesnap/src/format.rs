@@ -54,7 +54,8 @@
 //! Everything from the declarations to the end is **data**: a test fails exactly if it would change,
 //! except for values within the tolerance. That is why signals are sorted, and the labels an enum
 //! could have aren't listed. Tolerances repeat what the test says, so that `cargo wavesnap`
-//! compares in the same way. The test is the authority, so a changed tolerance alone doesn't fail it.
+//! compares in the same way. The test is the authority: a changed tolerance alone doesn't fail it, and
+//! is written when it passes.
 //! How a recording is shown ([`View`](crate::View)) isn't in the file.
 //!
 //! # Declarations
