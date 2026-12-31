@@ -473,8 +473,8 @@ impl<V: SampleValue> Field<'_, '_, V> {
         self
     }
 
-    /// Allowed absolute difference when comparing an int or real signal, for reals rounded to `prec`
-    /// (see [`Recorder::tolerance`]). The default is 0: exact match, for reals after rounding.
+    /// Allowed absolute difference when comparing an int or real signal, with at most `prec` decimal
+    /// places (see [`Recorder::tolerance`]). The default is 0: exact match, for reals after rounding.
     ///
     /// ```
     /// use wavesnap::{Recorder, Timebase};

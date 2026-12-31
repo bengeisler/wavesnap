@@ -16,7 +16,7 @@ pub use sample::{Field, SampleValue, Sampler};
 
 use crate::recording::Recording;
 use crate::recording::builder::RecordingBuilder;
-use crate::signal::{Kind, SignalDecl, SignalId, SignalPath};
+use crate::signal::{Kind, MAX_PREC, SignalDecl, SignalId, SignalPath};
 use crate::time::{Tick, Timebase};
 use crate::value::{Value, quantize};
 
@@ -282,6 +282,13 @@ fn one_line(what: &str, text: &str) -> Result<(), String> {
     }
 }
 
+/// Whether `units` at `prec` decimal places are `value`, apart from what a calculation in floats is off by.
+#[allow(clippy::cast_precision_loss, reason = "compared with a margin")]
+fn is_exact(value: f64, units: i64, prec: u8) -> bool {
+    let rounded = units as f64 / 10_f64.powi(i32::from(prec));
+    (rounded - value).abs() <= value.abs() * 1e-12
+}
+
 impl Recorder {
     /// A recorder with the cursor at tick 0 and no signals.
     ///
@@ -353,6 +360,21 @@ impl Recorder {
             quantize(tolerance, decimals).map_err(|e| format!("tolerance {tolerance}: {e}"))?;
         if units < 0 {
             return Err(format!("tolerance must not be negative, got {tolerance}"));
+        }
+        // Rounded, it would be another one than the test says, or none at all.
+        if !is_exact(tolerance, units, decimals) {
+            let path = &decl.path;
+            let enough = (decimals + 1..=MAX_PREC).find(|&prec| {
+                quantize(tolerance, prec).is_ok_and(|u| is_exact(tolerance, u, prec))
+            });
+            return Err(match enough {
+                Some(prec) => format!(
+                    "signal `{path}` has prec({decimals}), its tolerance {tolerance} needs prec({prec})"
+                ),
+                None => {
+                    format!("signal `{path}`: tolerance {tolerance} has too many decimal places")
+                }
+            });
         }
         let (_, tolerance) = self
             .builder
@@ -509,8 +531,9 @@ impl Recorder {
         *current = Some(unit.into());
     }
 
-    /// Sets the allowed absolute difference of an int or real signal when comparing. For reals, it is
-    /// rounded to the signal's `prec`.
+    /// Sets the allowed absolute difference of an int or real signal when comparing: at each tick, the
+    /// new value may differ from the accepted one by at most this, in either direction. It is the same
+    /// for the whole recording. Reals are rounded to the signal's `prec` before they are compared.
     ///
     /// Values within the tolerance of the accepted snapshot count as equal. The default is 0:
     /// exact match, for reals after rounding. The test, not the snapshot file, is the authority, see
@@ -530,8 +553,8 @@ impl Recorder {
     /// ```
     ///
     /// # Panics
-    /// If `tolerance` is negative, NaN or infinite, or not a whole number for an int signal, or
-    /// `signal` belongs to another recorder.
+    /// If `tolerance` is negative, NaN or infinite, has more decimal places than the signal (none for an
+    /// int), or `signal` belongs to another recorder.
     #[track_caller]
     pub fn tolerance<T: Numeric>(&mut self, signal: Signal<T>, tolerance: impl Into<f64>) {
         ok(self.apply_tolerance(signal.id, tolerance.into()));
@@ -1068,6 +1091,34 @@ mod tests {
         let mut r = Recorder::new(Timebase::ticks());
         let raw = r.int::<u16>("raw");
         r.tolerance(raw, 0.5);
+    }
+
+    /// Rounded, a tolerance could silently become 0.
+    #[test]
+    fn a_tolerance_fits_the_precision() {
+        let tolerance = |prec, tolerance: f64| {
+            let mut r = Recorder::new(Timebase::ticks());
+            let p = r.real("p", prec);
+            r.apply_tolerance(p.id, tolerance)?;
+            Ok(r.finish().signals()[0].tolerance)
+        };
+        let error = |text: &str| Err(text.to_owned());
+        assert_eq!(tolerance(2, 0.05), Ok(5));
+        assert_eq!(tolerance(1, 0.1 + 0.2), Ok(3), "calculated in floats");
+        assert_eq!(tolerance(9, 0.000_000_001), Ok(1));
+        assert_eq!(tolerance(0, 0.0), Ok(0));
+        assert_eq!(
+            tolerance(1, 0.04),
+            error("signal `p` has prec(1), its tolerance 0.04 needs prec(2)")
+        );
+        assert_eq!(
+            tolerance(0, 2.125),
+            error("signal `p` has prec(0), its tolerance 2.125 needs prec(3)")
+        );
+        assert_eq!(
+            tolerance(2, 1.0 / 3.0),
+            error("signal `p`: tolerance 0.3333333333333333 has too many decimal places")
+        );
     }
 
     #[test]
