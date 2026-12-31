@@ -628,20 +628,26 @@ fn write_pending(
 }
 
 /// Compares with a [`Base`]: everything that differs waits for review there, and so does what is checked
-/// less, as the test passes then.
+/// less, as the test passes then. That is shown with the old tolerance: with a larger one, everything looks
+/// fine.
 fn check_against(files: &SnapshotFiles, source: &str, recording: &Recording, view: &View) {
-    let mut snapshot = Snapshot::new(recording.clone());
-    snapshot.header.source = Some(source.to_owned());
-    write(&files.checked(), &snapshot.to_string());
-    // The tool tells if it can't be read: an older version of wavesnap may have written it.
-    let old = files.read_accepted(recording).unwrap_or_default();
-    let is_same = |old: &Recording| {
-        diff(old, recording).is_empty() && review::checks_less(old, recording).is_empty()
+    let snapshot = |recording: Recording| {
+        let mut snapshot = Snapshot::new(recording);
+        snapshot.header.source = Some(source.to_owned());
+        snapshot
     };
-    if old.as_ref().is_some_and(is_same) {
+    let checked = snapshot(recording.clone());
+    write(&files.checked(), &checked.to_string());
+    // The tool tells if it can't be read: an older version of wavesnap may have written it.
+    let Some(old) = files.read_accepted(recording).unwrap_or_default() else {
+        write_pending(files, &checked, view, None);
+        return;
+    };
+    if diff(&old, recording).is_empty() && review::checks_less(&old, recording).is_empty() {
         files.remove_pending();
     } else {
-        write_pending(files, &snapshot, view, old.as_ref());
+        let strict = snapshot(review::as_strict_as(&old, recording));
+        write_pending(files, &strict, view, Some(&old));
     }
 }
 
@@ -804,6 +810,13 @@ mod tests {
             written(),
             "diff.svg review svg.new wave wave.checked wave.new"
         );
+        // What is shown has the old tolerance.
+        let tolerance = |path: &Path| {
+            let text = fs::read_to_string(path).unwrap();
+            text.lines().last().unwrap().to_owned()
+        };
+        assert_eq!(tolerance(&files.pending), "tolerance signal level 1");
+        assert_eq!(tolerance(&files.checked()), "tolerance signal level 2");
         check(&level(0.0));
         assert_eq!(written(), "wave wave.checked", "stricter is fine");
     }

@@ -95,6 +95,9 @@ fn entry(html: &mut String, i: usize, p: &Pending) {
     for line in p.checks_less() {
         let _ = write!(html, "<p class=\"less\">{}</p>", escape(line));
     }
+    if let Some(note) = p.tolerance_note() {
+        let _ = write!(html, "<p class=\"source\">{note}</p>");
+    }
     let new_name = format!("{}.new", p.shown);
     let new = match load(&p.new, &new_name) {
         Ok(new) => new,
@@ -122,7 +125,7 @@ fn entry(html: &mut String, i: usize, p: &Pending) {
     let texts = [
         old.as_ref()
             .map(|_| fs::read_to_string(&p.accepted).unwrap_or_default()),
-        fs::read_to_string(&p.new).ok(),
+        fs::read_to_string(p.recorded()).ok(),
     ];
     let shown = p.shown_as(old.map(|old| old.recording), new.recording);
     if let Some(note) = shown.note {

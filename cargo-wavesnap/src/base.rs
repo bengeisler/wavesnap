@@ -188,9 +188,11 @@ fn evaluate(dir: &Path, base: String, tests_failed: bool) -> Result<Comparison, 
             match pending.get_mut(&old.shown) {
                 Some(p) => {
                     let is_same = wavesnap::diff(&before.recording, &now.recording).is_empty();
+                    let shown = load(&p.new, &p.shown)?.recording;
                     p.compared = Some(Compared {
                         less,
                         is_same,
+                        is_strict: shown != now.recording,
                         is_unchecked: false,
                     });
                 }
@@ -220,8 +222,8 @@ fn evaluate(dir: &Path, base: String, tests_failed: bool) -> Result<Comparison, 
         };
         old.compared = Some(Compared {
             less: vec![format!("{why}{source}")],
-            is_same: false,
             is_unchecked: true,
+            ..Compared::default()
         });
         old.new.clone_from(&old.accepted);
         pending.insert(old.shown.clone(), old);

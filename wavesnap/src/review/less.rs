@@ -33,11 +33,7 @@ use crate::value::Value;
 #[must_use]
 pub fn checks_less(old: &Recording, new: &Recording) -> Vec<String> {
     let labels = TimeLabels::new(new.timebase(), old.end().max(new.end()));
-    let strict = new.with_tolerances(|decl| match find(old, decl) {
-        Some(before) => strictest(before, decl),
-        None => decl.tolerance.clone(),
-    });
-    let differs = diff(old, &strict);
+    let differs = diff(old, &as_strict_as(old, new));
     let mut lines = Vec::new();
     let fields = new.fields().iter().map(|decl| (decl, true));
     for (decl, is_field) in new.signals().iter().map(|decl| (decl, false)).chain(fields) {
@@ -79,6 +75,14 @@ pub fn checks_less(old: &Recording, new: &Recording) -> Vec<String> {
         lines.push(format!("the recording ends earlier: {was} → {is}"));
     }
     lines
+}
+
+/// `new`, but with tolerances that are nowhere larger than those of `old`: what fails then, failed before.
+pub(crate) fn as_strict_as(old: &Recording, new: &Recording) -> Recording {
+    new.with_tolerances(|decl| match find(old, decl) {
+        Some(before) => strictest(before, decl),
+        None => decl.tolerance.clone(),
+    })
 }
 
 /// The signal or field of the same name.

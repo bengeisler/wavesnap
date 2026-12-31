@@ -422,7 +422,8 @@ something don't change any image: a tolerance so large that the test passes, and
 So a branch can be compared with `main`, which someone has approved: `--base main`. The tests run once more,
 against the snapshots where the branch started. The result is the usual review, in the terminal or as a page for
 the pull request. At the top is what is checked less than before: larger tolerances with the difference they hide,
-signals and snapshots that are gone.
+signals and snapshots that are gone. The pictures have the old tolerance: with a larger one, everything looks
+fine, as in the test.
 
 Left out on purpose: images of the differences in the repository, as they are outdated with the next commit; and a
 rule that agents may not accept, as nothing can enforce it.

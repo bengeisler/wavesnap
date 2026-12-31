@@ -67,6 +67,8 @@ pub(crate) struct Compared {
     pub(crate) is_same: bool,
     /// No test uses it any more: there is no new one.
     pub(crate) is_unchecked: bool,
+    /// The new one is shown with the old tolerance, not with its own, larger one.
+    pub(crate) is_strict: bool,
 }
 
 impl Pending {
@@ -214,6 +216,9 @@ impl Pending {
         for line in self.checks_less() {
             writeln!(out, "less:    {line}").expect("writing to a String");
         }
+        if let Some(note) = self.tolerance_note() {
+            writeln!(out, "{note}").expect("writing to a String");
+        }
         let pictures = self.diff_pictures();
         // Those of a comparison are in `target`.
         let is_here = |picture: &&PathBuf| self.compared.is_none() && picture.exists();
@@ -247,12 +252,31 @@ impl Pending {
         Ok(out)
     }
 
-    /// Said of one that passes.
+    /// Said if there are no differences.
     pub(crate) fn no_differences(&self) -> &'static str {
         if self.checks_less().is_empty() {
             "no differences to the accepted snapshot"
         } else {
-            "passes with what is checked now"
+            "passes with the old tolerance as well"
+        }
+    }
+
+    /// Why something is marked as failing although the test passes.
+    pub(crate) fn tolerance_note(&self) -> Option<&'static str> {
+        let compared = self.compared.as_ref().filter(|c| c.is_strict)?;
+        Some(if compared.is_same {
+            "shown with the old tolerance; the test passes with the new one"
+        } else {
+            "shown with the old tolerance"
+        })
+    }
+
+    /// The new snapshot as the test recorded it.
+    pub(crate) fn recorded(&self) -> PathBuf {
+        if self.compared.is_some() && !self.is_unchecked() {
+            self.accepted.with_extension("wave.checked")
+        } else {
+            self.new.clone()
         }
     }
 

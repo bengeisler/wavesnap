@@ -11,6 +11,7 @@ mod less;
 
 use std::ops::Range;
 
+pub(crate) use less::as_strict_as;
 pub use less::checks_less;
 
 use crate::annotation::{Annotation, AnnotationKind, Edge};

@@ -359,7 +359,10 @@ fn compared_with_another_branch() {
     let page = fs::read_to_string(project.dir.0.join("target/wavesnap/report.html")).unwrap();
     assert!(page.contains("4 to look at, 1 the same"));
     assert_eq!(page.matches("looked at</label>").count(), 4);
-    assert_eq!(page.matches("passes with what is checked now").count(), 1);
+    let note = "shown with the old tolerance; the test passes with the new one";
+    assert_eq!(page.matches(note).count(), 1);
+    // Its file is as the test wrote it.
+    assert!(page.contains("+ tolerance signal level 5.0"));
     assert!(!page.contains("cargo wavesnap accept"));
 
     // Deciding changes nothing.

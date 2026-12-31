@@ -769,6 +769,7 @@ fn render_detail(app: &mut App, frame: &mut Frame, area: Rect) {
     let less = entry.pending.checks_less().iter();
     let less: Vec<Line> = less
         .map(|line| Line::styled(line.clone(), Style::new().fg(Color::Red)))
+        .chain(entry.pending.tolerance_note().map(Line::from))
         .collect();
     let is_diff = loaded.old.is_some();
     let Some(drawing) = draw_selected(app, usize::from(inner.width).saturating_sub(1)) else {

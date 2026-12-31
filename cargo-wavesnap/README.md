@@ -34,7 +34,8 @@ cargo wavesnap report --base main --open
 Both run the tests against the snapshots where the branch started from `main`, whatever it has accepted since, and
 change no files of the project. First comes what is checked less than before, which no failing test tells:
 
-- a larger tolerance, with the largest difference it hides
+- a larger tolerance, with the largest difference it hides. The picture has the old tolerance, and marks where
+  the test would have failed with it
 - a signal that is no longer recorded, or a recording that ends earlier
 - a snapshot that no test checks any more
 
