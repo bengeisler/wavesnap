@@ -1,0 +1,89 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 1ms
+---
+signal contact bool
+signal pressed bool
+signal stable real prec=0 unit=ms
+
+@0
+  contact=0
+  pressed=0
+  stable=0
+@10
+  contact=1
+@11
+  contact=0
+@13
+  contact=1
+@14
+  contact=0
+@15
+  contact=1
+@16
+  stable=1
+@17
+  stable=2
+@18
+  contact=0
+  stable=0
+@19
+  contact=1
+@20
+  stable=1
+@21
+  stable=2
+@22
+  stable=3
+@23
+  stable=4
+@24
+  stable=5
+@25
+  stable=6
+@26
+  stable=7
+@27
+  stable=8
+@28
+  stable=9
+@29
+  pressed=1
+  stable=0
+@50
+  contact=0
+@51
+  stable=1
+@52
+  contact=1
+  stable=0
+@53
+  contact=0
+@54
+  contact=1
+@55
+  contact=0
+@56
+  stable=1
+@57
+  stable=2
+@58
+  stable=3
+@59
+  stable=4
+@60
+  stable=5
+@61
+  stable=6
+@62
+  stable=7
+@63
+  stable=8
+@64
+  stable=9
+@65
+  pressed=0
+  stable=0
+end @80

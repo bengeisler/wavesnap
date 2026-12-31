@@ -1,5 +1,5 @@
-//! Textbook examples of automation: the timers and the edge detection of IEC 61131-3, a step sequence
-//! and a handshake.
+//! Textbook examples: the timers and the edge detection of IEC 61131-3, sequences and handshakes, control
+//! engineering, motion, embedded systems and a fieldbus.
 //!
 //! Each page has the code, its test, and the picture that belongs to the accepted snapshot. The tests
 //! are doctests, so the pictures can't be out of date.
@@ -13,6 +13,11 @@
 //! | [`F_TRIG`](f_trig) | falling edge |
 //! | [Step sequence](step_sequence) | fill, heat, drain; as a table |
 //! | [Handshake](handshake) | commands to a valve and its answers; as a sequence diagram |
+//! | [PID](pid) | a controller at its limit, with and without anti-windup |
+//! | [Motion profile](motion_profile) | acceleration, speed and position of an axis |
+//! | [SPI](spi) | reading the ID of a flash memory |
+//! | [Debounce](debounce) | a button that bounces |
+//! | [EtherCAT](ethercat) | starting a device that is configured wrongly at first; as a sequence diagram |
 //!
 //! # Pictures in your own documentation
 //!
@@ -26,9 +31,14 @@
 //! it. The picture is part of the page, so it works on docs.rs and follows the light or dark theme.
 //! It is an image (`.svg`) or a table (`.md`), depending on the view.
 
+pub mod debounce;
+pub mod ethercat;
 pub mod f_trig;
 pub mod handshake;
+pub mod motion_profile;
+pub mod pid;
 pub mod r_trig;
+pub mod spi;
 pub mod step_sequence;
 pub mod tof;
 pub mod ton;
