@@ -849,13 +849,14 @@ fn write_legend<'a>(body: &mut String, x: f64, y: f64, areas: impl Iterator<Item
         body.push_str(&sample.replace("{x}", &n(x)).replace("{to}", &n(x + 20.0)));
         text(body, x + 26.0, base, "muted", meaning);
         #[allow(clippy::cast_precision_loss, reason = "short words")]
-        let width = (meaning.len() + 1) as f64 * CHAR;
+        let width = (meaning.chars().count() + 1) as f64 * CHAR;
         x += 26.0 + width + 12.0;
     };
     for (class, meaning) in [
         ("gone-line", "accepted"),
         ("fresh-line", "new"),
-        ("new", "both"),
+        // The same, or the new one within the tolerance.
+        ("new", "no difference"),
     ] {
         entry(
             format!(r#"<path class="{class}" d="M{{x}} {mid}H{{to}}"/>"#),
@@ -863,10 +864,14 @@ fn write_legend<'a>(body: &mut String, x: f64, y: f64, areas: impl Iterator<Item
         );
     }
     for class in areas {
+        let meaning = match class {
+            "tolerance" => "accepted ± tolerance",
+            other => other,
+        };
         let (y, height) = (n(y), n(FONT));
         entry(
             format!(r#"<rect class="{class}" x="{{x}}" y="{y}" width="20" height="{height}"/>"#),
-            class,
+            meaning,
         );
     }
 }
@@ -1306,7 +1311,7 @@ mod tests {
                 .chain([(3.0, 1.8), (2.0, 1.8), (2.0, 0.8), (0.0, 0.8)])
                 .collect::<Vec<_>>()
         );
-        assert!(svg.contains(">tolerance</text>"));
+        assert!(svg.contains(">accepted ± tolerance</text>"));
         // Another precision of the new recording doesn't matter.
         let finer = pressure(step, &[1.0, 0.5, 2.5], 3);
         assert_eq!(band_of(&finer, 0.5, 2.5), band_of(&svg, 0.5, 2.5));
@@ -1356,7 +1361,7 @@ mod tests {
             diff(&old, &new, &compute_diff(&old, &new), &View::default())
         };
         let has_band = |svg: &str| {
-            let key = svg.contains(">tolerance<");
+            let key = svg.contains("± tolerance<");
             assert_eq!(key, svg.contains("<path class=\"tolerance\""));
             key
         };
