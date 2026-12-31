@@ -73,7 +73,7 @@ fn timebase() -> impl Strategy<Value = Timebase> {
 
 /// A declaration for signal `i`: every other one inside group `grp`.
 fn decl(i: usize, kind: Kind, unit: Option<&str>, tolerance: bool) -> SignalDecl {
-    let path = if i % 2 == 0 {
+    let path = if i.is_multiple_of(2) {
         format!("sig{i}")
     } else {
         format!("grp.sig{i}")
