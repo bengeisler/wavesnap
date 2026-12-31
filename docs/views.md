@@ -2,7 +2,8 @@
 
 Status: a proposal, being built. Done so far: data and view are separated, the new `.wave` format,
 snapshots in doctests, the first examples, the list of differences, and the interface for
-representations with `Plot` and `Table` (steps 1 to 4 of the [order of work](#order-of-work)). Once it is complete, it moves into `design.md`.
+representations with `Plot`, `Table` and `Sequence` (steps 1 to 5 of the
+[order of work](#order-of-work)). Once it is complete, it moves into `design.md`.
 
 ## The promise
 
@@ -138,7 +139,7 @@ pub trait Representation: Debug + Send + Sync {
 image. A representation is always the same of the two, as a snapshot would otherwise change the type of
 its file with the data.
 
-This is the whole sequence diagram, once there are messages:
+This is a sequence diagram:
 
 ```rust
 impl Representation for Sequence {
@@ -152,8 +153,9 @@ impl Representation for Sequence {
 
     fn draw(&self, section: &Section, row: &mut Row) {
         row.start();
-        for message in section.messages() {
-            row.arrow(message);
+        row.after();
+        for (index, _) in section.messages() {
+            row.arrow(index);
         }
     }
 }
@@ -169,13 +171,13 @@ differences isn't affected.
 
 | Block | Shows |
 |---|---|
-| `start`, `duration` | when the section starts, how long it lasts |
+| `start`, `after`, `duration` | when the section starts, how long after the one before, how long it lasts |
 | `span(from, to)` | the time between two moments, such as a request and its response |
 | `value(signal)`, `last(signal)` | the value at the start or the end of the section |
 | `bar(signal, range)` | the last value, also as the length of a bar |
 | `curve(signal)` | the course during the section, as a line |
 | `band(signal)` | the same as a band with the values written in it, as in a Gantt chart |
-| `arrow(message)` | a message between two participants, with its fields |
+| `arrow(message)`, `participants(names)` | a message between two participants, with its fields; who stands where |
 | `log(entry)` | a log entry |
 | `note(text)` | a text of the representation's own; looks different from data |
 
@@ -209,6 +211,21 @@ Every test names its view: choosing the representation is part of writing the te
 
 Options of a drawing belong to the representation, not to the recorder: `Plot` has the logarithmic
 scale, interpolation, guide lines, markers and rulers, and a view has the radix of integers.
+
+### Many names
+
+Real names are long and there are many of them. Fields are broken into as many lines as they need, and
+nothing is ever cut or runs into something else. Where that isn't enough, a view can abbreviate:
+
+```rust
+View::of(Sequence::all()).abbreviate("main_controller", "PLC").abbreviate("control_word", "STW")
+```
+
+- **The author of the test chooses them.** Automatic ones would be hard to understand, and a new field
+  could change all others.
+- **wavesnap writes the legend**, with the full names and units, so it can't be wrong or incomplete.
+- Two names with the same abbreviation, or one that is a name itself, are an error.
+- The data file and the list of differences have the full names.
 
 ### One's own
 
@@ -282,7 +299,9 @@ et: differs 50–130 ms, 180–240 ms (by at most 50 ms)
 - The exact values are in the review tool, under the time cursor, and in the `.wave` files.
 
 Messages are a sequence, not a course. They are compared like the lines of a text: added, removed or
-changed. How that reads is still to be worked out on an example.
+changed. A sequence diagram shows it at the arrows. As in a table, only the time after the one before is
+compared, so a delay is marked once. Pictures without arrows have a line per message:
+`plc -> valve: open at 300 ms: ramp 500 → 700`.
 
 **The picture marks the changes.** Sections are matched by their key, in order; those with equal content
 are preferred. Differing cells show both values, and gone and new sections are marked. If something
@@ -509,7 +528,8 @@ Each step leaves everything working:
 3. The core of the pictures: sections, rows, blocks. `Plot` moves onto it. Still missing: images with a
    fixed scale and a mark for the data, and the blocks `span`, `band` and `log`.
 4. `Table`.
-5. Messages with fields, and `Sequence`.
+5. Messages with fields, and `Sequence`. Still missing: a solution for very many messages, such as cyclic
+   telegrams, of which only the changes matter.
 6. `ton.review` (done), and the counts when accepting.
 7. The examples, as far as they aren't there yet.
 8. Release.

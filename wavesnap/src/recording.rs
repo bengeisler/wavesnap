@@ -505,6 +505,78 @@ mod tests {
         w
     }
 
+    /// A valid recording of 3 ticks with messages, changed by `change`.
+    fn with_messages(change: impl FnOnce(&mut Recording)) -> Result<(), String> {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.log("first");
+        rec.message("a", "b", "open");
+        rec.tick(1);
+        rec.message_with("a", "b", "close", &1_u8, |s, x| {
+            s.field("x", *x);
+        });
+        rec.log("last");
+        rec.tick(2);
+        let mut w = rec.finish();
+        assert_eq!(w.check_invariants(), Ok(()));
+        change(&mut w);
+        w.check_invariants()
+    }
+
+    #[test]
+    fn messages_are_in_order_and_fit_their_fields() {
+        let wrong = |change: fn(&mut Recording), problem: &str| {
+            let error = with_messages(change).unwrap_err();
+            assert!(error.contains(problem), "{error}");
+        };
+        wrong(
+            |w| {
+                w.log.clear();
+                w.messages.iter_mut().for_each(|m| m.log_before = 0);
+                w.messages[0].tick = Tick(2);
+            },
+            "out of order",
+        );
+        wrong(|w| w.messages[1].tick = Tick(3), "not before end");
+        // Between log entries that are earlier and later.
+        wrong(
+            |w| w.messages[0].log_before = 2,
+            "not in order with the log",
+        );
+        wrong(
+            |w| w.messages[1].log_before = 0,
+            "not in order with the log",
+        );
+        wrong(
+            |w| w.messages[1].log_before = 3,
+            "not in order with the log",
+        );
+        wrong(|w| w.fields.as_mut().unwrap().end = Tick(5), "don't belong");
+        wrong(
+            |w| w.fields.as_mut().unwrap().signals.clear(),
+            "don't belong",
+        );
+        wrong(
+            |w| {
+                w.fields.as_mut().unwrap().log.push(LogEntry {
+                    tick: Tick(0),
+                    text: "x".into(),
+                });
+            },
+            "fields with events",
+        );
+        wrong(
+            |w| {
+                let message = w.messages[0].clone();
+                w.fields.as_mut().unwrap().messages.push(message);
+            },
+            "fields with events",
+        );
+        wrong(
+            |w| w.messages[1].name = "other".into(),
+            "close.x: changes at another message",
+        );
+    }
+
     #[test]
     fn log_entries_are_in_order_and_before_the_end() {
         assert_eq!(

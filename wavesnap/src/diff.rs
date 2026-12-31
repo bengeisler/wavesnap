@@ -877,6 +877,40 @@ pub(crate) mod tests {
         );
     }
 
+    /// Of several messages with the same name, those with equal fields belong together, or else those
+    /// at the same tick.
+    #[test]
+    fn messages_with_equal_content_belong_together() {
+        let opens = |positions: &[(u64, u8)]| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            for (tick, position) in positions {
+                rec.tick(*tick);
+                rec.message_with("plc", "valve", "open", position, |s, p| {
+                    s.field("position", *p);
+                    s.field("mode", 1_u8);
+                });
+            }
+            rec.tick(9);
+            rec.finish()
+        };
+        let messages = |old, new| diff(&opens(old), &opens(new)).messages;
+        let moved = |old, new| MessageDiff::Changed {
+            old,
+            new,
+            fields: Vec::new(),
+        };
+        assert_eq!(
+            messages(&[(1, 80), (3, 50)], &[(2, 50)]),
+            [MessageDiff::Removed(0), moved(1, 0)]
+        );
+        assert_eq!(
+            messages(&[(1, 80), (3, 80)], &[(3, 80)]),
+            [MessageDiff::Removed(0)]
+        );
+        // The first one is only late.
+        assert_eq!(messages(&[(1, 80)], &[(2, 80)]), [moved(0, 0)]);
+    }
+
     #[test]
     fn declarations_of_fields_are_compared() {
         let record = |unit: Option<&'static str>, wide: bool| {

@@ -54,7 +54,7 @@
 //! - A [`Recording`] is immutable and always **canonical**: the same signal history always has
 //!   exactly one representation. [`diff()`] compares two recordings the way a snapshot test does.
 //! - A [`View`] says how a recording is shown: as curves ([`Plot`]), as a [`Table`] with a row per
-//!   change, or by a [`Representation`] of your own.
+//!   change, as a [`Sequence`] of messages, or by a [`Representation`] of your own.
 //!
 //! # Recording
 //!
@@ -133,6 +133,7 @@ mod representation;
 #[doc(hidden)]
 pub mod review;
 mod runtime;
+mod sequence;
 mod signal;
 mod table;
 mod time;
@@ -149,6 +150,7 @@ pub use record::{
 pub use recording::{LogEntry, Message, Recording, Trace};
 pub use representation::{Curve, Cut, Output, Representation, Row, Section};
 pub use runtime::{Outcome, assert_snapshot, check};
+pub use sequence::Sequence;
 pub use signal::{Kind, MAX_PREC, PathError, SignalDecl, SignalId, SignalPath};
 pub use table::Table;
 pub use time::{Tick, TimeUnit, Timebase};

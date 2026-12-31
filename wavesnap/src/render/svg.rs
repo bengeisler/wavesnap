@@ -10,7 +10,9 @@
 use std::fmt::Write as _;
 use std::ops::Range;
 
+use super::diagram::legend_svg;
 use super::layout::{Axis, Column, Piece};
+use super::names::Columns;
 use super::plot::{
     LaneItem, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, nice_step,
     same_type, starts_sample, truncate, visible_span,
@@ -21,10 +23,10 @@ use crate::time::Tick;
 use crate::view::{Interpolation, View};
 
 /// Font size and the assumed width of one monospace character.
-const FONT: f64 = 12.0;
-const CHAR: f64 = 7.2;
+pub(super) const FONT: f64 = 12.0;
+pub(super) const CHAR: f64 = 7.2;
 /// Outer margin.
-const MARGIN: f64 = 12.0;
+pub(super) const MARGIN: f64 = 12.0;
 /// Width of the plot area in "columns" of the [`Axis`], and in pixels.
 const COLUMNS: usize = 640;
 const PLOT_WIDTH: f64 = 960.0;
@@ -231,6 +233,8 @@ fn draw(picture: &Picture, legend: bool) -> String {
     if columns.is_empty() {
         width = width.max(2.0 * MARGIN + MIN_TEXT as f64 * CHAR);
     }
+    let abbreviations = Columns::new(&picture.short, chars_between(MARGIN, width));
+    width = width.max(2.0 * MARGIN + abbreviations.width as f64 * CHAR);
 
     let mut body = String::new();
     let mut y = MARGIN;
@@ -240,6 +244,7 @@ fn draw(picture: &Picture, legend: bool) -> String {
             y += FONT + PAD;
         }
     }
+    y = legend_svg(&mut body, &abbreviations, y);
     if legend {
         let mut specs = tracks.iter().flat_map(|(_, specs)| specs);
         let tolerance = specs.any(|s| s.tolerance.is_some());
@@ -281,8 +286,11 @@ fn draw(picture: &Picture, legend: bool) -> String {
     for note in notes.iter().chain(&picture.details) {
         y = wrapped(&mut body, MARGIN, y, width, 4.0, note);
     }
-    let height = y + MARGIN;
+    page(width, y + MARGIN, &body, "")
+}
 
+/// The whole document, with styles in addition to those of all images.
+pub(super) fn page(width: f64, height: f64, body: &str, styles: &str) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -296,10 +304,10 @@ fn draw(picture: &Picture, legend: bool) -> String {
     );
     let _ = write!(
         out,
-        r#"<style>{}</style><rect x="-0.5" y="-0.5" width="100%" height="100%" fill="var(--ws-bg)"/>"#,
+        r#"<style>{}{styles}</style><rect x="-0.5" y="-0.5" width="100%" height="100%" fill="var(--ws-bg)"/>"#,
         style()
     );
-    out.push_str(&body);
+    out.push_str(body);
     out.push_str("</svg>\n");
     out
 }
@@ -778,7 +786,14 @@ fn continued(x: f64, i: usize) -> f64 {
 
 /// A muted text from `x` to the right margin of an image `width` wide, below `y`, with `gap`
 /// between lines. Returns the baseline of its last line.
-fn wrapped(body: &mut String, x: f64, mut y: f64, width: f64, gap: f64, content: &str) -> f64 {
+pub(super) fn wrapped(
+    body: &mut String,
+    x: f64,
+    mut y: f64,
+    width: f64,
+    gap: f64,
+    content: &str,
+) -> f64 {
     let indent = 2;
     for (i, line) in wrap(content, chars_between(x, width) - indent)
         .iter()
@@ -791,7 +806,7 @@ fn wrapped(body: &mut String, x: f64, mut y: f64, width: f64, gap: f64, content:
 }
 
 /// `text` in lines of at most `width` chars, broken at spaces, or anywhere in longer words.
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut rest: Vec<char> = text.chars().collect();
     while rest.len() > width {
@@ -817,7 +832,7 @@ fn cut(content: &str, width: usize) -> String {
     }
 }
 
-fn text(body: &mut String, x: f64, y: f64, class: &str, content: &str) {
+pub(super) fn text(body: &mut String, x: f64, y: f64, class: &str, content: &str) {
     text_cut(body, x, y, class, content, usize::MAX);
 }
 
@@ -837,7 +852,7 @@ fn text_cut(body: &mut String, x: f64, y: f64, class: &str, content: &str, width
 }
 
 /// A coordinate with at most one decimal: `12`, `12.5`.
-fn n(x: f64) -> String {
+pub(super) fn n(x: f64) -> String {
     let r = round1(x);
     if r == 0.0 {
         "0".to_owned() // also for -0.0

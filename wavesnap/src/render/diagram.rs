@@ -1,0 +1,823 @@
+//! Messages as arrows between their participants, next to the cells of a [`Grid`]: as SVG, and lines for
+//! the terminal.
+//!
+//! Everything is laid out in characters, as all text is monospaced. A label is broken between fields, and
+//! the distances between participants are at least what the longest field needs. So nothing overlaps or
+//! gets cut: if there isn't enough room, the picture is wider.
+
+use std::fmt::Write as _;
+
+use super::TermOptions;
+use super::names::Columns;
+use super::svg::{CHAR, FONT, MARGIN, n, page, text, wrap, wrapped};
+use super::table::{Grid, Line, Mark, NEW, OLD, Shown};
+
+/// Characters an SVG image should have at most from left to right.
+const SVG_CHARS: usize = 136;
+/// Least distance of two participants.
+const MIN_GAP: usize = 12;
+/// Between a label and the lines of the participants.
+const PAD: usize = 2;
+/// Between two fields.
+const FIELD_GAP: usize = 2;
+/// Width of the hook of a message to oneself.
+const HOOK: usize = 4;
+
+/// Height of a line of a label, and of what is around it.
+const LINE: f64 = 15.0;
+const ABOVE: f64 = 14.0;
+const BELOW: f64 = 8.0;
+
+/// A message in a row.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Arrow {
+    /// Positions of the participants.
+    pub(super) from: usize,
+    pub(super) to: usize,
+    /// Its name, then its fields.
+    pub(super) items: Vec<Item>,
+}
+
+impl Arrow {
+    pub(super) fn differs(&self) -> bool {
+        self.items.iter().any(Item::differs)
+    }
+
+    /// Longest item, and all in one line.
+    fn widths(&self, medium: Medium) -> (usize, usize) {
+        let widths = self.items.iter().map(|item| item.width(medium));
+        let one_line = widths.clone().sum::<usize>() + FIELD_GAP * (self.items.len() - 1);
+        (widths.max().unwrap_or(0), one_line)
+    }
+}
+
+/// The name of a message, or a field with its value. Never broken into two lines.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Item(pub(super) Vec<(String, Tone)>);
+
+/// What a part of an [`Item`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tone {
+    Name,
+    Field,
+    Value,
+    /// An accepted value that differs.
+    Old,
+    /// The new one.
+    New,
+}
+
+/// The terminal has an arrow between two values, as colors may be missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Medium {
+    Terminal,
+    Svg,
+}
+
+impl Item {
+    fn differs(&self) -> bool {
+        self.0
+            .iter()
+            .any(|(_, tone)| matches!(tone, Tone::Old | Tone::New))
+    }
+
+    fn has_both(&self) -> bool {
+        let has = |tone| self.0.iter().any(|(_, t)| *t == tone);
+        has(Tone::Old) && has(Tone::New)
+    }
+
+    fn width(&self, medium: Medium) -> usize {
+        let parts: usize = self.0.iter().map(|(text, _)| text.chars().count()).sum();
+        let arrow = if medium == Medium::Terminal && self.has_both() {
+            2
+        } else {
+            0
+        };
+        parts + self.0.len() - 1 + arrow
+    }
+}
+
+/// Where the participants are, in characters from the left edge of the diagram.
+#[derive(Debug)]
+pub(super) struct Layout {
+    lanes: Vec<usize>,
+    width: usize,
+    medium: Medium,
+}
+
+/// What an arrow needs between its two ends: `(least, for one line)`.
+fn need(arrow: &Arrow, medium: Medium) -> (usize, usize) {
+    let (longest, one_line) = arrow.widths(medium);
+    let around = if arrow.from == arrow.to {
+        HOOK + PAD
+    } else {
+        2 * PAD + 1
+    };
+    (longest + around, one_line + around)
+}
+
+impl Layout {
+    pub(super) fn terminal(grid: &Grid, available: usize) -> Self {
+        Self::new(&grid.lanes, grid.arrows(), available, Medium::Terminal)
+    }
+
+    fn new<'a>(
+        names: &[String],
+        arrows: impl Iterator<Item = &'a Arrow>,
+        available: usize,
+        medium: Medium,
+    ) -> Self {
+        let half = |i: usize| names[i].chars().count().div_ceil(2);
+        // The gap after each participant; the last one is for messages it sends to itself.
+        let mut gaps: Vec<usize> = (0..names.len())
+            .map(|i| {
+                if i + 1 < names.len() {
+                    MIN_GAP.max(half(i) + half(i + 1) + 2 * PAD)
+                } else {
+                    half(i)
+                }
+            })
+            .collect();
+        let span = |a: &Arrow| {
+            let (from, to) = (a.from.min(a.to), a.from.max(a.to));
+            if from == to { from..from + 1 } else { from..to }
+        };
+        let mut arrows: Vec<&Arrow> = arrows.collect();
+        arrows.sort_by_key(|a| span(a).len());
+        for arrow in &arrows {
+            widen(&mut gaps[span(arrow)], need(arrow, medium).0);
+        }
+        let mut wanted = gaps.clone();
+        for arrow in &arrows {
+            widen(&mut wanted[span(arrow)], need(arrow, medium).1);
+        }
+        // What is left is shared among those that want more.
+        let left = names.first().map_or(0, |_| half(0));
+        let taken = left + gaps.iter().sum::<usize>();
+        let missing: usize = wanted.iter().zip(&gaps).map(|(w, g)| w - g).sum();
+        let extra = available.saturating_sub(taken).min(missing);
+        for (gap, want) in gaps.iter_mut().zip(&wanted) {
+            *gap += (extra * (want - *gap)).checked_div(missing).unwrap_or(0);
+        }
+        let mut x = left;
+        let lanes = (gaps.iter())
+            .map(|gap| {
+                let lane = x;
+                x += gap;
+                lane
+            })
+            .collect();
+        Layout {
+            lanes,
+            width: x + 1,
+            medium,
+        }
+    }
+
+    /// The label of an arrow in lines, and where each starts.
+    fn label<'a>(&self, arrow: &'a Arrow) -> Vec<(usize, Vec<&'a Item>)> {
+        let (a, b) = (self.lanes[arrow.from], self.lanes[arrow.to]);
+        let own = arrow.from == arrow.to;
+        let (start, room) = if own {
+            let end = self
+                .lanes
+                .get(arrow.to + 1)
+                .copied()
+                .unwrap_or(self.width - 1);
+            (a + HOOK, end - a - HOOK - PAD + 1)
+        } else {
+            (a.min(b) + 1 + PAD, a.abs_diff(b) - 2 * PAD - 1)
+        };
+        let width = |items: &[&Item]| -> usize {
+            let items_width: usize = items.iter().map(|i| i.width(self.medium)).sum();
+            items_width + FIELD_GAP * items.len().saturating_sub(1)
+        };
+        let mut lines: Vec<Vec<&Item>> = vec![Vec::new()];
+        for item in &arrow.items {
+            let line = lines.last_mut().expect("never empty");
+            if !line.is_empty() && width(line) + FIELD_GAP + item.width(self.medium) > room {
+                lines.push(vec![item]);
+            } else {
+                line.push(item);
+            }
+        }
+        (lines.into_iter())
+            .map(|line| {
+                let indent = if own {
+                    0
+                } else {
+                    room.saturating_sub(width(&line)) / 2
+                };
+                (start + indent, line)
+            })
+            .collect()
+    }
+}
+
+/// Makes `gaps` at least `needed` wide together.
+fn widen(gaps: &mut [usize], needed: usize) {
+    let count = gaps.len();
+    let missing = needed.saturating_sub(gaps.iter().sum());
+    for (i, gap) in gaps.iter_mut().enumerate() {
+        *gap += missing / count + usize::from(i < missing % count);
+    }
+}
+
+/// One line of characters with colors.
+struct Canvas(Vec<(char, &'static str)>);
+
+impl Canvas {
+    fn new(layout: &Layout, lane: char) -> Self {
+        let mut cells = vec![(' ', ""); layout.width];
+        for &x in &layout.lanes {
+            cells[x] = (lane, OLD);
+        }
+        Self(cells)
+    }
+
+    fn put(&mut self, x: usize, text: &str, code: &'static str) {
+        for (i, c) in text.chars().enumerate() {
+            if x + i >= self.0.len() {
+                self.0.resize(x + i + 1, (' ', ""));
+            }
+            self.0[x + i] = (c, code);
+        }
+    }
+
+    fn finish(self, color: bool) -> String {
+        let end = self
+            .0
+            .iter()
+            .rposition(|(c, _)| *c != ' ')
+            .map_or(0, |i| i + 1);
+        let mut out = String::new();
+        let mut current = "";
+        for (c, code) in &self.0[..end] {
+            if color && *code != current {
+                if !current.is_empty() {
+                    out.push_str("\x1b[0m");
+                }
+                if !code.is_empty() {
+                    let _ = write!(out, "\x1b[{code}m");
+                }
+                current = code;
+            }
+            out.push(*c);
+        }
+        if !current.is_empty() && color {
+            out.push_str("\x1b[0m");
+        }
+        out
+    }
+}
+
+impl Layout {
+    /// The names of the participants above their lines.
+    pub(super) fn heading(&self, names: &[String]) -> String {
+        let mut canvas = Canvas(Vec::new());
+        for (name, x) in names.iter().zip(&self.lanes) {
+            canvas.put(x.saturating_sub(name.chars().count() / 2), name, "");
+        }
+        canvas.finish(false)
+    }
+
+    /// The lines of a message: its label, then the arrow.
+    pub(super) fn lines(&self, arrow: &Arrow, mark: Mark, opts: &TermOptions) -> Vec<String> {
+        let [lane, dash, right, left, corner] = if opts.ascii {
+            ['|', '-', '>', '<', '+']
+        } else {
+            ['│', '─', '►', '◄', '┘']
+        };
+        let all = match mark {
+            Mark::Same => None,
+            Mark::Gone => Some(OLD),
+            Mark::New => Some(NEW),
+        };
+        let mut lines = Vec::new();
+        for (start, items) in self.label(arrow) {
+            let mut canvas = Canvas::new(self, lane);
+            let mut x = start;
+            // Not through the label.
+            canvas.put(x.saturating_sub(1), " ", "");
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    canvas.put(x, &" ".repeat(FIELD_GAP), "");
+                    x += FIELD_GAP;
+                }
+                for (k, (text, tone)) in item.0.iter().enumerate() {
+                    if k > 0 {
+                        let between = match (tone, item.has_both()) {
+                            (Tone::New, true) if opts.ascii => " > ",
+                            (Tone::New, true) => " → ",
+                            _ => " ",
+                        };
+                        canvas.put(x, between, "");
+                        x += between.chars().count();
+                    }
+                    let code = all.unwrap_or(match tone {
+                        Tone::Name | Tone::Value => "",
+                        Tone::Field | Tone::Old => OLD,
+                        Tone::New => NEW,
+                    });
+                    canvas.put(x, text, code);
+                    x += text.chars().count();
+                }
+            }
+            canvas.put(x, " ", "");
+            // The label may end where the line of a participant is.
+            for &lane_x in &self.lanes {
+                if lane_x == x {
+                    canvas.put(x, &lane.to_string(), OLD);
+                }
+            }
+            lines.push(canvas.finish(opts.color));
+        }
+        let mut canvas = Canvas::new(self, lane);
+        let (a, b) = (self.lanes[arrow.from], self.lanes[arrow.to]);
+        let code = all.unwrap_or("");
+        let dashes = |count: usize| dash.to_string().repeat(count);
+        if arrow.from == arrow.to {
+            canvas.put(a + 1, &format!("{left}{dash}{corner}"), code);
+        } else if a < b {
+            canvas.put(a + 1, &format!("{}{right}", dashes(b - a - 2)), code);
+        } else {
+            canvas.put(b + 1, &format!("{left}{}", dashes(a - b - 2)), code);
+        }
+        lines.push(canvas.finish(opts.color));
+        lines
+    }
+}
+
+/// Added to the styles of all images.
+const CSS: &str = "\
+.wavesnap .strong{font-weight:600}.wavesnap .gone{fill:var(--ws-old)}.wavesnap .struck{text-decoration:line-through}\
+.wavesnap .fresh{fill:var(--ws-new)}.wavesnap .lane{stroke:var(--ws-muted);stroke-width:1;stroke-opacity:.45}\
+.wavesnap .box{fill:none;stroke:var(--ws-muted);stroke-width:1}\
+.wavesnap .arrow{fill:none;stroke:var(--ws-fg);stroke-width:1}.wavesnap .head{fill:var(--ws-fg)}\
+.wavesnap .arrow.gone{stroke:var(--ws-old);stroke-dasharray:4 3;fill:none}.wavesnap .head.gone{fill:var(--ws-old)}\
+.wavesnap .arrow.fresh{stroke:var(--ws-new);fill:none}.wavesnap .head.fresh{fill:var(--ws-new)}";
+
+/// The SVG image of a grid with messages.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+pub(super) fn svg(grid: &Grid) -> String {
+    let chars = |s: &str| s.chars().count();
+    let cell_width = |cell: &Shown| match cell {
+        Shown::Nothing => 0,
+        Shown::Same(cell) => chars(&cell.text),
+        Shown::Differs(old, new) => chars(old) + 1 + chars(new),
+    };
+    // Where each column of cells starts.
+    let mut columns = Vec::new();
+    let mut left = 0;
+    for (c, heading) in grid.headings.iter().enumerate() {
+        let widest = grid
+            .lines
+            .iter()
+            .map(|line| cell_width(&line.cells[c]))
+            .max();
+        columns.push(left);
+        left += chars(heading).max(widest.unwrap_or(0)) + 3;
+    }
+    let layout = Layout::new(
+        &grid.lanes,
+        grid.arrows(),
+        SVG_CHARS.saturating_sub(left),
+        Medium::Svg,
+    );
+    let legend = Columns::new(&grid.short, SVG_CHARS);
+    let width_chars = (left + layout.width).max(legend.width).max(60);
+    let width = 2.0 * MARGIN + width_chars as f64 * CHAR;
+    let x_of = |chars: usize| MARGIN + chars as f64 * CHAR;
+
+    let mut body = String::new();
+    let mut y = MARGIN;
+    if let Some(title) = &grid.title {
+        for line in wrap(title, width_chars) {
+            text(&mut body, MARGIN, y + FONT, "", &line);
+            y += FONT + 8.0;
+        }
+    }
+    y = legend_svg(&mut body, &legend, y);
+    if grid.is_diff {
+        y += FONT;
+        let mut x = MARGIN;
+        for (class, sample, meaning) in [
+            ("gone struck", "0", "accepted"),
+            ("fresh strong", "1", "new"),
+        ] {
+            text(&mut body, x, y, class, sample);
+            text(&mut body, x + 2.0 * CHAR, y, "muted", meaning);
+            x += 14.0 * CHAR;
+        }
+        area(&mut body, x, y - FONT * 0.8, 20.0, FONT);
+        text(&mut body, x + 26.0, y, "muted", "differs");
+        y += 8.0;
+    }
+
+    y += 22.0;
+    for (heading, x) in grid.headings.iter().zip(&columns) {
+        text(&mut body, x_of(*x), y, "muted", heading);
+    }
+    let lane_x: Vec<f64> = layout.lanes.iter().map(|x| x_of(left + x)).collect();
+    for (name, x) in grid.lanes.iter().zip(&lane_x) {
+        let half = chars(name) as f64 * CHAR / 2.0;
+        let _ = write!(
+            body,
+            r#"<rect class="box" x="{}" y="{}" width="{}" height="20"/>"#,
+            n(x - half - 6.0),
+            n(y - 14.0),
+            n(2.0 * half + 12.0)
+        );
+        text(&mut body, x - half, y, "", name);
+    }
+    y += 6.0;
+    // Up to where the line of each participant is drawn. It leaves out labels.
+    let mut drawn = vec![y; lane_x.len()];
+    for line in &grid.lines {
+        y = row(
+            &mut body, line, &layout, &columns, &lane_x, &mut drawn, y, width,
+        );
+    }
+    y += 12.0;
+    for (x, from) in lane_x.iter().zip(&drawn) {
+        lane(&mut body, *x, *from, y);
+    }
+    y += 4.0;
+    for note in &grid.notes {
+        y = wrapped(&mut body, MARGIN, y, width, 4.0, note);
+    }
+    page(width, y + MARGIN, &body, CSS)
+}
+
+/// The explanations of abbreviations. Returns the y below them.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+pub(super) fn legend_svg(body: &mut String, legend: &Columns, mut y: f64) -> f64 {
+    for line in &legend.lines {
+        y += FONT + 4.0;
+        for place in line {
+            let x_of = |chars: usize| MARGIN + chars as f64 * CHAR;
+            text(body, x_of(place.x), y - 2.0, "", &place.short);
+            text(
+                body,
+                x_of(place.meaning_x),
+                y - 2.0,
+                "muted",
+                &place.meaning,
+            );
+        }
+    }
+    if legend.lines.is_empty() { y } else { y + 8.0 }
+}
+
+fn lane(body: &mut String, x: f64, from: f64, to: f64) {
+    let _ = write!(
+        body,
+        r#"<path class="lane" d="M{} {}V{}"/>"#,
+        n(x),
+        n(from),
+        n(to)
+    );
+}
+
+/// Marks what differs.
+fn area(body: &mut String, x: f64, y: f64, width: f64, height: f64) {
+    let _ = write!(
+        body,
+        r#"<rect class="differs" x="{}" y="{}" width="{}" height="{}"/>"#,
+        n(x),
+        n(y),
+        n(width),
+        n(height)
+    );
+}
+
+/// A row at `y`; returns the y below it.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::too_many_arguments,
+    reason = "pixel positions, and where everything is"
+)]
+fn row(
+    body: &mut String,
+    line: &Line,
+    layout: &Layout,
+    columns: &[usize],
+    lane_x: &[f64],
+    drawn: &mut [f64],
+    y: f64,
+    width: f64,
+) -> f64 {
+    let x_of = |chars: usize| MARGIN + chars as f64 * CHAR;
+    let labels = line.arrow.as_ref().map(|arrow| layout.label(arrow));
+    let count = labels.as_ref().map_or(1, Vec::len);
+    let base = y + ABOVE + count as f64 * LINE + BELOW;
+    if line.mark != Mark::Same {
+        area(body, 4.0, y + 9.0, width - 8.0, base - y - 1.0);
+    }
+    let all = match line.mark {
+        Mark::Same => None,
+        Mark::Gone => Some("gone"),
+        Mark::New => Some("fresh"),
+    };
+    for (cell, x) in line.cells.iter().zip(columns) {
+        let x = x_of(*x);
+        match cell {
+            Shown::Nothing => {}
+            Shown::Same(cell) => {
+                let class = if cell.is_start() { "muted" } else { "" };
+                text(body, x, base + 4.0, all.unwrap_or(class), &cell.text);
+            }
+            Shown::Differs(old, new) => {
+                let gap = (old.chars().count() + 1) as f64 * CHAR;
+                let total = gap + new.chars().count() as f64 * CHAR;
+                area(body, x - 4.0, base - 10.0, total + 8.0, 19.0);
+                text(body, x, base + 4.0, "gone struck", old);
+                text(body, x + gap, base + 4.0, "fresh strong", new);
+            }
+        }
+    }
+    let (Some(arrow), Some(labels)) = (&line.arrow, labels) else {
+        return base;
+    };
+    let left = lane_x.first().copied().unwrap_or(0.0) - x_of(layout.lanes[0]);
+    let mut baseline = y + ABOVE;
+    for (start, items) in &labels {
+        baseline += LINE;
+        let mut x = left + x_of(*start);
+        let line_start = x;
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 {
+                x += FIELD_GAP as f64 * CHAR;
+            }
+            if item.differs() && line.mark == Mark::Same {
+                let item_width = item.width(Medium::Svg) as f64 * CHAR;
+                area(body, x - 4.0, baseline - 11.0, item_width + 8.0, 15.0);
+            }
+            for (k, (part, tone)) in item.0.iter().enumerate() {
+                if k > 0 {
+                    x += CHAR;
+                }
+                let class = match (tone, all) {
+                    (Tone::Name, Some("gone")) => "gone strong",
+                    (Tone::Name, Some(_)) | (Tone::New, None) => "fresh strong",
+                    (_, Some(class)) => class,
+                    (Tone::Name, None) => "strong",
+                    (Tone::Field, None) => "muted",
+                    (Tone::Value, None) => "",
+                    (Tone::Old, None) => "gone struck",
+                };
+                text(body, x, baseline, class, part);
+                x += part.chars().count() as f64 * CHAR;
+            }
+        }
+        // Lines that the label covers end above it.
+        for (lane_at, from) in lane_x.iter().zip(drawn.iter_mut()) {
+            if *lane_at > line_start - 3.0 && *lane_at < x + 3.0 {
+                let above = baseline - FONT;
+                if above > *from {
+                    lane(body, *lane_at, *from, above);
+                }
+                *from = baseline + 4.0;
+            }
+        }
+    }
+    arrow_svg(
+        body,
+        lane_x[arrow.from],
+        lane_x[arrow.to],
+        base,
+        all.unwrap_or(""),
+    );
+    base
+}
+
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn arrow_svg(body: &mut String, from: f64, to: f64, y: f64, class: &str) {
+    let class = if class.is_empty() {
+        String::new()
+    } else {
+        format!(" {class}")
+    };
+    let hook = (HOOK - 1) as f64 * CHAR;
+    let (d, back) = if from.total_cmp(&to).is_eq() {
+        (
+            format!(
+                "M{} {}H{}V{}H{}",
+                n(from),
+                n(y - 10.0),
+                n(from + hook),
+                n(y),
+                n(to + 1.0)
+            ),
+            8.0,
+        )
+    } else {
+        let back = if from < to { -8.0 } else { 8.0 };
+        (
+            format!("M{} {}H{}", n(from), n(y), n(to + back / 8.0)),
+            back,
+        )
+    };
+    let _ = write!(
+        body,
+        r#"<path class="arrow{class}" d="{d}"/><path class="head{class}" d="M{} {}L{} {}V{}Z"/>"#,
+        n(to),
+        n(y),
+        n(to + back),
+        n(y - 4.0),
+        n(y + 4.0),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::diff::tests::pair;
+    use crate::{Recorder, Recording, Sequence, Timebase, View, diff};
+
+    /// A valve that is opened: `ramp` in ms, `opened` in cycles of 10 ms.
+    fn valve(ramp: u16, opened: u64, last: &str) -> Recording {
+        let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
+        rec.tick(30);
+        rec.message_with("plc", "valve", "open", &ramp, |s, ramp| {
+            s.field("position", 80_u8).unit("%");
+            s.field("ramp", *ramp).unit("ms");
+        });
+        rec.tick(opened);
+        rec.message("valve", "plc", "opened");
+        rec.message("valve", "valve", "tick");
+        rec.tick(opened + 50);
+        rec.message("valve", "plc", last);
+        rec.tick(200);
+        rec.finish()
+    }
+
+    fn lines(text: &str) -> Vec<&str> {
+        text.lines().collect()
+    }
+
+    #[test]
+    fn a_change_in_the_terminal() {
+        let (old, new) = (valve(500, 90, "closed"), valve(700, 110, "fault"));
+        let view = View::of(Sequence::of(["plc", "valve"]));
+        let opts = TermOptions::default().width(80);
+        let text = crate::render::terminal_diff(&old, &new, &diff(&old, &new), &view, &opts);
+        assert_eq!(
+            lines(&text),
+            [
+                "  at       after             plc                                    valve",
+                "  300 ms   300 ms             │          open  position 80 %          │",
+                "                              │           ramp 500 → 700 ms           │",
+                "                              │──────────────────────────────────────►│",
+                "  1100 ms  600 ms → 800 ms    │                opened                 │",
+                "                              │◄──────────────────────────────────────│",
+                "  1100 ms  0 ms               │                                       │   tick",
+                "                              │                                       │◄─┘",
+                "- 1400 ms  500 ms             │                closed                 │",
+                "                              │◄──────────────────────────────────────│",
+                "+ 1600 ms  500 ms             │                 fault                 │",
+                "                              │◄──────────────────────────────────────│",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_narrow_terminal_breaks_labels() {
+        let view = View::of(Sequence::all());
+        let opts = TermOptions::default().width(40).ascii(true).color(true);
+        let text = crate::render::terminal(&valve(500, 90, "closed"), &view, &opts);
+        let plain = text.replace("\x1b[2m", "").replace("\x1b[0m", "");
+        assert_eq!(
+            lines(&plain)[..5],
+            [
+                "at       after    plc              valve",
+                "300 ms   300 ms    |      open       |",
+                "                   |  position 80 %  |",
+                "                   |   ramp 500 ms   |",
+                "                   |---------------->|",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_change_as_an_image() {
+        let (old, new) = (valve(500, 90, "closed"), valve(700, 110, "fault"));
+        let view = View::of(Sequence::all())
+            .title("Open the valve")
+            .abbreviate("position", "s");
+        let picture = crate::render::document_diff(&old, &new, &diff(&old, &new), &view);
+        assert_eq!(picture.extension, "svg");
+        insta::assert_snapshot!("valve_diff.svg", picture.text);
+    }
+
+    /// The attribute `name` of an element.
+    fn attribute(element: &str, name: &str) -> f64 {
+        let (_, rest) = element.split_once(&format!(" {name}=\"")).unwrap();
+        rest.split_once('"').unwrap().0.parse().unwrap()
+    }
+
+    /// Texts with their left and right ends and their baselines.
+    fn texts(svg: &str) -> Vec<(f64, f64, f64, String)> {
+        svg.split("<text")
+            .skip(1)
+            .map(|t| {
+                let (attributes, rest) = t.split_once('>').unwrap();
+                let content = rest.split_once("</text>").unwrap().0;
+                let content = content.replace("&lt;", "<").replace("&gt;", ">");
+                let content = content.replace("&quot;", "\"").replace("&amp;", "&");
+                let x = attribute(attributes, "x");
+                #[allow(clippy::cast_precision_loss, reason = "short texts")]
+                let right = x + content.chars().count() as f64 * CHAR;
+                (x, right, attribute(attributes, "y"), content)
+            })
+            .collect()
+    }
+
+    /// Long names and values, everything abbreviated or nothing.
+    fn long(lens: &[(usize, usize, usize)], short: bool) -> (Recording, View) {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let mut names = Vec::new();
+        for (i, (from, to, fields)) in lens.iter().enumerate() {
+            let name = |k: usize| format!("{}{k}", "participant_".repeat(1 + k % 3));
+            let message = format!("message_{i}");
+            rec.tick(i as u64);
+            rec.message_with(&name(*from), &name(*to), &message, &(), |s, ()| {
+                for f in 0..*fields {
+                    s.field(&format!("quite_a_long_field_{f}"), 1000 * f)
+                        .unit("mm");
+                }
+            });
+            names.extend([name(*from), name(*to), message]);
+            names.extend((0..*fields).map(|f| format!("quite_a_long_field_{f}")));
+        }
+        names.sort();
+        names.dedup();
+        let mut view = View::of(Sequence::all()).title(&"A title ".repeat(30));
+        if short {
+            for (i, name) in names.iter().enumerate() {
+                view = view.abbreviate(name, &format!("a{i}"));
+            }
+        }
+        (rec.finish(), view)
+    }
+
+    proptest! {
+        /// No text leaves the image or runs into another one, however long and many they are.
+        #[test]
+        fn nothing_overflows(
+            lens in prop::collection::vec((0..5usize, 0..5usize, 0..7usize), 1..6),
+            short in any::<bool>(),
+        ) {
+            let (w, view) = long(&lens, short);
+            prop_assert_eq!(view.check(&w), Ok(()));
+            let svg = crate::render::document(&w, &view).text;
+            let (width, height) = (attribute(&svg, "width"), attribute(&svg, "height"));
+            let mut texts = texts(&svg);
+            for (left, right, y, text) in &texts {
+                prop_assert!(*left >= 0.0 && *right <= width && *y <= height, "{text}: {right} of {width}");
+            }
+            texts.sort_by(|a, b| (a.2, a.0).partial_cmp(&(b.2, b.0)).unwrap());
+            for pair in texts.windows(2) {
+                let (a, b) = (&pair[0], &pair[1]);
+                prop_assert!(a.2 < b.2 || a.1 <= b.0 + 0.5, "{} runs into {}", a.3, b.3);
+            }
+            // Participants are next to each other.
+            let boxes = svg.split("<rect class=\"box\"").skip(1);
+            let lanes: Vec<f64> = boxes
+                .map(|b| attribute(b, "x") + attribute(b, "width") / 2.0)
+                .collect();
+            let _ = crate::render::terminal(&w, &view, &TermOptions::default().width(20));
+            prop_assert!(lanes.windows(2).all(|l| l[0] < l[1]));
+        }
+
+        /// Of random messages, no difference goes unnoticed: it has a line below, or is an arrow.
+        #[test]
+        fn no_difference_is_hidden((old, new) in pair(), all in any::<bool>()) {
+            let view = View::of(if all { Sequence::all() } else { Sequence::of(["plc", "valve"]) });
+            let d = diff(&old, &new);
+            let grid = Grid::of_diff(&old, &new, &d, &view);
+            let marked = grid.lines.iter().any(Line::differs);
+            let visible = |w: &Recording, i: usize| {
+                let m = &w.messages()[i];
+                all || [&m.from, &m.to].iter().all(|p| ["plc", "valve"].contains(&&***p))
+            };
+            for m in &d.messages {
+                let shown = match m {
+                    crate::MessageDiff::Removed(i) => visible(&old, *i),
+                    crate::MessageDiff::Added(j) | crate::MessageDiff::Changed { new: j, .. } => {
+                        visible(&new, *j)
+                    }
+                };
+                prop_assert!(!shown || marked);
+                prop_assert!(shown || grid.notes.iter().any(|n| n.contains(" -> ")));
+            }
+            prop_assert_eq!(d.is_empty(), !marked && grid.notes.is_empty());
+            let _ = grid.svg();
+            let _ = grid.terminal(&TermOptions::default().width(30));
+        }
+    }
+}

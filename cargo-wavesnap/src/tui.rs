@@ -722,7 +722,7 @@ fn render_detail(app: &mut App, frame: &mut Frame, area: Rect) {
     let readout = readout(app, &drawing);
 
     let notes = notes_that_fit(&drawing.notes, usize::from(inner.height / 3).max(3));
-    let header = usize::from(drawing.title.is_some()) + drawing.lanes.len();
+    let header = usize::from(drawing.title.is_some()) + drawing.legend.len() + drawing.lanes.len();
     let [
         source_area,
         header_area,
@@ -827,6 +827,7 @@ fn header_lines(drawing: &Drawing, cursor_columns: &[usize]) -> Vec<Line<'static
     drawing
         .title
         .iter()
+        .chain(&drawing.legend)
         .map(|d| Line::raw(d.clone()))
         .chain(
             drawing

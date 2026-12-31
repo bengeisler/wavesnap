@@ -1,15 +1,16 @@
 //! How a recording is shown: [`View`] and [`Plot`]. Nothing here can make a test fail.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::annotation::{Annotation, AnnotationKind, Edge};
+use crate::diff::field_name;
 use crate::recording::Recording;
 use crate::representation::{
     self, Laid, Output, Representation, Row, Section, kind, number, selects,
 };
 use crate::review::Replay;
-use crate::signal::Kind;
+use crate::signal::{Kind, SignalDecl};
 
 /// How integers are shown. Set with [`View::radix`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -86,6 +87,8 @@ pub enum Interpolation {
 pub struct View {
     pub(crate) title: Option<Box<str>>,
     pub(crate) legend: Vec<(Box<str>, Box<str>)>,
+    /// `(name, abbreviation)`, in the order of the legend.
+    pub(crate) abbreviations: Vec<(Box<str>, Box<str>)>,
     radix: BTreeMap<Box<str>, Radix>,
     representation: Arc<dyn Representation>,
     /// What the representation of a test made. It is used instead.
@@ -105,6 +108,7 @@ impl View {
         Self {
             title: None,
             legend: Vec::new(),
+            abbreviations: Vec::new(),
             radix: BTreeMap::new(),
             representation: Arc::new(representation),
             replay: None,
@@ -135,7 +139,51 @@ impl View {
         self
     }
 
-    /// Shows an int signal in this radix.
+    /// Shows `short` instead of `name` in the picture, and explains it above: of a signal, a participant,
+    /// a message, or a field of messages (`position`, or only that of one message: `open.position`). For
+    /// long names that come up often.
+    ///
+    /// The explanation is made by wavesnap, with the full name and the unit. The snapshot file always has
+    /// the full names, and so has the list of differences.
+    ///
+    /// ```
+    /// use wavesnap::render::{TermOptions, terminal};
+    /// use wavesnap::{Recorder, Table, Timebase, View};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// let speed = rec.int::<u16>("conveyor.infeed.actual_speed");
+    /// rec.unit(speed, "rpm");
+    /// rec.set(speed, 1450);
+    /// let view = View::of(Table::of(["conveyor.infeed.actual_speed"]))
+    ///     .abbreviate("conveyor.infeed.actual_speed", "n_act");
+    /// let text = terminal(&rec.finish(), &view, &TermOptions::default());
+    /// assert_eq!(text.lines().collect::<Vec<_>>(), [
+    ///     "n_act  conveyor.infeed.actual_speed [rpm]",
+    ///     "at      for         n_act",
+    ///     "tick 0  to the end  1450",
+    /// ]);
+    /// ```
+    ///
+    /// Two names with the same abbreviation, or one that is also the name of something else, panic when
+    /// the view is used in a test. So does a name that doesn't exist.
+    ///
+    /// # Panics
+    /// If `short` is empty or contains whitespace or control characters.
+    #[must_use]
+    #[track_caller]
+    pub fn abbreviate(mut self, name: &str, short: &str) -> Self {
+        let valid =
+            !short.is_empty() && !short.contains(|c: char| c.is_whitespace() || c.is_control());
+        assert!(
+            valid,
+            "wavesnap: invalid abbreviation {short:?}: use characters other than whitespace"
+        );
+        self.abbreviations.push((name.into(), short.into()));
+        self
+    }
+
+    /// Shows an int signal or a field of messages in this radix. A field is given like in
+    /// [`abbreviate`](Self::abbreviate).
     ///
     /// ```
     /// use wavesnap::{Radix, View};
@@ -148,6 +196,21 @@ impl View {
         self
     }
 
+    /// The radix of a field: of its path, or else its name.
+    pub(crate) fn radix_of_field(&self, decl: &SignalDecl) -> Radix {
+        let radix = self.radix.get(decl.path.as_str());
+        (radix.or_else(|| self.radix.get(field_name(decl))).copied()).unwrap_or_default()
+    }
+
+    /// What was given for fields of messages.
+    pub(crate) fn field_radixes<'a>(
+        &'a self,
+        recording: &'a Recording,
+    ) -> impl Iterator<Item = (&'a str, Radix)> {
+        (self.radix.iter().map(|(path, radix)| (&**path, *radix)))
+            .filter(|(path, _)| recording.lookup(path).is_none())
+    }
+
     /// The radix of the signal at `path`.
     pub(crate) fn radix_of(&self, path: &str) -> Radix {
         self.radix.get(path).copied().unwrap_or_default()
@@ -156,6 +219,37 @@ impl View {
     pub(crate) fn replaying(mut self, replay: Replay) -> Self {
         self.replay = Some(Arc::new(replay));
         self
+    }
+
+    fn check_abbreviations(&self, recording: &Recording) -> Result<(), String> {
+        let mut names: HashSet<&str> = HashSet::new();
+        for decl in recording.signals() {
+            names.insert(decl.path.as_str());
+        }
+        for decl in recording.fields() {
+            names.extend([decl.path.as_str(), field_name(decl)]);
+        }
+        for message in recording.messages() {
+            names.extend([&*message.from, &*message.to, &*message.name]);
+        }
+        let mut known: HashMap<&str, &str> = HashMap::new();
+        for (name, short) in &self.abbreviations {
+            if !names.contains(&**name) {
+                return Err(format!("there is nothing named `{name}` to abbreviate"));
+            }
+            if names.contains(&**short) {
+                return Err(format!(
+                    "`{short}` can't stand for `{name}`, as it is a name itself"
+                ));
+            }
+            if let Some(other) = known.insert(short, name) {
+                return Err(format!("`{short}` stands for both `{other}` and `{name}`"));
+            }
+            if self.abbreviations.iter().filter(|(n, _)| n == name).count() > 1 {
+                return Err(format!("`{name}` has several abbreviations"));
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn output(&self) -> Output {
@@ -175,14 +269,22 @@ impl View {
     /// the view.
     pub(crate) fn check(&self, recording: &Recording) -> Result<(), String> {
         for path in self.radix.keys() {
-            let kind = kind(recording, path)?;
-            if !matches!(kind, Kind::Int { .. }) {
-                return Err(format!(
-                    "radix needs an int signal, `{path}` is {}",
-                    kind.keyword()
-                ));
+            let fields = (recording.fields().iter())
+                .filter(|d| *d.path.as_str() == **path || *field_name(d) == **path);
+            let mut kinds: Vec<&Kind> = fields.map(|d| &d.kind).collect();
+            if kinds.is_empty() {
+                kinds.push(kind(recording, path)?);
+            }
+            for kind in kinds {
+                if !matches!(kind, Kind::Int { .. }) {
+                    return Err(format!(
+                        "radix needs an int signal, `{path}` is {}",
+                        kind.keyword()
+                    ));
+                }
             }
         }
+        self.check_abbreviations(recording)?;
         representation::check(&*self.representation, recording)
     }
 }
@@ -432,6 +534,7 @@ mod tests {
 
     /// The core checks what a representation shows, so that everyone gets the same messages.
     #[test]
+    #[allow(clippy::too_many_lines, reason = "one case after the other")]
     fn representations_must_fit_the_recording() {
         type Draw = fn(&mut Row);
         struct Custom(Output, Draw);
@@ -498,24 +601,27 @@ mod tests {
             drawing(|row| row.marker("m", Edge::rise("state"))).unwrap_err(),
             "`m`: rise and fall need a bool signal, `state` is enum"
         );
-        let elsewhere = |name: &str, needs: &str, is: &str| {
+        let no_text = |name: &str| {
             Err(format!(
-                "a {name} needs `Output::{needs}`, this representation is `Output::{is}`"
+                "a {name} needs `Output::Drawing`, this representation is a text"
             ))
         };
         assert_eq!(
             text(|row| {
                 row.curve("pump.on");
             }),
-            elsewhere("curve", "Drawing", "Text")
+            no_text("curve")
         );
         assert_eq!(
             text(|row| row.ruler("r", Edge::rise("pump.on"), Edge::fall("pump.on"))),
-            elsewhere("ruler", "Drawing", "Text")
+            no_text("ruler")
         );
         assert_eq!(
-            drawing(Row::duration),
-            elsewhere("duration", "Text", "Drawing")
+            drawing(|row| {
+                row.duration();
+                row.curve("pump.on");
+            }),
+            Err("a duration can't be combined with curves".to_owned())
         );
         assert_eq!(
             text(|row| {
@@ -527,10 +633,73 @@ mod tests {
             }),
             Ok(())
         );
+        assert_eq!(text(|row| row.arrow(0)), no_text("arrow"));
+        assert_eq!(
+            drawing(|row| row.arrow(0)),
+            Err("there is no message 0".to_owned())
+        );
+        assert_eq!(drawing(Row::after), Ok(()));
         assert_eq!(
             View::of(crate::Table::of(["pump", "pum"])).check(&recording()),
             Err("there is no signal or group `pum`".to_owned())
         );
+    }
+
+    #[test]
+    fn abbreviations_must_be_clear() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.bool("pump.on");
+        rec.message_with("plc", "valve", "open", &1_u8, |s, v| {
+            s.field("position", *v);
+            s.field("ramp.up", 1.0).prec(1);
+        });
+        let w = rec.finish();
+        let view = View::default;
+        let error = |view: View| view.check(&w).unwrap_err();
+        for name in [
+            "pump.on",
+            "plc",
+            "valve",
+            "open",
+            "position",
+            "open.position",
+            "ramp.up",
+        ] {
+            assert_eq!(view().abbreviate(name, "x").check(&w), Ok(()), "{name}");
+        }
+        assert_eq!(
+            error(view().abbreviate("pump", "p")),
+            "there is nothing named `pump` to abbreviate"
+        );
+        assert_eq!(
+            error(view().abbreviate("plc", "p").abbreviate("open", "p")),
+            "`p` stands for both `plc` and `open`"
+        );
+        assert_eq!(
+            error(view().abbreviate("plc", "p").abbreviate("plc", "q")),
+            "`plc` has several abbreviations"
+        );
+        assert_eq!(
+            error(view().abbreviate("position", "open")),
+            "`open` can't stand for `position`, as it is a name itself"
+        );
+        // Fields can have a radix as well.
+        assert_eq!(view().radix("position", Radix::Hex).check(&w), Ok(()));
+        assert_eq!(view().radix("open.position", Radix::Hex).check(&w), Ok(()));
+        assert_eq!(
+            error(view().radix("ramp.up", Radix::Hex)),
+            "radix needs an int signal, `ramp.up` is real"
+        );
+        assert_eq!(
+            error(View::of(crate::Sequence::of(["plc", "pump"]))),
+            "there is no message from or to `pump`"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "wavesnap: invalid abbreviation \"a b\"")]
+    fn abbreviations_are_one_word() {
+        let _ = View::default().abbreviate("x", "a b");
     }
 
     #[test]

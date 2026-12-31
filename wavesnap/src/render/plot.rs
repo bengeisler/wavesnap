@@ -11,13 +11,14 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::layout::Column;
-use super::summary::summary;
+use super::names::Names;
+use super::summary::{Visible, summary};
 use crate::annotation::{AnnotationKind, measure, occurrences, resolve};
 use crate::diff::{Change, Diff};
 use crate::format::escape::write_escaped;
 use crate::format::write::{format_duration, write_message};
 use crate::recording::{Event, Recording};
-use crate::representation::{Curves, Output, lay_out};
+use crate::representation::{Curves, Laid, Output, lay_out};
 use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::{Tick, Timebase};
 use crate::value::{Value, format_fixed};
@@ -56,19 +57,31 @@ pub(super) struct Shown<'v> {
     title: Option<&'v str>,
     view: &'v View,
     curves: Curves,
+    names: Names<'v>,
 }
 
 impl<'v> Shown<'v> {
-    /// A representation without curves is shown as [`Plot::all`].
-    pub(super) fn new(view: &'v View, w: &Recording) -> Self {
-        let curves = Curves::of(match view.output() {
+    /// For drawing `w`, and `old` in a diff. A representation without curves is shown as [`Plot::all`].
+    pub(super) fn new(view: &'v View, w: &'v Recording, old: Option<&'v Recording>) -> Self {
+        let rows = match view.output() {
             Output::Drawing => view.lay_out(w),
-            Output::Text => lay_out(&Plot::all(), w),
-        });
+            Output::Text => Vec::new(),
+        };
+        let has_curves =
+            |rows: &[Laid]| rows.iter().flat_map(|r| &r.blocks).any(|b| !b.is_diagram());
+        let is_empty = rows.iter().all(|row| row.blocks.is_empty());
+        let curves = Curves::of(
+            if view.output() == Output::Drawing && (is_empty || has_curves(&rows)) {
+                rows
+            } else {
+                lay_out(&Plot::all(), w)
+            },
+        );
         Self {
             title: view.title.as_deref(),
             view,
             curves,
+            names: Names::new(view, old.into_iter().chain([w]).collect()),
         }
     }
 
@@ -159,10 +172,10 @@ pub(super) struct Track<'a> {
 
 impl<'a> Track<'a> {
     /// A track with one side.
-    fn of(side: Side<'a>, role: Role) -> Self {
+    fn of(side: Side<'a>, role: Role, view: &Shown) -> Self {
         Track {
             path: side.decl().path.to_string(),
-            label: signal_label(side.decl()),
+            label: view.names.signal(side.decl()),
             sides: vec![(side, role)],
             changed: None,
             guides: Vec::new(),
@@ -341,6 +354,8 @@ fn lanes(view: &Shown, w: &Recording, old: Option<&Recording>, labels: &TimeLabe
 pub(super) struct Picture<'a> {
     /// The title of the view.
     pub(super) title: Option<String>,
+    /// Abbreviations and what they stand for.
+    pub(super) short: Vec<(String, String)>,
     /// Markers and rulers, one lane each.
     pub(super) lanes: Vec<Lane>,
     pub(super) tracks: Vec<Track<'a>>,
@@ -363,11 +378,11 @@ impl<'a> Picture<'a> {
 
     /// The signals of a recording that `view` shows.
     pub(super) fn of_recording(w: &'a Recording, view: &View) -> Self {
-        let view = &Shown::new(view, w);
+        let view = &Shown::new(view, w, None);
         let shown = view.curves.select(w);
         let tracks = shown
             .iter()
-            .map(|id| Track::of(Side::new(w, *id, view), Role::Only))
+            .map(|id| Track::of(Side::new(w, *id, view), Role::Only, view))
             .collect();
         let tracks = attach_guides(w, view, tracks);
         let labels = TimeLabels::new(w.timebase(), w.end());
@@ -381,6 +396,7 @@ impl<'a> Picture<'a> {
         details.extend(legend(view.view));
         Picture {
             title: view.title.map(str::to_owned),
+            short: view.names.legend(),
             lanes: lanes(view, w, None, &labels),
             tracks,
             spans: Vec::new(),
@@ -401,7 +417,7 @@ impl<'a> Picture<'a> {
         view: &View,
         context: bool,
     ) -> Self {
-        let view = &Shown::new(view, new);
+        let view = &Shown::new(view, new, Some(old));
         let mut tracks: Vec<(String, Track)> = Vec::new();
         let mut spans: Vec<Range<Tick>> = Vec::new();
         for signal in &diff.signals {
@@ -411,13 +427,13 @@ impl<'a> Picture<'a> {
                 Side::find(old, path, view),
                 Side::find(new, path, view),
             ) {
-                (Change::Removed, Some(o), _) => Track::of(o, Role::Removed),
-                (Change::Added, _, Some(n)) => Track::of(n, Role::Added),
+                (Change::Removed, Some(o), _) => Track::of(o, Role::Removed, view),
+                (Change::Added, _, Some(n)) => Track::of(n, Role::Added, view),
                 (Change::Changed { spans: s, .. }, Some(o), Some(n)) => {
                     spans.extend(s.iter().cloned());
                     Track {
                         path: n.decl().path.to_string(),
-                        label: signal_label(n.decl()),
+                        label: view.names.signal(n.decl()),
                         sides: Vec::new(),
                         changed: Some((o, n, s.as_slice())),
                         guides: Vec::new(),
@@ -442,7 +458,7 @@ impl<'a> Picture<'a> {
             tracks.sort_by_key(|t| rank.get(t.path.as_str()).copied().unwrap_or(usize::MAX));
         }
         let tracks = attach_guides(new, view, tracks);
-        let mut details = summary(old, new, diff, &HashSet::new());
+        let mut details = summary(old, new, diff, &Visible::default());
         let labels = TimeLabels::new(new.timebase(), old.end().max(new.end()));
         let focus = spans
             .iter()
@@ -454,6 +470,7 @@ impl<'a> Picture<'a> {
         let full = Tick(0)..old.end().max(new.end());
         Picture {
             title: view.title.map(str::to_owned),
+            short: view.names.legend(),
             lanes: lanes(view, new, Some(old), &labels),
             tracks,
             spans,
@@ -518,7 +535,7 @@ fn with_context<'a>(
         if let Some(track) = differing.remove(&path) {
             out.push(track);
         } else if shown.contains(&id) {
-            out.push(Track::of(Side::new(new, id, view), Role::Same));
+            out.push(Track::of(Side::new(new, id, view), Role::Same, view));
         }
         out.extend(removed_after.remove(&Some(path)).unwrap_or_default());
     }
@@ -1170,14 +1187,6 @@ pub(crate) fn value_text(decl: &SignalDecl, radix: Radix, value: &Value) -> Stri
     }
 }
 
-/// The path, plus the unit in brackets.
-pub(super) fn signal_label(decl: &SignalDecl) -> String {
-    match &decl.unit {
-        Some(unit) => format!("{} [{}]", decl.path, one_line(unit)),
-        None => decl.path.to_string(),
-    }
-}
-
 /// `int u8`, `real prec=2`, `enum`, …
 pub(super) fn kind_text(kind: &Kind) -> String {
     match kind {
@@ -1327,7 +1336,7 @@ mod tests {
 
     /// A side without options.
     fn plain(w: &Recording, id: SignalId) -> Side<'_> {
-        Side::new(w, id, &Shown::new(&View::default(), w))
+        Side::new(w, id, &Shown::new(&View::default(), w, None))
     }
 
     /// A 10 ms cycle recording: `on` rises at 2, `out` rises `delay` cycles later.
@@ -1506,6 +1515,30 @@ mod tests {
         assert!(axis.has_guides());
     }
 
+    #[test]
+    fn very_many_messages_are_not_all_listed() {
+        let lines = |count: u64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            for t in 0..count {
+                rec.tick(t);
+                rec.message("a", "b", "m");
+            }
+            rec.log("the end");
+            Picture::of_recording(&rec.finish(), &View::default()).details
+        };
+        assert_eq!(lines(50).len(), 51);
+        let many = lines(53);
+        assert_eq!(many.len(), 52);
+        assert_eq!(
+            many[49..],
+            [
+                "49 ticks  a -> b: m",
+                "52 ticks  the end",
+                "and 3 more messages"
+            ]
+        );
+    }
+
     /// Such views don't pass the check, but an accepted recording may have other kinds.
     #[test]
     fn only_numbers_are_guides() {
@@ -1632,7 +1665,7 @@ mod tests {
         rec.set(flow, 20_000);
         let w = rec.finish();
         let view = View::of(Plot::all().scale("flow", Scale::SymLog));
-        let axis = YAxis::new(&[Side::new(&w, flow.id(), &Shown::new(&view, &w))]);
+        let axis = YAxis::new(&[Side::new(&w, flow.id(), &Shown::new(&view, &w, None))]);
         let mut ticks = axis.ticks.clone();
         ticks.sort_by(|a, b| a.0.total_cmp(&b.0));
         let labels: Vec<_> = ticks.iter().map(|(_, l)| l.as_str()).collect();
@@ -1656,7 +1689,7 @@ mod tests {
                 rec.set(n, *v);
             }
             let w = rec.finish();
-            let axis = YAxis::new(&[Side::new(&w, n.id(), &Shown::new(&view, &w))]);
+            let axis = YAxis::new(&[Side::new(&w, n.id(), &Shown::new(&view, &w, None))]);
             let mut ticks = axis.ticks.clone();
             ticks.sort_by(|a, b| a.0.total_cmp(&b.0));
             ticks.into_iter().map(|(_, l)| l).collect::<Vec<_>>()
@@ -1687,7 +1720,7 @@ mod tests {
         let axis = YAxis::new(&[Side::new(
             &w,
             id.id(),
-            &Shown::new(&View::default().radix("n", radix), &w),
+            &Shown::new(&View::default().radix("n", radix), &w, None),
         )]);
         let mut ticks = axis.ticks.clone();
         ticks.sort_by(|a, b| a.0.total_cmp(&b.0));

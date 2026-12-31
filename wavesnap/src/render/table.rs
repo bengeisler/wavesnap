@@ -1,21 +1,23 @@
-//! Drawing representations that are text: rows of cells, as Markdown, HTML and for the terminal.
-//! See the [render docs](super).
+//! Drawing representations made of rows: cells, as Markdown, HTML and for the terminal, and messages as
+//! arrows, see [`diagram`](super::diagram). See the [render docs](super).
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::ops::Range;
 
+use super::diagram::{self, Arrow, Item, Layout, Tone};
+use super::names::{Columns, Names};
 use super::plot::{
-    TimeLabels, event_lines, left_out, legend, one_line, same_type, signal_label, value_text,
+    TimeLabels, event_lines, left_out, legend, log_line, one_line, same_type, value_text,
 };
-use super::summary::summary;
+use super::summary::{Visible, summary};
 use super::svg::{DARK, LIGHT};
 use super::{Drawing, TermOptions};
 use crate::align::{Pair, align};
-use crate::diff::{Diff, same_value};
+use crate::diff::{Diff, MessageDiff, same_value};
 use crate::recording::Recording;
-use crate::representation::{Block, Laid};
-use crate::signal::{Kind, SignalId};
+use crate::representation::{Block, Output};
+use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::Tick;
 use crate::value::Value;
 use crate::view::View;
@@ -31,6 +33,7 @@ const CONTEXT: usize = 2;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Column {
     Start,
+    After,
     Duration,
     Value(Box<str>),
     Last(Box<str>),
@@ -42,30 +45,34 @@ impl Column {
     fn of(block: &Block) -> Option<Self> {
         Some(match block {
             Block::Start => Self::Start,
+            Block::After => Self::After,
             Block::Duration => Self::Duration,
             Block::Value(signal) => Self::Value(signal.clone()),
             Block::Last(signal) => Self::Last(signal.clone()),
             Block::Bar { signal, .. } => Self::Bar(signal.clone()),
             Block::Note { name, .. } => Self::Note(name.clone()),
-            Block::Curve(_) | Block::Annotation(_) => return None,
+            Block::Curve(_) | Block::Annotation(_) | Block::Arrow(_) | Block::Participants(_) => {
+                return None;
+            }
         })
     }
 
     fn signal(&self) -> Option<&str> {
         match self {
             Self::Value(signal) | Self::Last(signal) | Self::Bar(signal) => Some(signal),
-            Self::Start | Self::Duration | Self::Note(_) => None,
+            Self::Start | Self::After | Self::Duration | Self::Note(_) => None,
         }
     }
 
     /// The heading: the signal of the first recording that has it, with its unit.
-    fn heading(&self, recordings: &[&Recording]) -> String {
+    fn heading(&self, recordings: &[&Recording], names: &Names) -> String {
         match self {
             Self::Start => "at".to_owned(),
+            Self::After => "after".to_owned(),
             Self::Duration => "for".to_owned(),
             Self::Note(name) => name.to_string(),
             Self::Value(signal) | Self::Last(signal) | Self::Bar(signal) => (recordings.iter())
-                .find_map(|w| w.lookup(signal).map(|id| signal_label(w.decl(id))))
+                .find_map(|w| w.lookup(signal).map(|id| names.signal(w.decl(id))))
                 .unwrap_or_else(|| signal.to_string()),
         }
     }
@@ -73,15 +80,24 @@ impl Column {
 
 /// A cell: its text, and the value it stands for.
 #[derive(Debug, Clone, PartialEq)]
-struct Cell {
-    text: String,
+pub(super) struct Cell {
+    pub(super) text: String,
     data: Data,
+}
+
+impl Cell {
+    /// Whether it says when a row starts, which is never compared.
+    pub(super) fn is_start(&self) -> bool {
+        self.data == Data::Start
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 enum Data {
     /// When a row starts. Never compared: if one row takes longer, all later ones start later.
     Start,
+    /// How long after the one before it starts.
+    After,
     /// How long it lasts; the last one goes on to the end.
     Duration,
     /// The value at this tick, and whether the signal has others in the section.
@@ -95,18 +111,101 @@ struct Side<'a> {
     w: &'a Recording,
     view: &'a View,
     labels: TimeLabels,
-    rows: Vec<Laid>,
+    rows: Vec<SideRow<'a>>,
+    /// Who the representation wants above the arrows.
+    participants: Vec<Box<str>>,
+}
+
+/// A row of a representation. If it shows several messages, there is one for each.
+struct SideRow<'a> {
+    ticks: Range<Tick>,
+    /// Ticks since the start of the row before.
+    after: u64,
+    key: String,
+    blocks: Vec<Block>,
+    message: Option<SideMessage<'a>>,
+}
+
+struct SideMessage<'a> {
+    index: usize,
+    fields: Vec<(&'a SignalDecl, &'a Value)>,
 }
 
 impl<'a> Side<'a> {
     /// `end`: of the longer recording, so that both have the same unit of time.
     fn new(w: &'a Recording, view: &'a View, end: Tick) -> Self {
+        let is_drawing = view.output() == Output::Drawing;
+        let mut participants = Vec::new();
+        let mut rows: Vec<SideRow> = Vec::new();
+        for laid in view.lay_out(w) {
+            let mut messages = Vec::new();
+            let mut cells = Vec::new();
+            for block in laid.blocks {
+                match block {
+                    Block::Arrow(i) if i < w.messages().len() => messages.push(i),
+                    Block::Arrow(_) => {}
+                    Block::Participants(names) => {
+                        for name in names {
+                            if !participants.contains(&name) {
+                                participants.push(name);
+                            }
+                        }
+                    }
+                    block => cells.push(block),
+                }
+            }
+            let mut add = |ticks: Range<Tick>, key: String, blocks, message| {
+                let before = rows.last().map_or(0, |row| row.ticks.start.0);
+                rows.push(SideRow {
+                    after: ticks.start.0.saturating_sub(before),
+                    ticks,
+                    key,
+                    blocks,
+                    message,
+                });
+            };
+            // Nothing to show, such as the time before the first message.
+            if messages.is_empty() && !(is_drawing && cells.is_empty()) {
+                add(laid.ticks, laid.key.to_string(), cells, None);
+                continue;
+            }
+            for (k, index) in messages.into_iter().enumerate() {
+                let m = &w.messages()[index];
+                // Only the times are repeated.
+                let blocks = (cells.iter())
+                    .filter(|b| k == 0 || matches!(b, Block::Start | Block::After))
+                    .cloned()
+                    .collect();
+                add(
+                    m.tick..laid.ticks.end,
+                    format!("{}>{}:{}", m.from, m.to, m.name),
+                    blocks,
+                    Some(SideMessage {
+                        index,
+                        fields: w.message_fields(index),
+                    }),
+                );
+            }
+        }
         Side {
             w,
             view,
             labels: TimeLabels::new(w.timebase(), end),
-            rows: view.lay_out(w),
+            rows,
+            participants,
         }
+    }
+
+    /// The messages that have an arrow.
+    fn messages(&self) -> HashSet<usize> {
+        (self.rows.iter())
+            .filter_map(|row| Some(row.message.as_ref()?.index))
+            .collect()
+    }
+
+    /// Whether each arrow says how long after the one before it was sent.
+    fn is_timed(&self) -> bool {
+        (self.rows.iter()).all(|row| row.blocks.iter().any(|b| matches!(b, Block::After)))
     }
 
     /// The columns of all rows, in the order in which they appear.
@@ -126,12 +225,13 @@ impl<'a> Side<'a> {
             .map(|column| {
                 (row.blocks.iter())
                     .find(|b| Column::of(b).as_ref() == Some(column))
-                    .map(|b| self.cell(b, &row.ticks, i + 1 == self.rows.len()))
+                    .map(|b| self.cell(b, row, i + 1 == self.rows.len()))
             })
             .collect()
     }
 
-    fn cell(&self, block: &Block, ticks: &Range<Tick>, last_row: bool) -> Cell {
+    fn cell(&self, block: &Block, row: &SideRow, last_row: bool) -> Cell {
+        let ticks = &row.ticks;
         let text = |text: String| Cell {
             text,
             data: Data::Other,
@@ -140,6 +240,10 @@ impl<'a> Side<'a> {
             Block::Start => Cell {
                 text: self.labels.point(ticks.start),
                 data: Data::Start,
+            },
+            Block::After => Cell {
+                text: self.labels.length(row.after),
+                data: Data::After,
             },
             Block::Duration => {
                 let length = (!last_row).then(|| ticks.end.0 - ticks.start.0);
@@ -173,7 +277,9 @@ impl<'a> Side<'a> {
                 })
             }
             Block::Note { text: note, .. } => text(note.to_string()),
-            Block::Curve(_) | Block::Annotation(_) => text(String::new()),
+            Block::Curve(_) | Block::Annotation(_) | Block::Arrow(_) | Block::Participants(_) => {
+                text(String::new())
+            }
         }
     }
 
@@ -272,7 +378,7 @@ fn bar(fraction: Option<f64>) -> String {
 
 /// What a cell of the picture shows.
 #[derive(Debug, Clone, PartialEq)]
-enum Shown {
+pub(super) enum Shown {
     /// No such cell in this row.
     Nothing,
     Same(Cell),
@@ -281,7 +387,7 @@ enum Shown {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mark {
+pub(super) enum Mark {
     Same,
     /// Only in the accepted recording.
     Gone,
@@ -289,35 +395,159 @@ enum Mark {
     New,
 }
 
+impl Mark {
+    fn sign(self) -> &'static str {
+        match self {
+            Mark::Same => "  ",
+            Mark::Gone => "- ",
+            Mark::New => "+ ",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
-struct Line {
-    mark: Mark,
-    cells: Vec<Shown>,
+pub(super) struct Line {
+    pub(super) mark: Mark,
+    pub(super) cells: Vec<Shown>,
+    pub(super) arrow: Option<Arrow>,
 }
 
 impl Line {
-    fn differs(&self) -> bool {
-        self.mark != Mark::Same || self.cells.iter().any(|c| matches!(c, Shown::Differs(..)))
+    pub(super) fn differs(&self) -> bool {
+        self.mark != Mark::Same
+            || self.cells.iter().any(|c| matches!(c, Shown::Differs(..)))
+            || self.arrow.as_ref().is_some_and(Arrow::differs)
     }
 }
 
 /// Everything a renderer writes.
 pub(super) struct Grid {
-    title: Option<String>,
-    headings: Vec<String>,
-    lines: Vec<Line>,
+    pub(super) title: Option<String>,
+    /// Abbreviations and what they stand for.
+    pub(super) short: Vec<(String, String)>,
+    pub(super) headings: Vec<String>,
+    /// The participants of the messages.
+    pub(super) lanes: Vec<String>,
+    pub(super) lines: Vec<Line>,
     /// Lines below the table.
-    notes: Vec<String>,
-    is_diff: bool,
+    pub(super) notes: Vec<String>,
+    pub(super) is_diff: bool,
+}
+
+/// Who takes part in the messages: as the representation says, then in the order of their messages.
+fn participants(sides: &[&Side]) -> Vec<Box<str>> {
+    let mut all: Vec<Box<str>> = Vec::new();
+    let wanted = sides.iter().flat_map(|side| &side.participants);
+    let shown = sides.iter().flat_map(|side| {
+        (side.rows.iter().filter_map(|row| row.message.as_ref()))
+            .map(|m| &side.w.messages()[m.index])
+            .flat_map(|m| [&m.from, &m.to])
+    });
+    for name in wanted.chain(shown) {
+        if !all.contains(name) {
+            all.push(name.clone());
+        }
+    }
+    all
+}
+
+/// The arrow of a row, for a message of the accepted recording, the new one, or both.
+fn arrow(
+    old: Option<(&Side, &SideMessage)>,
+    new: Option<(&Side, &SideMessage)>,
+    lanes: &[Box<str>],
+    names: &Names,
+) -> Option<Arrow> {
+    let (side, message) = new.or(old)?;
+    let m = &side.w.messages()[message.index];
+    let lane = |name: &str| lanes.iter().position(|l| **l == *name);
+    let field = |decl: &SignalDecl, values: Vec<(&SignalDecl, &Value, Tone)>| {
+        let (name, unit) = names.field(decl);
+        let mut parts = vec![(name, Tone::Field)];
+        let count = values.len();
+        for (i, (decl, value, tone)) in values.into_iter().enumerate() {
+            let mut text = value_text(decl, side.view.radix_of_field(decl), value);
+            if let Some(unit) = unit.as_ref().filter(|_| i + 1 == count) {
+                text = format!("{text} {unit}");
+            }
+            parts.push((text, tone));
+        }
+        Item(parts)
+    };
+    let mut items = vec![Item(vec![(names.short(&m.name), Tone::Name)])];
+    let (Some((_, before)), Some(_)) = (old, new) else {
+        let only = message.fields.iter();
+        items.extend(only.map(|&(decl, value)| field(decl, vec![(decl, value, Tone::Value)])));
+        return Some(Arrow {
+            from: lane(&m.from)?,
+            to: lane(&m.to)?,
+            items,
+        });
+    };
+    let find = |fields: &[(&SignalDecl, &Value)], decl: &SignalDecl| {
+        fields.iter().position(|(d, _)| d.path == decl.path)
+    };
+    for &(decl, value) in &message.fields {
+        let values = match find(&before.fields, decl).map(|i| before.fields[i]) {
+            Some((od, ov)) if same_value(ov, od, value, decl) => vec![(decl, value, Tone::Value)],
+            Some((od, ov)) => vec![(od, ov, Tone::Old), (decl, value, Tone::New)],
+            None => vec![(decl, value, Tone::New)],
+        };
+        items.push(field(decl, values));
+    }
+    for &(decl, value) in &before.fields {
+        if find(&message.fields, decl).is_none() {
+            items.push(field(decl, vec![(decl, value, Tone::Old)]));
+        }
+    }
+    Some(Arrow {
+        from: lane(&m.from)?,
+        to: lane(&m.to)?,
+        items,
+    })
+}
+
+/// What the rows show of a difference, if they mark anything at all.
+fn visible<'a>(
+    a: &Side<'a>,
+    b: &Side<'a>,
+    columns: &[Column],
+    diff: &Diff,
+    differs: bool,
+) -> Visible<'a> {
+    // A signal needs no line of its own if the cells show all of it.
+    let mut signals = a.complete(columns);
+    let in_new = b.complete(columns);
+    signals.retain(|path| in_new.contains(path) && differs);
+    // Neither does a message with an arrow. That it is only late shows in the time after the one before,
+    // of this one or an earlier one.
+    let (in_a, in_b) = (a.messages(), b.messages());
+    let timed = a.is_timed() && b.is_timed() && differs;
+    let messages = (diff.messages.iter().enumerate())
+        .filter(|(_, m)| match m {
+            MessageDiff::Removed(i) => in_a.contains(i),
+            MessageDiff::Added(j) => in_b.contains(j),
+            MessageDiff::Changed { old: i, new: j, .. } => {
+                let same_time = a.w.messages()[*i].tick == b.w.messages()[*j].tick;
+                in_a.contains(i) && in_b.contains(j) && (same_time || timed)
+            }
+        })
+        .map(|(k, _)| k)
+        .collect();
+    Visible { signals, messages }
 }
 
 impl Grid {
     pub(super) fn of_recording(w: &Recording, view: &View) -> Self {
         let side = Side::new(w, view, w.end());
+        let names = Names::new(view, vec![w]);
+        let who = participants(&[&side]);
         let columns = side.columns();
         let lines = (0..side.rows.len())
             .map(|i| Line {
                 mark: Mark::Same,
+                arrow: (side.rows[i].message.as_ref())
+                    .and_then(|m| arrow(None, Some((&side, m)), &who, &names)),
                 cells: (side.cells(i, &columns).into_iter())
                     .map(|c| c.map_or(Shown::Nothing, Shown::Same))
                     .collect(),
@@ -331,11 +561,24 @@ impl Grid {
         if !partial.is_empty() {
             notes.push(format!("shown in part: {}", partial.join(", ")));
         }
-        notes.extend(event_lines(w, &side.labels));
+        if view.output() == Output::Drawing {
+            let hidden = w.messages().len() - side.messages().len();
+            if hidden > 0 {
+                let s = if hidden == 1 { "" } else { "s" };
+                notes.push(format!("not shown: {hidden} message{s}"));
+            }
+            notes.extend((w.log().iter()).map(|e| log_line(&side.labels, e.tick, &e.text)));
+        } else {
+            notes.extend(event_lines(w, &side.labels));
+        }
         notes.extend(legend(view));
+        let headings = columns.iter().map(|c| c.heading(&[w], &names)).collect();
+        let participants = who.iter().map(|name| names.short(name)).collect();
         Grid {
             title: view.title.as_deref().map(str::to_owned),
-            headings: columns.iter().map(|c| c.heading(&[w])).collect(),
+            short: names.legend(),
+            headings,
+            lanes: participants,
             lines,
             notes,
             is_diff: false,
@@ -357,15 +600,30 @@ impl Grid {
                 .collect()
         };
         let (old_cells, new_cells) = (cells(&a), cells(&b));
+        let names = Names::new(view, vec![old, new]);
+        let who = participants(&[&b, &a]);
+        // How many fields of two messages are the same.
+        let equal_fields = |i: usize, j: usize| -> usize {
+            let (Some(x), Some(y)) = (&a.rows[i].message, &b.rows[j].message) else {
+                return 0;
+            };
+            let same = |(od, ov): &(&SignalDecl, &Value)| {
+                (y.fields.iter()).any(|(nd, nv)| nd.path == od.path && same_value(ov, od, nv, nd))
+            };
+            x.fields.iter().filter(|field| same(field)).count()
+        };
         let same = |x: &Option<Cell>, y: &Option<Cell>| same_cell(old, new, x.as_ref(), y.as_ref());
         let pairs = align(a.rows.len(), b.rows.len(), |i, j| {
             (a.rows[i].key == b.rows[j].key).then(|| {
                 let equal = old_cells[i].iter().zip(&new_cells[j]);
-                equal.filter(|(x, y)| same(x, y)).count()
+                equal.filter(|(x, y)| same(x, y)).count() + equal_fields(i, j)
             })
         });
-        let one_sided = |mark, cells: &[Option<Cell>]| Line {
+        let old_message = |i: usize| a.rows[i].message.as_ref().map(|m| (&a, m));
+        let new_message = |j: usize| b.rows[j].message.as_ref().map(|m| (&b, m));
+        let one_sided = |mark, cells: &[Option<Cell>], arrow| Line {
             mark,
+            arrow,
             cells: (cells.iter().cloned())
                 .map(|c| c.map_or(Shown::Nothing, Shown::Same))
                 .collect(),
@@ -377,10 +635,17 @@ impl Grid {
         let lines: Vec<Line> = pairs
             .into_iter()
             .map(|pair| match pair {
-                Pair::Gone(i) => one_sided(Mark::Gone, &old_cells[i]),
-                Pair::New(j) => one_sided(Mark::New, &new_cells[j]),
+                Pair::Gone(i) => {
+                    let arrow = arrow(old_message(i), None, &who, &names);
+                    one_sided(Mark::Gone, &old_cells[i], arrow)
+                }
+                Pair::New(j) => {
+                    let arrow = arrow(None, new_message(j), &who, &names);
+                    one_sided(Mark::New, &new_cells[j], arrow)
+                }
                 Pair::Both(i, j) => Line {
                     mark: Mark::Same,
+                    arrow: arrow(old_message(i), new_message(j), &who, &names),
                     cells: (old_cells[i].iter().zip(&new_cells[j]))
                         .map(|(x, y)| match y {
                             _ if !same(x, y) => Shown::Differs(text(x), text(y)),
@@ -391,19 +656,32 @@ impl Grid {
                 },
             })
             .collect();
-        // A signal needs no line of its own if the cells show all of it.
-        let mut visible = a.complete(&columns);
-        let in_new = b.complete(&columns);
-        visible.retain(|path| in_new.contains(path) && lines.iter().any(Line::differs));
+        let differs = lines.iter().any(Line::differs);
+        let visible = visible(&a, &b, &columns, diff, differs);
         let mut notes = summary(old, new, diff, &visible);
         notes.extend(legend(view));
+        let headings = (columns.iter())
+            .map(|c| c.heading(&[new, old], &names))
+            .collect();
+        let participants = who.iter().map(|name| names.short(name)).collect();
         Grid {
             title: view.title.as_deref().map(str::to_owned),
-            headings: columns.iter().map(|c| c.heading(&[new, old])).collect(),
+            short: names.legend(),
+            headings,
+            lanes: participants,
             lines,
             notes,
             is_diff: true,
         }
+    }
+
+    pub(super) fn arrows(&self) -> impl Iterator<Item = &Arrow> {
+        self.lines.iter().filter_map(|line| line.arrow.as_ref())
+    }
+
+    /// An image with the messages as arrows.
+    pub(super) fn svg(&self) -> String {
+        diagram::svg(self)
     }
 
     /// A Markdown table.
@@ -411,6 +689,13 @@ impl Grid {
         let mut out = format!("{MARKDOWN_START}\n");
         if let Some(title) = &self.title {
             let _ = writeln!(out, "\n**{}**", markdown_text(title));
+        }
+        let short = |(short, meaning): &(String, String)| {
+            format!("{} = {}", markdown_text(short), markdown_text(meaning))
+        };
+        if !self.short.is_empty() {
+            let entries: Vec<String> = self.short.iter().map(short).collect();
+            let _ = writeln!(out, "\n{}", entries.join(", "));
         }
         if !self.headings.is_empty() {
             out.push('\n');
@@ -448,6 +733,10 @@ impl Grid {
         );
         if let Some(title) = &self.title {
             let _ = writeln!(out, "<p>{}</p>", html_text(title));
+        }
+        for (short, meaning) in &self.short {
+            let (short, meaning) = (html_text(short), html_text(meaning));
+            let _ = writeln!(out, "<p class=\"muted\">{short} = {meaning}</p>");
         }
         if self.is_diff {
             out.push_str(
@@ -549,21 +838,19 @@ impl Grid {
                 out.push_str(text);
                 out.push_str(&" ".repeat(column - width + 2));
             }
-            out.trim_end().to_owned()
+            out
         };
         // Rows that are gone or new have a sign in front, as colors may be missing.
         let signs = self.lines.iter().any(|l| l.mark != Mark::Same);
-        let sign = |mark| match mark {
-            _ if !signs => "",
-            Mark::Same => "  ",
-            Mark::Gone => "- ",
-            Mark::New => "+ ",
-        };
+        let sign = |mark: Mark| if signs { mark.sign() } else { "" };
         let gap = if opts.ascii { ":" } else { "⋯" };
         let mut rows = rows.into_iter();
         let headings = rows.next().filter(|h| !h.is_empty());
+        let left: usize = sign(Mark::Same).len() + widths.iter().map(|w| w + 2).sum::<usize>();
+        let layout = Layout::terminal(self, opts.width.saturating_sub(left));
         let lanes = (headings.iter())
-            .map(|h| format(sign(Mark::Same), h))
+            .map(|h| format(sign(Mark::Same), h) + &layout.heading(&self.lanes))
+            .map(|line| line.trim_end().to_owned())
             .collect();
         let mut plots = Vec::new();
         let mut next = 0;
@@ -577,11 +864,22 @@ impl Grid {
             skipped(&mut plots, next, i);
             next = i + 1;
             let row = rows.next().expect("one per shown line");
-            plots.push(format(sign(self.lines[i].mark), &row));
+            let line = &self.lines[i];
+            let mut start = format(sign(line.mark), &row);
+            let arrow = line.arrow.as_ref();
+            let drawn = arrow.map_or_else(Vec::new, |a| layout.lines(a, line.mark, opts));
+            if drawn.is_empty() {
+                plots.push(start.trim_end().to_owned());
+            }
+            for line in drawn {
+                plots.push((start + &line).trim_end().to_owned());
+                start = " ".repeat(left);
+            }
         }
         skipped(&mut plots, next, self.lines.len());
         Drawing {
             title: self.title.clone(),
+            legend: Columns::new(&self.short, opts.width).text(),
             lanes,
             plots,
             signals: Vec::new(),
@@ -609,8 +907,8 @@ impl Grid {
 }
 
 /// Terminal colors of accepted and new values, as in plots.
-const OLD: &str = "2";
-const NEW: &str = "31";
+pub(super) const OLD: &str = "2";
+pub(super) const NEW: &str = "31";
 
 /// The first line of a Markdown file, by which wavesnap knows that it wrote it.
 pub(super) const MARKDOWN_START: &str = "<!-- written by wavesnap -->";

@@ -42,11 +42,12 @@ Every arrow except the `Recorder` is a pure function over public, read-only data
 | `recording/builder` | builds recordings; the one place that enforces the invariants |
 | `record` | `Recorder`, and `Sampler` with `sample!` for whole structs |
 | `representation` | the interface for showing recordings: sections, rows and their blocks |
-| `view`, `table` | `View`, and the included representations `Plot` and `Table` |
+| `view`, `table`, `sequence` | `View`, and the included representations `Plot`, `Table` and `Sequence` |
 | `annotation` | edges of signals; markers and rulers |
 | `format` | the `.wave` format: writer, parser, errors |
 | `diff` | comparison |
-| `render` | pictures: `table` for text; for drawings `layout` (time axis), `plot` (what to draw), `term` and `svg` (how); `summary` names what differs |
+| `align` | matching two sequences, such as the rows of two tables |
+| `render` | pictures: `table` for everything made of rows, `diagram` for messages next to them; for curves `layout` (time axis), `plot` (what to draw), `term` and `svg` (how); `summary` names what differs |
 | `runtime` | `assert_snapshot`, `check`, snapshot files |
 | `review` | the file that tells `cargo wavesnap` how a test shows its recordings |
 
@@ -165,6 +166,10 @@ the snapshot.
 When a row starts isn't compared: if one step takes longer, all later ones start later, and only the
 duration of that one step is marked. A signal whose values can all be read from the table needs no line
 below it. Every other one that differs has one, so nothing is hidden whatever the representation does.
+
+**A diagram is laid out in characters**, for the terminal and for images, as all text is monospaced.
+Participants are as far apart as the longest field needs, and what is left is shared among those with
+longer labels. So a text can't overflow; if there isn't enough room, the picture is wider.
 
 ## Showing differences
 

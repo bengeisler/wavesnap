@@ -6,7 +6,7 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::annotation::{Annotation, AnnotationKind, Edge, resolve};
-use crate::recording::Recording;
+use crate::recording::{Message, Recording};
 use crate::render::value_text;
 use crate::signal::{Kind, SignalId};
 use crate::time::Tick;
@@ -95,12 +95,15 @@ pub trait Representation: fmt::Debug + Send + Sync {
 #[non_exhaustive]
 pub enum Output {
     /// Rows of cells: a Markdown file next to the snapshot. A row can have [`start`](Row::start),
-    /// [`duration`](Row::duration), [`value`](Row::value), [`last`](Row::last), [`bar`](Row::bar) and
+    /// [`after`](Row::after), [`duration`](Row::duration), [`value`](Row::value), [`last`](Row::last), [`bar`](Row::bar) and
     /// [`note`](Row::note).
     Text,
-    /// Curves over time: an SVG image next to the snapshot. It can have [`curve`](Row::curve),
-    /// [`marker`](Row::marker) and [`ruler`](Row::ruler). They always span the whole recording, so
-    /// sections make no difference yet.
+    /// An SVG image next to the snapshot, of one of two kinds:
+    ///
+    /// - Curves over time, with [`curve`](Row::curve), [`marker`](Row::marker) and
+    ///   [`ruler`](Row::ruler). They always span the whole recording, so sections make no difference.
+    /// - Messages as [`arrow`](Row::arrow)s, from top to bottom. The blocks of a [text](Self::Text) can
+    ///   stand next to them, such as the step in which a message is sent.
     Drawing,
 }
 
@@ -164,6 +167,16 @@ impl Recording {
             })
         };
         ticks.into_iter().map(|t| Cut::new(t, key(t))).collect()
+    }
+
+    /// A cut at every tick with messages. The key is the name of the first one.
+    #[must_use]
+    pub fn cuts_at_messages(&self) -> Vec<Cut> {
+        let mut cuts: Vec<Cut> = (self.messages().iter())
+            .map(|m| Cut::new(m.tick, m.name.clone()))
+            .collect();
+        cuts.dedup_by_key(|cut| cut.tick);
+        cuts
     }
 
     /// The paths of the signals that `names` stand for, each once: a signal itself, or all signals of
@@ -235,6 +248,12 @@ impl<'a> Section<'a> {
         self.ticks.end
     }
 
+    /// The messages in it, with their positions in [`Recording::messages`].
+    pub fn messages(&self) -> impl Iterator<Item = (usize, &'a Message)> {
+        let ticks = self.ticks.clone();
+        (self.recording.messages().iter().enumerate()).filter(move |(_, m)| ticks.contains(&m.tick))
+    }
+
     /// The key of its [`Cut`]; empty at tick 0 without a cut there.
     #[must_use]
     pub fn key(&self) -> &str {
@@ -255,6 +274,12 @@ impl Row {
     /// When the section starts.
     pub fn start(&mut self) {
         self.blocks.push(Block::Start);
+    }
+
+    /// How long after the previous row the section starts, for the first one after the start of the
+    /// recording.
+    pub fn after(&mut self) {
+        self.blocks.push(Block::After);
     }
 
     /// How long the section lasts. The last one goes on to the end of the recording.
@@ -311,6 +336,19 @@ impl Row {
             Some(Block::Curve(block)) => Curve { block },
             _ => unreachable!("just added"),
         }
+    }
+
+    /// A message, as an arrow with its fields: the one at this position in [`Recording::messages`], see
+    /// [`Section::messages`].
+    pub fn arrow(&mut self, message: usize) {
+        self.blocks.push(Block::Arrow(message));
+    }
+
+    /// Who stands above the arrows, from left to right. Participants that aren't named here follow, in
+    /// the order of their first message.
+    pub fn participants<S: AsRef<str>>(&mut self, names: impl IntoIterator<Item = S>) {
+        let names = names.into_iter().map(|n| n.as_ref().into()).collect();
+        self.blocks.push(Block::Participants(names));
     }
 
     /// Marks every occurrence of `at` above the curves.
@@ -374,6 +412,7 @@ impl Curve<'_> {
 #[derive(Debug, Clone)]
 pub(crate) enum Block {
     Start,
+    After,
     Duration,
     Value(Box<str>),
     Last(Box<str>),
@@ -388,24 +427,43 @@ pub(crate) enum Block {
     },
     Curve(CurveBlock),
     Annotation(Annotation),
+    Arrow(usize),
+    Participants(Vec<Box<str>>),
+}
+
+/// What a block can be combined with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// A text, or next to arrows.
+    Cell,
+    Curves,
+    Arrows,
 }
 
 impl Block {
     /// What it is called, and where it belongs.
-    fn describe(&self) -> (&'static str, Output) {
+    fn describe(&self) -> (&'static str, Place) {
         match self {
-            Block::Start => ("start", Output::Text),
-            Block::Duration => ("duration", Output::Text),
-            Block::Value(_) => ("value", Output::Text),
-            Block::Last(_) => ("last", Output::Text),
-            Block::Bar { .. } => ("bar", Output::Text),
-            Block::Note { .. } => ("note", Output::Text),
-            Block::Curve(_) => ("curve", Output::Drawing),
+            Block::Start => ("start", Place::Cell),
+            Block::After => ("after", Place::Cell),
+            Block::Duration => ("duration", Place::Cell),
+            Block::Value(_) => ("value", Place::Cell),
+            Block::Last(_) => ("last", Place::Cell),
+            Block::Bar { .. } => ("bar", Place::Cell),
+            Block::Note { .. } => ("note", Place::Cell),
+            Block::Curve(_) => ("curve", Place::Curves),
             Block::Annotation(a) => match a.kind {
-                AnnotationKind::Marker(_) => ("marker", Output::Drawing),
-                AnnotationKind::Ruler(..) => ("ruler", Output::Drawing),
+                AnnotationKind::Marker(_) => ("marker", Place::Curves),
+                AnnotationKind::Ruler(..) => ("ruler", Place::Curves),
             },
+            Block::Arrow(_) => ("arrow", Place::Arrows),
+            Block::Participants(_) => ("list of participants", Place::Arrows),
         }
+    }
+
+    /// Whether it makes a drawing a diagram of messages instead of curves.
+    pub(crate) fn is_diagram(&self) -> bool {
+        self.describe().1 != Place::Curves
     }
 }
 
@@ -463,18 +521,26 @@ pub(crate) fn check(
 ) -> Result<(), String> {
     representation.check(recording)?;
     let output = representation.output();
-    for block in lay_out(representation, recording)
-        .iter()
-        .flat_map(|row| &row.blocks)
-    {
-        let (name, belongs) = block.describe();
-        if belongs != output {
+    let rows = lay_out(representation, recording);
+    let has_curves = (rows.iter().flat_map(|row| &row.blocks)).any(|b| !b.is_diagram());
+    for block in rows.iter().flat_map(|row| &row.blocks) {
+        let (name, place) = block.describe();
+        if output == Output::Text && place != Place::Cell {
             return Err(format!(
-                "a {name} needs `Output::{belongs:?}`, this representation is `Output::{output:?}`"
+                "a {name} needs `Output::Drawing`, this representation is a text"
             ));
         }
+        if has_curves && place != Place::Curves {
+            return Err(format!("a {name} can't be combined with curves"));
+        }
         match block {
-            Block::Start | Block::Duration | Block::Note { .. } => {}
+            Block::Start
+            | Block::After
+            | Block::Duration
+            | Block::Note { .. }
+            | Block::Participants(_) => {}
+            Block::Arrow(i) if *i < recording.messages().len() => {}
+            Block::Arrow(i) => return Err(format!("there is no message {i}")),
             Block::Value(signal) | Block::Last(signal) => {
                 kind(recording, signal)?;
             }

@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use super::layout::{Axis, Column, Piece};
+use super::names::Columns;
 use super::plot::{
     Lane, LaneItem, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, nice_step,
     starts_sample, truncate, visible_span,
@@ -205,7 +206,7 @@ pub(super) fn recording(w: &Recording, view: &View, opts: &TermOptions) -> Drawi
     if picture.tracks.is_empty() {
         return Drawing {
             plots: vec!["(no signals)".to_owned()],
-            ..empty(&picture)
+            ..empty(&picture, opts)
         };
     }
     draw(&picture, opts)
@@ -220,15 +221,16 @@ pub(super) fn diff(
 ) -> Drawing {
     let picture = Picture::of_diff(old, new, diff, view, opts.context);
     if picture.tracks.is_empty() {
-        return empty(&picture);
+        return empty(&picture, opts);
     }
     draw(&picture, opts)
 }
 
 /// A drawing with only the picture's details.
-fn empty(picture: &Picture) -> Drawing {
+fn empty(picture: &Picture, opts: &TermOptions) -> Drawing {
     Drawing {
         title: picture.title.clone(),
+        legend: Columns::new(&picture.short, opts.width).text(),
         lanes: Vec::new(),
         plots: Vec::new(),
         signals: Vec::new(),
@@ -349,6 +351,7 @@ fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
         .collect();
     Drawing {
         title: picture.title.clone(),
+        legend: Columns::new(&picture.short, opts.width).text(),
         lanes,
         plots,
         signals,
@@ -1126,7 +1129,7 @@ mod tests {
         let side = Side::new(
             &w,
             state.id(),
-            &super::super::plot::Shown::new(&View::default(), &w),
+            &super::super::plot::Shown::new(&View::default(), &w, None),
         );
         let axis = TermAxis::new(YAxis::new(&[side]), 4, '…');
         assert_eq!(axis.rows, 8);

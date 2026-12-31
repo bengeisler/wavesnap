@@ -22,13 +22,22 @@ const MAX_SPANS: usize = 5;
 /// A picture lists at most this many messages that differ.
 const MAX_MESSAGES: usize = 20;
 
+/// What the picture itself shows of a difference.
+#[derive(Debug, Default)]
+pub(super) struct Visible<'a> {
+    /// Paths of signals.
+    pub(super) signals: HashSet<&'a str>,
+    /// Positions in [`Diff::messages`].
+    pub(super) messages: HashSet<usize>,
+}
+
 /// Everything in `diff(old, new)`, at least one line per differing signal. Where the values of the
-/// signals in `visible` differ is left out, as the picture shows it.
+/// signals in `visible` differ is left out, as the picture shows it, and so are its messages.
 pub(super) fn summary(
     old: &Recording,
     new: &Recording,
     diff: &Diff,
-    visible: &HashSet<&str>,
+    visible: &Visible,
 ) -> Vec<String> {
     let labels = TimeLabels::new(new.timebase(), old.end().max(new.end()));
     let mut lines = Vec::new();
@@ -39,7 +48,7 @@ pub(super) fn summary(
             Change::Removed => lines.push(format!("{path}: removed")),
             Change::Changed { kind, unit, spans } => {
                 lines.extend(declaration(path, kind.as_ref(), unit.as_ref()));
-                if !spans.is_empty() && !visible.contains(path) {
+                if !spans.is_empty() && !visible.signals.contains(path) {
                     let most = match unit {
                         None => largest_difference(old, new, path, spans),
                         Some(_) => None,
@@ -50,9 +59,22 @@ pub(super) fn summary(
             }
         }
     }
+    let all_visible = (0..diff.messages.len()).all(|i| visible.messages.contains(&i));
+    // If all messages are shown, so is every field that has a value.
+    let in_messages = |w: &Recording, path: &str| {
+        let has = |i| {
+            w.message_fields(i)
+                .iter()
+                .any(|(d, _)| d.path.as_str() == path)
+        };
+        all_visible && !diff.messages.is_empty() && (0..w.messages().len()).any(has)
+    };
     for field in &diff.fields {
-        let path = format!("field {}", field.path);
+        let name = field.path.as_str();
+        let path = format!("field {name}");
         match &field.change {
+            Change::Added if in_messages(new, name) => {}
+            Change::Removed if in_messages(old, name) => {}
             Change::Added => lines.push(format!("{path}: added")),
             Change::Removed => lines.push(format!("{path}: removed")),
             Change::Changed { kind, unit, .. } => {
@@ -60,9 +82,10 @@ pub(super) fn summary(
             }
         }
     }
-    let messages = (diff.messages.iter()).map(|m| message(old, new, m, &labels));
+    let hidden = || (diff.messages.iter().zip(0..)).filter(|(_, i)| !visible.messages.contains(i));
+    let messages = hidden().map(|(m, _)| message(old, new, m, &labels));
     lines.extend(messages.take(MAX_MESSAGES));
-    if let Some(more @ 1..) = diff.messages.len().checked_sub(MAX_MESSAGES) {
+    if let Some(more @ 1..) = hidden().count().checked_sub(MAX_MESSAGES) {
         lines.push(format!("and {more} more messages that differ"));
     }
     if let Some((from, to)) = diff.end {
@@ -225,7 +248,7 @@ mod tests {
     use crate::{Recorder, diff};
 
     fn lines(old: &Recording, new: &Recording) -> Vec<String> {
-        summary(old, new, &diff(old, new), &HashSet::new())
+        summary(old, new, &diff(old, new), &Visible::default())
     }
 
     /// `temp` in °C with `values` per tick, 100 ms each.

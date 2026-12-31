@@ -1,5 +1,5 @@
-//! Textbook examples of automation: the timers and the edge detection of IEC 61131-3, and a step
-//! sequence.
+//! Textbook examples of automation: the timers and the edge detection of IEC 61131-3, a step sequence
+//! and a handshake.
 //!
 //! Each page has the code, its test, and the picture that belongs to the accepted snapshot. The tests
 //! are doctests, so the pictures can't be out of date.
@@ -12,6 +12,7 @@
 //! | [`R_TRIG`](r_trig) | rising edge |
 //! | [`F_TRIG`](f_trig) | falling edge |
 //! | [Step sequence](step_sequence) | fill, heat, drain; as a table |
+//! | [Handshake](handshake) | commands to a valve and its answers; as a sequence diagram |
 //!
 //! # Pictures in your own documentation
 //!
@@ -26,6 +27,7 @@
 //! It is an image (`.svg`) or a table (`.md`), depending on the view.
 
 pub mod f_trig;
+pub mod handshake;
 pub mod r_trig;
 pub mod step_sequence;
 pub mod tof;

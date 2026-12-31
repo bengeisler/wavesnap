@@ -78,7 +78,9 @@
 //! spaces, others `�`. Widths are counted in characters, so characters that take two columns in a
 //! terminal, such as CJK, shift the rest of their line.
 
+mod diagram;
 mod layout;
+mod names;
 mod plot;
 pub(crate) use plot::value_text;
 mod summary;
@@ -95,6 +97,30 @@ use crate::representation::Output;
 use crate::time::Tick;
 use crate::view::View;
 use table::Grid;
+
+/// The three kinds of pictures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Text,
+    /// Messages as arrows.
+    Diagram,
+    Curves,
+}
+
+impl Kind {
+    fn of(view: &View, recordings: &[&Recording]) -> Self {
+        if view.output() == Output::Text {
+            return Self::Text;
+        }
+        let rows = recordings.iter().flat_map(|w| view.lay_out(w));
+        let mut blocks = rows.flat_map(|row| row.blocks).peekable();
+        if blocks.peek().is_some() && blocks.all(|b| b.is_diagram()) {
+            Self::Diagram
+        } else {
+            Self::Curves
+        }
+    }
+}
 
 /// How to draw for the terminal. Start from [`default`](Self::default) or
 /// [`from_env`](Self::from_env) and change what you need; every field has a method of the same
@@ -389,6 +415,8 @@ pub fn terminal_diff(
 pub struct Drawing {
     /// The title of the view, above everything else.
     pub title: Option<String>,
+    /// What the [abbreviations](crate::View::abbreviate) stand for.
+    pub legend: Vec<String>,
     /// One line per marker or ruler, above the plots, aligned with them. The headings of a table.
     pub lanes: Vec<String>,
     /// The rows of a table, or the plot lines of all signals, with blank lines between them; with ANSI colors if
@@ -412,9 +440,14 @@ pub struct Drawing {
 }
 
 impl std::fmt::Display for Drawing {
-    /// Title, lanes, plots, axis and notes, one line each.
+    /// Title, legend, lanes, plots, axis and notes, one line each.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let lines = self.title.iter().chain(&self.lanes).chain(&self.plots);
+        let lines = self
+            .title
+            .iter()
+            .chain(&self.legend)
+            .chain(&self.lanes)
+            .chain(&self.plots);
         for line in lines.chain(&self.axis).chain(&self.notes) {
             writeln!(f, "{line}")?;
         }
@@ -425,9 +458,9 @@ impl std::fmt::Display for Drawing {
 /// [`terminal`] in parts, see [`Drawing`].
 #[must_use]
 pub fn draw(recording: &Recording, view: &View, opts: &TermOptions) -> Drawing {
-    match view.output() {
-        Output::Text => Grid::of_recording(recording, view).terminal(opts),
-        Output::Drawing => term::recording(recording, view, opts),
+    match Kind::of(view, &[recording]) {
+        Kind::Text | Kind::Diagram => Grid::of_recording(recording, view).terminal(opts),
+        Kind::Curves => term::recording(recording, view, opts),
     }
 }
 
@@ -470,9 +503,9 @@ pub fn draw_diff(
     view: &View,
     opts: &TermOptions,
 ) -> Drawing {
-    match view.output() {
-        Output::Text => Grid::of_diff(old, new, diff, view).terminal(opts),
-        Output::Drawing => term::diff(old, new, diff, view, opts),
+    match Kind::of(view, &[old, new]) {
+        Kind::Text | Kind::Diagram => Grid::of_diff(old, new, diff, view).terminal(opts),
+        Kind::Curves => term::diff(old, new, diff, view, opts),
     }
 }
 
@@ -525,9 +558,10 @@ impl Document {
 /// ```
 #[must_use]
 pub fn document(recording: &Recording, view: &View) -> Document {
-    match view.output() {
-        Output::Text => Document::new("md", Grid::of_recording(recording, view).markdown()),
-        Output::Drawing => Document::new("svg", svg::recording(recording, view)),
+    match Kind::of(view, &[recording]) {
+        Kind::Text => Document::new("md", Grid::of_recording(recording, view).markdown()),
+        Kind::Diagram => Document::new("svg", Grid::of_recording(recording, view).svg()),
+        Kind::Curves => Document::new("svg", svg::recording(recording, view)),
     }
 }
 
@@ -569,8 +603,9 @@ pub fn is_document(text: &str) -> bool {
 /// ```
 #[must_use]
 pub fn document_diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> Document {
-    match view.output() {
-        Output::Text => Document::new("html", Grid::of_diff(old, new, diff, view).html()),
-        Output::Drawing => Document::new("svg", svg::diff(old, new, diff, view)),
+    match Kind::of(view, &[old, new]) {
+        Kind::Text => Document::new("html", Grid::of_diff(old, new, diff, view).html()),
+        Kind::Diagram => Document::new("svg", Grid::of_diff(old, new, diff, view).svg()),
+        Kind::Curves => Document::new("svg", svg::diff(old, new, diff, view)),
     }
 }

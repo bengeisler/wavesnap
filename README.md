@@ -53,7 +53,7 @@ On CI (`CI` is set) nothing is written: a missing or different snapshot just fai
 
 ## Crates
 
-- [`wavesnap`](wavesnap): recording, the `.wave` format, comparison, plots and tables,
+- [`wavesnap`](wavesnap): recording, the `.wave` format, comparison, plots, tables, sequence diagrams,
   `assert_snapshot`.
 - [`cargo-wavesnap`](cargo-wavesnap): `cargo wavesnap pending | review | accept | reject |
   report | show | diff`.

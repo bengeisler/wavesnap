@@ -62,6 +62,12 @@ pub fn write(view: &View, old: Option<&Recording>, new: &Recording) -> String {
     for (term, text) in &view.legend {
         out.line(&["legend", term, text]);
     }
+    for (name, short) in &view.abbreviations {
+        out.line(&["abbreviate", name, short]);
+    }
+    for (path, radix) in view.field_radixes(new) {
+        out.line(&["radix", path, radix_name(radix)]);
+    }
     for decl in new.signals() {
         let path = decl.path.as_str();
         let mut fields = vec!["signal", path, radix_name(view.radix_of(path))];
@@ -118,6 +124,17 @@ impl Lines {
     fn block(&mut self, block: &Block) {
         match block {
             Block::Start => self.line(&["start"]),
+            Block::After => self.line(&["after"]),
+            Block::Arrow(i) => self.line(&["arrow", &i.to_string()]),
+            Block::Participants(names) => {
+                let names = names.iter().map(|n| &**n);
+                self.line(
+                    &["participants"]
+                        .into_iter()
+                        .chain(names)
+                        .collect::<Vec<_>>(),
+                );
+            }
             Block::Duration => self.line(&["duration"]),
             Block::Value(signal) => self.line(&["value", signal]),
             Block::Last(signal) => self.line(&["last", signal]),
@@ -164,6 +181,12 @@ fn radix_name(radix: Radix) -> &'static str {
     }
 }
 
+fn radix_named(name: &str) -> Option<Radix> {
+    [Radix::Dec, Radix::Hex, Radix::Bin]
+        .into_iter()
+        .find(|r| radix_name(*r) == name)
+}
+
 /// How to show a pending snapshot, from [`read`].
 #[derive(Debug)]
 pub struct Review {
@@ -198,10 +221,12 @@ pub fn read(text: &str, old: Option<&Recording>, new: &Recording) -> Option<Revi
         match fields[..] {
             ["title", title] => view.title = Some(title.into()),
             ["legend", term, text] => view.legend.push((term.into(), text.into())),
+            ["abbreviate", name, short] => {
+                view.abbreviations.push((name.into(), short.into()));
+            }
+            ["radix", path, radix] => view = view.radix(path, radix_named(radix)?),
             ["signal", path, radix, ref labels @ ..] => {
-                let radix = [Radix::Dec, Radix::Hex, Radix::Bin]
-                    .into_iter()
-                    .find(|r| radix_name(*r) == radix)?;
+                let radix = radix_named(radix)?;
                 view = view.radix(path, radix);
                 signals.push(decl(path, labels)?);
             }
@@ -245,6 +270,11 @@ fn row(ticks: Range<Tick>, key: &str) -> Laid {
 fn block(fields: &[&str]) -> Option<Block> {
     Some(match *fields {
         ["start"] => Block::Start,
+        ["after"] => Block::After,
+        ["arrow", i] => Block::Arrow(i.parse().ok()?),
+        ["participants", ref names @ ..] => {
+            Block::Participants(names.iter().map(|&n| n.into()).collect())
+        }
         ["duration"] => Block::Duration,
         ["value", signal] => Block::Value(signal.into()),
         ["last", signal] => Block::Last(signal.into()),
