@@ -170,6 +170,10 @@ well: one representation is easier to read than several.
 - **Guides** draw a limit or setpoint in the plot of the measured value. They are ordinary signals
   and compared like them.
 
+In the images, every plot has one signal, so color doesn't tell signals apart. It only says what is new
+(blue), accepted (gray) and different (red). Lines are 1 px wide, as steps are about where exactly they
+are. An image shows up to 640 ticks before quiet stretches are folded.
+
 SVG images are committed next to the snapshots, so a pull request shows the picture. They follow the
 light or dark theme, and their CSS is scoped, so they can be embedded in rustdoc, as in
 `wavesnap::examples`. They are rewritten when the test runs, so a change of the renderer or the view

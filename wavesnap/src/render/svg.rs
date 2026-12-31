@@ -26,13 +26,13 @@ const CHAR: f64 = 7.2;
 /// Outer margin.
 const MARGIN: f64 = 12.0;
 /// Width of the plot area in "columns" of the [`Axis`], and in pixels.
-const COLUMNS: usize = 400;
-const PLOT_WIDTH: f64 = 800.0;
+const COLUMNS: usize = 640;
+const PLOT_WIDTH: f64 = 960.0;
 /// Height of int and real plots; distance between two levels of discrete plots, and the most
 /// a discrete plot gets.
-const NUMBER_HEIGHT: f64 = 56.0;
-const LEVEL_GAP: f64 = 16.0;
-const MAX_DISCRETE_HEIGHT: f64 = 128.0;
+const NUMBER_HEIGHT: f64 = 96.0;
+const LEVEL_GAP: f64 = 24.0;
+const MAX_DISCRETE_HEIGHT: f64 = 192.0;
 /// Widest track and lane label, in characters; longer ones are cut.
 const MAX_LABEL: usize = 32;
 /// Characters per line that free text (title, notes) has at least.
@@ -46,11 +46,12 @@ const LANE_HEIGHT: f64 = 2.0 * FONT;
 /// Time labels are at least this far apart.
 const MIN_TIME_GAP: f64 = 48.0;
 
-/// Light and dark colors, as CSS custom properties.
-const LIGHT: &str = "--ws-bg:#ffffff;--ws-fg:#1f2328;--ws-muted:#656d76;--ws-grid:#d8dee4;\
---ws-new:#0969da;--ws-old:#8c959f;--ws-diff:#cf222e";
-const DARK: &str = "--ws-bg:#0d1117;--ws-fg:#e6edf3;--ws-muted:#8d96a0;--ws-grid:#30363d;\
---ws-new:#4493f8;--ws-old:#6e7681;--ws-diff:#f85149";
+/// Light and dark colors, as CSS custom properties. One hue for the data, as every plot shows one
+/// signal: color says only what is new (blue), accepted (gray), and different (red).
+const LIGHT: &str = "--ws-bg:#ffffff;--ws-fg:#191919;--ws-muted:#666666;--ws-grid:#e7e7e7;\
+--ws-new:#2370cd;--ws-old:#8a8a8a;--ws-diff:#dc3c3d";
+const DARK: &str = "--ws-bg:#191919;--ws-fg:#efefef;--ws-muted:#9c9c9c;--ws-grid:#303030;\
+--ws-new:#519ced;--ws-old:#8a8a8a;--ws-diff:#eb6263";
 
 /// Every selector is scoped to the root's `wavesnap` class, so an SVG inlined into a page
 /// (e.g. rustdoc) styles only itself. Colors follow `prefers-color-scheme`, or a page's
@@ -59,10 +60,10 @@ const DARK: &str = "--ws-bg:#0d1117;--ws-fg:#e6edf3;--ws-muted:#8d96a0;--ws-grid
 const RULES: &str = "\
 .wavesnap text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;fill:var(--ws-fg)}\
 .wavesnap .muted{fill:var(--ws-muted)}.wavesnap .grid{stroke:var(--ws-grid);stroke-width:1}\
-.wavesnap .new{fill:none;stroke:var(--ws-new);stroke-width:1.5;stroke-linejoin:round}\
-.wavesnap .old{fill:none;stroke:var(--ws-old);stroke-width:3;stroke-opacity:.6;stroke-linejoin:round}\
-.wavesnap .differs{fill:var(--ws-diff);fill-opacity:.14}.wavesnap .mark{fill:var(--ws-diff)}\
-.wavesnap .tolerance{fill:var(--ws-old);fill-opacity:.35}.wavesnap .thin{stroke-width:1;stroke-opacity:1}\
+.wavesnap .new{fill:none;stroke:var(--ws-new);stroke-width:1}\
+.wavesnap .old{fill:none;stroke:var(--ws-old);stroke-width:3;stroke-opacity:.5}\
+.wavesnap .differs{fill:var(--ws-diff);fill-opacity:.1}.wavesnap .mark{fill:var(--ws-diff)}\
+.wavesnap .tolerance{fill:var(--ws-old);fill-opacity:.25}.wavesnap .thin{stroke-width:1;stroke-opacity:1}\
 .wavesnap .axis{stroke:var(--ws-muted);stroke-width:1}\
 .wavesnap .guide{stroke:var(--ws-muted);stroke-width:1;stroke-dasharray:3 3;opacity:.7}\
 .wavesnap .guide-line{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-dasharray:4 3}\
@@ -281,16 +282,17 @@ fn draw(picture: &Picture, legend: bool) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
+        // Half a pixel off, as lines 1 px wide on whole coordinates are sharp then.
         // The line break after the root tag makes the SVG one raw HTML block in Markdown, so it
         // can be inlined into rustdoc with `#[doc = include_str!(..)]`.
         "<svg xmlns=\"http://www.w3.org/2000/svg\" class=\"wavesnap\" width=\"{w}\" height=\"{h}\" \
-         viewBox=\"0 0 {w} {h}\" style=\"max-width:100%;height:auto\">",
+         viewBox=\"-0.5 -0.5 {w} {h}\" style=\"max-width:100%;height:auto\">",
         w = n(width),
         h = n(height),
     );
     let _ = write!(
         out,
-        r#"<style>{}</style><rect width="100%" height="100%" fill="var(--ws-bg)"/>"#,
+        r#"<style>{}</style><rect x="-0.5" y="-0.5" width="100%" height="100%" fill="var(--ws-bg)"/>"#,
         style()
     );
     out.push_str(&body);
@@ -427,11 +429,15 @@ fn draw_plot(
         );
     }
     let y_of = |position: f64| top + (1.0 - spec.axis.fraction(position)) * height;
-    // Labels closer than MIN_LABEL_GAP to an already placed one are left out.
+    // Values closer than MIN_LABEL_GAP to an already placed one are left out.
     let ticks = spec.axis.ticks_by_priority();
     let mut placed: Vec<f64> = Vec::new();
     for (position, tick_label) in &ticks {
         let ty = y_of(*position);
+        if placed.iter().any(|p| (ty - p).abs() < MIN_LABEL_GAP) {
+            continue;
+        }
+        placed.push(ty);
         let _ = write!(
             body,
             r#"<line class="grid" x1="{}" y1="{}" x2="{}" y2="{}"/>"#,
@@ -440,16 +446,13 @@ fn draw_plot(
             n(plot_x + plot_width),
             n(ty),
         );
-        if placed.iter().all(|p| (ty - p).abs() >= MIN_LABEL_GAP) {
-            let _ = write!(
-                body,
-                r#"<text class="muted" x="{}" y="{}" text-anchor="end">{}</text>"#,
-                n(plot_x - 6.0),
-                n(ty + FONT * 0.35),
-                cut(tick_label, spec.axis.label_width()),
-            );
-            placed.push(ty);
-        }
+        let _ = write!(
+            body,
+            r#"<text class="muted" x="{}" y="{}" text-anchor="end">{}</text>"#,
+            n(plot_x - 6.0),
+            n(ty + FONT * 0.35),
+            cut(tick_label, spec.axis.label_width()),
+        );
     }
     if let Some((old, new)) = spec.tolerance {
         let within = |position| y_of(position).clamp(top - PAD, top + height + PAD);
@@ -1197,24 +1200,24 @@ mod tests {
         assert_eq!(
             heights(&Picture::of_recording(&w, &View::default())),
             named(&[
-                ("on", 16.0),
-                ("constant", 16.0),
-                ("level", 56.0),
-                ("limit", 16.0),
-                ("p", 56.0)
+                ("on", 24.0),
+                ("constant", 24.0),
+                ("level", 96.0),
+                ("limit", 24.0),
+                ("p", 96.0)
             ])
         );
         let view = View::of(Plot::of(["level", "limit"]).guide("limit", "level"));
         assert_eq!(
             heights(&Picture::of_recording(&w, &view)),
-            named(&[("level", 112.0)])
+            named(&[("level", 192.0)])
         );
-        for (tolerance, height) in [(0.0, 56.0), (0.5, 112.0)] {
+        for (tolerance, height) in [(0.0, 96.0), (0.5, 192.0)] {
             let new = record(7, tolerance);
             let d = compute_diff(&w, &new);
             assert_eq!(
                 heights(&Picture::of_diff(&w, &new, &d, &View::default(), false)),
-                named(&[("level", 56.0), ("p", height)])
+                named(&[("level", 96.0), ("p", height)])
             );
         }
     }
