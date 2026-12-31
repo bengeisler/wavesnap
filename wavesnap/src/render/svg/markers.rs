@@ -41,8 +41,8 @@ pub(super) const STYLES: &str = "\
 
 /// Where lines must not go through.
 pub(super) struct Rect {
-    x: (f64, f64),
-    y: (f64, f64),
+    pub(super) x: (f64, f64),
+    pub(super) y: (f64, f64),
 }
 
 /// A vertical line from one y down to another, with gaps where something else is.
@@ -136,6 +136,9 @@ impl Placed<'_> {
         let (side, _) = sides.next()?;
         let is_linear = side.look.interpolation == Interpolation::Linear;
         let value = side.value_at(if is_linear { instead } else { tick })?;
+        if let Some(band) = &self.spec.band {
+            return Some(self.y + PAD + band.middle(tone == Tone::Gone));
+        }
         let position = self.spec.axis.position(side.decl(), value)?;
         let height = plot_height(self.spec);
         Some(self.y + PAD + (1.0 - self.spec.axis.fraction(position)) * height)
@@ -217,6 +220,9 @@ impl<'a> Markers<'a> {
             y,
         };
         self.taken.extend(plot.legend(frame, bottom + 4.0));
+        if let Some(band) = &spec.band {
+            self.taken.extend(band.taken(frame, y + PAD));
+        }
         self.plots.push(plot);
     }
 

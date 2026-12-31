@@ -97,6 +97,7 @@ mod markers;
 mod names;
 mod plot;
 pub(crate) use plot::{TimeLabels, value_text};
+mod states;
 mod summary;
 pub(crate) use summary::largest_difference;
 mod svg;
@@ -326,17 +327,16 @@ impl TermOptions {
 /// let opts = TermOptions::default().width(60).plot_rows(3);
 /// let text = terminal(&rec.finish(), &View::default(), &opts);
 /// assert_eq!(text.lines().collect::<Vec<_>>(), [
-///     "pump.on       1 ┤         ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
-///     "              0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃",
+///     "pump.on      1 ┤         ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
+///     "             0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃",
 ///     "",
-///     "pump.level  100 ┤                  ⣀⣀⣀⡏⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉",
-///     "             50 ┤               ⡖⠒⠒⠃",
-///     "              0 ┤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡏⠉⠉⠁",
+///     "pump.level 100 ┤                  ⣀⣀⣀⡏⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉",
+///     "            50 ┤               ⡖⠒⠒⠃",
+///     "             0 ┤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡏⠉⠉⠁",
 ///     "",
-///     "pump.state  Run ┤         ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
-///     "           Idle ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃",
-///     "                └┬─────┬─────┬─────┬─────┬─────┬─────",
-///     "tick             0     2     4     6     8     10",
+///     "pump.state      │░ Idle ░│░░░░░░░░░░ Run ░░░░░░░░░░░",
+///     "               └┬─────┬─────┬─────┬─────┬─────┬─────",
+///     "tick            0     2     4     6     8     10",
 /// ]);
 /// ```
 #[must_use]
@@ -348,9 +348,9 @@ pub fn terminal(recording: &Recording, view: &View, opts: &TermOptions) -> Strin
 /// [`diff(old, new)`](crate::diff()).
 ///
 /// Without colors, each differing signal shows the accepted and the new plot one above the
-/// other, with `━` under the differing ticks. With [`TermOptions::color`], both are drawn in one
-/// plot, red (accepted) and green (new) where they differ. The lines below name every difference, also
-/// those too small to see.
+/// other, with `━` under the differing ticks. With [`TermOptions::color`], both curves are drawn in one
+/// plot, red (accepted) and green (new) where they differ. States always have a strip for each. The lines below name
+/// every difference, also those too small to see.
 ///
 /// ```
 /// use wavesnap::render::{TermOptions, terminal_diff};
@@ -374,27 +374,25 @@ pub fn terminal(recording: &Recording, view: &View, opts: &TermOptions) -> Strin
 /// let opts = TermOptions::default().width(60).plot_rows(3);
 /// let text = terminal_diff(&old, &new, &diff(&old, &new), &View::default(), &opts);
 /// assert_eq!(text.lines().collect::<Vec<_>>(), [
-///     "pump.on    accepted    1 ┤      ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
-///     "                       0 ┤⠒⠒⠒⠒⠒⠒⠃",
-///     "           new         1 ┤          ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
-///     "                       0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃",
-///     "                                ━━━━",
+///     "pump.on    accepted   1 ┤      ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
+///     "                      0 ┤⠒⠒⠒⠒⠒⠒⠃",
+///     "           new        1 ┤          ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
+///     "                      0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃",
+///     "                               ━━━━",
 ///     "",
-///     "pump.level accepted  100 ┤            ⣀⣀⡏⠉⠉⠉⠉⠉⠉⠉⠉⠉",
-///     "                      50 ┤          ⡖⠒⠃",
-///     "                       0 ┤⣀⣀⣀⣀⣀⣀⣀⣀⡏⠉⠁",
-///     "           new       100 ┤                ⣀⣀⡏⠉⠉⠉⠉⠉",
-///     "                      50 ┤              ⡖⠒⠃",
-///     "                       0 ┤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡏⠉⠁",
-///     "                                  ━━━━━━━━━━",
+///     "pump.level accepted 100 ┤            ⣀⣀⡏⠉⠉⠉⠉⠉⠉⠉⠉⠉",
+///     "                     50 ┤          ⡖⠒⠃",
+///     "                      0 ┤⣀⣀⣀⣀⣀⣀⣀⣀⡏⠉⠁",
+///     "           new      100 ┤                ⣀⣀⡏⠉⠉⠉⠉⠉",
+///     "                     50 ┤              ⡖⠒⠃",
+///     "                      0 ┤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡏⠉⠁",
+///     "                                 ━━━━━━━━━━",
 ///     "",
-///     "pump.state accepted  Run ┤      ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
-///     "                    Idle ┤⠒⠒⠒⠒⠒⠒⠃",
-///     "           new       Run ┤          ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
-///     "                    Idle ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃",
-///     "                                ━━━━",
-///     "                         └┬───┬───┬───┬───┬───┬───",
-///     "tick                      0   2   4   6   8   10",
+///     "pump.state accepted      │Idle░│░░░░░░ Run ░░░░░░",
+///     "           new           │░ Idle ░░│░░░░ Run ░░░░",
+///     "                               ━━━━",
+///     "                        └┬───┬───┬───┬───┬───┬───",
+///     "tick                     0   2   4   6   8   10",
 ///     "pump.on: differs ticks 3–4",
 ///     "pump.level: differs ticks 4–8",
 ///     "pump.state: differs ticks 3–4",

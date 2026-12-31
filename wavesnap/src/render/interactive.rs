@@ -213,7 +213,11 @@ fn entry(entry: &Entry) -> Vec<String> {
 }
 
 fn track(track: &Track) -> String {
-    let axes = track.axes(true);
+    let axes = if track.has_states() {
+        track.state_axes(true)
+    } else {
+        track.axes(true)
+    };
     let name = |role: plot::Role| match role {
         plot::Role::Removed => "old",
         plot::Role::Added => "new",
@@ -284,6 +288,7 @@ fn axis(axis: &YAxis, side: Side) -> String {
         .with("low", number(axis.low))
         .with("high", number(axis.high))
         .with("levels", (side.category() != Category::Number).to_string())
+        .with("states", side.category().has_states().to_string())
         .with("ticks", list(ticks))
         .with("notes", list(axis.legend.iter().map(|line| string(line))));
     if let Some(digits) = plain_digits(side) {
@@ -340,6 +345,15 @@ fn curve(side: Side, axis: &YAxis, index: usize) -> String {
         out = out.with(
             "text",
             list(changes.iter().map(|(_, value)| string(&side.text(value)))),
+        );
+    }
+    // Long texts have a short name.
+    let name = |value: &Value| axis.name(side.decl(), value);
+    if (changes.iter()).any(|(_, value)| name(value).is_some_and(|name| name != side.text(value))) {
+        let names = changes.iter().map(|(_, value)| name(value));
+        out = out.with(
+            "names",
+            list(names.map(|n| optional(n.map(|n| string(&n))))),
         );
     }
     out.end()

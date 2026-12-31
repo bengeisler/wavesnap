@@ -1,0 +1,635 @@
+//! Signals with [states](crate::render::states) in an image.
+
+use std::fmt::Write as _;
+use std::ops::Range;
+
+use super::markers::Rect;
+use super::{CHAR, Frame, PlotSpec, Style, Track, apart, areas, n, path, plots, split, text};
+use crate::render::layout::Column;
+use crate::render::plot::{column_in, start_of};
+use crate::render::states::{Hung, State, hang, states};
+
+/// Height of a strip, and the room between two.
+const HEIGHT: f64 = 22.0;
+const BETWEEN: f64 = 4.0;
+/// Height of a row of names outside.
+const ROW: f64 = 15.0;
+/// Around a name in its box, together.
+const AROUND: f64 = 4.0;
+/// From the line of a name to the name, and from there to the next line.
+const NEXT_TO: f64 = 5.0;
+/// To the right of the names at the y-axis.
+const TAGS: [&str; 2] = ["accepted", "new"];
+
+/// The styles of a strip.
+pub(super) const STYLES: &str = "\
+.wavesnap .to-name{fill:none;stroke:var(--ws-muted);stroke-width:1}\
+.wavesnap .to-name.gone{stroke:var(--ws-gone)}.wavesnap .to-name.fresh{stroke:var(--ws-fresh)}";
+
+/// The strips of a plot, and the names outside.
+pub(in crate::render) struct Band {
+    strips: Vec<(Vec<State>, Style)>,
+    /// Those above the first strip and below the last one, with how many rows they need.
+    above: (Vec<Name>, usize),
+    below: (Vec<Name>, usize),
+    /// Columns where there are too many names. They are left out.
+    pub(super) crowds: Vec<Range<usize>>,
+}
+
+/// A name outside of its box.
+struct Name {
+    /// Of the line to its box, from the start of the plot.
+    x: f64,
+    row: usize,
+    text: String,
+    class: &'static str,
+}
+
+impl Name {
+    fn end(&self) -> f64 {
+        self.x + NEXT_TO + width(&self.text)
+    }
+}
+
+#[allow(clippy::cast_precision_loss, reason = "a few characters")]
+fn width(text: &str) -> f64 {
+    text.chars().count() as f64 * CHAR
+}
+
+/// The plots of a track, those with states as strips. Also the columns with too many names, if there may be
+/// `crowds`; if not, such a signal is drawn as a curve.
+pub(in crate::render) fn plots_on<'a>(
+    track: &Track<'a>,
+    columns: &[Column],
+    column_width: f64,
+    crowds: bool,
+) -> (Vec<PlotSpec<'a>>, Vec<Range<usize>>) {
+    if !track.has_states() {
+        return (plots(track), Vec::new());
+    }
+    let mut specs = plots(track);
+    let mut all = Vec::new();
+    for (spec, axis) in specs.iter_mut().zip(track.state_axes(true)) {
+        let has_states = |(side, _): &(super::Side, Style)| side.category().has_states();
+        if !spec.curves.iter().all(has_states) {
+            continue;
+        }
+        spec.axis = axis;
+        let band = Band::new(spec, columns, column_width);
+        all.extend(band.crowds.iter().cloned());
+        spec.band = Some(band);
+    }
+    if !crowds && !all.is_empty() {
+        return (plots(track), Vec::new());
+    }
+    (specs, joined(all))
+}
+
+/// Without overlaps, from left to right.
+fn joined(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    ranges.sort_by_key(|range| range.start);
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for range in ranges {
+        match out.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => out.push(range),
+        }
+    }
+    out
+}
+
+impl Band {
+    #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+    fn new(spec: &PlotSpec, columns: &[Column], column_width: f64) -> Self {
+        let common = (spec.curves.iter()).map(|(side, _)| side.w.end()).min();
+        let is_apart = |column: &Column| {
+            let is_over = common.is_some_and(|end| start_of(column) >= end);
+            spec.is_alone() || column_in(column, &spec.apart) || is_over
+        };
+        let strips: Vec<(Vec<State>, Style)> = (spec.curves.iter().enumerate())
+            .map(|(i, (side, style))| {
+                let other = (spec.curves.len() == 2).then(|| spec.curves[1 - i].0);
+                let states = states(*side, other, &spec.axis, columns, is_apart);
+                (states, *style)
+            })
+            .collect();
+        let mut band = Band {
+            strips: Vec::new(),
+            above: (Vec::new(), 0),
+            below: (Vec::new(), 0),
+            crowds: Vec::new(),
+        };
+        let mut outside = Vec::new();
+        for (i, (states, style)) in strips.iter().enumerate() {
+            let is_above = i + 1 < strips.len();
+            let names: Vec<(&State, f64)> = (states.iter())
+                .filter(|state| !fits(state, column_width))
+                // What is the same is named once, below.
+                .filter(|state| !is_above || state.differs)
+                .map(|state| {
+                    let Range { start, end } = state.columns;
+                    (state, (start + end) as f64 / 2.0 * column_width)
+                })
+                .collect();
+            let places: Vec<(f64, f64)> = (names.iter())
+                .map(|(state, x)| (*x, x + 2.0 * NEXT_TO + width(&state.name)))
+                .collect();
+            let hung = hang(&places);
+            for crowd in &hung.crowds {
+                let [first, last] = [crowd.start, crowd.end - 1].map(|i| &names[i].0.columns);
+                band.crowds.push(first.start..last.end);
+            }
+            outside.push((names, hung, *style));
+        }
+        band.crowds = joined(std::mem::take(&mut band.crowds));
+        let count = outside.len();
+        for (i, (names, hung, style)) in outside.into_iter().enumerate() {
+            let side = if i + 1 < count {
+                &mut band.above
+            } else {
+                &mut band.below
+            };
+            *side = placed(&names, &hung, style, &band.crowds);
+        }
+        band.strips = strips;
+        band
+    }
+
+    pub(super) fn height(&self) -> f64 {
+        self.top() + self.height_of_strips() + rows(self.below.1)
+    }
+
+    /// Where the first strip starts.
+    pub(super) fn top(&self) -> f64 {
+        rows(self.above.1)
+    }
+
+    #[allow(clippy::cast_precision_loss, reason = "two at most")]
+    fn height_of_strips(&self) -> f64 {
+        let count = self.strips.len() as f64;
+        count * HEIGHT + (count - 1.0) * BETWEEN
+    }
+
+    #[allow(clippy::cast_precision_loss, reason = "two at most")]
+    fn top_of(&self, strip: usize) -> f64 {
+        self.top() + strip as f64 * (HEIGHT + BETWEEN)
+    }
+
+    /// The middle of the strip that is `old` or not.
+    pub(super) fn middle(&self, old: bool) -> f64 {
+        let strip = usize::from(!old && self.strips.len() == 2);
+        self.top_of(strip) + HEIGHT / 2.0
+    }
+
+    /// How far to the right names go, from the start of the plot.
+    pub(super) fn right(&self) -> f64 {
+        (self.names().map(|(name, _)| name.end())).fold(0.0, f64::max)
+    }
+
+    /// How many characters there are at the y-axis.
+    pub(super) fn tag_width(&self) -> usize {
+        if self.strips.len() == 2 {
+            TAGS[0].len()
+        } else {
+            0
+        }
+    }
+
+    /// All names outside, with the top of their text.
+    fn names(&self) -> impl Iterator<Item = (&Name, f64)> {
+        let below = self.top() + self.height_of_strips();
+        let above =
+            (self.above.0.iter()).map(|name| (name, self.top() - 5.0 - rows_of(name) - ROW));
+        above.chain((self.below.0.iter()).map(move |name| (name, below + 5.0 + rows_of(name))))
+    }
+
+    /// Where names are if the band is at `y`.
+    pub(super) fn taken(&self, frame: &Frame, y: f64) -> impl Iterator<Item = Rect> {
+        self.names().map(move |(name, top)| Rect {
+            x: (frame.plot_x + name.x + NEXT_TO, frame.plot_x + name.end()),
+            y: (y + top + 1.0, y + top + ROW),
+        })
+    }
+
+    pub(super) fn draw(&self, body: &mut String, frame: &Frame, spec: &PlotSpec, y: f64) {
+        let mut apart = apart(frame, spec);
+        if spec.is_alone() {
+            apart = vec![(frame.plot_x, f64::INFINITY)];
+        }
+        let fails = areas(frame, spec, |c| spec.is_alone() || column_in(c, spec.fails));
+        for (i, (states, style)) in self.strips.iter().enumerate() {
+            let top = y + self.top_of(i);
+            let is_old = matches!(style, Style::Old | Style::Gone);
+            let class = if is_old { "differs gone" } else { "differs" };
+            for (from, to) in &fails {
+                let _ = write!(
+                    body,
+                    r#"<rect class="{class}" x="{}" y="{}" width="{}" height="{}"/>"#,
+                    n(*from),
+                    n(top),
+                    n(to - from),
+                    n(HEIGHT),
+                );
+            }
+            if self.strips.len() == 2 {
+                let (x, base) = (n(frame.plot_x - 8.0), n(top + HEIGHT / 2.0 + 4.0));
+                let _ = write!(
+                    body,
+                    r#"<text class="muted" x="{x}" y="{base}" text-anchor="end">{}</text>"#,
+                    TAGS[i],
+                );
+            }
+            boxes(body, frame, states, *style, &apart, top);
+        }
+        let strips = [self.top(), self.top() + self.height_of_strips()].map(|edge| y + edge);
+        for (name, top) in self.names() {
+            let x = frame.plot_x + name.x;
+            // Up to the middle of the text, away from the strip.
+            let (from, to) = if top < self.top() {
+                (y + top + 3.0, strips[0])
+            } else {
+                (strips[1], y + top + ROW - 3.0)
+            };
+            let class = format!("to-name {}", name.class);
+            let _ = write!(
+                body,
+                r#"<path class="{}" d="M{} {}V{}"/>"#,
+                class.trim_end(),
+                n(x),
+                n(from),
+                n(to),
+            );
+            text(
+                body,
+                x + NEXT_TO,
+                y + top + ROW - 4.0,
+                name.class,
+                &name.text,
+            );
+        }
+    }
+}
+
+/// Room for the names in `count` rows, with their lines.
+#[allow(clippy::cast_precision_loss, reason = "a few rows")]
+fn rows(count: usize) -> f64 {
+    if count == 0 {
+        0.0
+    } else {
+        count as f64 * ROW + 5.0
+    }
+}
+
+#[allow(clippy::cast_precision_loss, reason = "a few rows")]
+fn rows_of(name: &Name) -> f64 {
+    name.row as f64 * ROW
+}
+
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn fits(state: &State, column_width: f64) -> bool {
+    width(&state.name) + AROUND <= state.columns.len() as f64 * column_width
+}
+
+/// The names that aren't in a crowd, and how many rows they need.
+fn placed(
+    names: &[(&State, f64)],
+    hung: &Hung,
+    style: Style,
+    crowds: &[Range<usize>],
+) -> (Vec<Name>, usize) {
+    let free = (names.iter().zip(&hung.rows)).filter(|((state, _), _)| {
+        let columns = &state.columns;
+        !(crowds.iter()).any(|c| c.start < columns.end && columns.start < c.end)
+    });
+    let names: Vec<Name> = free
+        .map(|((state, x), row)| Name {
+            x: *x,
+            row: *row,
+            text: state.name.clone(),
+            class: class_of(state, style),
+        })
+        .collect();
+    let count = names.iter().map(|name| name.row + 1).max().unwrap_or(0);
+    (names, count)
+}
+
+/// The class of a name.
+fn class_of(state: &State, style: Style) -> &'static str {
+    match style {
+        _ if !state.differs => "",
+        Style::Old | Style::Gone => "gone",
+        Style::New | Style::Fresh => "fresh",
+        Style::Only | Style::Guide => "",
+    }
+}
+
+/// The boxes of a strip with the names that fit. Their lines have the color of what they are part of, like curves.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn boxes(
+    body: &mut String,
+    frame: &Frame,
+    states: &[State],
+    style: Style,
+    apart: &[(f64, f64)],
+    top: f64,
+) {
+    let x_of = |column: usize| frame.plot_x + column as f64 * frame.column_width;
+    let bottom = top + HEIGHT;
+    let mut sides = Vec::new();
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    for state in states {
+        let Range { start, end } = state.columns;
+        let x = x_of(start);
+        let is_apart = apart.iter().any(|(from, to)| *from <= x && x < *to);
+        sides.push((x, state.is_shared && !is_apart));
+        match runs.last_mut() {
+            Some(run) if run.end == start => run.end = end,
+            _ => runs.push(start..end),
+        }
+    }
+    // Where another state follows, that one has the line.
+    for run in &runs {
+        let x = x_of(run.end);
+        let is_apart = apart.iter().any(|(from, to)| *from < x && x <= *to);
+        sides.push((x, !is_apart));
+    }
+    let edges: Vec<Vec<(f64, f64)>> = (runs.iter())
+        .flat_map(|run| [top, bottom].map(|y| vec![(x_of(run.start), y), (x_of(run.end), y)]))
+        .collect();
+    let (differs, same) = split(&edges, apart);
+    let line = |x: f64| vec![(x, top), (x, bottom)];
+    let of = |shared: bool| {
+        let sides = sides
+            .iter()
+            .filter(move |(_, is_shared)| *is_shared == shared);
+        sides.map(|(x, _)| line(*x))
+    };
+    let (is_shared, is_own): (Vec<_>, Vec<_>) = (of(true).collect(), of(false).collect());
+    let own = match style {
+        Style::Old | Style::Gone => "gone-line",
+        Style::New | Style::Fresh => "fresh-line",
+        Style::Only | Style::Guide => "new",
+    };
+    for (class, lines) in [
+        ("new", [same, is_shared].concat()),
+        (own, [differs, is_own].concat()),
+    ] {
+        if !lines.is_empty() {
+            let _ = write!(body, r#"<path class="{class}" d="{}"/>"#, path(&lines));
+        }
+    }
+    for state in states
+        .iter()
+        .filter(|state| fits(state, frame.column_width))
+    {
+        let Range { start, end } = state.columns;
+        let x = f64::midpoint(x_of(start), x_of(end)) - width(&state.name) / 2.0;
+        text(
+            body,
+            x,
+            bottom - HEIGHT / 2.0 + 4.0,
+            class_of(state, style),
+            &state.name,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use crate::render::states::tests::{machine, record};
+
+    use crate::render::{
+        TermOptions, document, document_diff, interactive, terminal, terminal_diff,
+    };
+    use crate::{Plot, Recorder, Recording, Timebase, View, diff};
+
+    fn diff_svg(old: &Recording, new: &Recording) -> String {
+        document_diff(old, new, &diff(old, new), &View::default()).text
+    }
+
+    /// Texts with their classes and whether they are in the middle of a strip or outside, by their y.
+    fn texts<'a>(svg: &'a str, name: &str) -> Vec<(&'a str, f64)> {
+        let end = format!(">{name}</text>");
+        svg.split("<text")
+            .filter_map(|text| Some(text.split_at(text.find(&end)?).0))
+            .map(|text| {
+                let class = text
+                    .split_once("class=\"")
+                    .map_or("", |(_, rest)| rest.split_once('"').unwrap().0);
+                let y = text.split_once(" y=\"").unwrap().1;
+                (class, y.split_once('"').unwrap().0.parse().unwrap())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_strip_for_each_recording() {
+        let svg = diff_svg(&machine(8), &machine(11));
+        // What is the same is named in both strips, or once below.
+        let [accepted, new] = texts(&svg, "Idle")[..] else {
+            panic!("{svg}")
+        };
+        assert_eq!((accepted.0, new.0), ("", ""));
+        assert!(accepted.1 < new.1);
+        let [holding] = texts(&svg, "Holding")[..] else {
+            panic!("{svg}")
+        };
+        assert!(holding.0.is_empty() && holding.1 > new.1, "{holding:?}");
+        // What isn't is outside on its own side.
+        let [gone, fresh] = texts(&svg, "Unholding")[..] else {
+            panic!("{svg}")
+        };
+        assert_eq!((gone.0, fresh.0), ("gone", "fresh"));
+        assert!(gone.1 < accepted.1 && fresh.1 > new.1);
+        // Two stretches differ, each with a background in both strips. The legend has one.
+        assert_eq!(svg.matches("<rect class=\"differs gone\"").count(), 2);
+        assert_eq!(svg.matches("<rect class=\"differs\"").count(), 2 + 1);
+        assert_eq!(svg.matches("text-anchor=\"end\">accepted<").count(), 1);
+
+        let svg = document(&machine(8), &View::default()).text;
+        assert_eq!(texts(&svg, "Execute").len(), 2);
+        assert!(!svg.contains("text-anchor=\"end\""), "no y-axis: {svg}");
+    }
+
+    #[test]
+    fn there_is_no_box_without_a_value() {
+        let lines = |svg: &str| -> Vec<String> {
+            let (_, d) = svg.split_once("<path class=\"new\" d=\"").unwrap();
+            let d = d.split_once('"').unwrap().0;
+            d.split('M').skip(1).map(str::to_owned).collect()
+        };
+        let whole = document(&record(&[("a", 5), ("b", 5)]), &View::default()).text;
+        // The top and the bottom, and three sides.
+        assert_eq!(lines(&whole).len(), 2 + 3, "{whole}");
+        let gap = document(&record(&[("a", 5), ("?", 2), ("b", 3)]), &View::default()).text;
+        assert_eq!(lines(&gap).len(), 4 + 4, "{gap}");
+    }
+
+    #[test]
+    fn a_signal_of_one_recording_has_one_color() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.bool("on");
+        rec.tick(9);
+        let without = rec.finish();
+        let svg = diff_svg(&machine(8), &without);
+        assert!(
+            !texts(&svg, "Execute")
+                .iter()
+                .any(|(class, _)| *class != "gone")
+        );
+        assert!(svg.contains("<path class=\"gone-line\"") && svg.contains(">removed<"));
+        let svg = diff_svg(&without, &machine(8));
+        assert!(
+            !texts(&svg, "Holding")
+                .iter()
+                .any(|(class, _)| *class != "fresh")
+        );
+    }
+
+    /// A row of short steps between two long ones.
+    fn steps(short: u64) -> Recording {
+        let names: Vec<String> = (1..=20).map(|i| format!("step_{i}")).collect();
+        let mut states = vec![("Idle", 100)];
+        states.extend(names.iter().map(|name| (name.as_str(), short)));
+        states.push(("Done", 300 - 20 * short));
+        with_clock(&record(&states))
+    }
+
+    /// Something changes all the time, so that no time is folded.
+    fn with_clock(w: &Recording) -> Recording {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let text = rec.text("state");
+        let clock = rec.bool("clock");
+        let id = w.lookup("state").unwrap();
+        for tick in 0..w.end().0 {
+            rec.tick(tick);
+            rec.set(
+                text,
+                &w.decl(id).format_value(w.value_at(id, crate::Tick(tick))),
+            );
+            rec.set(clock, tick % 2 == 0);
+        }
+        rec.finish()
+    }
+
+    #[test]
+    fn many_short_states_have_a_close_up() {
+        let svg = document(&steps(5), &View::default()).text;
+        for i in 1..=20 {
+            assert_eq!(
+                texts(&svg, &format!("step_{i}")).len(),
+                1,
+                "step_{i}: {svg}"
+            );
+        }
+        let (_, close_up) = svg.split_once("<g transform").unwrap();
+        assert!(close_up.contains(">\"step_1\"<") || close_up.contains(">step_1<"));
+        assert!(!close_up.contains(">Idle<"));
+        // The letter above the bracket, and at the close-up.
+        assert_eq!(texts(&svg, "A").len(), 2);
+
+        // The accepted and the new one are in the same.
+        let svg = diff_svg(&steps(5), &steps(4));
+        assert!(
+            texts(&svg, "step_20")
+                .iter()
+                .any(|(class, _)| *class == "gone")
+        );
+        assert!(
+            texts(&svg, "step_20")
+                .iter()
+                .any(|(class, _)| *class == "fresh")
+        );
+    }
+
+    #[test]
+    fn far_too_many_states_are_a_curve() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let labels = ["one", "two", "three"];
+        let state = rec.enumeration("state", labels);
+        for (t, label) in (0..5000).zip(labels.iter().cycle()) {
+            rec.tick(t);
+            rec.set(state, label);
+        }
+        let svg = document(&rec.finish(), &View::default()).text;
+        assert!(svg.contains("text-anchor=\"end\">three<") && texts(&svg, "A").is_empty());
+    }
+
+    #[test]
+    fn rulers_point_at_the_strips() {
+        let ruler = Plot::all().ruler(
+            "on hold",
+            crate::Edge::becomes("state", "Held"),
+            crate::Edge::change("state"),
+        );
+        let (old, new, view) = (machine(8), machine(11), View::of(ruler));
+        let svg = document_diff(&old, &new, &diff(&old, &new), &view).text;
+        let dots: Vec<&str> = svg.split("<circle class=\"dot ").skip(1).collect();
+        let y = |dot: &&str| {
+            dot.split_once("cy=\"")
+                .unwrap()
+                .1
+                .split_once('"')
+                .unwrap()
+                .0
+                .to_owned()
+        };
+        assert_eq!(dots.len(), 4);
+        assert!(
+            y(&dots[0]) == y(&dots[1]) && y(&dots[2]) == y(&dots[3]) && y(&dots[0]) != y(&dots[2])
+        );
+    }
+
+    #[test]
+    fn long_texts_are_numbered() {
+        let long = "a text that is much too long to stand next to a box";
+        let mut rec = Recorder::new(Timebase::ticks());
+        let text = rec.text("text");
+        rec.set(text, long);
+        rec.tick(9);
+        rec.set(text, "short");
+        let w = rec.finish();
+        let svg = document(&w, &View::default()).text;
+        assert!(
+            svg.contains(">#0<") && svg.contains(&format!("#0 &quot;{long}&quot;")),
+            "{svg}"
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&interactive(None, &w, &View::default())).unwrap();
+        let track = &json["tracks"][0];
+        assert_eq!(track["both"]["names"], serde_json::json!(["#0", "#1"]));
+        assert_eq!(track["axes"][0]["states"], true);
+    }
+
+    proptest! {
+        /// Whatever the lengths, every state has its name in all pictures.
+        #[test]
+        fn every_state_has_a_name(
+            (a, b) in (
+                proptest::collection::vec((0_usize..6, 1_u64..40), 1..12),
+                proptest::collection::vec((0_usize..6, 1_u64..40), 1..12),
+            ),
+        ) {
+            const NAMES: [&str; 6] = ["A1", "Bus", "Coast", "Descend", "Emergency", "FlyingShears"];
+            let of = |states: &[(usize, u64)]| {
+                record(&states.iter().map(|(i, ticks)| (NAMES[*i], *ticks)).collect::<Vec<_>>())
+            };
+            let (old, new) = (of(&a), of(&b));
+            let (view, opts) = (View::default(), TermOptions::default().width(100));
+            let named = |text: &str, states: &[(usize, u64)]| {
+                states.iter().all(|(i, _)| text.contains(NAMES[*i]))
+            };
+            prop_assert!(named(&document(&old, &view).text, &a));
+            prop_assert!(named(&terminal(&old, &view, &opts), &a));
+            let d = diff(&old, &new);
+            if !d.signals.is_empty() {
+                let svg = document_diff(&old, &new, &d, &view).text;
+                prop_assert!(named(&svg, &a) && named(&svg, &b), "{}", svg);
+                let text = terminal_diff(&old, &new, &d, &view, &opts);
+                prop_assert!(named(&text, &a) && named(&text, &b), "{}", text);
+            }
+        }
+    }
+}

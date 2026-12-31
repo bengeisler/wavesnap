@@ -7,6 +7,9 @@ const LINE = 20; // the height of a line of text
 const GAP = 24; // between the two plots of Split, and on the right
 const MOST_LOG_LINES = 6;
 const MOST_CLOSE_UPS = 5;
+const STRIP = 22; // the height of a strip with states
+const NAME = 16; // the height of a row of names next to it
+const MOST_NAMES = 3; // the most rows of names
 
 const escaped = (text) =>
   String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -28,6 +31,46 @@ function joined(stretches, gap = 0) {
     else out.push([from, to]);
   }
   return out;
+}
+
+/**
+ * Rows for names `{ from, to }` at lines at `from`, in their order, from the strip outwards. Of two, the one on the left
+ * is further away, so no line runs through a name. `undefined` where there are too many. The same as in the images.
+ */
+function hang(names) {
+  const rows = [];
+  let start = 0;
+  while (start < names.length) {
+    let [end, right] = [start + 1, names[start].to];
+    while (end < names.length && names[end].from <= right) right = Math.max(right, names[end++].to);
+    for (let i = end - 1; i >= start; i--) {
+      rows[i] = 0;
+      for (let j = i + 1; j < end && names[j].from <= names[i].to; j++) rows[i] = Math.max(rows[i], rows[j] + 1);
+      if (rows[i] < MOST_NAMES) continue;
+      rows.fill(undefined, start, end);
+      break;
+    }
+    start = end;
+  }
+  return rows;
+}
+
+/**
+ * A row for a name that `hang` has none for, or that would go beyond `right`: next to its line at `from` where there is
+ * room among the `placed` ones, maybe on the left.
+ */
+function squeeze(name, placed, right) {
+  const width = name.to - name.from;
+  for (let row = 0; row < MOST_NAMES; row++) {
+    for (const [left, end] of [[name.from, name.to], [name.from - width, name.from]]) {
+      const isFree = (p) =>
+        (p.row !== row || end <= p.left || p.end <= left) &&
+        (p.row <= row || p.from <= left - 1 || p.from >= end + 1) &&
+        (p.row >= row || name.from <= p.left || name.from >= p.end);
+      if (end <= right && placed.every(isFree)) return { row, left, end };
+    }
+  }
+  return null;
 }
 
 /** The changes of a signal in one recording. */
@@ -104,6 +147,23 @@ class Track {
     return this.axes[0].levels;
   }
 
+  /** The states of `side` as `{ start, end, name, differs, shared }`; `shared`: the other one starts there as well. */
+  states(side) {
+    if (side.states) return side.states;
+    const other = side === this.old ? this.new : side === this.new ? this.old : null;
+    const names = side.names ?? side.text_of;
+    const theirs = new Map(other?.t.map((tick, i) => [tick, (other.names ?? other.text_of)?.[i]]));
+    let next = 0;
+    side.states = side.t.map((start, i) => {
+      const end = side.t[i + 1] ?? side.end;
+      while (next < this.diff.length && this.diff[next][1] <= start) next++;
+      const differs = next < this.diff.length && this.diff[next][0] < end;
+      const shared = side === this.both || theirs.get(start) === names[i];
+      return { start, end, name: side.y[i] === null ? null : names[i], differs, shared };
+    });
+    return side.states;
+  }
+
   sides() {
     return [this.old, this.new, this.both, ...this.guides].filter(Boolean);
   }
@@ -127,7 +187,8 @@ class Recording {
   /** The whole recording, and what of it is too small to see in a plot of `width` pixels. */
   parts(width) {
     const all = [0, this.full];
-    if (this.isNew || this.parts_of_diagram) return [all];
+    const crowds = this.tracks.flatMap((track) => this.crowds(track, width));
+    if (this.isNew || this.parts_of_diagram) return [all, ...crowds];
     const least = (6 / width) * this.full;
     // What fails matters most: within a tolerance, there may be differences all the time.
     const narrow = this.tracks.flatMap((track) =>
@@ -140,7 +201,33 @@ class Recording {
     const flat = this.tracks.map((track) => this.hardlyApart(track)).filter(Boolean);
     const closeUps = joined([...around, ...flat]).map(([from, to]) => [Math.max(0, from), Math.min(this.full, to)]);
     const isMost = ([from, to]) => to - from > this.full * 0.6;
-    return [all, ...closeUps.filter((part) => !isMost(part))];
+    const isIn = ([from, to]) => crowds.some(([start, end]) => start <= from && to <= end);
+    const others = closeUps.filter((part) => !isMost(part) && !isIn(part));
+    return [all, ...[...others, ...crowds].sort((a, b) => a[0] - b[0])];
+  }
+
+  /** Parts for states that are so short and so many that there is no room for their names. */
+  crowds(track, width) {
+    if (!track.levels) return [];
+    const sides = [track.old, track.new, track.both].filter((side) => side && track.axes[side.axis].states);
+    const x = (tick) => (tick / this.full) * width;
+    const crowded = sides.flatMap((side) => {
+      const names = track
+        .states(side)
+        .filter(({ start, end, name }) => name !== null && widest([name]) + 4 > x(end - start))
+        .map((state) => ({ state, from: x((state.start + state.end) / 2), room: widest([state.name]) + 10 }));
+      const rows = hang(names.map(({ from, room }) => ({ from, to: from + room })));
+      return names.filter((_, i) => rows[i] === undefined);
+    });
+    const stretches = joined(crowded.map(({ state }) => [state.start, state.end]));
+    return stretches.flatMap(([from, to]) => {
+      const isIn = ({ state }) => state.start >= from && state.end <= to;
+      // As if all were as long, as they often are.
+      const room = Math.max(...crowded.filter(isIn).map(({ state, room }) => (room * (to - from)) / (state.end - state.start)));
+      const count = Math.min(MOST_CLOSE_UPS, Math.ceil(room / width));
+      const at = (i) => Math.round(from + ((to - from) * i) / count);
+      return Array.from({ length: count }, (_, i) => [at(i), at(i + 1)]).filter(([from, to]) => from < to);
+    });
   }
 
   /** A part where one can see the difference, if the curves are on top of each other all the time. */
@@ -208,7 +295,7 @@ class Plot {
 
   /** How wide names, values and labels of `recording` are, so that all its plots are aligned. */
   static columns(recording) {
-    const names = recording.tracks.map((t) => t.name + (t.unit ? ` ${t.unit}` : ""));
+    const signals = recording.tracks.map((t) => t.name + (t.unit ? ` ${t.unit}` : ""));
     const more = [
       ...recording.tracks.map((t) => t.sub ?? ""),
       ...recording.markers.map((m) => m.label),
@@ -217,12 +304,28 @@ class Plot {
     const values = recording.tracks.flatMap((t) =>
       t.sides().flatMap((side) => side.text_of ?? side.y.map((y) => (y === null ? "x" : side.number(y)))),
     );
-    const labels = recording.tracks.flatMap((t) => t.axes.flatMap((axis) => axis.ticks.map(([, label]) => label)));
+    const withLabels = recording.tracks.flatMap((t) => t.axes).filter((axis) => !axis.states);
+    const labels = withLabels.flatMap((axis) => axis.ticks.map(([, label]) => label));
     // Only the longest one matters, and there may be very many.
     const longest = (texts) => texts.reduce((most, text) => Math.max(most, text.length), 0) * CHAR;
-    const name = Math.max(longest(names), longest(more), 7 * CHAR) + 24;
+    const name = Math.max(longest(signals), longest(more), 7 * CHAR) + 24;
     const value = name + 20 + Math.min(longest([...values, recording.time(recording.full)]), 20 * CHAR);
-    return { value, plot: value + 20 + Math.min(longest(labels), 20 * CHAR) };
+    // Short states at the end have their names next to them, on the right.
+    const isShort = (state) => state.end - state.start < recording.full / 10 && state.end > recording.full * 0.9;
+    const states = recording.tracks.flatMap((t) =>
+      t.sides().flatMap((side) => (t.axes[side.axis].states ? t.states(side) : [])),
+    );
+    const names = states.filter((state) => state.name !== null && isShort(state)).map((state) => state.name);
+    return {
+      value,
+      plot: value + 20 + Math.min(longest(labels), 20 * CHAR),
+      right: Math.min(longest(names), 30 * CHAR),
+    };
+  }
+
+  /** The room to the right of a plot. */
+  get gap() {
+    return GAP + this.columns.right;
   }
 
   get isSplit() {
@@ -240,7 +343,7 @@ class Plot {
   // --- where things are
 
   x(tick) {
-    const left = this.columns.plot + this.side * (this.plotWidth + GAP);
+    const left = this.columns.plot + this.side * (this.plotWidth + this.gap);
     return left + ((tick - this.from) / (this.to - this.from)) * this.plotWidth;
   }
 
@@ -294,8 +397,70 @@ class Plot {
       if ((isChanged && !signs) || track.sub) height = Math.max(44, height);
       const row = { track, sign, axis, height, name: track.name, unit: track.unit, sub: track.sub };
       row.range = this.rangeOf(track, axis);
+      if (track.axes[axis].states) this.layStrips(row, isChanged);
       return row;
     });
+  }
+
+  /** Strips of states: the accepted one above the new one, unless a view has them in two rows or plots. */
+  layStrips(row, isChanged) {
+    const { track } = row;
+    row.plots = this.sides.map((side) => {
+      this.side = side;
+      const sign = this.signOf(row);
+      const of = (sign) => ({ sign, side: sign === "-" ? track.old : track.new });
+      if (sign === null) return [];
+      if (sign === " ") return [{ sign, side: track.both }];
+      if (sign === "both") return isChanged ? [of("-"), of("+")] : [{ sign: " ", side: track.new }];
+      return [of(sign)];
+    });
+    row.hidden = 0;
+    let [above, below] = [0, 0];
+    for (this.side of this.sides) {
+      const strips = row.plots[this.side];
+      strips.forEach((strip, i) => {
+        const isAbove = i + 1 < strips.length;
+        const depth = this.layStates(row, strip, isAbove);
+        if (isAbove) above = Math.max(above, depth);
+        else below = Math.max(below, depth);
+      });
+    }
+    this.side = 0;
+    const count = Math.max(1, ...row.plots.map((strips) => strips.length));
+    row.top = 10 + (above ? above * NAME + 4 : 0);
+    row.bottom = row.top + count * (STRIP + 4) - 4;
+    row.height = Math.max(row.sub || isChanged ? 44 : 0, row.bottom + (below ? below * NAME + 4 : 0) + 10);
+  }
+
+  /** The boxes of a strip that are shown, and the names that don't fit in. Returns how many rows these need. */
+  layStates(row, strip, isAbove) {
+    const states = row.track.states(strip.side).filter((s) => s.name !== null && s.start < this.to && s.end > this.from);
+    strip.boxes = states.map((state) => {
+      const [from, to] = [this.x(Math.max(state.start, this.from)), this.x(Math.min(state.end, this.to))];
+      return { ...state, from, to, fits: widest([state.name]) + 4 <= to - from };
+    });
+    // What is the same is named once, below.
+    strip.names = strip.boxes
+      .filter((box) => !box.fits && (!isAbove || box.differs))
+      .map((box) => {
+        const x = Math.round((box.from + box.to) / 2) + 0.5;
+        return { box, from: x, to: x + 10 + widest([box.name]) };
+      });
+    const right = this.x(this.to) + this.gap;
+    const rows = hang(strip.names);
+    const isPlaced = (i) => rows[i] !== undefined && strip.names[i].to <= right;
+    strip.names.forEach((name, i) => Object.assign(name, { row: rows[i], left: name.from, end: name.to }));
+    const placed = strip.names.filter((_, i) => isPlaced(i));
+    let others = strip.names.filter((_, i) => !isPlaced(i));
+    // Those that differ get their place first. Of very many, few have one.
+    others = [...others.filter((name) => name.box.differs), ...others.filter((name) => !name.box.differs)];
+    for (const name of others.slice(0, 200)) {
+      const place = squeeze(name, placed, right);
+      if (place) placed.push(Object.assign(name, place));
+    }
+    row.hidden += strip.names.length - placed.length;
+    strip.names = placed;
+    return Math.max(0, ...placed.map((name) => name.row + 1));
   }
 
   /** What of a number axis is shown: only what occurs in this part, if its labels can be made here. */
@@ -326,7 +491,7 @@ class Plot {
     row.places = this.sides.map((side) => {
       this.side = side;
       const hidden = this.isSplit ? "+-"[side] : null;
-      const right = this.isSplit && !side ? this.columns.plot + this.plotWidth + GAP / 2 : this.width - 4;
+      const right = this.isSplit && !side ? this.columns.plot + this.plotWidth + this.gap / 2 : this.width - 4;
       const placed = [];
       // Those that differ get their place first.
       const inOrder = entries
@@ -390,8 +555,8 @@ class Plot {
 
   draw(width = this.width) {
     this.width = width;
-    const room = width - this.columns.plot - GAP;
-    this.plotWidth = Math.max(40, this.isSplit ? (room - GAP) / 2 : room);
+    const room = width - this.columns.plot - this.gap;
+    this.plotWidth = Math.max(40, this.isSplit ? (room - this.gap) / 2 : room);
     this.layOut();
     this.out = [];
     this.id = `clip${(Plot.count = (Plot.count ?? 0) + 1)}`;
@@ -407,7 +572,9 @@ class Plot {
         if (row.places) this.drawTexts(row);
         if (row.marker) this.drawMarker(row);
       }
-      this.clipped(() => this.rows.filter((row) => row.track).forEach((row) => this.drawCurves(row)));
+      const tracks = this.rows.filter((row) => row.track);
+      tracks.filter((row) => row.plots).forEach((row) => this.drawStrips(row));
+      this.clipped(() => tracks.filter((row) => !row.plots).forEach((row) => this.drawCurves(row)));
       this.drawTimes();
     }
     this.side = 0;
@@ -434,7 +601,7 @@ class Plot {
       this.text(24, base, row.name);
       if (row.unit) this.text(24 + ([...row.name].length + 1) * CHAR, base, row.unit, "m");
       const hidden = (row.places ?? []).flat().filter((place) => place.isHidden && place.text).length;
-      const below = hidden ? `${hidden} more` : row.sub;
+      const below = hidden || row.hidden ? `${hidden || row.hidden} more` : row.sub;
       if (below) this.text(24, base + 16, below, "m");
       if (row.track) for (const [y, label] of this.labels(row)) this.text(this.columns.plot - 8, y + 4, label, "m", "end");
     }
@@ -446,6 +613,7 @@ class Plot {
   /** The labels of a y-axis and where they are, as many as there is room for. */
   labels(row) {
     const axis = row.track.axes[row.axis];
+    if (axis.states) return [];
     if (!row.range) {
       const placed = [];
       for (const [position, label] of axis.ticks) {
@@ -473,7 +641,7 @@ class Plot {
   }
 
   drawFailing() {
-    for (const row of this.rows.filter((row) => row.track)) {
+    for (const row of this.rows.filter((row) => row.track && !row.plots)) {
       const sign = this.signOf(row);
       if (sign === " " || sign === null) continue;
       const name = sign === "both" ? "add fail" : OF_SIGN[sign].area;
@@ -526,10 +694,65 @@ class Plot {
         }
       });
       const width = widest([run.length]);
-      const isLeft = end + 8 + width > this.x(this.to) + GAP;
+      const isLeft = end + 8 + width > this.x(this.to) + this.gap;
       if (isLeft) this.rect(end - width - 12, y - 8, width + 8, 16, "paper");
       this.text(isLeft ? end - 8 : end + 8, y + 4, run.length, `${text} ${side}`, isLeft ? "end" : "start");
     });
+  }
+
+  /** A strip has the background of what fails, a box for each state, and names in them or next to it. */
+  drawStrips(row) {
+    const strips = row.plots[this.side];
+    strips.forEach(({ sign, boxes, names }, i) => {
+      const isGone = sign === "-";
+      const { area, text, side } = OF_SIGN[sign];
+      const own = `${OF_SIGN[sign].curve} ${side}${isGone && strips.length > 1 ? " dashed" : ""}`;
+      const same = sign === " " && this.recording.isNew ? "fresh" : `same ${side}`;
+      const top = row.y + row.top + i * (STRIP + 4);
+      const bottom = top + STRIP;
+      const sides = new Map();
+      this.clipped(() => {
+        const fails = sign === " " ? [] : row.track.fails;
+        for (const [from, to] of fails) this.rect(this.x(from), top, Math.max(2, this.x(to) - this.x(from)), STRIP, `${area} ${side}`);
+        for (const [n, box] of boxes.entries()) {
+          sides.set(Math.round(box.from), box.shared ? same : own);
+          if (boxes[n + 1]?.start !== box.end) sides.set(Math.round(box.to), this.differsAt(row.track, box.end - 1) ? own : same);
+        }
+        const edge = (from, to) => {
+          const [x1, x2] = [from, to].map((tick) => this.x(tick).toFixed(1));
+          return from < to ? `M${x1} ${top}H${x2}M${x1} ${bottom}H${x2}` : "";
+        };
+        let [both, differs] = ["", ""];
+        for (const { start, end, differs: hasDiff } of boxes) {
+          let at = start;
+          for (const [from, to] of sign !== " " && hasDiff ? row.track.diff : []) {
+            if (from >= end || to <= start) continue;
+            both += edge(at, Math.max(at, from));
+            differs += edge(Math.max(start, from), Math.min(end, to));
+            at = Math.min(end, to);
+          }
+          both += edge(at, end);
+        }
+        this.path(both, same);
+        this.path(differs, own);
+        for (const [x, name] of sides) this.line(x, top, x, bottom, name);
+      });
+      const color = (box) => `${box.differs ? text : ""} ${side}`;
+      for (const box of boxes.filter((box) => box.fits)) this.text((box.from + box.to) / 2, top + 15, box.name, color(box), "middle");
+      for (const { box, from, left, row: line } of names) {
+        const isAbove = i + 1 < strips.length;
+        const base = isAbove ? top - 8 - line * NAME : bottom + 16 + line * NAME;
+        const name = `${box.differs ? own.replace(" dashed", "") : same} mark`;
+        this.line(from, isAbove ? base - 9 : bottom, from, isAbove ? top : base + 1, name);
+        const isLeft = left < from;
+        this.text(isLeft ? from - 5 : from + 5, base, box.name, color(box), isLeft ? "end" : "start");
+      }
+      if (strips.length > 1) this.text(this.columns.plot - 8, top + 15, sign, text, "end");
+    });
+  }
+
+  differsAt(track, tick) {
+    return track.diff.some(([from, to]) => from <= tick && tick < to);
   }
 
   drawCurves(row) {
@@ -702,8 +925,8 @@ class Plot {
     const xOf = (event) => {
       const { plot } = this.columns;
       let x = event.clientX - svg.getBoundingClientRect().left;
-      this.mouseSide = this.isSplit && x > plot + this.plotWidth + GAP / 2 ? 1 : 0;
-      x -= this.mouseSide * (this.plotWidth + GAP);
+      this.mouseSide = this.isSplit && x > plot + this.plotWidth + this.gap / 2 ? 1 : 0;
+      x -= this.mouseSide * (this.plotWidth + this.gap);
       return Math.max(plot, Math.min(plot + this.plotWidth, x));
     };
     const stop = () => {

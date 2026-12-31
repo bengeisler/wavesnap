@@ -9,6 +9,7 @@
 
 mod lanes;
 mod markers;
+mod states;
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -16,6 +17,8 @@ use std::ops::Range;
 
 pub(super) use markers::Markers;
 use markers::{Rect, STYLES, line_around};
+use states::Band;
+pub(super) use states::plots_on;
 
 use super::close_up::{self, CloseUp};
 use super::diagram::COLORS;
@@ -146,9 +149,31 @@ pub(super) struct PlotSpec<'a> {
     tolerance: Option<(Side<'a>, Side<'a>)>,
     /// Its only label, if it is low.
     low: Option<(f64, String)>,
+    /// States are strips instead of curves.
+    band: Option<Band>,
 }
 
+/// A track with its plots.
+type Plots<'a> = (&'a Track<'a>, Vec<PlotSpec<'a>>);
+
 impl PlotSpec<'_> {
+    /// How many characters its labels at the y-axis have.
+    pub(super) fn label_width(&self) -> usize {
+        if let Some(band) = &self.band {
+            return band.tag_width();
+        }
+        let most = self.axis.label_width();
+        let labels = self.axis.ticks.iter().map(|(_, label)| label);
+        (labels.map(|label| label.chars().count().min(most)))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// How far below the top of the plot its first line is.
+    fn first_line(&self) -> f64 {
+        self.band.as_ref().map_or(0.0, |band| band.top() + 5.0)
+    }
+
     /// Whether only one of the recordings has the signal, so the test fails.
     fn is_alone(&self) -> bool {
         (self.curves.iter()).any(|(_, style)| matches!(style, Style::Gone | Style::Fresh))
@@ -187,6 +212,7 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
             fails: &[],
             tolerance: None,
             low: None,
+            band: None,
         });
     }
     if let Some((old, new, spans)) = track.changed {
@@ -200,6 +226,7 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
                 fails: spans,
                 tolerance: has_band(old, new).then_some((old, new)),
                 low: None,
+                band: None,
             });
         } else {
             for (side, style, caption) in [(old, Style::Old, "accepted"), (new, Style::New, "new")]
@@ -212,6 +239,7 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
                     fails: spans,
                     tolerance: None,
                     low: None,
+                    band: None,
                 });
             }
         }
@@ -235,6 +263,9 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
 /// Height of a plot's drawing area. Guides and tolerances get more, as distances matter there.
 #[allow(clippy::cast_precision_loss, reason = "a few levels")]
 fn plot_height(spec: &PlotSpec) -> f64 {
+    if let Some(band) = &spec.band {
+        return band.height();
+    }
     let axis = &spec.axis;
     if spec.low.is_some() {
         return LOW_HEIGHT;
@@ -262,8 +293,7 @@ fn plot_start(picture: &Picture, tracks: &[(&Track, Vec<PlotSpec>)]) -> f64 {
     let y_label_chars = tracks
         .iter()
         .flat_map(|(_, specs)| specs)
-        .flat_map(|s| s.axis.ticks.iter().map(|t| (t, s.axis.label_width())))
-        .map(|((_, label), max)| label.chars().count().min(max))
+        .map(PlotSpec::label_width)
         .max()
         .unwrap_or(0);
     MARGIN + label_chars as f64 * CHAR + 16.0 + y_label_chars as f64 * CHAR + 8.0
@@ -276,16 +306,14 @@ pub(super) const SVG_START: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" cl
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 /// `mark`: of the recording, if there is only one.
 pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
-    let tracks: Vec<(&Track, Vec<PlotSpec>)> =
-        picture.tracks.iter().map(|t| (t, plots(t))).collect();
-
-    let plot_x = plot_start(picture, &tracks);
-
     let axis = axis_of(picture);
     let columns = axis.columns();
     let column_width = width_of_columns(columns.len(), axis.scale);
     let plot_width = column_width * columns.len() as f64;
-    let mut width = plot_x + plot_width + MARGIN;
+    let (tracks, wide) = tracks_on(picture, &columns, column_width);
+
+    let plot_x = plot_start(picture, &tracks);
+    let mut width = plot_x + names_end(&tracks).max(plot_width) + MARGIN;
     if columns.is_empty() {
         width = width.max(2.0 * MARGIN + MIN_TEXT as f64 * CHAR);
     }
@@ -325,20 +353,20 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
     let mut plots = String::new();
     // On top of all lines.
     let mut letters = String::new();
-    let close_ups = close_ups_of(picture, &tracks, &frame, &axis);
+    let close_ups = close_ups_of(picture, &tracks, wide, &frame, &axis);
     for (k, (track, specs)) in tracks.iter().enumerate() {
         y = draw_lanes(&mut plots, picture, &frame, k, y);
-        if let Some(close_up) = close_ups.iter().find(|c| c.is_of(track)) {
-            // The letter stands above the plot.
-            y += close_up.mark(&mut letters, &frame, y);
-        }
+        // The letters stand above the plot.
+        y += (close_ups.iter().filter(|c| c.is_of(track)))
+            .map(|close_up| close_up.mark(&mut letters, &frame, y))
+            .fold(0.0, f64::max);
         for (i, spec) in specs.iter().enumerate() {
             let label = (i == 0).then_some(track.label.as_str());
             let top = y;
             y = draw_plot(&mut plots, &frame, spec, label, y);
             markers.add_plot(track, spec, &frame, top, y);
             if i == 0 {
-                draw_sub(&mut plots, track, top + PAD);
+                draw_sub(&mut plots, track, top + PAD + spec.first_line());
             }
         }
         for marker in picture.markers.iter().filter(|m| m.is_below(track)) {
@@ -378,25 +406,63 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
     y = close_up::draw(&mut body, &close_ups, &labels, y, width);
     let grids = parts.map(|part| (part.letter, &part.grid));
     (y, width) = diagram::parts(&mut body, grids, y, width);
-    let styles = styles_of(picture, !close_ups.is_empty());
+    let styles = styles_of(picture, &tracks, !close_ups.is_empty());
     page(width, y + MARGIN, &body, &styles, mark)
 }
 
 /// The styles of what is in it, in addition to those of all images.
-fn styles_of(picture: &Picture, has_close_ups: bool) -> String {
+fn styles_of(picture: &Picture, tracks: &[Plots], has_close_ups: bool) -> String {
+    let has_states = (tracks.iter()).any(|(_, specs)| specs.iter().any(|s| s.band.is_some()));
     let has_markers = !picture.markers.is_empty();
     let markers = if has_markers { STYLES } else { "" };
     if picture.is_dense() {
-        return format!("{markers}{}", diagram::styles());
+        let states = if has_states { states::STYLES } else { "" };
+        return format!("{markers}{}{states}", diagram::styles());
     }
-    let has_colors = has_markers || !picture.log.is_empty() || has_close_ups;
-    format!("{markers}{}", if has_colors { COLORS } else { "" })
+    let has_colors = has_markers || !picture.log.is_empty() || has_close_ups || has_states;
+    let states = if has_states { states::STYLES } else { "" };
+    format!("{markers}{}{states}", if has_colors { COLORS } else { "" })
+}
+
+/// How far to the right the names of states go, from the start of the plots.
+fn names_end(tracks: &[Plots]) -> f64 {
+    let specs = tracks.iter().flat_map(|(_, specs)| specs);
+    let bands = specs.filter_map(|spec| spec.band.as_ref());
+    bands.map(Band::right).fold(0.0, f64::max)
+}
+
+/// The plots of all tracks, and close-ups where states have too many names.
+fn tracks_on<'a>(
+    picture: &'a Picture<'a>,
+    columns: &[Column],
+    column_width: f64,
+) -> (Vec<Plots<'a>>, Vec<CloseUp<'a>>) {
+    let mut wide = Vec::new();
+    let tracks = (picture.tracks.iter())
+        .map(|track| {
+            let (specs, crowds) = plots_on(track, columns, column_width, !picture.is_dense());
+            if crowds.is_empty() {
+                return (track, specs);
+            }
+            let room = close_up::MOST - wide.len();
+            match CloseUp::of_crowds(picture, track, &crowds, columns, column_width, room) {
+                Some(more) => {
+                    wide.extend(more);
+                    (track, specs)
+                }
+                // The names are at the y-axis then.
+                None => (track, plots(track)),
+            }
+        })
+        .collect();
+    (tracks, wide)
 }
 
 /// An overview of messages has parts of a sequence diagram instead.
 fn close_ups_of<'a>(
     picture: &'a Picture,
     tracks: &'a [(&'a Track<'a>, Vec<PlotSpec>)],
+    wide: Vec<CloseUp<'a>>,
     frame: &Frame,
     axis: &Axis,
 ) -> Vec<CloseUp<'a>> {
@@ -406,6 +472,7 @@ fn close_ups_of<'a>(
     CloseUp::all(
         tracks,
         &picture.markers,
+        wide,
         frame,
         &axis.shown(),
         &picture.full,
@@ -615,11 +682,16 @@ pub(super) fn draw_plot(
     let plot_width = column_width * columns.len() as f64;
     let height = plot_height(spec);
     let top = y + PAD;
+    let first_line = top + spec.first_line();
     if let Some(label) = label {
-        text_cut(body, MARGIN, top + FONT * 0.8, "", label, MAX_LABEL);
+        text_cut(body, MARGIN, first_line + FONT * 0.8, "", label, MAX_LABEL);
     }
     if let Some(caption) = spec.caption {
-        text(body, MARGIN, top + FONT * 1.9, "muted", caption);
+        text(body, MARGIN, first_line + FONT * 1.9, "muted", caption);
+    }
+    if let Some(band) = &spec.band {
+        band.draw(body, frame, spec, top);
+        return texts_below(body, spec, plot_x, top + height + PAD, width);
     }
     let class = if spec.is_accepted() {
         "differs gone"
@@ -701,9 +773,13 @@ pub(super) fn draw_plot(
             }
         }
     }
-    let mut y = y + height + 2.0 * PAD;
+    texts_below(body, spec, plot_x, y + height + 2.0 * PAD, width)
+}
+
+/// What the short names of a plot mean. Returns the y below that.
+fn texts_below(body: &mut String, spec: &PlotSpec, x: f64, mut y: f64, width: f64) -> f64 {
     for entry in &spec.axis.legend {
-        y = wrapped(body, plot_x, y, width, 2.0, entry);
+        y = wrapped(body, x, y, width, 2.0, entry);
     }
     y
 }
@@ -833,6 +909,9 @@ fn far_apart(spec: &PlotSpec, least: f64) -> impl Fn(&Column) -> bool {
         .map(|(side, _)| *side)
         .collect();
     move |c: &Column| {
+        if spec.band.is_some() {
+            return true;
+        }
         let y_of = |side: &Side| {
             let position = spec.axis.position(side.decl(), side.value(c)?)?;
             Some(spec.axis.fraction(position) * height)

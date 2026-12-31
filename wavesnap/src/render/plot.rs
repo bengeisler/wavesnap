@@ -37,6 +37,8 @@ const MAX_RADIX_LABEL: usize = 18;
 const MAX_EXACT_LABEL: usize = 21;
 /// Texts up to this length label the y-axis directly; longer ones get `#n` and a legend.
 const MAX_TEXT_LABEL: usize = 12;
+/// The same for the names of states, which aren't at the axis.
+const MAX_STATE_NAME: usize = 32;
 /// Most labelled levels of a discrete axis; with more levels, only every n-th has a label.
 const MAX_LEVEL_LABELS: usize = 64;
 /// Most entries of a text legend.
@@ -53,6 +55,13 @@ pub(super) enum Category {
     Number,
     Enum,
     Text,
+}
+
+impl Category {
+    /// Whether values have names and no order.
+    pub(super) fn has_states(self) -> bool {
+        matches!(self, Category::Enum | Category::Text)
+    }
 }
 
 /// A view with the curves it has for a recording.
@@ -280,18 +289,17 @@ impl<'a> Track<'a> {
         }
     }
 
-    /// A track of the same signal in two other recordings.
+    /// A track of the same signal in other recordings.
     pub(super) fn of_part<'b>(
         &self,
-        old: Side<'b>,
-        new: Side<'b>,
-        spans: &'b [Range<Tick>],
+        sides: Vec<(Side<'b>, Role)>,
+        changed: Option<(Side<'b>, Side<'b>, &'b [Range<Tick>])>,
     ) -> Track<'b> {
         Track {
             path: self.path.clone(),
             label: self.label.clone(),
-            sides: Vec::new(),
-            changed: Some((old, new, spans)),
+            sides,
+            changed,
             guides: Vec::new(),
             sub: None,
             usual: None,
@@ -326,6 +334,15 @@ impl<'a> Track<'a> {
     /// the tolerance allows, and numbers go from one round value to another, so that images of similar
     /// recordings have the same scale.
     pub(super) fn axes(&self, for_image: bool) -> Vec<YAxis> {
+        self.axes_for(for_image, MAX_TEXT_LABEL)
+    }
+
+    /// The same for [strips](super::states), which have room for longer names.
+    pub(super) fn state_axes(&self, for_image: bool) -> Vec<YAxis> {
+        self.axes_for(for_image, MAX_STATE_NAME)
+    }
+
+    fn axes_for(&self, for_image: bool, longest: usize) -> Vec<YAxis> {
         // Guides share the axis of number plots, so they fit in; they come first, because the
         // last side decides the scale.
         let with_guides = |sides: &[Side<'a>], limits: &[(Side<'a>, Value)]| -> YAxis {
@@ -336,7 +353,7 @@ impl<'a> Track<'a> {
                 Vec::new()
             };
             all.extend_from_slice(sides);
-            let mut axis = YAxis::with_limits(&all, limits, for_image);
+            let mut axis = YAxis::with_limits(&all, limits, for_image, longest);
             axis.label_guides(if numeric { &self.guides } else { &[] });
             if self.usual.is_some() {
                 axis.shorten_labels();
@@ -370,6 +387,11 @@ impl<'a> Track<'a> {
             }
         }
         axes
+    }
+
+    /// Whether a side of it has states.
+    pub(super) fn has_states(&self) -> bool {
+        (self.all_sides().iter()).any(|side| side.category().has_states())
     }
 
     /// Whether the track's plots are numbers, so guides can be drawn in them.
@@ -883,6 +905,8 @@ pub(super) struct YAxis {
     origin: Option<Number>,
     /// Discrete axes: the level of each value key (see [`discrete_key`]).
     levels: Option<HashMap<String, usize>>,
+    /// Texts: whether they are `#n`.
+    numbered: bool,
     /// Labels at positions, in full; see [`label_width`](Self::label_width). On discrete axes
     /// one per level (or every n-th), bottom to top.
     pub(super) ticks: Vec<(f64, String)>,
@@ -899,11 +923,17 @@ impl YAxis {
     /// scale and the order of enum variants).
     #[cfg(test)]
     pub(super) fn new(sides: &[Side]) -> Self {
-        Self::with_limits(sides, &[], false)
+        Self::with_limits(sides, &[], false, MAX_TEXT_LABEL)
     }
 
-    /// The same, with room for these numbers, and `rounded` if it should start and end at a round one.
-    fn with_limits(sides: &[Side], limits: &[(Side, Value)], rounded: bool) -> Self {
+    /// The same, with room for these numbers, and `rounded` if it should start and end at a round one. If a text
+    /// is longer than `longest`, all are numbered.
+    fn with_limits(
+        sides: &[Side],
+        limits: &[(Side, Value)],
+        rounded: bool,
+        longest: usize,
+    ) -> Self {
         let last = sides.last().expect("at least one side");
         match last.category() {
             Category::Number => Self::numeric(sides, limits, *last, rounded),
@@ -945,7 +975,7 @@ impl YAxis {
                     .map(|(_, _, text)| text)
                     .filter(|text| known.insert(*text))
                     .collect();
-                let numbered = names.iter().any(|n| n.chars().count() > MAX_TEXT_LABEL);
+                let numbered = names.iter().any(|n| n.chars().count() > longest);
                 Self::discrete(&names, numbered)
             }
         }
@@ -962,6 +992,7 @@ impl YAxis {
             scale,
             origin: None,
             levels: None,
+            numbered: false,
             ticks: Vec::new(),
             ends: 0,
             guides: 0,
@@ -1060,6 +1091,7 @@ impl YAxis {
             scale: Scale::Linear,
             origin: None,
             levels: Some(names.iter().map(|n| (*n).to_owned()).zip(0..).collect()),
+            numbered,
             ticks,
             ends: 0,
             guides: 0,
@@ -1149,6 +1181,17 @@ impl YAxis {
     /// Whether guide values are labelled; such plots get more height, so the labels fit.
     pub(super) fn has_guides(&self) -> bool {
         self.guides > 0
+    }
+
+    /// How a value on a discrete axis is called; `None` for undefined values.
+    pub(super) fn name(&self, decl: &SignalDecl, value: &Value) -> Option<String> {
+        let key = discrete_key(decl, value)?;
+        let level = self.levels.as_ref()?.get(&key)?;
+        Some(if self.numbered {
+            format!("#{level}")
+        } else {
+            quoted(&key)
+        })
     }
 
     /// The number of levels of a discrete axis; `None` for continuous axes.
@@ -2052,7 +2095,7 @@ mod tests {
             let w = rec.finish();
             let view = View::of(Plot::all().scale("p", scale));
             let side = Side::new(&w, p.id(), &Shown::new(&view, &w, None));
-            let axis = YAxis::with_limits(&[side], &[], true);
+            let axis = YAxis::with_limits(&[side], &[], true, MAX_TEXT_LABEL);
             let labels = axis.ticks[..axis.ends].iter().map(|(_, l)| l.clone());
             labels.collect::<Vec<_>>()
         };
@@ -2086,7 +2129,7 @@ mod tests {
         let view = View::default();
         let shown = Shown::new(&view, &new, Some(&old));
         let sides = [&old, &new].map(|w| Side::new(w, SignalId::from_index(0), &shown));
-        let axis = YAxis::with_limits(&sides, &[], true);
+        let axis = YAxis::with_limits(&sides, &[], true, MAX_TEXT_LABEL);
         assert_eq!(axis.ticks[0].1, "0.0");
         assert_eq!(axis.ticks[1].1, "1.5");
         // At the end of what a value can be, it isn't rounded.
@@ -2099,7 +2142,10 @@ mod tests {
         for scale in [Scale::Linear, Scale::SymLog] {
             let view = View::of(Plot::all().scale("n", scale));
             let side = Side::new(&w, n.id(), &Shown::new(&view, &w, None));
-            assert_eq!(YAxis::with_limits(&[side], &[], true).ends, 2);
+            assert_eq!(
+                YAxis::with_limits(&[side], &[], true, MAX_TEXT_LABEL).ends,
+                2
+            );
         }
     }
 

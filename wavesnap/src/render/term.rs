@@ -9,11 +9,13 @@
 
 mod lanes;
 mod markers;
+mod states;
 
 use std::fmt::Write as _;
 use std::ops::Range;
 
 use markers::Rows;
+use states::Band;
 
 use super::layout::{Axis, Column, Piece};
 use super::log::Entry;
@@ -71,6 +73,8 @@ struct Glyphs {
     /// On a curve, where a ruler starts or ends, and from there to the ruler.
     dot: char,
     line: char,
+    /// The border of a box with a state, and what it is filled with.
+    state: [char; 2],
 }
 
 const UNICODE: Glyphs = Glyphs {
@@ -89,6 +93,7 @@ const UNICODE: Glyphs = Glyphs {
     bar: '▄',
     dot: '●',
     line: '┊',
+    state: ['│', '░'],
 };
 
 const ASCII: Glyphs = Glyphs {
@@ -107,6 +112,7 @@ const ASCII: Glyphs = Glyphs {
     bar: '#',
     dot: 'o',
     line: ':',
+    state: ['|', '.'],
 };
 
 /// Color of a cell.
@@ -261,6 +267,8 @@ struct TermAxis {
     labels: Vec<Option<String>>,
     /// What is lower is drawn here: a curve that goes up and down all the time would be an area.
     least: Option<f64>,
+    /// Whether there are strips with states instead of curves.
+    has_strips: bool,
 }
 
 impl TermAxis {
@@ -280,6 +288,7 @@ impl TermAxis {
             row_per_level,
             labels: vec![None; rows],
             least: None,
+            has_strips: false,
         };
         let ticks = axis.y.ticks_by_priority();
         for (position, text) in ticks {
@@ -291,8 +300,30 @@ impl TermAxis {
         axis
     }
 
-    /// The axes of a track.
-    fn of(track: &Track, plot_rows: usize, ellipsis: char) -> Vec<Self> {
+    /// The axes of a track, `with_strips` if it has states.
+    fn of(track: &Track, plot_rows: usize, ellipsis: char, with_strips: bool) -> Vec<Self> {
+        if with_strips {
+            let changed = track.changed.iter().flat_map(|(old, new, _)| {
+                let is_one = old.category() == new.category();
+                [Some(old), (!is_one).then_some(new)]
+            });
+            let sides = (track.sides.iter().map(|(side, _)| side)).chain(changed.flatten());
+            return (track.state_axes(false).into_iter().zip(sides))
+                .map(|(y, side)| {
+                    if !side.category().has_states() {
+                        return Self::new(y, plot_rows, ellipsis);
+                    }
+                    Self {
+                        y,
+                        rows: 1,
+                        row_per_level: true,
+                        labels: vec![None],
+                        least: None,
+                        has_strips: true,
+                    }
+                })
+                .collect();
+        }
         let is_time = track.usual.is_some();
         let sides = track.all_sides();
         let axis = |y: YAxis| {
@@ -396,35 +427,14 @@ fn label_width(picture: &Picture) -> usize {
 /// Lays out the time axis and draws all tracks and the time axis.
 pub(super) fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
     let glyphs = if opts.ascii { &ASCII } else { &UNICODE };
-    let plot_rows = opts.plot_rows.clamp(1, MAX_PLOT_ROWS);
-    let tracks = &picture.tracks;
-    let y_axes: Vec<Vec<TermAxis>> = tracks
-        .iter()
-        .map(|track| TermAxis::of(track, plot_rows, glyphs.ellipsis))
-        .collect();
-
-    let label_width = label_width(picture);
-    let tag_width = tracks
-        .iter()
-        .flat_map(|t| t.sides.iter().map(|(_, role)| role_style(*role).0.len()))
-        .chain(
-            tracks
-                .iter()
-                .filter(|t| t.changed.is_some())
-                .map(|_| "accepted".len()),
-        )
-        .max()
-        .unwrap_or(0);
-    let gutter_width = y_axes
-        .iter()
-        .flatten()
-        .flat_map(|a| a.labels.iter().flatten())
-        .map(|l| l.chars().count() + 2)
-        .max()
-        .unwrap_or(1);
-    let plot_x = label_width + 1 + if tag_width > 0 { tag_width + 1 } else { 0 } + gutter_width;
-    let wave_width = opts.width.saturating_sub(plot_x).max(MIN_WAVE);
-
+    let Layout {
+        y_axes,
+        label_width,
+        tag_width,
+        gutter_width,
+        plot_x,
+        wave_width,
+    } = Layout::new(picture, opts, glyphs);
     let axis = axis_of(picture, opts, wave_width);
     let frame = Frame::new(&axis, wave_width, glyphs, opts);
     let format = |line: &Line| format_line(line, label_width, tag_width, gutter_width, &frame);
@@ -449,8 +459,7 @@ pub(super) fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
     above.extend(log_lines(&frame, &picture.placed_log()));
     let mut close_up_lines = Vec::new();
     for close_up in &close_ups {
-        let ticks = close_up.around();
-        let axis = Axis::range(picture.full.clone(), ticks, wave_width, MOST_COLUMNS);
+        let axis = close_up.axis(picture, wave_width);
         let frame = Frame::new(&axis, wave_width, glyphs, opts);
         let lines = close_up.lines(picture, &frame, &y_axes[close_up.track]);
         let axis = time_axis(&frame, &axis, &picture.time_labels());
@@ -482,6 +491,145 @@ pub(super) fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
         full: axis.full.clone(),
         shown: axis.shown(),
     }
+}
+
+/// The y-axes, and how wide the columns of a drawing are.
+struct Layout {
+    y_axes: Vec<Vec<TermAxis>>,
+    label_width: usize,
+    tag_width: usize,
+    gutter_width: usize,
+    /// Where the plots start, and how wide they are.
+    plot_x: usize,
+    wave_width: usize,
+}
+
+impl Layout {
+    /// With strips for all signals whose states have enough room. If only the names at the right end don't fit,
+    /// the plots are narrower.
+    fn new(picture: &Picture, opts: &TermOptions, glyphs: &Glyphs) -> Self {
+        const ATTEMPTS: usize = 3;
+        let mut with_strips: Vec<bool> = (picture.tracks.iter())
+            .map(|track| track.has_states() && track.usual.is_none())
+            .collect();
+        let (mut free, mut attempts) = (0, 0);
+        loop {
+            let layout = Self::with(picture, opts, glyphs, &with_strips, free);
+            let axis = axis_of(picture, opts, layout.wave_width);
+            let frame = Frame::new(&axis, layout.wave_width, glyphs, opts);
+            let is_last = attempts == ATTEMPTS || layout.wave_width == MIN_WAVE;
+            let close_ups = close_ups(picture, &frame, &axis, opts);
+            let mut missing = 0;
+            let mut has_all = true;
+            for (i, track) in picture.tracks.iter().enumerate() {
+                if !with_strips[i] {
+                    continue;
+                }
+                let bands =
+                    |frame: &Frame| bands(frame, track, &layout.y_axes[i]).into_iter().flatten();
+                let too_long = |bands: Band, frame: &Frame| {
+                    let missing = bands.missing(frame.cells + free);
+                    bands.is_clear().then_some(missing)
+                };
+                let mut in_plot = bands(&frame).map(|band| too_long(band, &frame));
+                let most = in_plot.try_fold(0, |a, b| Some(a.max(b?)));
+                let is_close_clear = close_ups.iter().filter(|c| c.track == i).all(|close_up| {
+                    let axis = close_up.axis(picture, layout.wave_width);
+                    let frame = Frame::new(&axis, layout.wave_width, glyphs, opts);
+                    bands(&frame).all(|band| too_long(band, &frame) == Some(0))
+                });
+                match most {
+                    Some(most) if is_close_clear && (most == 0 || !is_last) => {
+                        missing = missing.max(most);
+                    }
+                    _ => {
+                        with_strips[i] = false;
+                        has_all = false;
+                    }
+                }
+            }
+            if !has_all {
+                (free, attempts) = (0, 0);
+            } else if missing > 0 {
+                free += missing;
+                attempts += 1;
+            } else {
+                return layout;
+            }
+        }
+    }
+
+    /// `free`: how many cells are left on the right.
+    fn with(
+        picture: &Picture,
+        opts: &TermOptions,
+        glyphs: &Glyphs,
+        with_strips: &[bool],
+        free: usize,
+    ) -> Self {
+        let plot_rows = opts.plot_rows.clamp(1, MAX_PLOT_ROWS);
+        let tracks = &picture.tracks;
+        let y_axes: Vec<Vec<TermAxis>> = (tracks.iter().zip(with_strips))
+            .map(|(track, strips)| TermAxis::of(track, plot_rows, glyphs.ellipsis, *strips))
+            .collect();
+        let label_width = label_width(picture);
+        let tag_width = tracks
+            .iter()
+            .flat_map(|t| t.sides.iter().map(|(_, role)| role_style(*role).0.len()))
+            .chain(
+                tracks
+                    .iter()
+                    .filter(|t| t.changed.is_some())
+                    .map(|_| "accepted".len()),
+            )
+            .max()
+            .unwrap_or(0);
+        let gutter_width = y_axes
+            .iter()
+            .flatten()
+            .flat_map(|a| a.labels.iter().flatten())
+            .map(|l| l.chars().count() + 2)
+            .max()
+            .unwrap_or(1);
+        let plot_x = label_width + 1 + if tag_width > 0 { tag_width + 1 } else { 0 } + gutter_width;
+        Self {
+            y_axes,
+            label_width,
+            tag_width,
+            gutter_width,
+            plot_x,
+            wave_width: opts.width.saturating_sub(plot_x + free).max(MIN_WAVE),
+        }
+    }
+}
+
+/// The strips of a track, for each of its axes that has them.
+fn bands(frame: &Frame, track: &Track, y_axes: &[TermAxis]) -> Vec<Option<Band>> {
+    if !y_axes.iter().any(|axis| axis.has_strips) {
+        return y_axes.iter().map(|_| None).collect();
+    }
+    let band = |axis: &TermAxis, sides: &[(Side, Paint)], apart: &dyn Fn(&Column) -> bool| {
+        (axis.has_strips).then(|| Band::new(frame, &axis.y, sides, apart))
+    };
+    let mut out = Vec::new();
+    for ((side, role), axis) in track.sides.iter().zip(y_axes) {
+        let is_alone = matches!(role, Role::Removed | Role::Added);
+        out.push(band(axis, &[(*side, role_style(*role).1)], &|_| is_alone));
+    }
+    if let Some((old, new, spans)) = track.changed {
+        let common = old.w.end().min(new.w.end());
+        let apart = |column: &Column| column_in(column, spans) || start_of(column) >= common;
+        let [old, new] = [(old, Paint::Red), (new, Paint::Green)];
+        match &y_axes[out.len()..] {
+            [both] => out.push(band(both, &[old, new], &apart)),
+            axes => out.extend(
+                axes.iter()
+                    .zip([old, new])
+                    .map(|(axis, side)| band(axis, &[side], &apart)),
+            ),
+        }
+    }
+    out
 }
 
 fn axis_of(picture: &Picture, opts: &TermOptions, width: usize) -> Axis {
@@ -521,8 +669,8 @@ fn all_tracks<'a>(
             .filter(|m| m.is_below(track))
             .collect();
         let mut of_track = Rows::default();
-        track_lines(&mut of_track, frame, track, track_axes, &markers);
-        for (line, label) in of_track.lines.iter_mut().zip(track.label_lines()) {
+        let first = track_lines(&mut of_track, frame, track, track_axes, &markers);
+        for (line, label) in of_track.lines[first..].iter_mut().zip(track.label_lines()) {
             line.label = label;
         }
         let tall = of_track.lines.len() > 2;
@@ -607,6 +755,10 @@ impl CloseUp {
         Tick(start.0.saturating_sub(more))..Tick(end.0.saturating_add(more))
     }
 
+    fn axis(&self, picture: &Picture, width: usize) -> Axis {
+        Axis::range(picture.full.clone(), self.around(), width, MOST_COLUMNS)
+    }
+
     /// The letter where the place is, if it is shown.
     fn letter_line(&self, frame: &Frame) -> Option<Line> {
         let mut line = Line::empty();
@@ -688,16 +840,19 @@ fn log_notes(picture: &Picture, opts: &TermOptions, with_numbers: bool) -> Vec<S
         .collect()
 }
 
-/// The lines of one track; `y_axes` in the order of [`Track::axes`].
+/// The lines of one track; `y_axes` in the order of [`Track::axes`]. Returns the one with its label.
 fn track_lines<'a>(
     out: &mut Rows<'a>,
     frame: &Frame,
     track: &Track<'a>,
     y_axes: &'a [TermAxis],
     markers: &[&Marker],
-) {
+) -> usize {
     let mut label = Some(track.label.clone());
     let mut take_label = || label.take().unwrap_or_default();
+    let mut first = 0;
+    let mut bands = bands(frame, track, y_axes).into_iter();
+    let mut next_band = || bands.next().flatten();
     // Those below all plots.
     let mut tones = vec![Tone::Same, Tone::Gone, Tone::Fresh];
     let mut remaining = y_axes.iter();
@@ -706,13 +861,18 @@ fn track_lines<'a>(
     for (side, role) in &track.sides {
         let axis = next_axis();
         let (tag, paint) = role_style(*role);
-        out.add_plot(axis, *side, track, *role == Role::Removed);
-        push_rows(
-            &mut out.lines,
-            &mut take_label,
-            tag,
-            plot(frame, axis, *side, &track.guides, &|_| paint),
-        );
+        if let Some(band) = next_band() {
+            let side = (*side, *role == Role::Removed, tag);
+            first = push_band(out, frame, &band, axis, track, &[side], &mut take_label);
+        } else {
+            out.add_plot(axis, *side, track, *role == Role::Removed);
+            push_rows(
+                &mut out.lines,
+                &mut take_label,
+                tag,
+                plot(frame, axis, *side, &track.guides, &|_| paint),
+            );
+        }
         push_legend(&mut out.lines, frame, axis);
     }
     if let Some((old, new, spans)) = track.changed {
@@ -737,45 +897,90 @@ fn track_lines<'a>(
         };
         let old_axis = next_axis();
         let one_axis = old.category() == new.category();
-        out.add_plot(old_axis, old, track, true);
-        if one_axis && frame.color && frame.overlay {
+        let mut band = next_band();
+        if let (Some(band), true) = (&band, one_axis) {
+            let sides = [(old, true, "accepted"), (new, false, "new")];
+            first = push_band(out, frame, band, old_axis, track, &sides, &mut take_label);
+            push_legend(&mut out.lines, frame, old_axis);
+        } else if one_axis && frame.color && frame.overlay {
+            out.add_plot(old_axis, old, track, true);
             out.add_plot(old_axis, new, track, false);
             let rows = overlay(frame, old_axis, old, new, &track.guides, &apart);
             push_rows(&mut out.lines, &mut take_label, "", rows);
             push_legend(&mut out.lines, frame, old_axis);
         } else {
-            let rows = plot(frame, old_axis, old, &track.guides, &old_paint);
-            push_rows(&mut out.lines, &mut take_label, "accepted", rows);
+            if let Some(band) = band.take() {
+                let side = (old, true, "accepted");
+                first = push_band(out, frame, &band, old_axis, track, &[side], &mut take_label);
+            } else {
+                out.add_plot(old_axis, old, track, true);
+                let rows = plot(frame, old_axis, old, &track.guides, &old_paint);
+                push_rows(&mut out.lines, &mut take_label, "accepted", rows);
+            }
             let new_axis = if one_axis { old_axis } else { next_axis() };
             if !one_axis {
                 push_legend(&mut out.lines, frame, old_axis);
             }
             out.add_markers(frame, markers, &[Tone::Gone], false);
             tones.retain(|tone| *tone != Tone::Gone);
-            out.add_plot(new_axis, new, track, false);
-            let rows = plot(frame, new_axis, new, &track.guides, &new_paint);
-            push_rows(&mut out.lines, &mut take_label, "new", rows);
+            if let Some(band) = next_band() {
+                let side = (new, false, "new");
+                push_band(out, frame, &band, new_axis, track, &[side], &mut take_label);
+            } else {
+                out.add_plot(new_axis, new, track, false);
+                let rows = plot(frame, new_axis, new, &track.guides, &new_paint);
+                push_rows(&mut out.lines, &mut take_label, "new", rows);
+            }
             push_legend(&mut out.lines, frame, new_axis);
         }
-        let bar: Vec<Cell> = (0..frame.cells)
-            .map(|cell| {
-                if frame.columns_in(cell).iter().any(in_span) {
-                    Cell {
-                        ch: frame.glyphs.differs,
-                        paint: Paint::Dim,
-                    }
-                } else {
-                    BLANK
-                }
-            })
-            .collect();
-        if bar.iter().any(|c| c.ch != ' ') {
-            out.lines
-                .push(Line::new(String::new(), "", String::new(), bar));
-        }
+        out.lines.extend(failing(frame, &in_span));
     }
     let is_one_plot = track.changed.is_some() && tones.contains(&Tone::Gone);
     out.add_markers(frame, markers, &tones, is_one_plot);
+    first
+}
+
+/// A line below the columns that fail, if there are any.
+fn failing(frame: &Frame, fails: &dyn Fn(&Column) -> bool) -> Option<Line> {
+    let bar = Cell {
+        ch: frame.glyphs.differs,
+        paint: Paint::Dim,
+    };
+    let is_failing = |cell| frame.columns_in(cell).iter().any(fails);
+    let cells: Vec<Cell> = (0..frame.cells)
+        .map(|cell| if is_failing(cell) { bar } else { BLANK })
+        .collect();
+    let is_empty = cells.iter().all(|cell| cell.ch == ' ');
+    (!is_empty).then(|| Line {
+        cells,
+        ..Line::empty()
+    })
+}
+
+/// Appends the strips of `sides`, each with whether it is the accepted one, and its tag. Returns the first strip.
+fn push_band<'a>(
+    out: &mut Rows<'a>,
+    frame: &Frame,
+    band: &Band,
+    axis: &'a TermAxis,
+    track: &Track<'a>,
+    sides: &[(Side<'a>, bool, &'static str)],
+    label: &mut impl FnMut() -> String,
+) -> usize {
+    let start = out.lines.len();
+    let (rows, strips) = band.rows(frame);
+    let lines = rows.into_iter().map(|cells| Line {
+        cells,
+        ..Line::empty()
+    });
+    out.lines.extend(lines);
+    for (&(side, is_old, tag), strip) in sides.iter().zip(&strips) {
+        out.add_plot_at(start + strip, axis, side, track, is_old);
+        out.lines[start + strip].tag = tag;
+    }
+    let first = start + strips.first().copied().unwrap_or(0);
+    out.lines[first].label = label();
+    first
 }
 
 /// Appends `(gutter, cells)` rows; the label goes on the first line of the track, the tag on
@@ -1497,8 +1702,13 @@ mod tests {
     #[test]
     fn ascii_cuts_labels_with_ascii() {
         let mut rec = Recorder::new(Timebase::ticks());
-        let state = rec.enumeration("state", ["WaitingForTheOperator"]);
-        rec.set(state, "WaitingForTheOperator");
+        // Too many for a strip.
+        let labels = ["1", "2", "3", "4", "5"].map(|i| format!("WaitingForTheOperator{i}"));
+        let state = rec.enumeration("state", &labels);
+        for (t, label) in (0..).zip(&labels) {
+            rec.tick(t);
+            rec.set(state, label);
+        }
         let o = TermOptions {
             ascii: true,
             ..opts(60)
@@ -1591,9 +1801,10 @@ mod tests {
                     prop_assert!(lines.start >= end && lines.end <= drawing.plots.len());
                     end = lines.end;
                 }
+                // Names of states may be to the right of the plots.
                 for line in drawing.plots.iter().filter(|_| !drawing.columns.is_empty()) {
                     let plain = strip_ansi(line);
-                    prop_assert!(plain.chars().count() <= drawing.plot_x + drawing.columns.len(), "{:?}", plain);
+                    prop_assert!(plain.chars().count() <= width, "{:?}", plain);
                 }
             }
             for drawing in [super::recording(&a, &view, &o), super::diff(&a, &b, &d, &view, &o)] {

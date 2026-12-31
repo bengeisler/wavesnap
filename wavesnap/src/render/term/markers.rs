@@ -37,7 +37,17 @@ impl<'a> Rows<'a> {
         track: &Track<'a>,
         is_old: bool,
     ) {
-        let row = self.lines.len();
+        self.add_plot_at(self.lines.len(), axis, side, track, is_old);
+    }
+
+    pub(super) fn add_plot_at(
+        &mut self,
+        row: usize,
+        axis: &'a TermAxis,
+        side: Side<'a>,
+        track: &Track<'a>,
+        is_old: bool,
+    ) {
         for side in [side].into_iter().chain(track.guides.iter().copied()) {
             self.plots.push(PlotAt {
                 row,

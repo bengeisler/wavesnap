@@ -1425,10 +1425,11 @@ mod tests {
     fn tall_signals_scroll() {
         let dir = TempDir::new("tui-tall");
         let mut rec = Recorder::new(Timebase::ticks());
-        let labels = ["v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7"];
-        let state = rec.enumeration("state", labels);
+        // Too many short ones for a strip.
+        let labels = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| format!("state{i}"));
+        let state = rec.enumeration("state", &labels);
         let on = rec.bool("on");
-        for (t, label) in (0..).zip(labels) {
+        for (t, label) in (0..).zip(&labels) {
             rec.tick(t);
             rec.set(state, label);
             rec.set(on, true);

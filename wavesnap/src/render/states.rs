@@ -1,0 +1,222 @@
+//! Signals with states, i.e. enums and texts, as a strip: a box for each state, as long as the state, with its
+//! name in it. Unlike a number, a state is neither higher nor lower than another one.
+//!
+//! In a diff, there are two strips, the accepted one above the new one. A state too short for its name has it
+//! outside, at a line to the box: [`hang`]. If there is no room there either, the renderers draw a curve instead,
+//! or a close-up.
+
+use std::ops::Range;
+
+use super::layout::Column;
+use super::plot::{Side, YAxis, start_of};
+use crate::time::Tick;
+
+/// Names that don't fit into their boxes are in at most this many rows.
+pub(super) const MAX_ROWS: usize = 3;
+
+/// A box of a strip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct State {
+    /// The columns of the axis it covers.
+    pub(super) columns: Range<usize>,
+    pub(super) name: String,
+    /// Whether it also starts there in the other recording.
+    pub(super) is_shared: bool,
+    /// Whether the other recording has another state somewhere in it.
+    pub(super) differs: bool,
+}
+
+/// The states of `side` in `columns`. Where it is undefined, there is none. `apart`: whether the `other` recording
+/// has another state in a column.
+pub(super) fn states(
+    side: Side,
+    other: Option<Side>,
+    axis: &YAxis,
+    columns: &[Column],
+    apart: impl Fn(&Column) -> bool,
+) -> Vec<State> {
+    let Some(first) = columns.first().map(start_of) else {
+        return Vec::new();
+    };
+    let column_at = |tick: Tick| columns.partition_point(|column| start_of(column) < tick);
+    let changes = side.w.trace(side.id).changes();
+    let is_shared = |tick: Tick, name: &str| {
+        let Some(other) = other else { return true };
+        let theirs = other.w.trace(other.id).changes();
+        let same = theirs.binary_search_by_key(&tick, |(tick, _)| *tick);
+        same.is_ok_and(|i| axis.name(other.decl(), &theirs[i].1).as_deref() == Some(name))
+    };
+    (changes.iter().enumerate())
+        .filter_map(|(i, (tick, value))| {
+            let name = axis.name(side.decl(), value)?;
+            let end = changes.get(i + 1).map_or(side.w.end(), |(tick, _)| *tick);
+            let columns_of = column_at(*tick)..column_at(end);
+            (!columns_of.is_empty()).then(|| State {
+                is_shared: *tick < first || is_shared(*tick, &name),
+                differs: columns[columns_of.clone()].iter().any(&apart),
+                columns: columns_of,
+                name,
+            })
+        })
+        .collect()
+}
+
+/// Where names outside of their boxes are.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Hung {
+    /// The row of each name, from the strip outwards.
+    pub(super) rows: Vec<usize>,
+    /// Which names next to each other need more than [`MAX_ROWS`].
+    pub(super) crowds: Vec<Range<usize>>,
+}
+
+impl Hung {
+    pub(super) fn depth(&self) -> usize {
+        let is_crowded = |i: &usize| self.crowds.iter().any(|crowd| crowd.contains(i));
+        let rows = (self.rows.iter().enumerate()).filter(|(i, _)| !is_crowded(i));
+        rows.map(|(_, row)| row + 1).max().unwrap_or(0)
+    }
+}
+
+/// Finds rows for names, each `(from, to)` with its line at `from`, in their order. Names don't cover each
+/// other, and no line runs through a name: of two, the one on the left is further away from the strip.
+pub(super) fn hang(names: &[(f64, f64)]) -> Hung {
+    let mut hung = Hung {
+        rows: vec![0; names.len()],
+        crowds: Vec::new(),
+    };
+    let mut start = 0;
+    while start < names.len() {
+        // Up to the next one that has nothing to do with those before it.
+        let mut right = names[start].1;
+        let mut end = start + 1;
+        while end < names.len() && names[end].0 <= right {
+            right = right.max(names[end].1);
+            end += 1;
+        }
+        for i in (start..end).rev() {
+            let covered = (i + 1..end).take_while(|&j| names[j].0 <= names[i].1);
+            hung.rows[i] = covered.map(|j| hung.rows[j] + 1).max().unwrap_or(0);
+            if hung.rows[i] >= MAX_ROWS {
+                hung.crowds.push(start..end);
+                break;
+            }
+        }
+        start = end;
+    }
+    hung
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use proptest::prelude::*;
+
+    use super::super::layout::Axis;
+    use super::super::plot::Shown;
+    use super::*;
+    use crate::{Recorder, Recording, Timebase, View};
+
+    /// One signal that has each state for so many ticks. `?` is undefined.
+    pub(in crate::render) fn record(states: &[(&str, u64)]) -> Recording {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let mut names: Vec<&str> = states.iter().map(|(name, _)| *name).collect();
+        names.sort_unstable();
+        names.dedup();
+        let state = rec.enumeration("state", names);
+        let mut tick = 0;
+        for (name, ticks) in states {
+            rec.tick(tick);
+            if *name == "?" {
+                rec.set_undefined(state);
+            } else {
+                rec.set(state, name);
+            }
+            tick += ticks;
+        }
+        rec.tick(tick - 1);
+        rec.finish()
+    }
+
+    /// A machine with the states of `PackML`, on hold for so many ticks.
+    pub(in crate::render) fn machine(on_hold: u64) -> Recording {
+        record(&[
+            ("Idle", 5),
+            ("Starting", 4),
+            ("Execute", 16),
+            ("Holding", 2),
+            ("Held", on_hold),
+            ("Unholding", 2),
+            ("Execute", 16),
+            ("Complete", 20 - on_hold),
+        ])
+    }
+
+    #[test]
+    fn a_box_for_each_state() {
+        let old = record(&[("a", 2), ("b", 2), ("?", 2), ("c", 2)]);
+        let new = record(&[("a", 3), ("b", 1), ("?", 2), ("c", 2)]);
+        let view = View::default();
+        let shown = Shown::new(&view, &new, None);
+        let [a, b] = [&old, &new].map(|w| Side::find(w, "state", &shown).unwrap());
+        let columns = Axis::range(Tick(0)..Tick(8), Tick(1)..Tick(8), 7, 7).columns();
+        let boxes = |side, other| {
+            let apart = |column: &Column| start_of(column) == Tick(2);
+            let states = states(side, Some(other), &YAxis::new(&[a, b]), &columns, apart);
+            (states.into_iter())
+                .map(|s| (s.name, s.columns, s.is_shared, s.differs))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            boxes(a, b),
+            [
+                ("a".to_owned(), 0..1, true, false),
+                ("b".to_owned(), 1..3, false, true),
+                ("c".to_owned(), 5..7, true, false)
+            ]
+        );
+        assert_eq!(
+            boxes(b, a),
+            [
+                ("a".to_owned(), 0..2, true, true),
+                ("b".to_owned(), 2..3, false, false),
+                ("c".to_owned(), 5..7, true, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn too_many_names_are_a_crowd() {
+        let alone = hang(&[(0.0, 5.0), (6.0, 9.0)]);
+        assert_eq!((alone.depth(), alone.rows), (1, vec![0, 0]));
+        let two = hang(&[(0.0, 5.0), (3.0, 9.0), (20.0, 21.0)]);
+        assert_eq!((two.depth(), two.rows), (2, vec![1, 0, 0]));
+        let four: Vec<(f64, f64)> = [0.0, 1.0, 2.0, 3.0].map(|x| (x, x + 9.0)).to_vec();
+        assert_eq!(hang(&four[..3]).depth(), 3);
+        let crowd = hang(&[four, vec![(50.0, 51.0)]].concat());
+        assert_eq!((crowd.depth(), crowd.crowds.len()), (1, 1));
+        assert_eq!(crowd.crowds[0], 0..4);
+    }
+
+    proptest! {
+        #[test]
+        fn names_and_lines_are_free(names in proptest::collection::vec((0_u32..300, 1_u32..40), 0..30)) {
+            let mut names: Vec<(f64, f64)> = names
+                .iter()
+                .map(|(x, len)| (f64::from(*x), f64::from(x + len)))
+                .collect();
+            names.sort_by(|a, b| a.0.total_cmp(&b.0));
+            names.dedup_by_key(|name| name.0);
+            let hung = hang(&names);
+            let free: Vec<usize> = (0..names.len())
+                .filter(|i| !hung.crowds.iter().any(|crowd| crowd.contains(i)))
+                .collect();
+            for &i in &free {
+                prop_assert!(hung.rows[i] < MAX_ROWS);
+                for &j in free.iter().filter(|j| **j > i && names[**j].0 <= names[i].1) {
+                    // The name of i, and the line of j, which goes up to its own row.
+                    prop_assert!(hung.rows[j] < hung.rows[i]);
+                }
+            }
+        }
+    }
+}
