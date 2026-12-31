@@ -195,7 +195,8 @@ the same), or a stretch may be that narrow. Then a letter marks the place, and t
 the picture, for as short a time as it takes to see the difference clearly. Of a long stretch, that is its
 start: as long as the curve itself changes much more, a small distance stays invisible.
 
-There are at most four close-ups, one per signal. Other places have a line, made from the data alone: `temp:
+There are at most four close-ups, one per signal, with letters in the order of time, as what comes first may
+be the cause. Other places have a line, made from the data alone: `temp:
 differs 1500–1600 ms (by at most 0.1 °C)`. So do units, kinds and the end, which can't be drawn. The terminal
 is coarser, and its text is searched and copied, so there every signal that differs has a line, and the
 review tool can zoom.

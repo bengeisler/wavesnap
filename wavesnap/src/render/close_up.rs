@@ -77,18 +77,22 @@ impl Part {
 }
 
 impl<'a> CloseUp<'a> {
-    /// The first hidden place of each signal, for as many as there is room for.
+    /// The first hidden place of each signal, in the order of time, for as many as there is room for.
     pub(super) fn all(
         tracks: &'a [(&'a Track<'a>, Vec<PlotSpec>)],
         frame: &Frame,
         shown: &Range<Tick>,
         full: &Range<Tick>,
     ) -> Vec<Self> {
-        let hidden = tracks.iter().filter_map(|(track, specs)| {
-            let span = hidden(specs, frame, shown, MIN_VISIBLE)?;
-            Some((*track, best(track, &span, frame.width, full)?, span))
+        let mut hidden: Vec<(&Track, Range<Tick>)> = (tracks.iter())
+            .filter_map(|(track, specs)| Some((*track, hidden(specs, frame, shown, MIN_VISIBLE)?)))
+            .collect();
+        // From left to right, like the numbers of log entries: what comes first may be the cause.
+        hidden.sort_by_key(|(_, span)| span.start);
+        let clear = hidden.into_iter().filter_map(|(track, span)| {
+            Some((track, best(track, &span, frame.width, full)?, span))
         });
-        (hidden.take(MAX).zip('A'..))
+        (clear.take(MAX).zip('A'..))
             .map(|((track, part, span), letter)| CloseUp {
                 track,
                 letter,
@@ -400,6 +404,35 @@ mod tests {
             (x - log::RADIUS).abs() < 0.2 && width > 100.0 && above > log::RADIUS,
             "{x}"
         );
+    }
+
+    /// Letters follow the time, not the order of the signals.
+    #[test]
+    fn letters_go_from_left_to_right() {
+        let record = |faults: [u64; 5]| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let names = ["a", "b", "c", "d", "e"];
+            let signals = names.map(|name| rec.bool(name));
+            for t in 0..3000 {
+                rec.tick(t);
+                for (signal, fault) in signals.iter().zip(faults) {
+                    // So busy that nothing is folded.
+                    rec.set(*signal, t.is_multiple_of(2) != (t == fault));
+                }
+            }
+            rec.finish()
+        };
+        let (old, new) = (record([9999; 5]), record([2500, 100, 2000, 100, 1500]));
+        let svg = document_diff(&old, &new, &diff(&old, &new), &View::default()).text;
+        let named: Vec<(&str, &str)> = (parts(&svg).into_iter())
+            .map(|part| {
+                let mut texts = part.split("</text>").map(|t| t.rsplit_once('>').unwrap().1);
+                (texts.next().unwrap(), texts.next().unwrap())
+            })
+            .collect();
+        // At the same time, from top to bottom. The last one has no room.
+        assert_eq!(named, [("A", "b"), ("B", "d"), ("C", "e"), ("D", "c")]);
+        assert!(svg.contains(">a: differs tick 2500<"));
     }
 
     /// Kinds that can't share a plot have one each, with a caption.
