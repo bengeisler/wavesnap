@@ -29,7 +29,8 @@ use crate::value::{UNDEFINED, Value};
 /// - per trace: ticks strictly increasing, all before `end`
 /// - per trace: no value equals its predecessor; the first change is not `Undefined`
 ///   (every signal implicitly starts [`Value::Undefined`] at tick 0)
-/// - every value fits its signal's kind; only ints and reals have a tolerance
+/// - every value fits its signal's kind; only ints and reals have a tolerance, whose changes are before
+///   `end`
 /// - messages and log entries are in order, all before `end`
 ///
 /// `==` compares everything, including tolerances and the order of signals and enum labels. For what
@@ -398,6 +399,15 @@ impl Recording {
                 .map_err(|e| format!("{}: {e}", decl.path))?;
             decl.check_tolerance()
                 .map_err(|e| format!("{}: {e}", decl.path))?;
+            // One from the start on is fine even in an empty recording.
+            let end = self.end.max(Tick(1));
+            let mut before = (None, 0);
+            for &(tick, units) in decl.tolerance.changes() {
+                if before.0 >= Some(tick) || before.1 == units || tick >= end {
+                    return Err(format!("{}: tolerance not canonical at {tick}", decl.path));
+                }
+                before = (Some(tick), units);
+            }
             if !paths.insert(decl.path.as_str()) {
                 return Err(format!("{}: duplicate path", decl.path));
             }

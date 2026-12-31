@@ -12,9 +12,9 @@ use std::ops::Range;
 
 use super::layout::Column;
 use super::names::Names;
-use super::summary::{Visible, summary};
+use super::summary::{Visible, summary, within_tolerance};
 use crate::annotation::{AnnotationKind, measure, occurrences, resolve};
-use crate::diff::{Change, Diff};
+use crate::diff::{Change, Diff, deviations};
 use crate::format::escape::write_escaped;
 use crate::format::write::{format_duration, write_message};
 use crate::recording::{Event, Recording};
@@ -143,6 +143,15 @@ impl<'a> Side<'a> {
     }
 }
 
+/// Where the values of a changed signal are apart: in `spans`, where they differ, and also where they are
+/// within a tolerance but not the same.
+pub(super) fn spans_apart(old: Side, new: Side, spans: &[Range<Tick>]) -> Vec<Range<Tick>> {
+    if new.decl().tolerance.is_zero() || !same_type(old.decl(), new.decl()) {
+        return spans.to_vec();
+    }
+    deviations((old.w, old.id), (new.w, new.id))
+}
+
 /// How a one-sided track appears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Role {
@@ -164,7 +173,7 @@ pub(super) struct Track<'a> {
     pub(super) label: String,
     /// One-sided tracks.
     pub(super) sides: Vec<(Side<'a>, Role)>,
-    /// Changed signals: `(accepted, new, differing spans)`.
+    /// Changed signals: `(accepted, new, differing spans)`. Without spans, all is within the tolerance.
     pub(super) changed: Option<(Side<'a>, Side<'a>, &'a [Range<Tick>])>,
     /// Signals drawn as guide lines in this track's plots (int and real tracks only).
     pub(super) guides: Vec<Side<'a>>,
@@ -178,6 +187,17 @@ impl<'a> Track<'a> {
             label: view.names.signal(side.decl()),
             sides: vec![(side, role)],
             changed: None,
+            guides: Vec::new(),
+        }
+    }
+
+    /// A track with both sides, which differ in `spans`.
+    fn changed(old: Side<'a>, new: Side<'a>, spans: &'a [Range<Tick>], view: &Shown) -> Self {
+        Track {
+            path: new.decl().path.to_string(),
+            label: view.names.signal(new.decl()),
+            sides: Vec::new(),
+            changed: Some((old, new, spans)),
             guides: Vec::new(),
         }
     }
@@ -407,9 +427,10 @@ impl<'a> Picture<'a> {
         }
     }
 
-    /// The differing signals of `diff(old, new)`: all of them, also those that `view` doesn't show. With `context`, the signals that don't differ too, if
-    /// the view shows them. The order is that of the view, then that of `new` (removed signals after
-    /// the signal that preceded them).
+    /// The differing signals of `diff(old, new)`: all of them, also those that `view` doesn't show. If the
+    /// view shows them, also those that are within their tolerance but not the same, and with `context`,
+    /// the others. The order is that of the view, then that of `new` (removed signals after the signal that
+    /// preceded them).
     pub(super) fn of_diff(
         old: &'a Recording,
         new: &'a Recording,
@@ -431,24 +452,28 @@ impl<'a> Picture<'a> {
                 (Change::Added, _, Some(n)) => Track::of(n, Role::Added, view),
                 (Change::Changed { spans: s, .. }, Some(o), Some(n)) => {
                     spans.extend(s.iter().cloned());
-                    Track {
-                        path: n.decl().path.to_string(),
-                        label: view.names.signal(n.decl()),
-                        sides: Vec::new(),
-                        changed: Some((o, n, s.as_slice())),
-                        guides: Vec::new(),
-                    }
+                    Track::changed(o, n, s, view)
                 }
                 _ => continue,
             };
             tracks.push((path.to_owned(), track));
         }
         let shown = view.curves.select(new);
-        let mut tracks = if context {
-            with_context(old, new, view, &shown, tracks)
-        } else {
-            tracks.into_iter().map(|(_, t)| t).collect()
-        };
+        let mut within = Vec::new();
+        for n in shown.iter().map(|id| Side::new(new, *id, view)) {
+            let path = n.decl().path.as_str();
+            let Some(o) = Side::find(old, path, view).filter(|_| !n.decl().tolerance.is_zero())
+            else {
+                continue;
+            };
+            let apart = spans_apart(o, n, &[]);
+            if !apart.is_empty() && diff.signals.iter().all(|s| s.path != n.decl().path) {
+                within.push(within_tolerance(old, new, path, &apart));
+                tracks.push((path.to_owned(), Track::changed(o, n, &[], view)));
+            }
+        }
+        let others: &[SignalId] = if context { &shown } else { &[] };
+        let mut tracks = in_order(old, new, view, others, tracks);
         let rank: HashMap<&str, usize> = shown
             .iter()
             .map(|id| new.decl(*id).path.as_str())
@@ -459,6 +484,7 @@ impl<'a> Picture<'a> {
         }
         let tracks = attach_guides(new, view, tracks);
         let mut details = summary(old, new, diff, &Visible::default());
+        details.extend(within);
         let labels = TimeLabels::new(new.timebase(), old.end().max(new.end()));
         let focus = spans
             .iter()
@@ -488,7 +514,10 @@ impl<'a> Picture<'a> {
             .tracks
             .iter()
             .flat_map(|t| t.all_sides().into_iter().chain(t.guides.iter().copied()))
-            .flat_map(|s| s.w.trace(s.id).changes().iter().map(|(t, _)| *t))
+            .flat_map(|s| {
+                let values = s.w.trace(s.id).changes().iter().map(|(t, _)| *t);
+                values.chain(s.decl().tolerance.changes().iter().map(|(t, _)| *t))
+            })
             .chain(self.spans.iter().flat_map(|s| [s.start, s.end]))
             .chain(
                 self.lanes
@@ -505,7 +534,7 @@ impl<'a> Picture<'a> {
 /// The differing `tracks` merged with tracks for the other signals of `new` in `shown`, in `new`'s
 /// order. A removed signal goes after the signal that preceded it in `old` and
 /// still exists.
-fn with_context<'a>(
+fn in_order<'a>(
     old: &'a Recording,
     new: &'a Recording,
     view: &Shown,
@@ -897,19 +926,20 @@ impl YAxis {
         }
     }
 
-    /// The lowest and highest position that the tolerance of `new` allows where the accepted recording
-    /// has `value`; `None` unless both are ints or both reals. May reach beyond the axis.
+    /// The lowest and highest position that the tolerance of `new` allows at `tick`, where the accepted
+    /// recording has `value`; `None` unless both are ints or both reals. May reach beyond the axis.
     pub(super) fn tolerated(
         &self,
         old: &SignalDecl,
         value: &Value,
         new: &SignalDecl,
+        tick: Tick,
     ) -> Option<(f64, f64)> {
         if !same_type(old, new) {
             return None;
         }
         let tolerance = Number {
-            units: i128::from(new.tolerance),
+            units: i128::from(new.tolerance.at(tick)),
             prec: new.kind.decimals()?,
         };
         let (units, tolerance, prec) = Number::of(old, value)?.aligned(tolerance)?;

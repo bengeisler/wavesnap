@@ -14,7 +14,7 @@ use super::summary::{Visible, summary};
 use super::svg::{DARK, LIGHT};
 use super::{Drawing, TermOptions};
 use crate::align::{Pair, align};
-use crate::diff::{Diff, MessageDiff, same_value};
+use crate::diff::{Diff, MessageDiff, field_tolerance, same_value};
 use crate::recording::Recording;
 use crate::representation::{Block, Output};
 use crate::signal::{Kind, SignalDecl, SignalId};
@@ -590,7 +590,11 @@ fn arrow(
     };
     for &(decl, value) in &message.fields {
         let values = match find(&before.fields, decl).map(|i| before.fields[i]) {
-            Some((od, ov)) if same_value(ov, od, value, decl) => vec![(decl, value, Tone::Value)],
+            Some((od, ov))
+                if same_value(ov, od, value, decl, field_tolerance(decl, message.index)) =>
+            {
+                vec![(decl, value, Tone::Value)]
+            }
             Some((od, ov)) => vec![(od, ov, Tone::Old), (decl, value, Tone::New)],
             None => vec![(decl, value, Tone::New)],
         };
@@ -1084,8 +1088,8 @@ impl Compare<'_> {
                 let a = self.old.value_at(*old_id, *from);
                 let b = self.new.value_at(*new_id, *to);
                 // With a tolerance, further values may be noise.
-                let more = old_more == new_more || nd.tolerance > 0;
-                more && same_type(od, nd) && same_value(a, od, b, nd)
+                let more = old_more == new_more || !nd.tolerance.is_zero();
+                more && same_type(od, nd) && same_value(a, od, b, nd, nd.tolerance.at(*to))
             }
             _ => x == y,
         }
@@ -1098,7 +1102,9 @@ fn equal_fields(x: &SideRow, y: &SideRow) -> usize {
         return 0;
     };
     let same = |(od, ov): &(&SignalDecl, &Value)| {
-        (y.fields.iter()).any(|(nd, nv)| nd.path == od.path && same_value(ov, od, nv, nd))
+        (y.fields.iter()).any(|(nd, nv)| {
+            nd.path == od.path && same_value(ov, od, nv, nd, field_tolerance(nd, y.index))
+        })
     };
     x.fields.iter().filter(|field| same(field)).count()
 }

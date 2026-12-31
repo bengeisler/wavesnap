@@ -14,7 +14,7 @@ use super::layout::{Axis, Column, Piece};
 use super::names::Columns;
 use super::plot::{
     Lane, LaneItem, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, nice_step,
-    start_of, starts_sample, truncate, visible_span,
+    spans_apart, start_of, starts_sample, truncate, visible_span,
 };
 use super::{Drawing, TermOptions};
 use crate::diff::Diff;
@@ -447,9 +447,10 @@ fn track_lines(frame: &Frame, track: &Track, y_axes: &[TermAxis]) -> Vec<Line> {
     }
     if let Some((old, new, spans)) = track.changed {
         let in_span = |column: &Column| column_in(column, spans);
+        let spans = &spans_apart(old, new, spans);
         // Also where only one of them goes on.
         let common = old.w.end().min(new.w.end());
-        let apart = |column: &Column| in_span(column) || start_of(column) >= common;
+        let apart = |column: &Column| column_in(column, spans) || start_of(column) >= common;
         let old_paint = |column: &Column| {
             if apart(column) {
                 Paint::Red

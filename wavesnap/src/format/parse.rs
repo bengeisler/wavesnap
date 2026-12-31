@@ -18,7 +18,7 @@ use std::time::Duration;
 use super::error::{ErrorKind, ParseError};
 use super::lex::{LineError, Span, Token};
 use super::line::{
-    BodyLine, Item, SignalLine, body_line, header_line, signal_line, tolerance_line,
+    BodyLine, Item, SignalLine, ToleranceLine, body_line, header_line, signal_line, tolerance_line,
 };
 use super::{FORMAT_VERSION, Header, Snapshot};
 use crate::recording::builder::{BuildError, RecordingBuilder, SetOutcome};
@@ -40,7 +40,10 @@ pub(super) fn parse(text: &str) -> Result<Snapshot, ParseError> {
     let mut fields = RecordingBuilder::new(Timebase::ticks());
     declarations(&mut lines, &mut builder, &mut fields)?;
     let (end, end_line, end_span, messages) = body(&mut lines, &mut builder, &mut fields)?;
-    tolerances(&mut lines, &mut builder, &mut fields)?;
+    tolerances(
+        &mut lines,
+        &mut [(&mut builder, end), (&mut fields, Tick(messages))],
+    )?;
     let fields = fields
         .finish(Tick(messages))
         .map_err(|e| end_line.error(end_span.clone(), ErrorKind::Build(e)))?;
@@ -211,11 +214,11 @@ fn declarations(
     }
 }
 
-/// What follows `end`: nothing, or a blank line and `tolerance` lines.
+/// What follows `end`: nothing, or a blank line and `tolerance` lines. Signals and fields come with
+/// their ends.
 fn tolerances(
     lines: &mut Lines,
-    builder: &mut RecordingBuilder,
-    fields: &mut RecordingBuilder,
+    [signals, fields]: &mut [(&mut RecordingBuilder, Tick); 2],
 ) -> Result<(), ParseError> {
     let Some(blank) = lines.next() else {
         return Ok(());
@@ -229,7 +232,13 @@ fn tolerances(
         if !line.text.starts_with("tolerance ") {
             return Err(trailing(line));
         }
-        tolerance(line.text, builder, fields).map_err(|e| line.err(e))?;
+        let parsed = tolerance_line(line.text).map_err(|e| line.err(e))?;
+        let (builder, end) = if parsed.is_field {
+            &mut *fields
+        } else {
+            &mut *signals
+        };
+        tolerance(&parsed, builder, *end).map_err(|e| line.err(e))?;
         last = line;
     }
     if last.number == blank.number {
@@ -240,12 +249,10 @@ fn tolerances(
 
 /// Applies a `tolerance` line.
 fn tolerance(
-    line: &str,
-    signals: &mut RecordingBuilder,
-    fields: &mut RecordingBuilder,
+    parsed: &ToleranceLine,
+    builder: &mut RecordingBuilder,
+    end: Tick,
 ) -> Result<(), LineError> {
-    let parsed = tolerance_line(line)?;
-    let builder = if parsed.is_field { fields } else { signals };
     let unknown = || {
         fail(
             &parsed.path_span,
@@ -260,21 +267,29 @@ fn tolerance(
             "only numbers have a tolerance".into(),
         ));
     };
-    let value = parsed.value;
-    let units = parse_fixed(&value.text, decimals)
-        .filter(|units| *units > 0)
-        .ok_or_else(|| {
-            let expected = match decimals {
-                0 => "a positive whole number".to_owned(),
-                n => format!("a positive number with {n} decimal places"),
-            };
-            invalid(
-                &value.span,
-                format!("invalid tolerance `{}`, expected {expected}", value.text),
-            )
-        })?;
-    let (_, tolerance) = builder.unit_and_tolerance_mut(id).map_err(|_| unknown())?;
-    *tolerance = units;
+    let only = parsed.sections.len() == 1;
+    let mut after = None;
+    for (from, span, value) in &parsed.sections {
+        if after.is_some_and(|after| *from <= after || *from >= end.0) {
+            let message = "a tolerance must change after the one before and before the end";
+            return Err(invalid(span, message.into()));
+        }
+        after = Some(*from);
+        // Without any, there is no line.
+        let units = parse_fixed(&value.text, decimals)
+            .filter(|units| *units > 0 || (*units == 0 && !only))
+            .ok_or_else(|| {
+                let expected = match decimals {
+                    0 => "a positive whole number".to_owned(),
+                    n => format!("a positive number with {n} decimal places"),
+                };
+                invalid(
+                    &value.span,
+                    format!("invalid tolerance `{}`, expected {expected}", value.text),
+                )
+            })?;
+        (builder.set_tolerance(id, Tick(*from), units)).map_err(|_| unknown())?;
+    }
     Ok(())
 }
 
@@ -777,7 +792,7 @@ mod tests {
             prop_assert!(crate::diff(&parsed.recording, &snapshot.recording).is_empty());
             for decl in snapshot.recording.signals() {
                 let id = parsed.recording.lookup(decl.path.as_str()).unwrap();
-                prop_assert_eq!(parsed.recording.decl(id).tolerance, decl.tolerance);
+                prop_assert_eq!(&parsed.recording.decl(id).tolerance, &decl.tolerance);
             }
             prop_assert_eq!(parsed.to_string(), text);
         }

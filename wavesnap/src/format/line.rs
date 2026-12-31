@@ -38,13 +38,14 @@ pub(super) enum Item<'a> {
     },
 }
 
-/// `tolerance signal <path> <decimal>`, or the same with `field`.
+/// `tolerance signal <path> <decimal> @<tick> <decimal> ..`, or the same with `field` and `#<message>`.
 #[derive(Debug)]
 pub(super) struct ToleranceLine<'a> {
     pub(super) is_field: bool,
     pub(super) path: &'a str,
     pub(super) path_span: Span,
-    pub(super) value: Token,
+    /// The first one applies from 0.
+    pub(super) sections: Vec<(u64, Span, Token)>,
 }
 
 /// A line after the declarations.
@@ -162,13 +163,23 @@ pub(super) fn tolerance_line(line: &str) -> Result<ToleranceLine<'_>, LineError>
         return Err(c.expected("a signal path"));
     }
     c.expect(" ", "a space after the signal path")?;
-    let value = c.token("a decimal number")?;
-    c.expect_eol("end of line")?;
+    let mut sections = vec![(0, path_span.clone(), c.token("a decimal number")?)];
+    while !c.is_eol() {
+        let (mark, what) = if is_field {
+            (" #", "`#<message> <value>` or end of line")
+        } else {
+            (" @", "`@<tick> <value>` or end of line")
+        };
+        c.expect(mark, what)?;
+        let (from, span) = c.number("a number")?;
+        c.expect(" ", "a space before the tolerance")?;
+        sections.push((from, span, c.token("a decimal number")?));
+    }
     Ok(ToleranceLine {
         is_field,
         path,
         path_span,
-        value,
+        sections,
     })
 }
 

@@ -3,8 +3,10 @@
 use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::fmt;
+use std::ops::Range;
 use std::str::FromStr;
 
+use crate::time::Tick;
 use crate::view::Radix;
 
 /// Maximum number of decimal places of a [`Kind::Real`] signal.
@@ -262,6 +264,87 @@ impl fmt::Display for KindError {
     }
 }
 
+/// How far the values of a signal may differ from the accepted ones: one number for the whole recording, or
+/// another one per section, see [`Recorder::tolerance`](crate::Recorder::tolerance). The default is 0
+/// everywhere.
+///
+/// Numbers are in units of the last decimal place: 5 for 0.05 at `prec` 2.
+///
+/// ```
+/// use wavesnap::{Recorder, Tick, Timebase};
+///
+/// let mut rec = Recorder::new(Timebase::ticks());
+/// let pressure = rec.real("pressure", 2);
+/// rec.set(pressure, 0.2);
+/// rec.tolerance(pressure, 0.05);
+/// rec.tick(4);
+/// rec.tolerance(pressure, 0.2); // it rises
+/// let recording = rec.finish();
+///
+/// let tolerance = &recording.decl(pressure.id()).tolerance;
+/// assert_eq!((tolerance.at(Tick(3)), tolerance.at(Tick(4))), (5, 20));
+/// assert_eq!(tolerance.changes(), [(Tick(0), 5), (Tick(4), 20)]);
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Tolerance {
+    /// Strictly increasing ticks, no value equal to the one before, which is 0 at the start.
+    changes: Vec<(Tick, i64)>,
+}
+
+impl Tolerance {
+    /// The one that applies at `tick`.
+    #[must_use]
+    pub fn at(&self, tick: Tick) -> i64 {
+        let after = self.changes.partition_point(|(t, _)| *t <= tick);
+        after.checked_sub(1).map_or(0, |i| self.changes[i].1)
+    }
+
+    /// Where it changes, and to what. Empty if it is 0 everywhere.
+    #[must_use]
+    pub fn changes(&self) -> &[(Tick, i64)] {
+        &self.changes
+    }
+
+    /// Whether it is 0 everywhere, so all values are compared exactly.
+    #[must_use]
+    pub fn is_zero(&self) -> bool {
+        self.changes.is_empty()
+    }
+
+    /// Applies `units` from `tick` on, in place of what applied from there.
+    pub(crate) fn set_from(&mut self, tick: Tick, units: i64) {
+        self.changes.retain(|(t, _)| *t < tick);
+        if self.at(tick) != units {
+            self.changes.push((tick, units));
+        }
+    }
+
+    /// Divides all numbers, which must be multiples of `divisor`.
+    pub(crate) fn divide(&mut self, divisor: i64) {
+        for (_, units) in &mut self.changes {
+            debug_assert_eq!(*units % divisor, 0);
+            *units /= divisor;
+        }
+    }
+
+    /// The parts of `spans` where it is 0.
+    pub(crate) fn exact_in(&self, spans: &[Range<Tick>]) -> Vec<Range<Tick>> {
+        let mut out = Vec::new();
+        for span in spans {
+            let inside =
+                (self.changes.iter().map(|(t, _)| *t)).filter(|t| span.start < *t && *t < span.end);
+            let mut from = span.start;
+            for to in inside.chain([span.end]) {
+                if self.at(from) == 0 {
+                    out.push(from..to);
+                }
+                from = to;
+            }
+        }
+        out
+    }
+}
+
 /// A signal's name, type, unit and tolerance, as stored in a [`Recording`](crate::Recording).
 ///
 /// Usually created by the [`Recorder`](crate::Recorder); read via
@@ -272,7 +355,7 @@ impl fmt::Display for KindError {
 ///
 /// let decl = SignalDecl::new(SignalPath::new("pump.on")?, Kind::Bool);
 /// assert_eq!(decl.path.as_str(), "pump.on");
-/// assert_eq!((decl.unit, decl.tolerance), (None, 0));
+/// assert!(decl.unit.is_none() && decl.tolerance.is_zero());
 /// # Ok::<(), wavesnap::PathError>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -284,14 +367,13 @@ pub struct SignalDecl {
     pub kind: Kind,
     /// Physical unit, e.g. `bar`. Part of the data: `2 s` and `2 ms` have the same number.
     pub unit: Option<Box<str>>,
-    /// Allowed absolute difference of numbers ([`Kind::Int`] and [`Kind::Real`]), in units of the last
-    /// decimal place.
+    /// Allowed absolute difference of numbers ([`Kind::Int`] and [`Kind::Real`]).
     ///
     /// It decides how values are compared, and is not compared itself. The authority is the test:
     /// when a test compares against a snapshot, the tolerance of the new recording is used.
     /// Snapshot files repeat it, so that `cargo wavesnap` shows the same differences, but
     /// accepting a snapshot can never loosen it.
-    pub tolerance: i64,
+    pub tolerance: Tolerance,
 }
 
 impl SignalDecl {
@@ -302,15 +384,17 @@ impl SignalDecl {
             path,
             kind,
             unit: None,
-            tolerance: 0,
+            tolerance: Tolerance::default(),
         }
     }
 
     /// Checks that only numbers have a tolerance. Snapshot files can't express others.
     pub(crate) fn check_tolerance(&self) -> Result<(), String> {
         match self.kind.decimals() {
-            _ if self.tolerance == 0 => Ok(()),
-            Some(_) if self.tolerance < 0 => Err("negative tolerance".to_owned()),
+            _ if self.tolerance.is_zero() => Ok(()),
+            Some(_) if self.tolerance.changes.iter().any(|(_, units)| *units < 0) => {
+                Err("negative tolerance".to_owned())
+            }
             Some(_) => Ok(()),
             None => Err(format!(
                 "only numbers have a tolerance, this one is {}",

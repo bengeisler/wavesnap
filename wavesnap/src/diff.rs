@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use crate::align::{Pair, align};
 use crate::recording::{LogEntry, Message, Recording, Trace};
-use crate::signal::{Kind, SignalDecl, SignalId, SignalPath};
+use crate::signal::{Kind, SignalDecl, SignalId, SignalPath, Tolerance};
 use crate::time::{Tick, Timebase};
 use crate::value::{UNDEFINED, Value};
 
@@ -15,7 +15,7 @@ use crate::value::{UNDEFINED, Value};
 ///
 /// A snapshot test fails exactly if accepting the new recording would change the data in the
 /// [snapshot file](crate::format), except for **numbers within tolerance**: ints and reals are equal if
-/// `|old − new| ≤ tolerance`, with the tolerance taken from `new` (in a test, `new` comes from the
+/// `|old − new| ≤ tolerance`, with the tolerance that `new` has at that tick (in a test, `new` comes from the
 /// test code, which is the authority).
 ///
 /// | Difference | Reported as |
@@ -101,7 +101,8 @@ pub fn diff(old: &Recording, new: &Recording) -> Diff {
             Some(&old_id) => {
                 let od = old.decl(old_id);
                 let (kind, unit) = declaration(od, nd);
-                let spans = spans(old.trace(old_id), od, new.trace(new_id), nd, limit);
+                let traces = (old.trace(old_id), new.trace(new_id));
+                let spans = spans(traces.0, od, traces.1, nd, &nd.tolerance, limit);
                 if kind.is_some() || unit.is_some() || !spans.is_empty() {
                     signals.push(SignalDiff {
                         path: nd.path.clone(),
@@ -206,7 +207,8 @@ fn messages(old: &Recording, new: &Recording) -> Vec<MessageDiff> {
         let mut differ = Vec::new();
         let mut equal = 0;
         for (nd, value) in b {
-            let same = find(a, &nd.path).is_some_and(|k| same_value(a[k].1, a[k].0, value, nd));
+            let same = find(a, &nd.path)
+                .is_some_and(|k| same_value(a[k].1, a[k].0, value, nd, field_tolerance(nd, j)));
             if same {
                 equal += 1;
             } else {
@@ -248,6 +250,22 @@ fn messages(old: &Recording, new: &Recording) -> Vec<MessageDiff> {
             }
         })
         .collect()
+}
+
+/// How far the field `decl` of the message at position `index` may differ.
+pub(crate) fn field_tolerance(decl: &SignalDecl, index: usize) -> i64 {
+    decl.tolerance.at(Tick(index as u64))
+}
+
+/// Where the values of a number differ at all, even if the tolerance allows it.
+pub(crate) fn deviations(
+    old: (&Recording, SignalId),
+    new: (&Recording, SignalId),
+) -> Vec<Range<Tick>> {
+    let limit = old.0.end().min(new.0.end());
+    let (od, nd) = (old.0.decl(old.1), new.0.decl(new.1));
+    let traces = (old.0.trace(old.1), new.0.trace(new.1));
+    spans(traces.0, od, traces.1, nd, &Tolerance::default(), limit)
 }
 
 /// `position` of the field `open.position`.
@@ -430,18 +448,20 @@ fn same_kind(old: &Kind, new: &Kind) -> bool {
     matches!((old, new), (Kind::Enum { .. }, Kind::Enum { .. })) || old == new
 }
 
-/// Merges the change points of both traces and collects the stretches before `limit` where the
-/// values differ. Between two consecutive change points (of either trace) both values are
-/// constant, so one comparison per stretch suffices.
+/// Merges the change points of both traces and of the tolerance, and collects the stretches before `limit`
+/// where the values differ by more. Between two consecutive change points all three are constant, so one
+/// comparison per stretch suffices.
 fn spans(
     old: &Trace,
     od: &SignalDecl,
     new: &Trace,
     nd: &SignalDecl,
+    tolerance: &Tolerance,
     limit: Tick,
 ) -> Vec<Range<Tick>> {
     let (old_changes, new_changes) = (old.changes(), new.changes());
-    let (mut oi, mut ni) = (0, 0);
+    let (mut oi, mut ni, mut ti) = (0, 0, 0);
+    let mut allowed = 0;
     let (mut old_value, mut new_value) = (&UNDEFINED, &UNDEFINED);
     let mut out: Vec<Range<Tick>> = Vec::new();
     let mut t = Tick(0);
@@ -454,13 +474,16 @@ fn spans(
             new_value = v;
             ni += 1;
         }
-        let next = [old_changes.get(oi), new_changes.get(ni)]
-            .into_iter()
-            .flatten()
-            .map(|(tick, _)| *tick)
+        while let Some((_, units)) = tolerance.changes().get(ti).filter(|(tick, _)| *tick <= t) {
+            allowed = *units;
+            ti += 1;
+        }
+        let changes = [old_changes.get(oi), new_changes.get(ni)];
+        let next = (changes.into_iter().flatten().map(|(tick, _)| *tick))
+            .chain(tolerance.changes().get(ti).map(|(tick, _)| *tick))
             .min()
             .map_or(limit, |n| n.min(limit));
-        if !same_value(old_value, od, new_value, nd) {
+        if !same_value(old_value, od, new_value, nd, allowed) {
             match out.last_mut() {
                 Some(span) if span.end == t => span.end = next,
                 _ => out.push(t..next),
@@ -471,19 +494,25 @@ fn spans(
     out
 }
 
-/// Value equality as described on [`diff`].
-pub(crate) fn same_value(old: &Value, od: &SignalDecl, new: &Value, nd: &SignalDecl) -> bool {
+/// Value equality as described on [`diff`], with a tolerance in units of `nd`.
+pub(crate) fn same_value(
+    old: &Value,
+    od: &SignalDecl,
+    new: &Value,
+    nd: &SignalDecl,
+    tolerance: i64,
+) -> bool {
     match (old, new) {
         (Value::Undefined, Value::Undefined) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
-        (Value::Int(a), Value::Int(b)) => a.abs_diff(*b) <= u128::from(nd.tolerance.unsigned_abs()),
+        (Value::Int(a), Value::Int(b)) => a.abs_diff(*b) <= u128::from(tolerance.unsigned_abs()),
         (Value::Text(a), Value::Text(b)) => a == b,
         (Value::Enum(a), Value::Enum(b)) => label(od, *a) == label(nd, *b),
         (Value::Real(a), Value::Real(b)) => {
             let (Kind::Real { prec: pa }, Kind::Real { prec: pb }) = (&od.kind, &nd.kind) else {
                 unreachable!("recording invariant: real values only on real signals")
             };
-            reals_close(*a, *pa, *b, *pb, nd.tolerance)
+            reals_close(*a, *pa, *b, *pb, tolerance)
         }
         _ => false,
     }
@@ -659,7 +688,7 @@ pub(crate) mod tests {
     fn without_tolerance(w: &Recording) -> Recording {
         let mut signals = w.signals().to_vec();
         for s in &mut signals {
-            s.tolerance = 0;
+            s.tolerance = Tolerance::default();
         }
         let events = arbitrary::events(w).without_tolerance();
         arbitrary::build(
@@ -679,6 +708,7 @@ pub(crate) mod tests {
             old.decl(o),
             new.value_at(n, t),
             new.decl(n),
+            new.decl(n).tolerance.at(t),
         )
     }
 
@@ -813,6 +843,56 @@ pub(crate) mod tests {
         };
         let d = diff(&log(&entries), &log(&entries[1..]));
         assert_eq!((d.log_removed.len(), d.log_added.len()), (1, 0));
+    }
+
+    /// Values are constant, so only the tolerance decides where they differ.
+    #[test]
+    fn each_tick_has_its_own_tolerance() {
+        let record = |value: f64, sections: &[(u64, f64)]| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let p = rec.real("p", 2);
+            rec.set(p, value);
+            for (t, tolerance) in sections {
+                rec.tick(*t);
+                rec.tolerance(p, *tolerance);
+            }
+            rec.tick(9);
+            rec.finish()
+        };
+        let old = record(1.0, &[]);
+        let new = record(1.1, &[(0, 0.05), (2, 0.1), (4, 0.09), (6, 0.2)]);
+        let d = diff(&old, &new);
+        let [signal] = d.signals.as_slice() else {
+            panic!("{d:?}")
+        };
+        let Change::Changed { spans, .. } = &signal.change else {
+            panic!("{d:?}")
+        };
+        assert_eq!(*spans, [Tick(0)..Tick(2), Tick(4)..Tick(6)]);
+        // The accepted one has none.
+        assert_eq!(diff(&new, &old).signals.len(), 1);
+        let id = SignalId::from_index(0);
+        assert_eq!(deviations((&old, id), (&new, id)), [Tick(0)..Tick(10)]);
+        assert_eq!(deviations((&old, id), (&old, id)), []);
+    }
+
+    /// The tolerance of a field is that of the message.
+    #[test]
+    fn each_message_has_its_own_tolerance() {
+        let record = |position: u8| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            for tolerance in [5, 1] {
+                rec.message_with("a", "b", "open", &position, |s, p| {
+                    s.field("position", *p).tolerance(tolerance);
+                });
+            }
+            rec.finish()
+        };
+        let d = diff(&record(80), &record(82));
+        let [MessageDiff::Changed { new: 1, fields, .. }] = d.messages.as_slice() else {
+            panic!("{d:?}")
+        };
+        assert_eq!(**fields, ["position".into()]);
     }
 
     #[test]

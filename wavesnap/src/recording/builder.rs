@@ -256,25 +256,41 @@ impl RecordingBuilder {
             .ok_or(BuildError::UnknownSignal(id))
     }
 
-    /// Mutable access to a signal's unit and tolerance, which may change at any time. The
-    /// tolerance must still fit the signal's kind afterwards ([`SignalDecl::check_tolerance`]).
-    pub(crate) fn unit_and_tolerance_mut(
-        &mut self,
-        id: SignalId,
-    ) -> Result<(&mut Option<Box<str>>, &mut i64), BuildError> {
-        let decl = self
-            .signals
-            .get_mut(id.index())
-            .ok_or(BuildError::UnknownSignal(id))?;
-        Ok((&mut decl.unit, &mut decl.tolerance))
+    /// Mutable access to a signal's unit, which may change at any time.
+    pub(crate) fn unit_mut(&mut self, id: SignalId) -> Result<&mut Option<Box<str>>, BuildError> {
+        let decl = (self.signals.get_mut(id.index())).ok_or(BuildError::UnknownSignal(id))?;
+        Ok(&mut decl.unit)
     }
 
-    /// The values of a real signal's change points, without undefined ones.
-    pub(crate) fn reals(&self, id: SignalId) -> impl Iterator<Item = i64> + '_ {
-        self.traces[id.index()].iter().filter_map(|(_, v)| match v {
-            Value::Real(x) => Some(*x),
-            _ => None,
-        })
+    /// Applies a tolerance from `tick` on. It must fit the signal's kind ([`SignalDecl::check_tolerance`]).
+    pub(crate) fn set_tolerance(
+        &mut self,
+        id: SignalId,
+        tick: Tick,
+        units: i64,
+    ) -> Result<(), BuildError> {
+        let decl = (self.signals.get_mut(id.index())).ok_or(BuildError::UnknownSignal(id))?;
+        decl.tolerance.set_from(tick, units);
+        Ok(())
+    }
+
+    /// Whether the signal has a value before the cursor.
+    pub(crate) fn has_past(&self, id: SignalId) -> bool {
+        let trace = self.traces.get(id.index());
+        trace.is_some_and(|t| t.first().is_some_and(|(tick, _)| *tick < self.cursor))
+    }
+
+    /// The values of a real signal that are compared exactly at some tick, as the tolerance is 0 there.
+    pub(crate) fn exact_reals(&self, id: SignalId) -> Vec<i64> {
+        let tolerance = &self.signals[id.index()].tolerance;
+        let trace = &self.traces[id.index()];
+        let ends = trace.iter().skip(1).map(|(tick, _)| *tick);
+        (trace.iter().zip(ends.chain([Tick(u64::MAX)])))
+            .filter_map(|((from, value), end)| match value {
+                Value::Real(x) if !tolerance.exact_in(&[*from..end]).is_empty() => Some(*x),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Changes a real signal to `prec` decimal places, dividing its values and tolerance by
@@ -284,8 +300,7 @@ impl RecordingBuilder {
         let decl = &mut self.signals[id.index()];
         debug_assert!(matches!(decl.kind, Kind::Real { .. }));
         decl.kind = Kind::Real { prec };
-        debug_assert_eq!(decl.tolerance % divisor, 0);
-        decl.tolerance /= divisor;
+        decl.tolerance.divide(divisor);
         let trace = &mut self.traces[id.index()];
         for (_, value) in trace.iter_mut() {
             if let Value::Real(x) = value {
@@ -488,7 +503,7 @@ mod tests {
     fn only_numbers_have_a_tolerance() {
         let mut b = builder();
         let mut on = bool_decl("on");
-        on.tolerance = 1;
+        on.tolerance.set_from(Tick(0), 1);
         assert_eq!(
             b.declare(on).unwrap_err().to_string(),
             "signal `on`: only numbers have a tolerance, this one is bool"
@@ -500,12 +515,12 @@ mod tests {
                 bits: 16,
             },
         );
-        raw.tolerance = -1;
+        raw.tolerance.set_from(Tick(0), -1);
         assert_eq!(
             b.declare(raw.clone()).unwrap_err().to_string(),
             "signal `raw`: negative tolerance"
         );
-        raw.tolerance = 1;
+        raw.tolerance.set_from(Tick(0), 1);
         assert!(b.declare(raw).is_ok());
     }
 

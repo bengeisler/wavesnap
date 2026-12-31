@@ -180,6 +180,18 @@ fn places(labels: &TimeLabels, spans: &[Range<Tick>]) -> String {
     }
 }
 
+/// The line for a signal whose values are apart in `spans`, but nowhere by more than the tolerance.
+pub(super) fn within_tolerance(
+    old: &Recording,
+    new: &Recording,
+    path: &str,
+    spans: &[Range<Tick>],
+) -> String {
+    let most = largest_difference(old, new, path, spans);
+    let most = most.map_or_else(String::new, |m| format!(" (by at most {m})"));
+    format!("{path}: differs within the tolerance{most}")
+}
+
 /// The largest difference between the values of the signal within `spans`, with its unit. `None` if
 /// it isn't a number everywhere, or an int without a tolerance: that may be a step or a status word,
 /// where a distance means nothing.
@@ -191,7 +203,7 @@ fn largest_difference(
 ) -> Option<String> {
     let (o, n) = (old.lookup(path)?, new.lookup(path)?);
     let (old_decl, new_decl) = (old.decl(o), new.decl(n));
-    let exact_int = matches!(new_decl.kind, Kind::Int { .. }) && new_decl.tolerance == 0;
+    let exact_int = matches!(new_decl.kind, Kind::Int { .. }) && new_decl.tolerance.is_zero();
     if exact_int || !same_type(old_decl, new_decl) {
         return None;
     }

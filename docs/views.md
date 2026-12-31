@@ -289,8 +289,8 @@ et: differs 50–130 ms, 180–240 ms (by at most 50 ms)
   the same. Other ints may be step numbers or status words, where a distance means nothing.
 - A line names five stretches, then how many more there are and where the last one is.
 - Units, kinds, log entries, the end and the time per tick have their own lines: `temp: unit °C → K`.
-- With a tolerance, differences within it are left out. The image shows it as a band around the accepted
-  curve.
+- With a tolerance, stretches within it are left out. The image shows it as a band around the accepted
+  curve, and every deviation in red and green. A signal that is nowhere outside has a line that says so.
 - Signals are compared at the same time. Nothing is shifted to make it match.
 - The exact values are in the review tool, under the time cursor, and in the `.wave` files.
 

@@ -89,13 +89,25 @@ pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::
     let mut first = true;
     let signals = ids.iter().map(|&id| ("signal", w.decl(id)));
     for (what, decl) in signals.chain(fields.into_iter().map(|decl| ("field", decl))) {
-        if let (Some(decimals), 1..) = (decl.kind.decimals(), decl.tolerance) {
+        if let (Some(decimals), [(start, _), ..]) = (decl.kind.decimals(), decl.tolerance.changes())
+        {
             if first {
                 out.write_char('\n')?;
                 first = false;
             }
-            let tolerance = format_fixed(decl.tolerance, decimals);
-            writeln!(out, "tolerance {what} {} {tolerance}", decl.path)?;
+            write!(out, "tolerance {what} {}", decl.path)?;
+            if *start > Tick(0) {
+                write!(out, " {}", format_fixed(0, decimals))?;
+            }
+            for (tick, units) in decl.tolerance.changes() {
+                match (tick, what) {
+                    (Tick(0), _) => {}
+                    (Tick(index), "field") => write!(out, " #{index}")?,
+                    _ => write!(out, " {tick}")?,
+                }
+                write!(out, " {}", format_fixed(*units, decimals))?;
+            }
+            out.write_char('\n')?;
         }
     }
     Ok(())

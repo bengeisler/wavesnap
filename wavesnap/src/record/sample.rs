@@ -92,7 +92,7 @@ struct Slot {
     label: Option<(String, u32)>,
 }
 
-/// Options set on a [`Field`] guard. Applied when the signal is declared.
+/// Options set on a [`Field`] guard. Applied when the signal is declared, the tolerance at each sample.
 #[doc(hidden)]
 #[derive(Default, Clone)]
 pub struct Opts {
@@ -346,6 +346,21 @@ impl<'r> Sampler<'r> {
         opts: &Opts,
         location: &Location<'_>,
     ) -> usize {
+        let pos = self.slot(kind, opts, location);
+        if let Some(tolerance) = opts.tolerance {
+            let id = self.state.slots[pos].id;
+            (self.rec.apply_tolerance(id, tolerance)).unwrap_or_else(|e| fail_at(location, e));
+        }
+        pos
+    }
+
+    /// The next slot. Declares its signal if it is new.
+    fn slot(
+        &mut self,
+        kind: impl FnOnce() -> Result<Kind, String>,
+        opts: &Opts,
+        location: &Location<'_>,
+    ) -> usize {
         let pos = self.pos;
         self.pos += 1;
         if self
@@ -369,7 +384,8 @@ impl<'r> Sampler<'r> {
             let mut decl = SignalDecl::new(path, kind);
             decl.unit.clone_from(&opts.unit);
             self.rec
-                .declare_decl(decl, opts.tolerance)
+                .builder
+                .declare(decl)
                 .unwrap_or_else(|e| fail_at(location, e))
         };
         let slot = Slot {
@@ -475,18 +491,39 @@ impl<V: SampleValue> Field<'_, '_, V> {
 
     /// Allowed absolute difference when comparing an int or real signal, with at most `prec` decimal
     /// places (see [`Recorder::tolerance`]). The default is 0: exact match, for reals after rounding.
+    /// Unlike the other options, it may be another one at each sample.
     ///
     /// ```
-    /// use wavesnap::{Recorder, Timebase};
+    /// use wavesnap::{Recorder, Tick, Timebase};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// rec.sample_with("", &1.25, |s, p| { s.field("p", *p).prec(2).tolerance(0.05); });
     /// let w = rec.finish();
-    /// assert_eq!(w.decl(w.lookup("p").unwrap()).tolerance, 5);
+    /// assert_eq!(w.decl(w.lookup("p").unwrap()).tolerance.at(Tick(0)), 5);
     /// ```
     ///
     /// With the [`sample!`](crate::sample!) macro: `pressure: prec(2).tolerance(0.05)`, or
-    /// `raw_level: tolerance(50)` for an integer, whose tolerance must be a whole number.
+    /// `raw_level: tolerance(50)` for an integer, whose tolerance must be a whole number. It can depend on
+    /// the state:
+    ///
+    /// ```
+    /// use wavesnap::{Recorder, Tick, Timebase, sample};
+    ///
+    /// struct Tank { filling: bool, level: f64 }
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// for (t, tank) in [(0, Tank { filling: true, level: 3.1 }), (1, Tank { filling: false, level: 4.0 })] {
+    ///     rec.tick(t);
+    ///     rec.sample_with("tank", &tank, |s, t| {
+    ///         sample!(s, t => { filling, level: prec(1).tolerance(if t.filling { 0.5 } else { 0.1 }) });
+    ///     });
+    /// }
+    /// let w = rec.finish();
+    /// let tolerance = &w.decl(w.lookup("tank.level").unwrap()).tolerance;
+    /// assert_eq!((tolerance.at(Tick(0)), tolerance.at(Tick(1))), (5, 1));
+    /// ```
+    ///
+    /// Record that state as well, as here `filling`: if it lasts longer, so does the tolerance.
     #[allow(
         clippy::return_self_not_must_use,
         reason = "dropping the guard writes the value; `s.field(..).prec(2);` must not warn"
@@ -1429,7 +1466,10 @@ mod tests {
             s.field("p", *v).prec(2).tolerance(0.05);
         });
         let w = rec.finish();
-        assert_eq!(w.decl(w.lookup("p").unwrap()).tolerance, 5);
+        assert_eq!(
+            w.decl(w.lookup("p").unwrap()).tolerance.changes(),
+            [(Tick(0), 5)]
+        );
     }
 
     #[test]
@@ -1450,12 +1490,39 @@ mod tests {
         });
         let w = rec.finish();
         let tolerances: Vec<_> = (w.signals().iter())
-            .map(|d| (d.path.as_str(), d.tolerance))
+            .map(|d| (d.path.as_str(), d.tolerance.at(Tick(0))))
             .collect();
         assert_eq!(
             tolerances,
             [("p", 3), ("raw", 50), ("raws.0", 2), ("raws.1", 2)]
         );
+    }
+
+    /// Durations get the largest unit in which all that matters is whole: the tolerances, and the values
+    /// that are compared exactly.
+    #[test]
+    fn a_duration_keeps_what_is_compared_exactly() {
+        let unit = |tolerances: [f64; 2]| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            for (t, tolerance) in (0..).zip(tolerances) {
+                rec.tick(t);
+                let d = Duration::from_micros(2_000_300 + 1_000_000 * t);
+                rec.sample_with("", &d, |s, d| drop(s.field("d", *d).tolerance(tolerance)));
+            }
+            let w = rec.finish();
+            let decl = &w.signals()[0];
+            (
+                decl.unit.as_deref().map(str::to_owned),
+                decl.tolerance.changes().to_vec(),
+            )
+        };
+        let (s, us) = (Some("s".to_owned()), Some("us".to_owned()));
+        assert_eq!(unit([1.0, 2.0]), (s, vec![(Tick(0), 1), (Tick(1), 2)]));
+        assert_eq!(
+            unit([1.0, 0.0]),
+            (us.clone(), vec![(Tick(0), 1_000_000), (Tick(1), 0)])
+        );
+        assert_eq!(unit([0.0, 1.0]), (us, vec![(Tick(1), 1_000_000)]));
     }
 
     #[test]

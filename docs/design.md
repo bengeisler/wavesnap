@@ -145,6 +145,10 @@ decimals than the signal is an error, for ints any fraction: rounding it to 0 wo
 A passing test doesn't rewrite its snapshot, not even within the tolerance. Values can't creep that
 way.
 
+**A tolerance applies until the next one**, like a value, as a signal may be noisy while it rises and has to
+be exact once it has settled. `sample!` evaluates it at each sample, so it can depend on the state. Then
+that state should be recorded as well: if it lasts longer in the new recording, so does the tolerance.
+
 There is no tolerance in time (an edge some ticks later).
 
 Messages are a sequence and are compared like the lines of a text: matched by sender, receiver and name in
@@ -183,9 +187,10 @@ differs 1500–1600 ms (by at most 0.1 °C)`. The lines are made from the data a
 can't show: 36.0 and 35.9 look the same in a curve.
 
 A tolerance is drawn as a band around the accepted curve, so it is visible where the new one leaves it.
-Such plots need no other mark. Without one, the background is gray where values differ, as 36.0 and 35.9
-look the same. It
-doesn't stretch the y-axis: the band is cut at the edge of the plot, the new curve never is. The terminal
+Within the band, the curves are red and green as well wherever they are apart: the colors say that values
+aren't the same, the band says whether that is allowed. For the same reason, a signal that only differs
+within its tolerance is drawn if the test fails because of another one. Where there is no band, the
+background is gray where values differ, as 36.0 and 35.9 look the same. The band doesn't stretch the y-axis: the band is cut at the edge of the plot, the new curve never is. The terminal
 has too few dots for it.
 
 Values are compared at the same time, nothing is shifted to make it match. A list that recognized shifts

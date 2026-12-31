@@ -44,5 +44,5 @@ signal state enum
 end @18446744073709551615
 
 tolerance signal count 2
-tolerance signal level 0.05
+tolerance signal level 0.05 @1 0.20
 tolerance signal mask 50

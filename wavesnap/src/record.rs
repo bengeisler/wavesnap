@@ -318,25 +318,12 @@ impl Recorder {
             Err(e) => fail(format_args!("invalid signal path {path:?}: {e}")),
         };
         Signal {
-            id: ok(self.declare_decl(SignalDecl::new(path, kind), None)),
+            id: ok(self.builder.declare(SignalDecl::new(path, kind))),
             _type: PhantomData,
         }
     }
 
-    /// Declares through the builder, then applies `tolerance` (a chained `.tolerance()`).
-    /// The one declaration path for both typed handles and the sampler.
-    fn declare_decl(
-        &mut self,
-        decl: SignalDecl,
-        tolerance: Option<f64>,
-    ) -> Result<SignalId, String> {
-        let id = self.builder.declare(decl).map_err(|e| e.to_string())?;
-        if let Some(tolerance) = tolerance {
-            self.apply_tolerance(id, tolerance)?;
-        }
-        Ok(id)
-    }
-
+    /// Applies `tolerance` from the current tick on, or from the start if there is no value yet.
     fn apply_tolerance(&mut self, id: SignalId, tolerance: f64) -> Result<(), String> {
         let decl = self.builder.decl(id).map_err(|e| e.to_string())?;
         let Some(decimals) = decl.kind.decimals() else {
@@ -376,12 +363,15 @@ impl Recorder {
                 }
             });
         }
-        let (_, tolerance) = self
-            .builder
-            .unit_and_tolerance_mut(id)
-            .map_err(|e| e.to_string())?;
-        *tolerance = units;
-        Ok(())
+        // Before the first value, there is nothing to compare, and the file is shorter.
+        let from = if self.builder.has_past(id) {
+            self.builder.cursor()
+        } else {
+            Tick(0)
+        };
+        self.builder
+            .set_tolerance(id, from, units)
+            .map_err(|e| e.to_string())
     }
 
     /// Declares a bool signal.
@@ -527,29 +517,35 @@ impl Recorder {
     #[track_caller]
     pub fn unit<T>(&mut self, signal: Signal<T>, unit: &str) {
         ok(one_line("unit", unit));
-        let (current, _) = ok(self.builder.unit_and_tolerance_mut(signal.id));
+        let current = ok(self.builder.unit_mut(signal.id));
         *current = Some(unit.into());
     }
 
     /// Sets the allowed absolute difference of an int or real signal when comparing: at each tick, the
-    /// new value may differ from the accepted one by at most this, in either direction. It is the same
-    /// for the whole recording. Reals are rounded to the signal's `prec` before they are compared.
+    /// new value may differ from the accepted one by at most this, in either direction. Reals are rounded
+    /// to the signal's `prec` before they are compared. The default is 0: exact match, for reals after
+    /// rounding.
     ///
-    /// Values within the tolerance of the accepted snapshot count as equal. The default is 0:
-    /// exact match, for reals after rounding. The test, not the snapshot file, is the authority, see
-    /// [`SignalDecl::tolerance`](crate::SignalDecl::tolerance).
+    /// Like a value, it applies from the current tick until another one is set. Set before the first
+    /// value and never again, it is the same for the whole recording. The test, not the snapshot file, is
+    /// the authority, see [`SignalDecl::tolerance`](crate::SignalDecl::tolerance).
     ///
     /// ```
-    /// use wavesnap::{Recorder, Timebase};
+    /// use wavesnap::{Recorder, Tick, Timebase};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let p = rec.real("pump.pressure", 2);
     /// rec.tolerance(p, 0.05);
-    /// let raw = rec.int::<u16>("pump.raw_level");
-    /// rec.tolerance(raw, 50);
+    /// for t in 0..30 {
+    ///     rec.tick(t);
+    ///     // Loose while the pressure rises.
+    ///     rec.tolerance(p, if (4..14).contains(&t) { 0.2 } else { 0.05 });
+    ///     rec.set(p, 1.5);
+    /// }
     /// let recording = rec.finish();
-    /// assert_eq!(recording.decl(p.id()).tolerance, 5); // in units of 0.01
-    /// assert_eq!(recording.decl(raw.id()).tolerance, 50);
+    /// let tolerance = &recording.decl(p.id()).tolerance;
+    /// assert_eq!(tolerance.at(Tick(3)), 5); // in units of 0.01
+    /// assert_eq!(tolerance.at(Tick(4)), 20);
     /// ```
     ///
     /// # Panics
@@ -780,11 +776,16 @@ impl Recorder {
     #[track_caller]
     pub fn finish(mut self) -> Recording {
         for (id, unit) in std::mem::take(&mut self.durations) {
-            // With a tolerance, the values don't matter: tiny differences must not change the file.
-            let nanos: Vec<i64> = match self.decl(id).tolerance {
-                0 => self.builder.reals(id).collect(),
-                tolerance => vec![tolerance],
-            };
+            // Where there is a tolerance, the values don't matter: tiny differences must not change the
+            // file.
+            let tolerances = self
+                .decl(id)
+                .tolerance
+                .changes()
+                .iter()
+                .map(|(_, units)| *units);
+            let mut nanos: Vec<i64> = tolerances.filter(|units| *units != 0).collect();
+            nanos.extend(self.builder.exact_reals(id));
             let (unit, prec, divisor) = if let Some(unit) = unit {
                 let (prec, divisor) = sample::duration_prec(&unit, nanos);
                 (unit, prec, divisor)
@@ -793,7 +794,7 @@ impl Recorder {
                 (unit.into(), 0, divisor)
             };
             self.builder.rescale_real(id, prec, divisor);
-            let (current, _) = ok(self.builder.unit_and_tolerance_mut(id));
+            let current = ok(self.builder.unit_mut(id));
             *current = Some(unit);
         }
         if let Some(fields) = self.fields.take() {
@@ -999,7 +1000,7 @@ mod tests {
         r.tolerance(p, 0.05);
         let w = r.finish();
         assert_eq!(w.decl(p.id()).unit.as_deref(), Some("bar"));
-        assert_eq!(w.decl(p.id()).tolerance, 5);
+        assert_eq!(w.decl(p.id()).tolerance.changes(), [(Tick(0), 5)]);
     }
 
     #[test]
@@ -1100,7 +1101,7 @@ mod tests {
             let mut r = Recorder::new(Timebase::ticks());
             let p = r.real("p", prec);
             r.apply_tolerance(p.id, tolerance)?;
-            Ok(r.finish().signals()[0].tolerance)
+            Ok(r.finish().signals()[0].tolerance.at(Tick(0)))
         };
         let error = |text: &str| Err(text.to_owned());
         assert_eq!(tolerance(2, 0.05), Ok(5));
@@ -1119,6 +1120,41 @@ mod tests {
             tolerance(2, 1.0 / 3.0),
             error("signal `p`: tolerance 0.3333333333333333 has too many decimal places")
         );
+    }
+
+    #[test]
+    fn a_tolerance_applies_until_the_next_one() {
+        let mut r = Recorder::new(Timebase::ticks());
+        r.tick(2);
+        let p = r.real("p", 2);
+        r.tolerance(p, 0.05); // before the first value: from the start
+        r.set(p, 1.0);
+        r.tick(4);
+        r.tolerance(p, 0.2);
+        r.tolerance(p, 0.3); // the last one counts
+        r.tick(6);
+        r.tolerance(p, 0.3); // no change
+        r.tick(8);
+        r.tolerance(p, 0);
+        let w = r.finish();
+        let tolerance = &w.decl(p.id()).tolerance;
+        assert_eq!(
+            tolerance.changes(),
+            [(Tick(0), 5), (Tick(4), 30), (Tick(8), 0)]
+        );
+        let at = |t| tolerance.at(Tick(t));
+        assert_eq!(
+            (at(0), at(3), at(4), at(7), at(8), at(99)),
+            (5, 5, 30, 30, 0, 0)
+        );
+        // Back to the one before is no change either.
+        let mut r = Recorder::new(Timebase::ticks());
+        let n = r.int::<u8>("n");
+        r.set(n, 1);
+        r.tick(1);
+        r.tolerance(n, 2);
+        r.tolerance(n, 0);
+        assert!(r.finish().decl(n.id()).tolerance.is_zero());
     }
 
     #[test]

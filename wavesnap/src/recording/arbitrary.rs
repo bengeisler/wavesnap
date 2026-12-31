@@ -15,7 +15,7 @@ use super::{Event, Recording};
 use crate::annotation::Edge;
 use crate::format::{Header, Snapshot};
 use crate::sequence::Sequence;
-use crate::signal::{Kind, SignalDecl, SignalId, SignalPath};
+use crate::signal::{Kind, SignalDecl, SignalId, SignalPath, Tolerance};
 use crate::time::{Tick, Timebase};
 use crate::value::Value;
 use crate::view::{Interpolation, Plot, Radix, Scale, View};
@@ -73,7 +73,7 @@ fn timebase() -> impl Strategy<Value = Timebase> {
 }
 
 /// A declaration for signal `i`: every other one inside group `grp`.
-fn decl(i: usize, kind: Kind, unit: Option<&str>, tolerance: bool) -> SignalDecl {
+fn decl(i: usize, kind: Kind, unit: Option<&str>, tolerance: &[(u64, i64)]) -> SignalDecl {
     let path = if i.is_multiple_of(2) {
         format!("sig{i}")
     } else {
@@ -81,8 +81,10 @@ fn decl(i: usize, kind: Kind, unit: Option<&str>, tolerance: bool) -> SignalDecl
     };
     let mut decl = SignalDecl::new(SignalPath::new(&path).unwrap(), kind);
     decl.unit = unit.map(Into::into);
-    if tolerance && decl.kind.decimals().is_some() {
-        decl.tolerance = 5;
+    if decl.kind.decimals().is_some() {
+        for &(tick, units) in tolerance {
+            decl.tolerance.set_from(Tick(tick), units);
+        }
     }
     decl
 }
@@ -109,7 +111,7 @@ pub(crate) enum Entry {
 impl Events {
     pub(crate) fn without_tolerance(mut self) -> Self {
         for field in &mut self.fields {
-            field.tolerance = 0;
+            field.tolerance = Tolerance::default();
         }
         self
     }
@@ -256,7 +258,7 @@ fn field_decls() -> Vec<SignalDecl> {
         decl("open.ramp.up", Kind::Real { prec: 2 }),
         decl("ack.position", int),
     ];
-    fields[0].tolerance = 5;
+    fields[0].tolerance.set_from(Tick(0), 5);
     fields[2].unit = Some("ms".into());
     fields
 }
@@ -457,12 +459,15 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
         })
 }
 
+/// Where a tolerance changes, counted from the first possible change of a value. None, one, or several.
+const TOLERANCES: &[&[(u64, i64)]] = &[&[], &[(0, 5)], &[(0, 1), (2, 0), (4, 5)], &[(3, 5)]];
+
 /// Arbitrary recordings with 0–4 signals of every kind, without events.
 fn plain_recording() -> impl Strategy<Value = Recording> {
     let signal = (
         kind(),
         prop::option::of(prop::sample::select(vec!["bar", "m s", ""])),
-        any::<bool>(),
+        prop::sample::select(TOLERANCES),
     );
     (
         vec(signal, 0..5),
@@ -484,11 +489,6 @@ fn plain_recording() -> impl Strategy<Value = Recording> {
             )
         })
         .prop_map(|(signals, raw, timebase, base, extra)| {
-            let decls: Vec<_> = signals
-                .into_iter()
-                .enumerate()
-                .map(|(i, (k, unit, tolerance))| decl(i, k, unit, tolerance))
-                .collect();
             let traces: Vec<_> = raw.into_iter().map(|r| canonical(base, r)).collect();
             let last = traces
                 .iter()
@@ -496,6 +496,15 @@ fn plain_recording() -> impl Strategy<Value = Recording> {
                 .map(|(t, _)| t.0)
                 .max();
             let end = last.map_or(0, |t| t + 1) + extra;
+            let sections = |tolerance: &[(u64, i64)]| -> Vec<(u64, i64)> {
+                let from =
+                    |(tick, units): &(u64, i64)| (if *tick == 0 { 0 } else { base + tick }, *units);
+                let sections = tolerance.iter().map(from);
+                sections.filter(|(tick, _)| *tick < end).collect()
+            };
+            let decls: Vec<_> = (signals.into_iter().enumerate())
+                .map(|(i, (k, unit, tolerance))| decl(i, k, unit, &sections(tolerance)))
+                .collect();
             build(timebase, decls, &traces, &Events::default(), Tick(end))
         })
 }

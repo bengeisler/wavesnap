@@ -151,7 +151,7 @@ pub use recording::{LogEntry, Message, Recording, Trace};
 pub use representation::{Curve, Cut, Output, Representation, Row, Section};
 pub use runtime::{Outcome, assert_snapshot, check};
 pub use sequence::Sequence;
-pub use signal::{Kind, MAX_PREC, PathError, SignalDecl, SignalId, SignalPath};
+pub use signal::{Kind, MAX_PREC, PathError, SignalDecl, SignalId, SignalPath, Tolerance};
 pub use table::Table;
 pub use time::{Tick, TimeUnit, Timebase};
 pub use value::Value;
