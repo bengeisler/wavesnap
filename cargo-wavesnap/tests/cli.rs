@@ -184,15 +184,9 @@ fn from_failing_to_accepted() {
 
     let (passed, text) = run(5);
     assert!(!passed, "{text}");
-    assert!(
-        text.contains("2 ticks later: pump.on from tick 3"),
-        "{text}"
-    );
+    assert!(text.contains("pump.on: differs ticks 3–4"), "{text}");
     let (_, text) = wavesnap(&dir.0, &["review", "--plain"]);
-    assert!(
-        text.contains("2 ticks later: pump.on from tick 3"),
-        "{text}"
-    );
+    assert!(text.contains("pump.on: differs ticks 3–4"), "{text}");
     assert!(run(3).0, "nothing accepted yet");
     assert!(!run(5).0);
     wavesnap(&dir.0, &["accept"]);

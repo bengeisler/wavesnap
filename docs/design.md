@@ -44,8 +44,7 @@ Every arrow except the `Recorder` is a pure function over public, read-only data
 | `view` | how a recording is shown: titles, plots and their options |
 | `annotation` | edges of signals; markers and rulers |
 | `format` | the `.wave` format: writer, parser, errors |
-| `diff` | comparison: does a test pass, and where do values differ |
-| `changes` | the change list: what changed, in words |
+| `diff` | comparison |
 | `render` | drawings: `layout` (time axis), `plot` (what to draw), `term` and `svg` (how) |
 | `runtime` | `assert_snapshot`, `check`, snapshot files |
 
@@ -137,16 +136,18 @@ way.
 
 There is no tolerance in time (an edge some ticks later).
 
-## The change list
+## Showing differences
 
-A drawing can't show every difference: in a curve, 36.0 and 35.9 look the same. So the differences are
-also listed in words, from the data alone. **The text is complete:** together with the old recording it
-gives the new one. The tests read it back to check that.
+Accepted and new are drawn over each other, and the stretches where they differ are marked. That is how
+most tools for signals do it, and it is easier to grasp than any text.
 
-Each signal is compared on its own, by its values in their order (longest common subsequence). So a
-shift is one line, and things that run in parallel are told apart. Comparing tick by tick would list
-everything after a shift. For very long recordings that can't be matched, only values at the same tick
-are: the list gets longer but stays complete.
+Below, one line per signal says where it differs, and numbers by how much at most: `temp: differs
+1500–1600 ms (by at most 0.1 °C)`. The lines are made from the data alone. So they name what the picture
+can't show: 36.0 and 35.9 look the same in a curve.
+
+Values are compared at the same time, nothing is shifted to make it match. A list that recognized shifts
+(`20 ms earlier: et from 110 ms`) was tried. It described how the matching had been done, not what had
+happened. A delay is easy to see in the picture.
 
 ## Drawings
 

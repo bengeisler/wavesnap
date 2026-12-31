@@ -1,0 +1,328 @@
+//! The lines below a drawing of differences: which signals differ, and where. They are made from the
+//! data alone, so they also name what a view leaves out and what is too small to see.
+
+use std::ops::Range;
+
+use super::plot::{TimeLabels, kind_text, log_line, one_line, quoted, timebase_text};
+use crate::diff::{Change, Diff, Note};
+use crate::recording::Recording;
+use crate::signal::{Kind, SignalId};
+use crate::time::{Tick, Timebase};
+use crate::value::{Value, format_fixed};
+
+/// A line names at most this many stretches.
+const MAX_SPANS: usize = 5;
+
+/// Everything in `diff(old, new)`, at least one line per differing signal.
+pub(super) fn summary(old: &Recording, new: &Recording, diff: &Diff) -> Vec<String> {
+    let labels = TimeLabels::new(new.timebase(), old.end().max(new.end()));
+    let mut lines = Vec::new();
+    for signal in &diff.signals {
+        let path = signal.path.as_str();
+        match &signal.change {
+            Change::Added => lines.push(format!("{path}: added")),
+            Change::Removed => lines.push(format!("{path}: removed")),
+            Change::Changed { kind, unit, spans } => {
+                if let Some((from, to)) = kind {
+                    let (from, to) = (kind_text(from), kind_text(to));
+                    lines.push(format!("{path}: kind {from} → {to}"));
+                }
+                if let Some((from, to)) = unit {
+                    let text = |unit: &Option<Box<str>>| {
+                        unit.as_deref().map_or_else(|| "none".to_owned(), quoted)
+                    };
+                    lines.push(format!("{path}: unit {} → {}", text(from), text(to)));
+                }
+                if !spans.is_empty() {
+                    let most = match unit {
+                        None => largest_difference(old, new, path, spans),
+                        Some(_) => None,
+                    };
+                    let most = most.map_or_else(String::new, |m| format!(" (by at most {m})"));
+                    lines.push(format!("{path}: differs {}{most}", places(&labels, spans)));
+                }
+            }
+        }
+    }
+    if let Some((from, to)) = diff.end {
+        let (from, to) = (labels.length(from.0), labels.length(to.0));
+        lines.push(format!("end: {from} → {to}"));
+    }
+    for (sign, entries) in [("-", &diff.log_removed), ("+", &diff.log_added)] {
+        for e in entries {
+            lines.push(format!("log {sign} {}", log_line(&labels, e.tick, &e.text)));
+        }
+    }
+    lines.extend(diff.notes.iter().map(note_text));
+    lines
+}
+
+/// `110–130 ms, 180–240 ms`. Without a period, the ticks that differ: `tick 3, ticks 7–9`.
+fn places(labels: &TimeLabels, spans: &[Range<Tick>]) -> String {
+    let shown: Vec<String> = spans
+        .iter()
+        .take(MAX_SPANS)
+        .map(|s| labels.stretch(s))
+        .collect();
+    let text = shown.join(", ");
+    match spans.split_at_checked(MAX_SPANS) {
+        Some((_, [more @ .., last])) => {
+            let last = labels.stretch(last);
+            format!("{text} and {} more, the last at {last}", more.len() + 1)
+        }
+        _ => text,
+    }
+}
+
+/// The largest difference between the numbers of the signal within `spans`, with its unit. `None` if
+/// it isn't a number everywhere.
+fn largest_difference(
+    old: &Recording,
+    new: &Recording,
+    path: &str,
+    spans: &[Range<Tick>],
+) -> Option<String> {
+    let (o, n) = (old.lookup(path)?, new.lookup(path)?);
+    let prec = |w: &Recording, id: SignalId| match w.decl(id).kind {
+        Kind::Real { prec } => Some(prec),
+        Kind::Int { .. } => Some(0),
+        _ => None,
+    };
+    let (old_prec, new_prec) = (prec(old, o)?, prec(new, n)?);
+    let digits = old_prec.max(new_prec);
+    // Fits: i64 times at most 10⁹.
+    let scaled = |value: &Value, prec: u8| match value {
+        Value::Int(v) => Some(*v),
+        Value::Real(v) => Some(i128::from(*v) * 10_i128.pow(u32::from(digits - prec))),
+        _ => None,
+    };
+    let mut most = 0;
+    for span in spans {
+        // Values only change at the changes of either recording.
+        let changes = [old.trace(o).changes(), new.trace(n).changes()]
+            .into_iter()
+            .flat_map(|changes| {
+                let from = changes.partition_point(|(t, _)| *t <= span.start);
+                let to = changes.partition_point(|(t, _)| *t < span.end);
+                &changes[from..to]
+            })
+            .map(|(t, _)| *t);
+        for t in changes.chain([span.start]) {
+            let a = scaled(old.value_at(o, t), old_prec)?;
+            let b = scaled(new.value_at(n, t), new_prec)?;
+            most = most.max(a.abs_diff(b));
+        }
+    }
+    let number = match digits {
+        0 => most.to_string(),
+        _ => format_fixed(i64::try_from(most).ok()?, digits),
+    };
+    Some(match &new.decl(n).unit {
+        Some(unit) => format!("{number} {}", one_line(unit)),
+        None => number,
+    })
+}
+
+fn note_text(note: &Note) -> String {
+    match note {
+        Note::Timebase { old, new } => {
+            let text = |t: &Timebase| timebase_text(*t);
+            format!("timebase: {} → {}", text(old), text(new))
+        }
+        Note::LogOrder => "log entries reordered".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::diff::tests::pair;
+    use crate::{Recorder, diff};
+
+    fn lines(old: &Recording, new: &Recording) -> Vec<String> {
+        summary(old, new, &diff(old, new))
+    }
+
+    /// `temp` in °C with `values` per tick, 100 ms each.
+    fn temp(prec: u8, tolerance: f64, values: &[f64]) -> Recording {
+        let mut rec = Recorder::new(Timebase::cycles(std::time::Duration::from_millis(100)));
+        let temp = rec.real("temp", prec);
+        rec.unit(temp, "°C");
+        rec.tolerance(temp, tolerance);
+        for (t, v) in (0..).zip(values) {
+            rec.tick(t);
+            rec.set(temp, *v);
+        }
+        rec.finish()
+    }
+
+    #[test]
+    fn where_and_by_how_much() {
+        let old = temp(1, 0.0, &[36.0, 36.0, 36.0, 36.0, 36.0, 36.0]);
+        let new = temp(1, 0.0, &[36.0, 36.2, 35.5, 36.0, 36.0, 35.9]);
+        assert_eq!(
+            lines(&old, &new),
+            ["temp: differs 100–300 ms, 500–600 ms (by at most 0.5 °C)"]
+        );
+        // The first tick of a stretch counts, and so does the last change in it.
+        let new = temp(1, 0.0, &[37.0, 36.1, 36.1, 36.2, 36.0, 36.0]);
+        assert_eq!(
+            lines(&old, &new),
+            ["temp: differs 0–400 ms (by at most 1.0 °C)"]
+        );
+        let new = temp(1, 0.0, &[36.1, 36.1, 36.1, 37.0, 36.0, 36.0]);
+        assert_eq!(
+            lines(&old, &new),
+            ["temp: differs 0–400 ms (by at most 1.0 °C)"]
+        );
+        // With another precision, exactly.
+        let new = temp(2, 0.0, &[36.0, 36.25, 36.0, 36.0, 36.0, 36.0]);
+        assert_eq!(
+            lines(&old, &new),
+            [
+                "temp: kind real prec=1 → real prec=2",
+                "temp: differs 100–200 ms (by at most 0.25 °C)"
+            ]
+        );
+    }
+
+    #[test]
+    fn only_what_both_have_is_compared() {
+        let old = temp(1, 0.0, &[36.0, 36.0, 36.0]);
+        let new = temp(1, 0.0, &[36.0, 36.0, 36.5, 40.0]);
+        assert_eq!(
+            lines(&old, &new),
+            [
+                "temp: differs 200–300 ms (by at most 0.5 °C)",
+                "end: 300 ms → 400 ms"
+            ]
+        );
+    }
+
+    #[test]
+    fn values_within_the_tolerance_do_not_differ() {
+        let old = temp(1, 0.2, &[36.0, 36.0, 36.0]);
+        assert_eq!(lines(&old, &temp(1, 0.2, &[36.0, 36.2, 35.8])), [""; 0]);
+        assert_eq!(
+            lines(&old, &temp(1, 0.2, &[36.0, 36.2, 35.7])),
+            ["temp: differs 200–300 ms (by at most 0.3 °C)"]
+        );
+    }
+
+    #[test]
+    fn ticks_without_a_period() {
+        let record = |on: &[u64], end: u64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let id = rec.bool("on");
+            for t in 0..end {
+                rec.tick(t);
+                rec.set(id, on.contains(&t));
+            }
+            rec.finish()
+        };
+        let off = record(&[], 20);
+        assert_eq!(
+            lines(&off, &record(&[3, 7, 8, 9], 20)),
+            ["on: differs tick 3, ticks 7–9"]
+        );
+        assert_eq!(
+            lines(&off, &record(&[1, 3, 5, 7, 9], 20)),
+            ["on: differs tick 1, tick 3, tick 5, tick 7, tick 9"]
+        );
+        assert_eq!(
+            lines(&off, &record(&[1, 3, 5, 7, 9, 11, 13, 14], 20)),
+            [
+                "on: differs tick 1, tick 3, tick 5, tick 7, tick 9 and 2 more, the last at ticks 13–14"
+            ]
+        );
+        assert_eq!(lines(&off, &record(&[], 25)), ["end: 20 ticks → 25 ticks"]);
+    }
+
+    #[test]
+    fn differences_that_are_no_numbers() {
+        let record = |f: &dyn Fn(&mut Recorder)| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            rec.tick(1);
+            f(&mut rec);
+            rec.tick(3);
+            rec.finish()
+        };
+        let int = |unit: Option<&'static str>, value: Option<u64>| {
+            record(&move |rec| {
+                let n = rec.int::<u64>("n");
+                if let Some(unit) = unit {
+                    rec.unit(n, unit);
+                }
+                if let Some(value) = value {
+                    rec.set(n, value);
+                }
+            })
+        };
+        let bool = record(&|rec| {
+            let n = rec.bool("n");
+            rec.set(n, true);
+        });
+        // A value that isn't always there, another unit, another kind.
+        assert_eq!(
+            lines(&int(None, None), &int(None, Some(5))),
+            ["n: differs ticks 1–3"]
+        );
+        assert_eq!(
+            lines(&int(None, Some(5)), &int(Some("bar"), Some(7))),
+            ["n: unit none → bar", "n: differs ticks 1–3"]
+        );
+        assert_eq!(
+            lines(&int(None, Some(1)), &bool),
+            ["n: kind int u64 → bool", "n: differs ticks 1–3"]
+        );
+        assert_eq!(
+            lines(&int(None, Some(0)), &int(None, Some(u64::MAX))),
+            ["n: differs ticks 1–3 (by at most 18446744073709551615)"]
+        );
+        let none = record(&|_| ());
+        assert_eq!(lines(&none, &bool), ["n: added"]);
+        assert_eq!(lines(&bool, &none), ["n: removed"]);
+    }
+
+    #[test]
+    fn what_is_not_a_signal() {
+        let record = |timebase, entries: [&str; 2]| {
+            let mut rec = Recorder::new(timebase);
+            rec.tick(3);
+            for entry in entries {
+                rec.log(entry);
+            }
+            rec.finish()
+        };
+        let ticks = Timebase::ticks();
+        let old = record(ticks, ["a", "b"]);
+        assert_eq!(
+            lines(&old, &record(ticks, ["a", "c"])),
+            ["log - 3 ticks  b", "log + 3 ticks  c"]
+        );
+        assert_eq!(
+            lines(&old, &record(ticks, ["b", "a"])),
+            ["log entries reordered"]
+        );
+        let cycles = Timebase::cycles(std::time::Duration::from_millis(10));
+        assert_eq!(
+            lines(&old, &record(cycles, ["a", "b"])),
+            ["timebase: tick → cycle (10ms)"]
+        );
+    }
+
+    proptest! {
+        /// Nothing that makes a test fail is missing, and there are no lines if it passes.
+        #[test]
+        fn every_difference_has_a_line((old, new) in pair()) {
+            let (d, lines) = (diff(&old, &new), lines(&old, &new));
+            prop_assert_eq!(d.is_empty(), lines.is_empty());
+            for signal in &d.signals {
+                let start = format!("{}: ", signal.path);
+                prop_assert!(lines.iter().any(|l| l.starts_with(&start)), "{lines:?}");
+            }
+        }
+    }
+}

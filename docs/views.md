@@ -1,9 +1,8 @@
 # Proposal: data and representations
 
 Status: a proposal, being built. Done so far: data and view are separated, the new `.wave` format,
-snapshots in doctests, the first examples, and the change list (steps 1 and 2 of the
-[order of work](#order-of-work)). Once
-it is complete, it moves into `design.md`.
+snapshots in doctests, the first examples, and the list of differences (steps 1 and 2 of the
+[order of work](#order-of-work)). Once it is complete, it moves into `design.md`.
 
 ## The promise
 
@@ -22,20 +21,20 @@ scope.
 ```text
  test ──► Recording ──► compare with the accepted one ──► pass or fail
               │                       │
-              │                       └──► change list ──┐
+              │                       └──► differences ──┐
               │                                          ├──► review
               └──► Representation ──► picture ───────────┘
 ```
 
 - **The recording** is the data. Only it decides whether the test passes.
-- **The change list** says exactly what changed. The core writes it from the data alone, the same for
-  every representation. It carries the guarantee.
+- **The list of differences** says which signals differ, and where. The core writes it from the data
+  alone, the same for every representation. So nothing that fails a test can go unnoticed.
 - **The picture** makes it understandable. A **representation** divides the recording into sections and
   arranges what each one shows; the core writes the values, marks the changes and names what isn't
   shown. Representations are an open interface; the ones that come with wavesnap use the same as
   everyone else's.
 
-A review always shows both, the list first. It is usually one to five lines.
+A review always shows both. The list is one line per signal that differs, below the picture.
 
 For the developer this comes down to one rule: **what you give the recorder can fail the test, what
 you give the representation can't.** Something irrelevant is best not recorded at all.
@@ -119,8 +118,7 @@ Names of messages, fields and participants follow the rules for signal names.
 
 Units are compared because they carry meaning: durations of 2 s and 2 ms can both be stored as `2`.
 
-Time is compared exactly. There is no tolerance in time; a shift is explained instead (see
-[Changes](#changes)).
+Time is compared exactly. There is no tolerance in time; a delay is seen in the picture.
 
 ## Representations
 
@@ -155,8 +153,8 @@ impl Representation for Sequence {
 **Sections** follow each other without gaps or overlaps: the representation gives only the places
 where one starts. So every tick and every event is in exactly one section, whatever it returns. Each
 start has a **key**, such as `Heat` or `plc>valve:open`, by which a section is recognized in the other
-recording. With a bad key, the picture shows more rows as gone and new than necessary. The change list
-isn't affected.
+recording. With a bad key, the picture shows more rows as gone and new than necessary. The list of
+differences isn't affected.
 
 **A row** offers building blocks:
 
@@ -235,7 +233,7 @@ not shown: valve, heater
 ```
 
 **Why it can be trusted:** a bad representation can be confusing, but it can't hide a change, as the
-change list doesn't depend on it. What remains to be reviewed, once, is whether it is easy to
+list of differences doesn't depend on it. What remains to be reviewed, once, is whether it is easy to
 understand.
 
 The trait is public from the first release, but marked as likely to change before 1.0: only
@@ -255,35 +253,35 @@ Below the picture, the core names what it doesn't show completely:
 
 ### Changes
 
-**The change list is complete and exact.** Together with the accepted recording, its text gives the new
-one. Some examples:
+**The picture shows them, the list names them.** Curves are drawn over each other, with the stretches
+where they differ marked. Below:
 
-| What changed | The list |
-|---|---|
-| one value for one tick | `temp: 36.0 → 33.0 °C at 1500 ms` |
-| a step takes 0.2 s longer | `200 ms later: step from 1100 ms; valve from 1100 ms; temp from 1200 ms` |
-| one of two tanks is late | `100 ms later: tank2 from 700 ms` |
-| one value starts later, the next ones don't | `q: 1 moved from 130 ms to 140 ms` |
-| a field | `plc -> valve: open: ramp 500 → 700 ms at 300 ms` |
-| a unit, the time per tick | `temp: unit °C → K` |
-| a new name, same values | `signal renamed: step → seq.step` |
+```text
+q: differs 110–130 ms
+et: differs 50–130 ms, 180–240 ms (by at most 50 ms)
+```
 
-- **Each signal is compared on its own**, by its changes: the same values in the same order match, even
-  if they moved. So a shift is reported once, with the signals it concerns, and what isn't mentioned
-  didn't change. Messages and log entries are compared as one sequence.
+- One line per signal that differs. It says where to look, also in a long recording, and names signals
+  that the picture doesn't show.
+- For numbers, it says by how much at most. In a curve, 36.0 and 35.9 look the same.
+- A line names five stretches, then how many more there are and where the last one is.
+- Units, kinds, log entries, the end and the time per tick have their own lines: `temp: unit °C → K`.
 - With a tolerance, differences within it are left out.
-- A long list is folded: the first 20 lines, then `… and 40 more changes`. `cargo wavesnap diff` and
-  `review --plain` show all.
+- Signals are compared at the same time. Nothing is shifted to make it match.
+- The exact values are in the review tool, under the time cursor, and in the `.wave` files.
+
+Messages are a sequence, not a course. They are compared like the lines of a text: added, removed or
+changed. How that reads is still to be worked out on an example.
 
 **The picture marks the changes.** Sections are matched by their key, in order; those with equal content
 are preferred. Differing cells show both values, and gone and new sections are marked. If something
 changed in a section that the picture doesn't show, the section says so: `↳ temp`.
 
-The matching only explains. Whether the test passes is always decided tick by tick.
+Matching sections only affects the picture. Whether the test passes is always decided tick by tick.
 
 ### Accepting
 
-- Only what was shown can be accepted. If the list was folded or part of the picture was outside the
+- Only what was shown can be accepted. If a line was shortened or part of the picture was outside the
   window, the prompt says so.
 - Accepting all at once stays possible, but says how many snapshots nobody has looked at.
 - What is accepted is what was reviewed: the review file names the two recordings it belongs to by their
@@ -293,9 +291,9 @@ The matching only explains. Whether the test passes is always decided tick by ti
 
 1. **A representation can't change the result.** Comparing takes two recordings and the tolerances.
    The types ensure it.
-2. **The change list is complete, as text.** Read back and applied to the old recording, it gives the
-   new one, except for differences within the tolerance. It is empty exactly if the test passes. This
-   is one function, so it is tested once, not per representation.
+2. **The list of differences is complete.** Every signal that differs has a line, and so does everything
+   else that differs. It is empty exactly if the test passes. This is one function, so it is tested
+   once, not per representation.
 3. **A picture names its gaps.** Every value is shown, or its signal is named below the picture. Tested
    with the included representations and with deliberately bad ones.
 4. **A picture depends only on** the recording, the view and the version of wavesnap.
@@ -316,8 +314,8 @@ or pixels, so the tool can fit it to the window, and zoom and read values in cur
 thrown away after the review, so its format may change with every version.
 
 The tool is installed once, the library per project, so their versions will differ. If the tool can't
-read a review file, it says so and draws the default view instead. The change list is always right, as
-the tool makes it from the two `.wave` files.
+read a review file, it says so and draws the default view instead. The list of differences is always
+right, as the tool makes it from the two `.wave` files.
 
 `cargo wavesnap show` and `diff` work on `.wave` files alone and use the default view. Titles, markers
 and drawing options aren't in these files, so they don't show them.
@@ -366,10 +364,11 @@ tolerance signal temp 0.5
 
 The format starts again at version 1, as no earlier one was released.
 
-### Where the change list is shown
+### Where the differences are shown
 
-A failing test prints it, above the picture. The review tool and the HTML report show it as well. It is
-not part of `ton.svg`: that image shows one state, and is still there when the change is long merged.
+A failing test prints them, below the picture. The review tool and the HTML report
+show them as well. They are not part of `ton.svg`: that image shows one state, and is still there when
+the change is long merged.
 
 ### Comparing images
 
@@ -390,7 +389,7 @@ style or legend doesn't change the mark. An image edited on purpose isn't notice
 
 Everything a review needs is in files: the accepted and the new recording, both images and
 `ton.review`. So `cargo wavesnap` is only one way to look at them. An editor extension can show the same,
-for example both images as an onion skin next to the change list.
+for example both images as an onion skin next to the list of differences.
 
 ### In the documentation
 
@@ -428,7 +427,7 @@ Three rules:
 
 | What | How |
 |---|---|
-| The change list is complete | random pairs of recordings: a reader that exists only in the tests gets the new recording from the text and the old one |
+| The list of differences is complete | random pairs of recordings: every signal that differs has a line, and there are none exactly if the test passes |
 | A picture names its gaps | one value is changed: the picture changes, or the signal is named as incomplete |
 | No representation can do harm | a lasting collection of bad ones |
 | Images can be laid over each other | a value is changed, or the recording gets longer: everything else stays in place |
@@ -439,8 +438,8 @@ Three rules:
 
 - **The random data is tested, too:** all difficult cases have to occur in it, such as renamed signals,
   several messages in one tick, or recordings with only messages.
-- **Mutation testing** (`cargo-mutants`) of the comparison and the change list after each step of the work:
-  it breaks the code in many places and shows where no test notices. It is too slow for every run.
+- **Mutation testing** (`cargo-mutants`) of the comparison and the list of differences after each step of
+  the work: it breaks the code in many places and shows where no test notices. It is too slow for every run.
 - What exists stays: the model test of the builder, the corpus of the file format, and fuzzing.
 
 ### Examples
@@ -465,7 +464,10 @@ Textbook examples of automation. Each is a page of the documentation with its co
 
 Two prototypes, without tolerances:
 
-- **The change list:** built since then, see `wavesnap::changes`. Rule 2 is a test of its printed text.
+- **A list of changes in words**, such as `20 ms earlier: et from 110 ms`. Together with the old
+  recording, its text gave the new one, for 300 000 pairs of random recordings. It was built, and
+  thrown away: it was exact, but nobody could tell from it what had happened. The picture shows that at
+  a glance.
 - **Representations:** six of them (table, plot, sequence diagram, tank and two unusual ones) were written
   outside the core in 5 to 12 lines each.
 
@@ -474,8 +476,7 @@ could hide a change behind a bad key, and that it explained shifts badly if seve
 parallel. Hence the separate list.
 
 Not tried: `span`, `band`, notes and log entries, naming what is shown in part in a cell, `ton.review`,
-and long recordings. Matching takes time proportional to the product of both lengths, so thousands of
-changes need a shortcut, such as skipping what is equal at both ends.
+and long recordings.
 
 ## What changes for the existing code
 
@@ -494,7 +495,7 @@ changes need a shortcut, such as skipping what is equal at both ends.
 Each step leaves everything working:
 
 1. Separate data from drawing options: types, comparison, file format.
-2. The change list, in the output of failing tests and in the review tool.
+2. The list of differences, in the output of failing tests and in the review tool.
 3. The core of the pictures: sections, rows, blocks. `Plot` moves onto it.
 4. `Table`.
 5. Messages with fields, and `Sequence`.
@@ -520,6 +521,7 @@ extension for VS Code.
 - **Rows that summarize**, such as `0 → 50 ms, 4 between`. One row per change needs no explanation.
 - **Comparing only what the picture shows.** Changing the representation would change what is tested.
 - **Failing when the picture changed.** A better legend is no reason to stop a build.
+- **Recognizing shifts.** It has to guess what belongs together, and what it reports is hard to follow.
 - **A tolerance in time.** It would hide what cyclic control logic is tested for.
 - **Reporting changes through the representation.** Its sections and keys would decide how well a change
   is explained, and a bad one could hide it.

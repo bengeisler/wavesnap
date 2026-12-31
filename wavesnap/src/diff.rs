@@ -275,14 +275,14 @@ fn ids_by_path(w: &Recording) -> HashMap<&str, SignalId> {
 }
 
 /// Kinds are the same if equal, ignoring enum label lists.
-pub(crate) fn same_kind(old: &Kind, new: &Kind) -> bool {
+fn same_kind(old: &Kind, new: &Kind) -> bool {
     matches!((old, new), (Kind::Enum { .. }, Kind::Enum { .. })) || old == new
 }
 
 /// Merges the change points of both traces and collects the stretches before `limit` where the
 /// values differ. Between two consecutive change points (of either trace) both values are
 /// constant, so one comparison per stretch suffices.
-pub(crate) fn spans(
+fn spans(
     old: &Trace,
     od: &SignalDecl,
     new: &Trace,
@@ -321,7 +321,7 @@ pub(crate) fn spans(
 }
 
 /// Value equality as described on [`diff`].
-pub(crate) fn same_value(old: &Value, od: &SignalDecl, new: &Value, nd: &SignalDecl) -> bool {
+fn same_value(old: &Value, od: &SignalDecl, new: &Value, nd: &SignalDecl) -> bool {
     match (old, new) {
         (Value::Undefined, Value::Undefined) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
@@ -354,7 +354,7 @@ fn reals_close(a: i64, pa: u8, b: i64, pb: u8, tolerance: i64) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use proptest::prelude::*;
 
     use super::*;
@@ -593,7 +593,7 @@ mod tests {
 
     /// A pair of recordings that are often similar: the second is the first, the first with one
     /// value replaced, the first with one [`Tweak`], or an unrelated recording.
-    fn pair() -> impl Strategy<Value = (Recording, Recording)> {
+    pub(crate) fn pair() -> impl Strategy<Value = (Recording, Recording)> {
         let tweak = prop_oneof![
             Just(Tweak::Widen),
             Just(Tweak::Unit),

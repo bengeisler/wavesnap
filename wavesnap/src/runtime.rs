@@ -61,15 +61,12 @@ use crate::view::View;
 /// assert_snapshot("startup", &rec.finish(), &View::default());
 /// ```
 ///
-/// If the accepted snapshot has the pump starting at tick 3, the test fails. It says what changed,
-/// in words (see [`changes`](crate::changes())) and as a drawing:
+/// If the accepted snapshot has the pump starting at tick 3, the test fails with:
 ///
 /// ```text
 /// snapshot `startup` differs (tests/pump.rs:12)
 ///   accepted: tests/snapshots/pump__startup.wave
 ///   new:      tests/snapshots/pump__startup.wave.new
-///
-/// 2 ticks later: pump.on from tick 3
 ///
 /// pump.on accepted 1 ┤            ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒
 ///                  0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃
@@ -78,6 +75,7 @@ use crate::view::View;
 ///                                 ━━━━━━━━
 ///                    └┬───┬───┬───┬───┬───┬───┬───┬───
 /// tick                0   1   2   3   4   5   6   7
+/// pump.on: differs ticks 3–4
 ///
 /// review with `cargo wavesnap review`, or accept all by rerunning with WAVESNAP_UPDATE=always
 /// ```

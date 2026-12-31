@@ -1,8 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc 16b621b31469a03e1a7887c1a6d6eae8ad863137ce433f5c5a87aeaf4775184d # shrinks to (old, new) = (Recording { timebase: Timebase { unit: Tick, period: None }, end: Tick(3), signals: [SignalDecl { path: SignalPath("sig0"), kind: Bool, unit: None, tolerance: 0 }], traces: [Trace { changes: [(Tick(1), Bool(true)), (Tick(2), Undefined)] }], log: [] }, Recording { timebase: Timebase { unit: Cycle, period: Some(10ms) }, end: Tick(3), signals: [SignalDecl { path: SignalPath("sig0"), kind: Bool, unit: None, tolerance: 0 }], traces: [Trace { changes: [(Tick(1), Bool(true)), (Tick(2), Bool(false))] }], log: [] })
-cc f90c0b2f96fefc148e133744f54a1d8c07110f6b8ba39b341d63bf1b79729036 # shrinks to (old, new) = (Recording { timebase: Timebase { unit: Tick, period: None }, end: Tick(2), signals: [SignalDecl { path: SignalPath("sig0"), kind: Bool, unit: None, tolerance: 0 }], traces: [Trace { changes: [(Tick(1), Bool(false))] }], log: [] }, Recording { timebase: Timebase { unit: Cycle, period: Some(10ms) }, end: Tick(2), signals: [SignalDecl { path: SignalPath("sig0"), kind: Bool, unit: None, tolerance: 0 }], traces: [Trace { changes: [(Tick(1), Bool(true))] }], log: [] })
