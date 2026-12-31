@@ -139,16 +139,12 @@ pub trait Representation: Debug + Send + Sync {
 image. A representation is always the same of the two, as a snapshot would otherwise change the type of
 its file with the data.
 
-This is a sequence diagram:
+This is a sequence diagram. It needs no sections, as each arrow gets a row of its own:
 
 ```rust
 impl Representation for Sequence {
     fn output(&self) -> Output {
         Output::Drawing
-    }
-
-    fn sections(&self, recording: &Recording) -> Vec<Cut> {
-        recording.cuts_at_messages()
     }
 
     fn draw(&self, section: &Section, row: &mut Row) {
@@ -299,8 +295,8 @@ et: differs 50–130 ms, 180–240 ms (by at most 50 ms)
 - The exact values are in the review tool, under the time cursor, and in the `.wave` files.
 
 Messages are a sequence, not a course. They are compared like the lines of a text: added, removed or
-changed. A sequence diagram shows it at the arrows. As in a table, only the time after the one before is
-compared, so a delay is marked once. Pictures without arrows have a line per message:
+changed. A sequence diagram shows it at the arrows. As in a table, only the time after the one before (Δ)
+is compared, so a delay is marked once. Pictures without arrows have a line per message:
 `plc -> valve: open at 300 ms: ramp 500 → 700`.
 
 **The picture marks the changes.** Sections are matched by their key, in order; those with equal content

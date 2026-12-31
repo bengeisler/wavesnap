@@ -446,6 +446,48 @@ mod tests {
         assert_eq!(lines(&old, &record(500, 90, true, 20)).len(), 20);
     }
 
+    /// A field that is only in one recording has a line, unless the arrows show it.
+    #[test]
+    fn fields_say_what_changed() {
+        let record = |field: Option<Option<u8>>| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            rec.message("a", "b", "other");
+            rec.message_with("a", "b", "m", &field, |s, field| {
+                if let Some(value) = field {
+                    s.field("x", *value);
+                }
+            });
+            rec.finish()
+        };
+        let (without, with, empty) = (record(None), record(Some(Some(1))), record(Some(None)));
+        let shown = |old: &Recording, new: &Recording, messages: &[usize]| {
+            let visible = Visible {
+                messages: messages.iter().copied().collect(),
+                ..Visible::default()
+            };
+            summary(old, new, &diff(old, new), &visible)
+        };
+        let changed = "a -> b: m at tick 0: x none → 1";
+        assert_eq!(shown(&without, &with, &[]), ["field m.x: added", changed]);
+        assert_eq!(shown(&without, &with, &[0]), [""; 0]);
+        assert_eq!(shown(&with, &without, &[0]), [""; 0]);
+        // Declared, but without a value anywhere: no arrow shows that.
+        assert_eq!(shown(&without, &empty, &[]), ["field m.x: added"]);
+        assert_eq!(shown(&empty, &without, &[]), ["field m.x: removed"]);
+        // Only one of two messages that differ is visible.
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.message("a", "b", "other");
+        rec.message_with("a", "b", "m", &(), |s, ()| {
+            s.field("x", 1_u8);
+        });
+        rec.message("a", "c", "more");
+        let more = rec.finish();
+        assert_eq!(
+            shown(&without, &more, &[0]),
+            ["field m.x: added", "message + 0 ticks  a -> c: more"]
+        );
+    }
+
     #[test]
     fn what_is_not_a_signal() {
         let record = |timebase, entries: [&str; 2]| {

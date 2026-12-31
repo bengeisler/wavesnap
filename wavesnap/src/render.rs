@@ -6,10 +6,10 @@
 //! A [representation](crate::Representation) that is [text](Output::Text) is a table, with notes below:
 //!
 //! ```text
-//! at       for               step   heater
-//! 0 ms     300 ms            Idle   0
-//! 300 ms   800 ms → 1000 ms  Fill   0
-//! 1300 ms  400 ms            Drain  0 → 1
+//! @ [ms]  for [ms]    step   heater
+//! 0       300         Idle   0
+//! 300     800 → 1000  Fill   0
+//! 1300    400         Drain  0 → 1
 //! ```
 //!
 //! - As a file, it is Markdown, and its differences are an HTML page.
@@ -550,10 +550,10 @@ impl Document {
 /// assert_eq!(table.text, "\
 /// <!-- written by wavesnap -->
 ///
-/// | at | for | pump.on |
+/// | @ \\[tick\\] | for \\[tick\\] | pump.on |
 /// |---|---|---|
-/// | tick 0 | 3 ticks | 0 |
-/// | tick 3 | to the end | 1 |
+/// | 0 | 3 | 0 |
+/// | 3 | to the end | 1 |
 /// ");
 /// ```
 #[must_use]
@@ -599,7 +599,7 @@ pub fn is_document(text: &str) -> bool {
 ///
 /// let page = document_diff(&old, &new, &d, &View::of(Table::of(["pump.on"])));
 /// assert_eq!(page.extension, "html");
-/// assert!(page.text.contains("<del>3 ticks</del> <ins>5 ticks</ins>"));
+/// assert!(page.text.contains("<del>3</del> <ins>5</ins>"));
 /// ```
 #[must_use]
 pub fn document_diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> Document {

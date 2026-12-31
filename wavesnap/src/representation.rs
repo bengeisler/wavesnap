@@ -50,10 +50,10 @@ use crate::view::{Interpolation, Look, Radix, Scale, one_line};
 /// }
 /// let text = terminal(&rec.finish(), &View::of(Tank), &TermOptions::default());
 /// assert_eq!(text.lines().collect::<Vec<_>>(), [
-///     "at      step   level",
-///     "tick 0  Idle   ░░░░░░░░░░ 0",
-///     "tick 1  Fill   ███████░░░ … 7",
-///     "tick 3  Drain  ███████░░░ 7",
+///     "@ [tick]  step   level",
+///     "0         Idle   ░░░░░░░░░░ 0",
+///     "1         Fill   ███████░░░ … 7",
+///     "3         Drain  ███████░░░ 7",
 ///     "shown in part: level",
 /// ]);
 /// ```
@@ -169,7 +169,32 @@ impl Recording {
         ticks.into_iter().map(|t| Cut::new(t, key(t))).collect()
     }
 
-    /// A cut at every tick with messages. The key is the name of the first one.
+    /// A cut at every tick with messages, to show signals next to them. The key is the name of the first
+    /// one.
+    ///
+    /// ```
+    /// use wavesnap::{Cut, Output, Recording, Representation, Row, Section};
+    ///
+    /// /// The step in which each message is sent.
+    /// #[derive(Debug)]
+    /// struct WithStep;
+    ///
+    /// impl Representation for WithStep {
+    ///     fn output(&self) -> Output {
+    ///         Output::Drawing
+    ///     }
+    ///     fn sections(&self, recording: &Recording) -> Vec<Cut> {
+    ///         recording.cuts_at_messages()
+    ///     }
+    ///     fn draw(&self, section: &Section, row: &mut Row) {
+    ///         for (i, _) in section.messages() {
+    ///             row.after();
+    ///             row.value("step");
+    ///             row.arrow(i);
+    ///         }
+    ///     }
+    /// }
+    /// ```
     #[must_use]
     pub fn cuts_at_messages(&self) -> Vec<Cut> {
         let mut cuts: Vec<Cut> = (self.messages().iter())
@@ -271,18 +296,19 @@ pub struct Row {
 }
 
 impl Row {
-    /// When the section starts.
+    /// When the section starts. The column is called `@`.
     pub fn start(&mut self) {
         self.blocks.push(Block::Start);
     }
 
     /// How long after the previous row the section starts, for the first one after the start of the
-    /// recording.
+    /// recording. The column is called `Δ`.
     pub fn after(&mut self) {
         self.blocks.push(Block::After);
     }
 
-    /// How long the section lasts. The last one goes on to the end of the recording.
+    /// How long the section lasts. The last one goes on to the end of the recording. The column is
+    /// called `for`.
     pub fn duration(&mut self) {
         self.blocks.push(Block::Duration);
     }

@@ -1073,22 +1073,26 @@ mod tests {
         let text = screen(&mut app, 70, 16);
         for part in [
             "counting",
-            "at       for",
-            "tick 10  1 tick",
+            "@ [tick]  for [tick]",
+            "│10        1 ",
             "1 → 0",
             "0 → 1",
             "⋯ 8 rows",
         ] {
             assert!(text.contains(part), "{part}\n{text}");
         }
-        assert!(!text.contains("tick 20"), "far from a difference\n{text}");
+        assert!(!text.contains("│20 "), "far from a difference\n{text}");
 
         app.handle(Key::Char('c'));
         // The number of the first row on the screen.
         let rows = |app: &mut App| -> u64 {
             let text = screen(app, 70, 16);
-            assert!(text.contains("at       for"), "the headings stay\n{text}");
-            let (_, row) = text.split_once("│tick ").unwrap();
+            assert!(
+                text.contains("@ [tick]  for [tick]"),
+                "the headings stay\n{text}"
+            );
+            let mut lines = text.lines().skip_while(|l| !l.contains("@ [tick]"));
+            let (_, row) = lines.nth(1).unwrap().split_once('│').unwrap();
             row.split_whitespace().next().unwrap().parse().unwrap()
         };
         assert_eq!(rows(&mut app), 0);

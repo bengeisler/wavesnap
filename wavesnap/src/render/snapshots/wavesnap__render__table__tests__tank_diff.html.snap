@@ -7,12 +7,12 @@ expression: grid.html()
 <p>Fill, heat, drain</p>
 <p class="muted"><del>0</del> accepted <ins>1</ins> new <span class="key"></span> differs</p>
 <table>
-<tr><th>at</th><th>for</th><th>step</th><th>valve</th><th>heater</th></tr>
-<tr><td class="muted">0 ms</td><td>300 ms</td><td>Idle</td><td>0</td><td>0</td></tr>
-<tr><td class="muted">300 ms</td><td class="differs"><del>800 ms</del> <ins>1000 ms</ins></td><td>Fill</td><td>1</td><td>0</td></tr>
-<tr><td class="muted">1300 ms</td><td>1000 ms</td><td>Heat</td><td>0</td><td>1</td></tr>
-<tr><td class="muted">2300 ms</td><td>400 ms</td><td>Drain</td><td>0</td><td class="differs"><del>0</del> <ins>1</ins></td></tr>
-<tr><td class="muted">2700 ms</td><td>to the end</td><td>Idle</td><td>0</td><td>0</td></tr>
+<tr><th>@ [ms]</th><th>for [ms]</th><th>step</th><th>valve</th><th>heater</th></tr>
+<tr><td class="muted">0</td><td>300</td><td>Idle</td><td>0</td><td>0</td></tr>
+<tr><td class="muted">300</td><td class="differs"><del>800</del> <ins>1000</ins></td><td>Fill</td><td>1</td><td>0</td></tr>
+<tr><td class="muted">1300</td><td>1000</td><td>Heat</td><td>0</td><td>1</td></tr>
+<tr><td class="muted">2300</td><td>400</td><td>Drain</td><td>0</td><td class="differs"><del>0</del> <ins>1</ins></td></tr>
+<tr><td class="muted">2700</td><td>to the end</td><td>Idle</td><td>0</td><td>0</td></tr>
 </table>
 <p class="muted">level: differs 1100–1300 ms (by at most 4.0 l)</p>
 </body></html>

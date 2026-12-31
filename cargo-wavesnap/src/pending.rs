@@ -465,7 +465,7 @@ pub(crate) mod tests {
         dir.write("s/a.review", &table_review(Some(2), 3));
         let a = find(&dir.0).unwrap().remove(0);
         let describe = || a.describe(&TermOptions::default()).unwrap();
-        assert!(describe().contains("2 ticks → 3 ticks"), "{}", describe());
+        assert!(describe().contains("0         2 → 3"), "{}", describe());
         assert!(!describe().contains("another version"));
         // It belongs to other recordings: the test ran again in the meantime.
         dir.write("s/a.wave.new", &snapshot(4));

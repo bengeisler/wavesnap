@@ -1291,6 +1291,12 @@ impl TimeLabels {
         }
     }
 
+    /// What [`label`](Self::label) counts: `ms`, or `tick`.
+    pub(super) fn unit(&self) -> &'static str {
+        self.unit
+            .map_or(self.timebase.unit.as_str(), |(unit, _)| unit)
+    }
+
     /// A point in time: `50 ms`, or `tick 5` without a period.
     pub(super) fn point(&self, tick: Tick) -> String {
         match self.unit {

@@ -669,18 +669,17 @@ mod tests {
         assert_eq!(
             lines(&text),
             [
-                "  at       after             plc                                    valve",
-                "  300 ms   300 ms             │          open  position 80 %          │",
-                "                              │           ramp 500 → 700 ms           │",
-                "                              │──────────────────────────────────────►│",
-                "  1100 ms  600 ms → 800 ms    │                opened                 │",
-                "                              │◄──────────────────────────────────────│",
-                "  1100 ms  0 ms               │                                       │   tick",
-                "                              │                                       │◄─┘",
-                "- 1400 ms  500 ms             │                closed                 │",
-                "                              │◄──────────────────────────────────────│",
-                "+ 1600 ms  500 ms             │                 fault                 │",
-                "                              │◄──────────────────────────────────────│",
+                "  @ [ms]  Δ [ms]      plc                                       valve",
+                "  300     300          │  open  position 80 %  ramp 500 → 700 ms  │",
+                "                       │─────────────────────────────────────────►│",
+                "  1100    600 → 800    │                  opened                  │",
+                "                       │◄─────────────────────────────────────────│",
+                "  1100    0            │                                          │   tick",
+                "                       │                                          │◄─┘",
+                "- 1400    500          │                  closed                  │",
+                "                       │◄─────────────────────────────────────────│",
+                "+ 1600    500          │                  fault                   │",
+                "                       │◄─────────────────────────────────────────│",
             ]
         );
     }
@@ -694,8 +693,8 @@ mod tests {
         assert_eq!(
             lines(&plain)[..5],
             [
-                "at       after    plc              valve",
-                "300 ms   300 ms    |      open       |",
+                "@ [ms]  dt [ms]   plc              valve",
+                "300     300        |      open       |",
                 "                   |  position 80 %  |",
                 "                   |   ramp 500 ms   |",
                 "                   |---------------->|",
@@ -712,6 +711,78 @@ mod tests {
         let picture = crate::render::document_diff(&old, &new, &diff(&old, &new), &view);
         assert_eq!(picture.extension, "svg");
         insta::assert_snapshot!("valve_diff.svg", picture.text);
+    }
+
+    /// Widths are shared as evenly as possible, and what is left goes to those with longer labels.
+    #[test]
+    fn participants_are_as_far_apart_as_needed() {
+        let item = |width: usize| Item(vec![("x".repeat(width), Tone::Value)]);
+        let arrow = |from, to, widths: &[usize]| Arrow {
+            from,
+            to,
+            items: widths.iter().map(|w| item(*w)).collect(),
+        };
+        let names = |count: usize| vec!["ab".to_owned(); count];
+        let lanes = |arrows: &[Arrow], count, available| {
+            let layout = Layout::new(&names(count), arrows.iter(), available, Medium::Terminal);
+            (layout.lanes, layout.width)
+        };
+        assert_eq!(lanes(&[], 3, 100), (vec![1, 13, 25], 27));
+        // The longest field, 5 around it, in one gap or shared by two.
+        assert_eq!(lanes(&[arrow(0, 1, &[20, 4])], 3, 0), (vec![1, 26, 38], 40));
+        assert_eq!(lanes(&[arrow(2, 0, &[26])], 3, 0), (vec![1, 17, 32], 34));
+        // One line needs 20 + 2 + 4 + 5; there is room for 3 more than the least.
+        let two = [arrow(0, 1, &[20, 4])];
+        assert_eq!(lanes(&two, 2, 100).0, [1, 32]);
+        assert_eq!(lanes(&two, 2, 30).0, [1, 29]);
+        // A message to oneself needs room on the right: a hook of 4, and 2 after the text.
+        assert_eq!(lanes(&[arrow(1, 1, &[7, 7])], 2, 0), (vec![1, 13], 27));
+        let layout = Layout::new(
+            &names(2),
+            [arrow(1, 1, &[7, 7])].iter(),
+            0,
+            Medium::Terminal,
+        );
+        let own = arrow(1, 1, &[7, 7]);
+        let label = layout.label(&own);
+        assert_eq!(
+            label.iter().map(|(x, l)| (*x, l.len())).collect::<Vec<_>>(),
+            [(17, 1), (17, 1)]
+        );
+        let one = arrow(0, 0, &[3, 3]);
+        let layout = Layout::new(&names(2), [&one].into_iter(), 100, Medium::Terminal);
+        assert_eq!(layout.label(&one).len(), 1);
+    }
+
+    #[test]
+    fn colors_are_only_written_where_they_change() {
+        let mut canvas = Canvas(Vec::new());
+        canvas.put(0, "ab", "");
+        canvas.put(2, "cd", OLD);
+        canvas.put(4, "e", NEW);
+        canvas.put(5, "f  ", "");
+        assert_eq!(canvas.finish(true), "ab\x1b[2mcd\x1b[0m\x1b[31me\x1b[0mf");
+        let mut canvas = Canvas(Vec::new());
+        canvas.put(1, "x", NEW);
+        assert_eq!(canvas.finish(true), " \x1b[31mx\x1b[0m");
+        let mut canvas = Canvas(Vec::new());
+        canvas.put(0, "x", NEW);
+        assert_eq!(canvas.finish(false), "x");
+    }
+
+    /// Only a value that differs has both, and an arrow between them in the terminal.
+    #[test]
+    fn values_that_differ_have_an_arrow_in_the_terminal() {
+        let item = |tones: &[Tone]| Item(tones.iter().map(|t| ("ab".to_owned(), *t)).collect());
+        let widths = |item: Item| (item.width(Medium::Svg), item.width(Medium::Terminal));
+        assert_eq!(widths(item(&[Tone::Field, Tone::Old, Tone::New])), (8, 10));
+        assert_eq!(widths(item(&[Tone::Field, Tone::Old])), (5, 5));
+        assert_eq!(widths(item(&[Tone::Field, Tone::New])), (5, 5));
+        let (old, new) = (valve(500, 90, "closed"), valve(700, 90, "closed"));
+        let view = View::of(Sequence::all());
+        let opts = TermOptions::default().ascii(true);
+        let text = crate::render::terminal_diff(&old, &new, &diff(&old, &new), &view, &opts);
+        assert!(text.contains("ramp 500 > 700 ms"), "{text}");
     }
 
     /// The attribute `name` of an element.
@@ -792,6 +863,39 @@ mod tests {
                 .collect();
             let _ = crate::render::terminal(&w, &view, &TermOptions::default().width(20));
             prop_assert!(lanes.windows(2).all(|l| l[0] < l[1]));
+            // Their lines are interrupted exactly where a label is.
+            let covers = |x: f64, from: f64, to: f64| {
+                texts.iter().any(|(left, right, y, _)| {
+                    *left < x && x < *right && from < *y && y - FONT * 0.6 < to
+                })
+            };
+            for x in lanes {
+                let segments: Vec<(f64, f64)> = (svg.split("<path class=\"lane\" d=\"M").skip(1))
+                    .map(|p| p.split_once('"').unwrap().0)
+                    .filter_map(|d| {
+                        let (at, rest) = d.split_once(' ')?;
+                        let (from, to) = rest.split_once('V')?;
+                        let number = |s: &str| s.parse::<f64>().unwrap();
+                        ((number(at) - x).abs() < 0.2).then(|| (number(from), number(to)))
+                    })
+                    .collect();
+                prop_assert!(!segments.is_empty());
+                for (from, to) in &segments {
+                    prop_assert!(from < to && !covers(x, *from, *to), "{x}: {from} to {to}");
+                }
+                for pair in segments.windows(2) {
+                    let (end, start) = (pair[0].1, pair[1].0);
+                    prop_assert!(end < start);
+                    // Also between two words of it.
+                    let near = texts.iter().any(|(left, _, y, _)| {
+                        let same_line = |t: &&(f64, f64, f64, String)| (t.2 - y).abs() < 0.1;
+                        let right = texts.iter().filter(same_line).map(|t| t.1);
+                        let right = right.fold(0.0, f64::max);
+                        left - 4.0 < x && x < right + 4.0 && end < *y && *y < start
+                    });
+                    prop_assert!(near, "{x}: nothing between {end} and {start}");
+                }
+            }
         }
 
         /// Of random messages, no difference goes unnoticed: it has a line below, or is an arrow.

@@ -441,6 +441,12 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
             if let Some(decl) = w.signals().first() {
                 view = view.abbreviate(decl.path.as_str(), "s");
             }
+            if w.fields()
+                .iter()
+                .any(|d| d.path.as_str() == "open.position")
+            {
+                view = view.radix("position", Radix::Hex);
+            }
             if let Some((signal, radix)) = radix {
                 view = view.radix(signal, radix);
             }

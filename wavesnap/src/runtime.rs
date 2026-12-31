@@ -750,7 +750,7 @@ mod tests {
         );
         let report = outcome.report(&TermOptions::default());
         assert!(report.contains("  picture:  tests/snapshots/pump__startup.diff.html\n"));
-        assert!(report.contains("3 ticks → 5 ticks"), "{report}");
+        assert!(report.contains("0         3 → 5"), "{report}");
 
         assert!(run(3, &View::default()).passed());
         assert_eq!(there(), ["svg", "wave"], "the table is gone");

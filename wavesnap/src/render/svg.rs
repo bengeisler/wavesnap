@@ -1056,6 +1056,32 @@ mod tests {
         );
     }
 
+    /// The legend of abbreviations makes a narrow image wider.
+    #[test]
+    fn long_abbreviated_names_stay_inside_the_image() {
+        let name = "a_long_group.".repeat(12) + "signal";
+        let mut rec = Recorder::new(Timebase::ticks());
+        let on = rec.bool(&name);
+        rec.set(on, true);
+        // No ticks, so there is no plot that would make it wide.
+        let view = View::of(Plot::all()).abbreviate(&name, "on");
+        let empty = Recorder::new(Timebase::ticks()).finish();
+        let w = rec.finish();
+        let d = compute_diff(&empty, &w);
+        for svg in [recording(&w, &view), diff(&empty, &w, &d, &view)] {
+            let (_, rest) = svg.split_once(" width=\"").unwrap();
+            let width: f64 = rest.split_once('"').unwrap().0.parse().unwrap();
+            let all = texts(&svg);
+            assert!(all.iter().any(|(_, _, text)| *text == name));
+            assert!(all.iter().any(|(_, _, text)| text == "on"));
+            for (x, end_anchored, text) in all {
+                #[allow(clippy::cast_precision_loss, reason = "short texts")]
+                let right = x + text.chars().count() as f64 * CHAR;
+                assert!(end_anchored || right <= width, "{text}: {right} of {width}");
+            }
+        }
+    }
+
     /// Crude well-formedness: every opened element is closed, quotes balance.
     fn assert_well_formed(svg: &str) {
         assert!(

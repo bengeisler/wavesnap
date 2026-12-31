@@ -27,10 +27,10 @@ use crate::view::check_names;
 /// let text = terminal(&rec.finish(), &view, &TermOptions::default());
 /// assert_eq!(text.lines().collect::<Vec<_>>(), [
 ///     "Fill and drain",
-///     "at      for         step   valve",
-///     "0 ms    200 ms      Idle   0",
-///     "200 ms  500 ms      Fill   1",
-///     "700 ms  to the end  Drain  0",
+///     "@ [ms]  for [ms]    step   valve",
+///     "0       200         Idle   0",
+///     "200     500         Fill   1",
+///     "700     to the end  Drain  0",
 ///     "not shown: level",
 /// ]);
 /// ```

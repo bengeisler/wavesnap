@@ -171,6 +171,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::{Recorder, Timebase};
 
     fn entries(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         (pairs.iter())
@@ -196,6 +197,58 @@ mod tests {
         );
         assert_eq!(text(5).len(), 3, "one below the other");
         assert_eq!(Columns::new(&[], 10).text(), [""; 0]);
+    }
+
+    /// A unit is in the legend or with the value, never in both and never in neither.
+    #[test]
+    fn units_are_in_the_legend_if_they_are_clear() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let speed = rec.int::<u8>("speed");
+        rec.unit(speed, "rpm");
+        for (name, unit) in [("a", "ms"), ("b", "s")] {
+            rec.message_with("x", "y", name, &(), |s, ()| {
+                s.field("time", 1_u8).unit(unit);
+                s.field("ramp", 1_u8).unit("ms");
+                s.field("count", 1_u8);
+            });
+        }
+        let w = rec.finish();
+        let field = |path: &str| w.fields().iter().find(|d| d.path.as_str() == path).unwrap();
+        let plain = View::default();
+        let names = Names::new(&plain, vec![&w]);
+        assert_eq!(names.signal(&w.signals()[0]), "speed [rpm]");
+        assert_eq!(
+            names.field(field("a.ramp")),
+            ("ramp".into(), Some("ms".into()))
+        );
+        assert_eq!(names.legend(), []);
+
+        let view = View::default()
+            .abbreviate("speed", "n")
+            .abbreviate("time", "t")
+            .abbreviate("ramp", "r")
+            .abbreviate("b.count", "c")
+            .abbreviate("x", "unused");
+        let names = Names::new(&view, vec![&w]);
+        assert_eq!(names.signal(&w.signals()[0]), "n");
+        // Two messages have it in different units.
+        assert_eq!(
+            names.field(field("a.time")),
+            ("t".into(), Some("ms".into()))
+        );
+        assert_eq!(names.field(field("a.ramp")), ("r".into(), None));
+        // Only that of one message is abbreviated.
+        assert_eq!(names.field(field("a.count")), ("count".into(), None));
+        assert_eq!(names.field(field("b.count")), ("c".into(), None));
+        assert_eq!(
+            names.legend(),
+            entries(&[
+                ("n", "speed [rpm]"),
+                ("t", "time"),
+                ("r", "ramp [ms]"),
+                ("c", "b.count")
+            ])
+        );
     }
 
     proptest! {

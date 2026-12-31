@@ -373,8 +373,8 @@ mod tests {
         dir.write("s/c.review", "from the future");
         let html = report(&find(&dir.0).unwrap());
         assert!(html.contains("<iframe sandbox title=\"differences of s/a.wave\""));
-        assert!(html.contains("&lt;del&gt;2 ticks&lt;/del&gt; &lt;ins&gt;3 ticks&lt;/ins&gt;"));
-        assert!(html.contains("| tick 0 | 3 ticks | 0 |"), "{html}");
+        assert!(html.contains("&lt;del&gt;2&lt;/del&gt; &lt;ins&gt;3&lt;/ins&gt;"));
+        assert!(html.contains("| 0 | 3 | 0 |"), "{html}");
         assert_eq!(html.matches("<img").count(), 1, "only c");
         assert_eq!(html.matches("another version of wavesnap").count(), 1);
     }

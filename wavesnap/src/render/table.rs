@@ -29,6 +29,10 @@ const MAX_ROWS: usize = 100;
 /// Rows shown before and after one that differs, in the terminal.
 const CONTEXT: usize = 2;
 
+/// The heading of the time since the row before, and what it is without Unicode.
+const DELTA: &str = "Δ";
+const ASCII_DELTA: &str = "dt";
+
 /// What a column shows; columns with the same one are the same.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Column {
@@ -65,11 +69,16 @@ impl Column {
     }
 
     /// The heading: the signal of the first recording that has it, with its unit.
-    fn heading(&self, recordings: &[&Recording], names: &Names) -> String {
+    /// `time_unit`: that of all times, if they have the same.
+    fn heading(&self, recordings: &[&Recording], names: &Names, time_unit: Option<&str>) -> String {
+        let time = |what: &str| match time_unit {
+            Some(unit) => format!("{what} [{unit}]"),
+            None => what.to_owned(),
+        };
         match self {
-            Self::Start => "at".to_owned(),
-            Self::After => "after".to_owned(),
-            Self::Duration => "for".to_owned(),
+            Self::Start => time("@"),
+            Self::After => time(DELTA),
+            Self::Duration => time("for"),
             Self::Note(name) => name.to_string(),
             Self::Value(signal) | Self::Last(signal) | Self::Bar(signal) => (recordings.iter())
                 .find_map(|w| w.lookup(signal).map(|id| names.signal(w.decl(id))))
@@ -111,6 +120,8 @@ struct Side<'a> {
     w: &'a Recording,
     view: &'a View,
     labels: TimeLabels,
+    /// Whether times have their unit, as it isn't in the heading.
+    with_unit: bool,
     rows: Vec<SideRow<'a>>,
     /// Who the representation wants above the arrows.
     participants: Vec<Box<str>>,
@@ -191,6 +202,7 @@ impl<'a> Side<'a> {
             w,
             view,
             labels: TimeLabels::new(w.timebase(), end),
+            with_unit: false,
             rows,
             participants,
         }
@@ -203,7 +215,7 @@ impl<'a> Side<'a> {
             .collect()
     }
 
-    /// Whether each arrow says how long after the one before it was sent.
+    /// Whether each row says how long after the one before it starts.
     fn is_timed(&self) -> bool {
         (self.rows.iter()).all(|row| row.blocks.iter().any(|b| matches!(b, Block::After)))
     }
@@ -238,17 +250,21 @@ impl<'a> Side<'a> {
         };
         match block {
             Block::Start => Cell {
-                text: self.labels.point(ticks.start),
+                text: if self.with_unit {
+                    self.labels.point(ticks.start)
+                } else {
+                    self.labels.label(ticks.start)
+                },
                 data: Data::Start,
             },
             Block::After => Cell {
-                text: self.labels.length(row.after),
+                text: self.length(row.after),
                 data: Data::After,
             },
             Block::Duration => {
                 let length = (!last_row).then(|| ticks.end.0 - ticks.start.0);
                 Cell {
-                    text: length.map_or("to the end".to_owned(), |l| self.labels.length(l)),
+                    text: length.map_or("to the end".to_owned(), |l| self.length(l)),
                     data: Data::Duration,
                 }
             }
@@ -280,6 +296,14 @@ impl<'a> Side<'a> {
             Block::Curve(_) | Block::Annotation(_) | Block::Arrow(_) | Block::Participants(_) => {
                 text(String::new())
             }
+        }
+    }
+
+    fn length(&self, ticks: u64) -> String {
+        if self.with_unit {
+            self.labels.length(ticks)
+        } else {
+            self.labels.label(Tick(ticks))
         }
     }
 
@@ -572,7 +596,9 @@ impl Grid {
             notes.extend(event_lines(w, &side.labels));
         }
         notes.extend(legend(view));
-        let headings = columns.iter().map(|c| c.heading(&[w], &names)).collect();
+        let headings = (columns.iter())
+            .map(|c| c.heading(&[w], &names, Some(side.labels.unit())))
+            .collect();
         let participants = who.iter().map(|name| names.short(name)).collect();
         Grid {
             title: view.title.as_deref().map(str::to_owned),
@@ -587,7 +613,10 @@ impl Grid {
 
     pub(super) fn of_diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> Self {
         let end = old.end().max(new.end());
-        let (a, b) = (Side::new(old, view, end), Side::new(new, view, end));
+        let (mut a, mut b) = (Side::new(old, view, end), Side::new(new, view, end));
+        let time_unit = Some(b.labels.unit()).filter(|unit| *unit == a.labels.unit());
+        (a.with_unit, b.with_unit) = (time_unit.is_none(), time_unit.is_none());
+        let (a, b) = (a, b);
         let mut columns = b.columns();
         for column in a.columns() {
             if !columns.contains(&column) {
@@ -661,7 +690,7 @@ impl Grid {
         let mut notes = summary(old, new, diff, &visible);
         notes.extend(legend(view));
         let headings = (columns.iter())
-            .map(|c| c.heading(&[new, old], &names))
+            .map(|c| c.heading(&[new, old], &names, time_unit))
             .collect();
         let participants = who.iter().map(|name| names.short(name)).collect();
         Grid {
@@ -822,7 +851,8 @@ impl Grid {
         let shown = self.shown_lines(opts.context);
         let mut rows: Vec<Vec<(usize, String)>> = vec![
             (self.headings.iter())
-                .map(|h| (h.chars().count(), h.clone()))
+                .map(|h| heading_text(h, opts))
+                .map(|h| (h.chars().count(), h))
                 .collect(),
         ];
         rows.extend(shown.iter().map(|&i| {
@@ -903,6 +933,14 @@ impl Grid {
             .filter(|&i| all || !self.is_diff || near(i))
             .take(if all { usize::MAX } else { MAX_ROWS })
             .collect()
+    }
+}
+
+fn heading_text(heading: &str, opts: &TermOptions) -> String {
+    if opts.ascii {
+        heading.replace(DELTA, ASCII_DELTA)
+    } else {
+        heading.to_owned()
     }
 }
 
@@ -1026,17 +1064,42 @@ mod tests {
             terminal(&grid),
             [
                 "Fill, heat, drain",
-                "at       for               step   valve  heater",
-                "0 ms     300 ms            Idle   0      0",
-                "300 ms   800 ms → 1000 ms  Fill   1      0",
-                "1300 ms  1000 ms           Heat   0      1",
-                "2300 ms  400 ms            Drain  0      0 → 1",
-                "2700 ms  to the end        Idle   0      0",
+                "@ [ms]  for [ms]    step   valve  heater",
+                "0       300         Idle   0      0",
+                "300     800 → 1000  Fill   1      0",
+                "1300    1000        Heat   0      1",
+                "2300    400         Drain  0      0 → 1",
+                "2700    to the end  Idle   0      0",
                 // Not in the table, so it is named here.
                 "level: differs 1100–1300 ms (by at most 4.0 l)",
             ]
         );
         insta::assert_snapshot!("tank_diff.html", grid.html());
+    }
+
+    /// Without their units, 3 ticks would look like 3 ms.
+    #[test]
+    fn times_have_a_unit_if_it_changes() {
+        let record = |timebase| {
+            let mut rec = Recorder::new(timebase);
+            let on = rec.bool("on");
+            rec.set(on, false);
+            rec.tick(3);
+            rec.set(on, true);
+            rec.tick(10);
+            rec.finish()
+        };
+        let old = record(Timebase::ticks());
+        let new = record(Timebase::cycles(Duration::from_millis(1)));
+        assert_eq!(
+            terminal(&grid(&old, &new, &View::of(Table::of(["on"])))),
+            [
+                "@     for             on",
+                "0 ms  3 ticks → 3 ms  0",
+                "3 ms  to the end      1",
+                "timebase: tick → cycle (1ms)",
+            ]
+        );
     }
 
     #[test]
@@ -1065,20 +1128,20 @@ mod tests {
         assert_eq!(
             terminal(&grid),
             [
-                "  at      for         step",
-                "  tick 0  1 tick      A",
-                "- tick 1  1 tick      B",
-                "+ tick 1  1 tick      C",
-                "  tick 2  to the end  D",
+                "  @ [tick]  for [tick]  step",
+                "  0         1           A",
+                "- 1         1           B",
+                "+ 1         1           C",
+                "  2         to the end  D",
             ]
         );
         let html = grid.html();
-        assert!(html.contains("<tr class=\"differs\"><td><del>tick 1</del></td>"));
-        assert!(html.contains("<tr class=\"differs\"><td><ins>tick 1</ins></td>"));
+        assert!(html.contains("<tr class=\"differs\"><td><del>1</del></td>"));
+        assert!(html.contains("<tr class=\"differs\"><td><ins>1</ins></td>"));
         let colors = grid.terminal(&TermOptions::default().color(true));
         assert_eq!(
             colors.plots[1],
-            "- \x1b[2mtick 1\x1b[0m  \x1b[2m1 tick\x1b[0m      \x1b[2mB\x1b[0m"
+            "- \x1b[2m1\x1b[0m         \x1b[2m1\x1b[0m           \x1b[2mB\x1b[0m"
         );
         let ascii = grid.terminal(&TermOptions::default().ascii(true));
         assert_eq!((ascii.lanes.len(), ascii.plots.len()), (1, 4));
@@ -1125,12 +1188,131 @@ mod tests {
         assert_eq!(
             terminal(&grid),
             [
-                "at      n    n    n               remark",
-                "tick 0  1 …  … 3  ███░░░░░░░ … 3",
-                "tick 4  12   12   ██████████ 12   b",
+                "@ [tick]  n    n    n               remark",
+                "0         1 …  … 3  ███░░░░░░░ … 3",
+                "4         12   12   ██████████ 12   b",
                 "shown in part: n",
             ]
         );
+    }
+
+    /// Who sends what to whom at which tick.
+    fn sent(messages: &[(u64, &str, &str, &str)]) -> Recording {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let step = rec.enumeration("step", ["Idle", "Run"]);
+        for t in 0..10 {
+            rec.tick(t);
+            rec.set(step, if t < 3 { "Idle" } else { "Run" });
+            for (_, from, to, name) in messages.iter().filter(|m| m.0 == t) {
+                rec.message(from, to, name);
+            }
+        }
+        rec.finish()
+    }
+
+    /// Messages with the step next to them, and only those of `a` and `b`.
+    #[derive(Debug)]
+    struct WithStep {
+        after: bool,
+    }
+
+    impl Representation for WithStep {
+        fn output(&self) -> Output {
+            Output::Drawing
+        }
+
+        fn sections(&self, recording: &Recording) -> Vec<Cut> {
+            recording.cuts_at_messages()
+        }
+
+        fn draw(&self, section: &Section, row: &mut Row) {
+            row.participants(["b", "a"]);
+            for (i, m) in section.messages() {
+                if [&m.from, &m.to].iter().all(|p| ["a", "b"].contains(&&***p)) {
+                    if self.after {
+                        row.after();
+                    }
+                    row.value("step");
+                    row.arrow(i);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn states_can_stand_next_to_messages() {
+        let view = View::of(WithStep { after: true });
+        let messages = [
+            (1, "a", "b", "one"),
+            (4, "b", "a", "two"),
+            (4, "a", "b", "three"),
+            (5, "a", "c", "elsewhere"),
+        ];
+        let text = |w: &Recording| {
+            let opts = TermOptions::default().width(50).ascii(true);
+            let text = Grid::of_recording(w, &view).terminal(&opts).to_string();
+            text.lines().map(str::to_owned).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            text(&sent(&messages)),
+            [
+                // The step changes before the next message.
+                "dt [tick]  step     b           a",
+                "1          Idle …   |    one    |",
+                "                    |<----------|",
+                "3          Run      |    two    |",
+                "                    |---------->|",
+                "0                   |   three   |",
+                "                    |<----------|",
+                "shown in part: step",
+                "not shown: 1 message",
+            ]
+        );
+        let mut more = messages.to_vec();
+        more.push((6, "c", "a", "elsewhere"));
+        assert_eq!(text(&sent(&more)).last().unwrap(), "not shown: 2 messages");
+        // All of them have an arrow.
+        assert_eq!(text(&sent(&messages[..3])).len(), 8);
+        // A text lists them instead.
+        let table = Grid::of_recording(&sent(&messages), &View::of(Table::of(["step"])));
+        assert_eq!(table.notes[0], "1 tick  a -> b: one");
+        assert_eq!(table.notes.len(), 4);
+    }
+
+    /// A message needs no line of its own exactly if its arrow shows what differs.
+    #[test]
+    fn a_message_without_an_arrow_keeps_its_line() {
+        let base = [(1, "a", "b", "x"), (2, "a", "c", "y"), (5, "b", "a", "z")];
+        let notes = |after, new: &[(u64, &str, &str, &str)]| {
+            grid(&sent(&base), &sent(new), &View::of(WithStep { after })).notes
+        };
+        let with = |i: usize, message| {
+            let mut new = base;
+            new[i] = message;
+            new
+        };
+        let late = "a -> b: x at tick 2 (was at tick 1)";
+        for after in [true, false] {
+            // Gone and new, with and without an arrow.
+            assert_eq!(notes(after, &[base[0], base[1]]), [""; 0]);
+            assert_eq!(
+                notes(after, &[base[0], base[2]]),
+                ["message - 2 ticks  a -> c: y"]
+            );
+            let mut more = base.to_vec();
+            more.push((6, "c", "a", "w"));
+            assert_eq!(notes(after, &more), ["message + 6 ticks  c -> a: w"]);
+            more[3] = (6, "b", "a", "w");
+            assert_eq!(notes(after, &more), [""; 0]);
+            // Later, without an arrow.
+            assert_eq!(
+                notes(after, &with(1, (3, "a", "c", "y"))),
+                ["a -> c: y at tick 3 (was at tick 2)"]
+            );
+        }
+        // Later, with an arrow: that only shows in the time after the one before.
+        assert_eq!(notes(true, &with(0, (2, "a", "b", "x"))), [""; 0]);
+        assert_eq!(notes(false, &with(0, (2, "a", "b", "x"))), [late]);
     }
 
     /// The line of a signal is only left out if the table shows all its values, in both recordings.
@@ -1223,13 +1405,13 @@ mod tests {
         assert_eq!(
             near,
             [
-                "at       for     n   x",
+                "@ [tick]  for [tick]  n   x",
                 "⋯ 68 rows",
-                "tick 68  1 tick  68  0",
-                "tick 69  1 tick  69  0",
-                "tick 70  1 tick  70  0 → 1",
-                "tick 71  1 tick  71  0",
-                "tick 72  1 tick  72  0",
+                "68        1           68  0",
+                "69        1           69  0",
+                "70        1           70  0 → 1",
+                "71        1           71  0",
+                "72        1           72  0",
                 "⋯ 77 rows",
             ]
         );
@@ -1244,7 +1426,11 @@ mod tests {
         let near = terminal(&grid(&record(None), &record(Some(3)), &view));
         assert_eq!(
             near[..3],
-            ["at      for     n  x", "⋯ 1 row", "tick 1  1 tick  1  0"]
+            [
+                "@ [tick]  for [tick]  n  x",
+                "⋯ 1 row",
+                "1         1           1  0"
+            ]
         );
     }
 

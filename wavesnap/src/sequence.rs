@@ -1,13 +1,13 @@
 //! [`Sequence`]: a representation with an arrow per message.
 
 use crate::recording::{Message, Recording};
-use crate::representation::{Cut, Output, Representation, Row, Section};
+use crate::representation::{Output, Representation, Row, Section};
 
 /// A sequence diagram, for communication and handshakes: an arrow per message between its sender and
 /// receiver, from top to bottom.
 ///
 /// The arrows have equal distances, whatever the time between them. Next to them stands when a message
-/// was sent, and how long after the one before. In a picture of differences, only the latter is compared:
+/// was sent (`@`), and how long after the one before (`Δ`). In a picture of differences, only the latter is compared:
 /// if one message is late, so are all that follow.
 ///
 /// Fields stand above the arrow, in as many lines as they need.
@@ -27,10 +27,10 @@ use crate::representation::{Cut, Output, Representation, Row, Section};
 /// let view = View::of(Sequence::of(["plc", "valve"]));
 /// let text = terminal(&rec.finish(), &view, &TermOptions::default().width(50));
 /// assert_eq!(text.lines().collect::<Vec<_>>(), [
-///     "at      after    plc                    valve",
-///     "300 ms  300 ms    │  open  position 80 %  │",
+///     "@ [ms]  Δ [ms]   plc                    valve",
+///     "300     300       │  open  position 80 %  │",
 ///     "                  │──────────────────────►│",
-///     "900 ms  600 ms    │        opened         │",
+///     "900     600       │        opened         │",
 ///     "                  │◄──────────────────────│",
 /// ]);
 /// ```
@@ -82,10 +82,6 @@ impl Sequence {
 impl Representation for Sequence {
     fn output(&self) -> Output {
         Output::Drawing
-    }
-
-    fn sections(&self, recording: &Recording) -> Vec<Cut> {
-        recording.cuts_at_messages()
     }
 
     fn draw(&self, section: &Section, row: &mut Row) {

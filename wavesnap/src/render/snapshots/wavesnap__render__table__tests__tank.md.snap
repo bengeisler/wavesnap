@@ -6,13 +6,13 @@ expression: "Grid::of_recording(&tank(8, false), &view).markdown()"
 
 **Fill, heat, drain**
 
-| at | for | step | valve | heater |
+| @ \[ms\] | for \[ms\] | step | valve | heater |
 |---|---|---|---|---|
-| 0 ms | 300 ms | Idle | 0 | 0 |
-| 300 ms | 800 ms | Fill | 1 | 0 |
-| 1100 ms | 1000 ms | Heat | 0 | 1 |
-| 2100 ms | 400 ms | Drain | 0 | 0 |
-| 2500 ms | to the end | Idle | 0 | 0 |
+| 0 | 300 | Idle | 0 | 0 |
+| 300 | 800 | Fill | 1 | 0 |
+| 1100 | 1000 | Heat | 0 | 1 |
+| 2100 | 400 | Drain | 0 | 0 |
+| 2500 | to the end | Idle | 0 | 0 |
 
 not shown: level
 

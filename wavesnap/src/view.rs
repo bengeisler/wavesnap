@@ -159,8 +159,8 @@ impl View {
     /// let text = terminal(&rec.finish(), &view, &TermOptions::default());
     /// assert_eq!(text.lines().collect::<Vec<_>>(), [
     ///     "n_act  conveyor.infeed.actual_speed [rpm]",
-    ///     "at      for         n_act",
-    ///     "tick 0  to the end  1450",
+    ///     "@ [tick]  for [tick]  n_act",
+    ///     "0         to the end  1450",
     /// ]);
     /// ```
     ///
