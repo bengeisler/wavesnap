@@ -37,8 +37,8 @@ use wavesnap::{Diff, Recording, Tick, View};
 use crate::pending::{Pending, Problem, load, parse, read};
 use crate::review::Summary;
 
-/// The library never draws fewer plot columns than this.
-const MIN_PLOT: usize = 10;
+/// The most ticks a zoomed view can show: the library draws no more.
+const MOST_TICKS: u64 = 20_000;
 
 /// A key, independent of the terminal library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,8 +149,6 @@ pub(crate) struct App {
     lines: usize,
     /// Whether a table is shown: rows instead of a time axis.
     is_table: bool,
-    /// Plot columns: the most ticks a zoomed view can show.
-    capacity: u64,
     /// Visible plot lines.
     height: usize,
 }
@@ -173,7 +171,6 @@ impl App {
             signals: Vec::new(),
             lines: 0,
             is_table: false,
-            capacity: u64::MAX,
             height: usize::MAX,
         };
         app.select(0);
@@ -251,6 +248,8 @@ impl App {
             .range(self.range.clone())
             .context(self.context)
             .overlay(self.overlay)
+            // One can zoom in.
+            .close_ups(false)
     }
 
     pub(crate) fn handle(&mut self, key: Key) {
@@ -416,7 +415,7 @@ impl App {
         if self.shown.contains(&self.cursor) {
             return;
         }
-        let len = self.shown_len().min(self.capacity);
+        let len = self.shown_len().min(MOST_TICKS);
         let start = if self.cursor < self.shown.start {
             self.cursor.0
         } else {
@@ -431,11 +430,11 @@ impl App {
     }
 
     /// Zoomed view of `len` ticks from `start`, clamped to the recording and to what the plot
-    /// can show: a zoomed view has no folds and at least one column per tick.
+    /// can show: a zoomed view has no folds.
     fn set_range(&mut self, start: u64, len: u64) {
         let full = self.full();
         let len = len
-            .min(self.capacity)
+            .min(MOST_TICKS)
             .clamp(1, (full.end.0 - full.start.0).max(1));
         let start = start.clamp(full.start.0, full.end.0.saturating_sub(len));
         self.range = Some(Tick(start)..Tick(start + len));
@@ -446,9 +445,9 @@ impl App {
         if self.shown.is_empty() {
             return;
         }
-        if self.shown_len() > self.capacity {
+        if self.shown_len() > MOST_TICKS {
             // Folded: pan from the unfolded view around the cursor.
-            self.show_around_cursor(self.capacity);
+            self.show_around_cursor(MOST_TICKS);
         } else if self.shown == self.full() {
             return;
         }
@@ -482,7 +481,7 @@ impl App {
         } else {
             self.shown_len().saturating_mul(2)
         };
-        if !zoom_in && (len >= full.end.0 - full.start.0 || len > self.capacity) {
+        if !zoom_in && (len >= full.end.0 - full.start.0 || len > MOST_TICKS) {
             self.range = None;
             self.shown = full;
             return;
@@ -505,7 +504,7 @@ impl App {
             Some(t) => {
                 self.cursor = t;
                 if !self.shown.contains(&t) {
-                    let len = self.shown_len().min(self.capacity);
+                    let len = self.shown_len().min(MOST_TICKS);
                     self.set_range(t.0.saturating_sub(len / 4), len);
                 }
             }
@@ -655,9 +654,8 @@ fn draw_selected(app: &mut App, width: usize) -> Option<Drawing> {
         })
     };
     let mut drawing = draw_now(app)?;
-    app.capacity = width.saturating_sub(drawing.plot_x).max(MIN_PLOT) as u64;
     if !drawing.shown.is_empty() && !drawing.shown.contains(&app.cursor) {
-        app.show_around_cursor(app.capacity);
+        app.show_around_cursor(MOST_TICKS);
         drawing = draw_now(app)?;
     }
     app.shown = drawing.shown.clone();
@@ -884,7 +882,7 @@ fn readout(app: &App, drawing: &Drawing) -> Line<'static> {
     Line::from(spans)
 }
 
-/// One drawing line as styled spans: our ANSI codes (dim, red, green, reset) become styles, cursor
+/// One drawing line as styled spans: our ANSI codes (dim, red, green, yellow, reset) become styles, cursor
 /// columns are reversed, and with `focus_until` the label part is bold and underlined.
 fn styled(line: &str, cursor: &[usize], focus_until: Option<usize>) -> Line<'static> {
     let mut cells: Vec<(char, Style)> = Vec::new();
@@ -903,6 +901,7 @@ fn styled(line: &str, cursor: &[usize], focus_until: Option<usize>) -> Line<'sta
                 "[2" => Style::new().add_modifier(Modifier::DIM),
                 "[31" => Style::new().fg(Color::Red),
                 "[32" => Style::new().fg(Color::Green),
+                "[33" => Style::new().fg(Color::Yellow),
                 _ => Style::new(),
             };
         } else {

@@ -12,9 +12,10 @@ use std::ops::Range;
 
 use super::layout::Column;
 use super::log::{Entry, entries, that_fit};
+use super::markers::Marker;
 use super::names::Names;
 use super::summary::{Visible, summary, within_tolerance};
-use crate::annotation::{AnnotationKind, measure, occurrences, resolve};
+use crate::annotation::Annotation;
 use crate::diff::{Change, Diff, deviations};
 use crate::format::escape::write_escaped;
 use crate::format::write::{format_duration, write_message};
@@ -84,6 +85,15 @@ impl<'v> Shown<'v> {
             curves,
             names: Names::new(view, old.into_iter().chain([w]).collect()),
         }
+    }
+
+    pub(super) fn annotations(&self) -> &[Annotation] {
+        &self.curves.annotations
+    }
+
+    /// Whether the view has a curve of this signal.
+    pub(super) fn shows(&self, path: &str) -> bool {
+        self.curves.shows(path)
     }
 
     fn look(&self, path: &str) -> Look {
@@ -395,82 +405,13 @@ fn attach_guides<'a>(w: &'a Recording, view: &Shown, tracks: Vec<Track<'a>>) -> 
         .collect()
 }
 
-/// One row of markers or rulers above the plots.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Lane {
-    pub(super) label: String,
-    pub(super) items: Vec<LaneItem>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum LaneItem {
-    /// A marker.
-    At(Tick),
-    /// A ruler's measurement and its length as text: `50 ms`, or `50 ms → 60 ms` in a diff.
-    Span(Range<Tick>, String),
-}
-
-impl LaneItem {
-    pub(super) fn ticks(&self) -> Vec<Tick> {
-        match self {
-            LaneItem::At(t) => vec![*t],
-            LaneItem::Span(r, _) => vec![r.start, r.end],
-        }
-    }
-}
-
-/// The lanes of the view's markers and rulers in `w`. With `old`, a ruler's lengths that differ from
-/// those in the old recording read `old → new`. Edges that don't fit occur nowhere.
-fn lanes(view: &Shown, w: &Recording, old: Option<&Recording>, labels: &TimeLabels) -> Vec<Lane> {
-    let lengths = |w: &Recording, from, to| match (resolve(w, from), resolve(w, to)) {
-        (Ok(from), Ok(to)) => measure(w, &from, &to),
-        _ => Vec::new(),
-    };
-    view.curves
-        .annotations
-        .iter()
-        .map(|a| {
-            let items = match &a.kind {
-                AnnotationKind::Marker(at) => resolve(w, at)
-                    .map(|at| occurrences(w, &at))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(LaneItem::At)
-                    .collect(),
-                AnnotationKind::Ruler(from, to) => {
-                    let before = old.map_or_else(Vec::new, |old| lengths(old, from, to));
-                    lengths(w, from, to)
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, span)| {
-                            let now = labels.length(span.end.0 - span.start.0);
-                            let text = match before.get(i) {
-                                Some(b) if b.end.0 - b.start.0 != span.end.0 - span.start.0 => {
-                                    format!("{} → {now}", labels.length(b.end.0 - b.start.0))
-                                }
-                                _ => now,
-                            };
-                            LaneItem::Span(span, text)
-                        })
-                        .collect()
-                }
-            };
-            Lane {
-                label: a.label.to_string(),
-                items,
-            }
-        })
-        .collect()
-}
-
 /// Everything a renderer draws.
 pub(super) struct Picture<'a> {
     /// The title of the view.
     pub(super) title: Option<String>,
     /// Abbreviations and what they stand for.
     pub(super) short: Vec<(String, String)>,
-    /// Markers and rulers, one lane each.
-    pub(super) lanes: Vec<Lane>,
+    pub(super) markers: Vec<Marker>,
     pub(super) tracks: Vec<Track<'a>>,
     /// All differing spans (diffs only).
     pub(super) spans: Vec<Range<Tick>>,
@@ -567,7 +508,7 @@ impl<'a> Picture<'a> {
         Picture {
             title: view.title.map(str::to_owned),
             short: view.names.legend(),
-            lanes: lanes(view, w, None, &labels),
+            markers: Marker::all(view, None, w, &tracks, &labels),
             tracks,
             spans: Vec::new(),
             full: Tick(0)..w.end(),
@@ -655,7 +596,7 @@ impl<'a> Picture<'a> {
         Picture {
             title: view.title.map(str::to_owned),
             short: view.names.legend(),
-            lanes: lanes(view, new, Some(old), &labels),
+            markers: Marker::all(view, Some(old), new, &tracks, &labels),
             tracks,
             spans,
             full,
@@ -705,11 +646,7 @@ impl<'a> Picture<'a> {
             })
             .chain(self.spans.iter().flat_map(|s| [s.start, s.end]))
             .chain(self.log.iter().flat_map(|e| [e.old, e.new]).flatten())
-            .chain(
-                self.lanes
-                    .iter()
-                    .flat_map(|l| l.items.iter().flat_map(LaneItem::ticks)),
-            )
+            .chain(self.markers.iter().flat_map(Marker::ticks))
             .collect();
         events.sort_unstable();
         events.dedup();
@@ -1369,32 +1306,8 @@ pub(super) fn starts_sample(column: &Column) -> bool {
 
 /// The first column showing `tick`: its own, or the folded stretch containing it.
 pub(super) fn column_of(columns: &[Column], tick: Tick) -> Option<usize> {
-    columns.iter().position(|c| match c {
-        Column::Tick { tick: t, .. } => *t == tick,
-        Column::Gap { range, .. } => range.contains(&tick),
-    })
-}
-
-/// The first and last column of a ruler's measurement, each with whether that end is really
-/// there: an end outside the shown ticks is at the edge. `None` if no part is shown.
-pub(super) fn visible_span(
-    columns: &[Column],
-    range: &Range<Tick>,
-) -> Option<((usize, bool), (usize, bool))> {
-    let start_of = |c: &Column| match c {
-        Column::Tick { tick, .. } => *tick,
-        Column::Gap { range, .. } => range.start,
-    };
-    let (first, last) = (start_of(columns.first()?), start_of(columns.last()?));
-    let start = column_of(columns, range.start);
-    let end = column_of(columns, range.end);
-    if (start.is_none() && range.start > last) || (end.is_none() && range.end < first) {
-        return None;
-    }
-    Some((
-        (start.unwrap_or(0), start.is_some()),
-        (end.unwrap_or(columns.len() - 1), end.is_some()),
-    ))
+    let i = columns.partition_point(|c| ticks_of(c).end <= tick);
+    ticks_of(columns.get(i)?).contains(&tick).then_some(i)
 }
 
 /// Whether a column shows a tick inside one of `spans`.
@@ -1599,6 +1512,16 @@ impl TimeLabels {
         }
     }
 
+    /// `8 to 31 ms`, or only one if they are the same.
+    pub(super) fn lengths(&self, shortest: u64, longest: u64) -> String {
+        let to = self.length(longest);
+        if shortest == longest {
+            to
+        } else {
+            format!("{} to {to}", self.label(Tick(shortest)))
+        }
+    }
+
     /// What [`label`](Self::label) counts: `ms`, or `tick`.
     pub(super) fn unit(&self) -> &'static str {
         self.unit
@@ -1651,40 +1574,11 @@ impl TimeLabels {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Edge, Plot, Recorder, Timebase, diff};
+    use crate::{Plot, Recorder, Timebase, diff};
 
     /// A side without options.
     fn plain(w: &Recording, id: SignalId) -> Side<'_> {
         Side::new(w, id, &Shown::new(&View::default(), w, None))
-    }
-
-    /// A 10 ms cycle recording: `on` rises at 2, `out` rises `delay` cycles later.
-    fn delayed(delay: u64) -> Recording {
-        let mut rec = Recorder::new(Timebase::cycles(std::time::Duration::from_millis(10)));
-        let (on, out) = (rec.bool("on"), rec.bool("out"));
-        for t in 0..20 {
-            rec.tick(t);
-            rec.set(on, t >= 2);
-            rec.set(out, t >= 2 + delay);
-        }
-        rec.finish()
-    }
-
-    #[test]
-    fn ruler_lengths_show_old_and_new_in_a_diff() {
-        let (old, new) = (delayed(5), delayed(6));
-        let ruler = Plot::all().ruler("delay", Edge::rise("on"), Edge::rise("out"));
-        let view = View::of(ruler).title("the delay");
-        let d = diff(&old, &new);
-        let picture = Picture::of_diff(&old, &new, &d, &view, false);
-        assert_eq!(picture.title.as_deref(), Some("the delay"));
-        assert_eq!(
-            picture.lanes,
-            [Lane {
-                label: "delay".into(),
-                items: vec![LaneItem::Span(Tick(2)..Tick(8), "50 ms → 60 ms".into())],
-            }]
-        );
     }
 
     /// Three signals: `b` changes, `a` and `n` don't, `late` only gets its value at tick 1.
@@ -2207,6 +2101,29 @@ mod tests {
     }
 
     #[test]
+    fn columns_of_ticks() {
+        let tick = |t, first| Column::Tick {
+            tick: Tick(t),
+            first,
+        };
+        let gap = |index| Column::Gap {
+            range: Tick(6)..Tick(20),
+            index,
+        };
+        let columns = [
+            tick(5, true),
+            tick(5, false),
+            gap(0),
+            gap(1),
+            gap(2),
+            tick(20, true),
+        ];
+        let found = [4, 5, 6, 19, 20, 21].map(|t| column_of(&columns, Tick(t)));
+        assert_eq!(found, [None, Some(0), Some(2), Some(2), Some(5), None]);
+        assert_eq!(column_of(&[], Tick(0)), None);
+    }
+
+    #[test]
     fn endless_time_is_labelled_in_ticks() {
         use std::time::Duration;
 
@@ -2214,23 +2131,8 @@ mod tests {
         let labels = TimeLabels::new(timebase, Tick(100_000_000_000));
         assert_eq!(labels.label(Tick(7)), "7");
         assert_eq!(labels.length(7), "7 cycles");
-    }
-
-    #[test]
-    fn spans_are_cut_to_the_shown_ticks() {
-        let columns: Vec<Column> = (10..20)
-            .map(|t| Column::Tick {
-                tick: Tick(t),
-                first: true,
-            })
-            .collect();
-        let visible = |a, b| visible_span(&columns, &(Tick(a)..Tick(b)));
-        assert_eq!(visible(12, 15), Some(((2, true), (5, true))));
-        assert_eq!(visible(5, 15), Some(((0, false), (5, true))));
-        assert_eq!(visible(12, 30), Some(((2, true), (9, false))));
-        assert_eq!(visible(5, 30), Some(((0, false), (9, false))));
-        assert_eq!(visible(0, 9), None);
-        assert_eq!(visible(20, 30), None);
+        assert_eq!(labels.lengths(1, 7), "1 to 7 cycles");
+        assert_eq!(labels.lengths(1, 1), "1 cycle");
     }
 
     #[test]

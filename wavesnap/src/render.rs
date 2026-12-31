@@ -62,13 +62,19 @@
 //! - **Guides** (see [`Plot::guide`](crate::Plot::guide)) are drawn as dotted lines in the
 //!   plot of their target, which grows to include them, with their values labelled (up to 16) and
 //!   their names below.
-//! - **Title, markers and rulers** go above the plots: a line of text, then one lane per
-//!   marker (`▼`) and ruler (`├── 50 ms ──┤`). A ruler's length is left out where it doesn't fit.
+//! - **Markers and rulers** stand below the plot of their signal, with lines from the curve (`●`) to a
+//!   bracket: `├── press 50 ms ──┤`. A ruler between two signals is above all plots.
+//!   - If one occurs several times, it says how often and how long: `7× 8 to 31 ms`.
+//!   - `→` and `at least 50 ms`: the recording ends before it does. `←`: it began before.
+//!   - Where brackets would be too close to each other, there are bars (`▄`) without lines.
+//!   - In a diff, the accepted and the new one have a bracket each if they aren't the same. Those of signals
+//!     that aren't shown, as they are the same, aren't shown either.
 //! - **Time axis** at the bottom, with round tick numbers and the time unit.
 //! - **Width:** if every tick fits, ticks get 1–4 columns each. Otherwise quiet stretches (no
-//!   change in any shown signal) are folded to `⋯` on the axis, and if that's not enough, a
-//!   window around the first difference is shown. A tick never gets less than one column, so
-//!   no short pulse can vanish.
+//!   change in any shown signal) are folded to `⋯` on the axis, and if that's not enough,
+//!   several ticks share a column, which then shows all of their values, so no short pulse can vanish. In a
+//!   diff, a difference that is narrower than a column has a letter, and is shown once more below, but larger
+//!   ([`TermOptions::close_ups`]). Of more than 20 000 ticks that can't be folded, a part is shown.
 //! - **Diffs:** only differing signals. Accepted and new plot one above the other (tags
 //!   `accepted`/`new`) on a shared y-axis, `━` under the ticks where they differ; with colors,
 //!   both in one plot (where they differ, accepted red and new green). Below: which signals
@@ -84,6 +90,7 @@ mod close_up;
 mod diagram;
 mod layout;
 mod log;
+mod markers;
 mod names;
 mod plot;
 pub(crate) use plot::value_text;
@@ -150,14 +157,17 @@ pub struct TermOptions {
     pub ascii: bool,
     /// Height of int and real plots in rows, 1 to 256. Each row has 4 levels (braille dots).
     pub plot_rows: usize,
-    /// Show only these ticks, as wide as fits (zoomed in). `None`: all ticks, with quiet
-    /// stretches folded and, if that's not enough, a window around the first difference.
+    /// Show only these ticks, as wide as fits (zoomed in). `None`: all ticks. If they don't fit, quiet
+    /// stretches are folded, or if that's not enough, several ticks share a column.
     pub range: Option<Range<Tick>>,
     /// Diffs: also show the signals that don't differ, for context. Tables: show all rows.
     pub context: bool,
     /// Diffs with [`color`](Self::color): accepted and new in one plot. Otherwise, and without
     /// colors, one above the other.
     pub overlay: bool,
+    /// Diffs: below the plots, show the first place of each signal that is too narrow in them once more, but
+    /// larger. Not if there is a [`range`](Self::range).
+    pub close_ups: bool,
 }
 
 impl Default for TermOptions {
@@ -172,6 +182,7 @@ impl Default for TermOptions {
             range: None,
             context: false,
             overlay: true,
+            close_ups: true,
         }
     }
 }
@@ -278,6 +289,13 @@ impl TermOptions {
     #[must_use]
     pub fn overlay(mut self, overlay: bool) -> Self {
         self.overlay = overlay;
+        self
+    }
+
+    /// Sets [`close_ups`](Self#structfield.close_ups).
+    #[must_use]
+    pub fn close_ups(mut self, close_ups: bool) -> Self {
+        self.close_ups = close_ups;
         self
     }
 }
@@ -389,7 +407,7 @@ pub fn terminal_diff(
 
 /// A terminal drawing in parts, for interactive views that scroll the plots but keep the time
 /// axis in place, or that mark a time cursor. [`terminal`] and [`terminal_diff`] print it
-/// whole: title, lanes, plots, axis, notes.
+/// whole: title, lanes, plots, axis, close-ups, notes.
 ///
 /// ```
 /// use wavesnap::render::{TermOptions, draw};
@@ -421,7 +439,7 @@ pub struct Drawing {
     pub title: Option<String>,
     /// What the [abbreviations](crate::View::abbreviate) stand for.
     pub legend: Vec<String>,
-    /// One line per marker or ruler, then the numbers of log entries, above the plots and aligned with them.
+    /// Rulers between two signals, then the numbers of log entries, above the plots and aligned with them.
     /// The headings of a table.
     pub lanes: Vec<String>,
     /// The rows of a table, or the plot lines of all signals, with blank lines between them; with ANSI colors if
@@ -431,12 +449,15 @@ pub struct Drawing {
     pub signals: Vec<(String, Range<usize>)>,
     /// The time axis below the plots: marks, and tick numbers with the time unit.
     pub axis: Vec<String>,
-    /// Lines below the axis: the log, and what is not shown, or in diffs, everything that differs; then the
+    /// Below the axis, the places that are too narrow in the plots, each with its own axis, see
+    /// [`TermOptions::close_ups`].
+    pub close_ups: Vec<String>,
+    /// Lines at the bottom: the log, and what is not shown, or in diffs, everything that differs; then the
     /// legend. With ANSI colors like the plots.
     pub notes: Vec<String>,
     /// The character column where plots start (after labels, tags and y labels).
     pub plot_x: usize,
-    /// The ticks of each plot column: one tick, or a folded quiet stretch (`⋯`).
+    /// The ticks of each plot column: one or more ticks, or a folded quiet stretch (`⋯`).
     pub columns: Vec<Range<Tick>>,
     /// All ticks that could be shown.
     pub full: Range<Tick>,
@@ -445,7 +466,7 @@ pub struct Drawing {
 }
 
 impl std::fmt::Display for Drawing {
-    /// Title, legend, lanes, plots, axis and notes, one line each.
+    /// Title, legend, lanes, plots, axis, close-ups and notes, one line each.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let lines = self
             .title
@@ -453,7 +474,11 @@ impl std::fmt::Display for Drawing {
             .chain(&self.legend)
             .chain(&self.lanes)
             .chain(&self.plots);
-        for line in lines.chain(&self.axis).chain(&self.notes) {
+        for line in lines
+            .chain(&self.axis)
+            .chain(&self.close_ups)
+            .chain(&self.notes)
+        {
             writeln!(f, "{line}")?;
         }
         Ok(())

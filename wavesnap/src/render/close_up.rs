@@ -6,9 +6,11 @@ use std::ops::Range;
 
 use super::layout::Axis;
 use super::log;
+use super::markers::Marker;
 use super::plot::{Side, TimeLabels, Track, column_of};
 use super::svg::{
-    CHAR, FONT, Frame, MARGIN, MIN_VISIBLE, PlotSpec, draw_plot, hidden, n, plots, text, time_axis,
+    CHAR, FONT, Frame, MARGIN, MIN_VISIBLE, Markers, PlotSpec, draw_plot, hidden, n, plots, text,
+    time_axis,
 };
 use crate::recording::Recording;
 use crate::signal::SignalId;
@@ -34,6 +36,8 @@ pub(super) struct CloseUp<'a> {
     span: Range<Tick>,
     part: Part,
     full: Range<Tick>,
+    /// Those of the signal that start or end in it.
+    markers: Vec<&'a Marker>,
 }
 
 /// The recordings during the close-up.
@@ -80,6 +84,7 @@ impl<'a> CloseUp<'a> {
     /// The first hidden place of each signal, in the order of time, for as many as there is room for.
     pub(super) fn all(
         tracks: &'a [(&'a Track<'a>, Vec<PlotSpec>)],
+        markers: &'a [Marker],
         frame: &Frame,
         shown: &Range<Tick>,
         full: &Range<Tick>,
@@ -94,6 +99,10 @@ impl<'a> CloseUp<'a> {
         });
         (clear.take(MAX).zip('A'..))
             .map(|((track, part, span), letter)| CloseUp {
+                markers: (markers.iter())
+                    .filter(|marker| marker.is_below(track))
+                    .filter(|marker| marker.ticks().any(|tick| part.ticks.contains(&tick)))
+                    .collect(),
                 track,
                 letter,
                 span,
@@ -145,13 +154,20 @@ impl<'a> CloseUp<'a> {
         );
         let y = log::RADIUS + 1.0 + FONT * 0.35;
         text(body, MARGIN + 24.0, y, "", &self.track.label);
-        let axis = Axis::range(self.full.clone(), self.part.ticks.clone(), COLUMNS);
+        let axis = Axis::range(self.full.clone(), self.part.ticks.clone(), COLUMNS, COLUMNS);
         let columns = axis.columns();
         let frame = frame_of(&specs, &columns, width);
         let mut y = y + 10.0;
+        let mut markers = Markers::new();
         for spec in &specs {
+            let top = y;
             y = draw_plot(body, &frame, spec, None, y);
+            markers.add_plot(&track, spec, &frame, top, y);
         }
+        for marker in &self.markers {
+            y = markers.place(marker, &frame, y);
+        }
+        markers.draw(body, &frame, y);
         time_axis(body, &axis, &frame, y, labels, labels.unit())
     }
 }
@@ -200,7 +216,7 @@ fn best(track: &Track, span: &Range<Tick>, width: f64, full: &Range<Tick>) -> Op
     let starts = [200, 100, 50, 25, 12].map(|ticks| around(ticks / 4, ticks - ticks / 4));
     whole.into_iter().chain(starts).find_map(|ticks| {
         let part = Part::new(track, ticks)?;
-        let axis = Axis::range(full.clone(), part.ticks.clone(), COLUMNS);
+        let axis = Axis::range(full.clone(), part.ticks.clone(), COLUMNS, COLUMNS);
         let columns = axis.columns();
         let track = part.track(track)?;
         let specs = plots(&track);

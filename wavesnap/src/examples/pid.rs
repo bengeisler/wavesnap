@@ -1,15 +1,14 @@
 //! # A PID controller with anti-windup
 //!
-//! A heater has 100 % at most. While it is at its limit, the integral of the controller goes on growing, and
-//! the temperature overshoots. Back-calculation stops that: what exceeds the limit is taken off the
-//! integral again.
+//! A heater has 100 % at most. With back-calculation, what exceeds the limit is taken off the integral of the
+//! controller again.
 //!
 #![cfg_attr(all(doc, not(doctest)), doc = include_str!("../snapshots/doc__pid.svg"))]
 //!
 //! ```
 //! use std::collections::VecDeque;
 //! use std::time::Duration;
-//! use wavesnap::{Plot, Recorder, Timebase, View, assert_snapshot, sample};
+//! use wavesnap::{Edge, Plot, Recorder, Timebase, View, assert_snapshot, sample};
 //!
 //! /// Seconds per cycle.
 //! const DT: f64 = 0.5;
@@ -81,7 +80,22 @@
 //!
 //! let plot = Plot::of(["without", "with"])
 //!     .guide("without.setpoint", "without.temp")
-//!     .guide("with.setpoint", "with.temp");
+//!     .guide("with.setpoint", "with.temp")
+//!     .ruler(
+//!         "The integral is too large: the temperature overshoots",
+//!         Edge::above("without.temp", 81.0),
+//!         Edge::below("without.temp", 81.0),
+//!     )
+//!     .ruler(
+//!         "At its limit, but the integral goes on growing",
+//!         Edge::becomes("without.heater", 100.0),
+//!         Edge::change("without.heater"),
+//!     )
+//!     .ruler(
+//!         "At its limit, and the integral is held back",
+//!         Edge::becomes("with.heater", 100.0),
+//!         Edge::change("with.heater"),
+//!     );
 //! let view = View::of(plot).title("From 20 to 80 °C, without and with anti-windup");
 //! assert_snapshot("pid", &rec.finish(), &view);
 //! ```

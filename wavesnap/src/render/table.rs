@@ -1158,6 +1158,7 @@ impl Grid {
             plots,
             signals: Vec::new(),
             axis: Vec::new(),
+            close_ups: Vec::new(),
             notes: (self.log.iter())
                 .map(|entry| format!("log  {}", entry.terminal(&self.labels, opts)))
                 .chain(self.notes.iter().cloned())

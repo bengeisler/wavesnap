@@ -226,6 +226,8 @@ fn edge(path: &str, kind: &Kind, pick: Index) -> Edge {
         Edge::change(path),
         Edge::becomes(path, "nonsense"),
         Edge::rise("missing"),
+        Edge::above(path, 1),
+        Edge::below(path, 1),
     ];
     if *kind == Kind::Bool {
         options.extend([Edge::rise(path), Edge::fall(path)]);

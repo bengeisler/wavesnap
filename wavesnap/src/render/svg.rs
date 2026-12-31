@@ -7,9 +7,14 @@
 //! `prefers-color-scheme: dark` variant; the SVG can be inlined into rustdoc and then follows
 //! its theme.
 
+mod markers;
+
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::ops::Range;
+
+pub(super) use markers::Markers;
+use markers::{Rect, STYLES, line_around};
 
 use super::close_up::{self, CloseUp};
 use super::diagram::COLORS;
@@ -18,8 +23,8 @@ use super::layout::{Axis, Column, GAP_WIDTH, Piece};
 use super::log::{self, Entry, RADIUS};
 use super::names::Columns;
 use super::plot::{
-    LaneItem, Numbers, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of,
-    has_band, nice_step, spans_apart, start_of, starts_sample, ticks_of, truncate, visible_span,
+    Numbers, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, has_band,
+    nice_step, spans_apart, start_of, starts_sample, ticks_of, truncate,
 };
 use super::summary::Visible;
 use super::table::Mark;
@@ -37,7 +42,7 @@ pub(super) const MARGIN: f64 = 12.0;
 /// Width of the plot area in "columns" of the [`Axis`], and in pixels, both at most.
 const COLUMNS: usize = 640;
 /// If more are needed, they are narrower than a pixel, but there are at most this many.
-const MOST_COLUMNS: usize = 20_000;
+pub(super) const MOST_COLUMNS: usize = 20_000;
 /// 960 would be used up by round numbers of ticks, such as 60 or 240, which tests often have. One more would
 /// change the scale. So there is a tenth more.
 const PLOT_WIDTH: f64 = 1056.0;
@@ -52,7 +57,7 @@ const NUMBER: f64 = 20.0;
 const NUMBER_HEIGHT: f64 = 96.0;
 const LEVEL_GAP: f64 = 24.0;
 const MAX_DISCRETE_HEIGHT: f64 = 192.0;
-/// Widest track and lane label, in characters; longer ones are cut.
+/// Widest track label, in characters; longer ones are cut.
 const MAX_LABEL: usize = 32;
 /// Characters per line that free text (title, notes) has at least.
 const MIN_TEXT: usize = 40;
@@ -60,8 +65,6 @@ const MIN_TEXT: usize = 40;
 const PAD: f64 = 8.0;
 /// Y labels closer than this to the previous one are left out.
 const MIN_LABEL_GAP: f64 = 12.0;
-/// Height of a marker or ruler lane.
-const LANE_HEIGHT: f64 = 2.0 * FONT;
 /// Time labels are at least this far apart.
 const MIN_TIME_GAP: f64 = 48.0;
 
@@ -88,7 +91,7 @@ const RULES: &str = "\
 .wavesnap .axis{stroke:var(--ws-muted);stroke-width:1}\
 .wavesnap .guide{stroke:var(--ws-muted);stroke-width:1;stroke-dasharray:3 3;opacity:.7}\
 .wavesnap .guide-line{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-dasharray:4 3}\
-.wavesnap .ruler{fill:none;stroke:var(--ws-fg);stroke-width:1}.wavesnap .marker{fill:var(--ws-fg)}\
+.wavesnap .ruler{fill:none;stroke:var(--ws-fg);stroke-width:1}\
 .wavesnap .mark{font-size:10px;fill:var(--ws-muted);fill-opacity:.7}";
 
 /// In front of the [mark](crate::review::mark) of a recording.
@@ -212,13 +215,12 @@ fn plot_height(spec: &PlotSpec) -> f64 {
     }
 }
 
-/// Where the plots start, right of the track, lane and y labels.
+/// Where the plots start, right of the track and y labels.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 fn plot_start(picture: &Picture, tracks: &[(&Track, Vec<PlotSpec>)]) -> f64 {
     let label_chars = tracks
         .iter()
         .map(|(t, _)| &t.label)
-        .chain(picture.lanes.iter().map(|l| &l.label))
         .map(|l| l.chars().count().min(MAX_LABEL))
         .max()
         .unwrap_or(0)
@@ -253,13 +255,7 @@ fn draw(picture: &Picture, mark: Option<&str>) -> String {
         MOST_COLUMNS,
     );
     let columns = axis.columns();
-    let column_width = if columns.is_empty() {
-        PLOT_WIDTH
-    } else {
-        // By ticks, as the number of columns per tick depends on how many there are.
-        let scale = axis.scale as f64;
-        fixed_width(PLOT_WIDTH * scale / columns.len() as f64) / scale
-    };
+    let column_width = width_of_columns(columns.len(), axis.scale);
     let plot_width = column_width * columns.len() as f64;
     let mut width = plot_x + plot_width + MARGIN;
     if columns.is_empty() {
@@ -270,10 +266,7 @@ fn draw(picture: &Picture, mark: Option<&str>) -> String {
 
     let mut body = String::new();
     let mut y = MARGIN;
-    for line in (picture.title.iter()).flat_map(|t| wrap(t, chars_between(MARGIN, width))) {
-        text(&mut body, MARGIN, y + FONT, "", &line);
-        y += FONT + PAD;
-    }
+    y = write_title(&mut body, picture.title.as_deref(), y, width);
     y = legend_svg(&mut body, &abbreviations, y);
     if mark.is_none() {
         write_legend(&mut body, plot_x, y, areas_drawn(&tracks, &picture.log));
@@ -285,10 +278,9 @@ fn draw(picture: &Picture, mark: Option<&str>) -> String {
         plot_x,
         width,
     };
-    let mut guides = Vec::new();
-    for lane in &picture.lanes {
-        draw_lane(&mut body, &frame, lane, y, &mut guides);
-        y += LANE_HEIGHT;
+    let mut markers = Markers::new();
+    for marker in picture.markers.iter().filter(|m| m.track.is_none()) {
+        y = markers.place(marker, &frame, y);
     }
     let x_of = |tick| column_of(&columns, tick).map(|i| plot_x + i as f64 * column_width);
     let numbers = Numbers::new(&picture.log, x_of, |_| NUMBER);
@@ -299,7 +291,13 @@ fn draw(picture: &Picture, mark: Option<&str>) -> String {
     let mut plots = String::new();
     // On top of all lines.
     let mut letters = String::new();
-    let close_ups = CloseUp::all(&tracks, &frame, &axis.shown(), &picture.full);
+    let close_ups = CloseUp::all(
+        &tracks,
+        &picture.markers,
+        &frame,
+        &axis.shown(),
+        &picture.full,
+    );
     for (track, specs) in &tracks {
         if let Some(close_up) = close_ups.iter().find(|c| c.is_of(track)) {
             // The letter stands above the plot.
@@ -307,24 +305,26 @@ fn draw(picture: &Picture, mark: Option<&str>) -> String {
         }
         for (i, spec) in specs.iter().enumerate() {
             let label = (i == 0).then_some(track.label.as_str());
+            let top = y;
             y = draw_plot(&mut plots, &frame, spec, label, y);
+            markers.add_plot(track, spec, &frame, top, y);
+        }
+        for marker in picture.markers.iter().filter(|m| m.is_below(track)) {
+            y = markers.place(marker, &frame, y);
         }
         y += PAD;
     }
     draw_moved(&mut body, &frame, &picture.log, guides_top, y);
     body.push_str(&plots);
-    draw_numbers(&mut body, &picture.log, &numbers, numbers_top, y);
-    guides.sort_by(f64::total_cmp);
-    guides.dedup();
-    for x in guides {
-        let _ = write!(
-            body,
-            r#"<line class="guide" x1="{x}" y1="{}" x2="{x}" y2="{}"/>"#,
-            n(guides_top),
-            n(y),
-            x = n(x),
-        );
-    }
+    draw_numbers(
+        &mut body,
+        &picture.log,
+        &numbers,
+        numbers_top,
+        y,
+        &markers.taken,
+    );
+    markers.draw(&mut body, &frame, y);
     let labels = picture.time_labels();
     body.push_str(&letters);
     y = time_axis(&mut body, &axis, &frame, y, &labels, &labels.caption());
@@ -340,12 +340,35 @@ fn draw(picture: &Picture, mark: Option<&str>) -> String {
         y = wrapped(&mut body, MARGIN, y, width, 4.0, &note);
     }
     y = close_up::draw(&mut body, &close_ups, &labels, y, width);
-    let styles = if picture.log.is_empty() && close_ups.is_empty() {
-        ""
-    } else {
-        COLORS
-    };
-    page(width, y + MARGIN, &body, styles, mark)
+    let has_markers = !picture.markers.is_empty();
+    let has_colors = has_markers || !picture.log.is_empty() || !close_ups.is_empty();
+    let styles = [(has_markers, STYLES), (has_colors, COLORS)];
+    let styles: String = (styles.into_iter().filter(|(is_used, _)| *is_used))
+        .map(|(_, style)| style)
+        .collect();
+    page(width, y + MARGIN, &body, &styles, mark)
+}
+
+/// Returns the y below the title.
+fn write_title(body: &mut String, title: Option<&str>, mut y: f64, width: f64) -> f64 {
+    for line in title
+        .iter()
+        .flat_map(|t| wrap(t, chars_between(MARGIN, width)))
+    {
+        text(body, MARGIN, y + FONT, "", &line);
+        y += FONT + PAD;
+    }
+    y
+}
+
+#[allow(clippy::cast_precision_loss, reason = "a few thousand columns")]
+fn width_of_columns(count: usize, scale: usize) -> f64 {
+    if count == 0 {
+        return PLOT_WIDTH;
+    }
+    // By ticks, as the number of columns per tick depends on how many there are.
+    let scale = scale as f64;
+    fixed_width(PLOT_WIDTH * scale / count as f64) / scale
 }
 
 /// The whole document, with styles in addition to those of all images.
@@ -386,90 +409,6 @@ pub(super) fn page(
     }
     out.push_str("</svg>\n");
     out
-}
-
-/// A lane at `y`: its label, and a triangle per marker or a bracket with its length per ruler
-/// measurement (left out where it would cover the previous one). A bracket goes to the edge of the
-/// plot, open, if its end isn't shown. Adds the x of every marked tick to `guides`.
-#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
-fn draw_lane(
-    body: &mut String,
-    frame: &Frame,
-    lane: &super::plot::Lane,
-    y: f64,
-    guides: &mut Vec<f64>,
-) {
-    let x_of =
-        |tick| column_of(frame.columns, tick).map(|i| frame.plot_x + i as f64 * frame.column_width);
-    text_cut(
-        body,
-        MARGIN,
-        y + FONT * 1.2,
-        "muted",
-        &lane.label,
-        MAX_LABEL,
-    );
-    let right = frame.plot_x + frame.columns.len() as f64 * frame.column_width;
-    let mut free = f64::NEG_INFINITY;
-    let bottom = y + LANE_HEIGHT - 2.0;
-    for item in &lane.items {
-        match item {
-            LaneItem::At(tick) => {
-                let Some(x) = x_of(*tick) else { continue };
-                let _ = write!(
-                    body,
-                    r#"<path class="marker" d="M{} {}H{}L{} {}Z"/>"#,
-                    n(x - 4.0),
-                    n(bottom - 6.0),
-                    n(x + 4.0),
-                    n(x),
-                    n(bottom),
-                );
-                guides.push(x);
-            }
-            LaneItem::Span(range, length) => {
-                let Some(((_, starts), (_, ends))) = visible_span(frame.columns, range) else {
-                    continue;
-                };
-                let (x1, x2) = (
-                    x_of(range.start).unwrap_or(frame.plot_x),
-                    x_of(range.end).unwrap_or(right),
-                );
-                let mid = bottom - 3.0;
-                let end = |x: f64| format!("M{} {}V{}", n(x), n(mid - 4.0), n(mid + 3.0));
-                let _ = write!(
-                    body,
-                    r#"<path class="ruler" d="{}M{} {mid}H{}{}"/>"#,
-                    if starts { end(x1) } else { String::new() },
-                    n(x1),
-                    n(x2),
-                    if ends { end(x2) } else { String::new() },
-                    mid = n(mid),
-                );
-                guides.extend(
-                    [(x1, starts), (x2, ends)]
-                        .iter()
-                        .filter(|e| e.1)
-                        .map(|e| e.0),
-                );
-                let half = length.chars().count() as f64 * CHAR / 2.0;
-                let center = f64::midpoint(x1, x2)
-                    .min(right - half)
-                    .max(frame.plot_x + half);
-                if center - half < free {
-                    continue;
-                }
-                free = center + half + CHAR;
-                let _ = write!(
-                    body,
-                    r#"<text x="{}" y="{}" text-anchor="middle">{}</text>"#,
-                    n(center),
-                    n(mid - 6.0),
-                    escape(length),
-                );
-            }
-        }
-    }
 }
 
 /// The kinds of areas in a picture of differences, for its legend.
@@ -518,7 +457,14 @@ fn draw_moved(body: &mut String, frame: &Frame, log: &[Entry], top: f64, bottom:
 
 /// The numbers of log entries, each with a line through all plots.
 #[allow(clippy::cast_precision_loss, reason = "a few rows")]
-fn draw_numbers(body: &mut String, log: &[Entry], numbers: &Numbers, top: f64, bottom: f64) {
+fn draw_numbers(
+    body: &mut String,
+    log: &[Entry],
+    numbers: &Numbers,
+    top: f64,
+    bottom: f64,
+    taken: &[Rect],
+) {
     for &(row, x, i, is_old) in &numbers.places {
         let (class, line) = match (log[i].differs(), is_old) {
             (false, _) => ("blue", "new log-line"),
@@ -535,10 +481,8 @@ fn draw_numbers(body: &mut String, log: &[Entry], numbers: &Numbers, top: f64, b
         let lowest = near.map(|place| place.0).max().unwrap_or(row);
         let _ = write!(
             body,
-            r#"<path class="{line}" d="M{} {}V{}"/>"#,
-            n(x),
-            n(y_of(lowest) + RADIUS),
-            n(bottom),
+            r#"<path class="{line}" d="{}"/>"#,
+            line_around(x, y_of(lowest) + RADIUS, bottom, taken),
         );
         log::number(body, class, x, y, i + 1);
     }
@@ -1175,15 +1119,15 @@ fn write_legend<'a>(body: &mut String, x: f64, y: f64, areas: impl Iterator<Item
 
 /// A possible label of the time axis: from its mark to the end of the space after it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Label {
-    from: f64,
-    to: f64,
-    tick: Tick,
+pub(super) struct Label {
+    pub(super) from: f64,
+    pub(super) to: f64,
+    pub(super) tick: Tick,
 }
 
 /// The labels of the time axis: every `step` ticks, and where time goes on after a fold. If there isn't
 /// enough room for the latter, round numbers instead, as many as fit well.
-fn time_labels(ticks: &[Label], starts: &[Tick], step: u64) -> Vec<Label> {
+pub(super) fn time_labels(ticks: &[Label], starts: &[Tick], step: u64) -> Vec<Label> {
     let is_free = |shown: &[Label], label: &Label, gap: f64| {
         (shown.iter()).all(|other| label.to + gap <= other.from || other.to + gap <= label.from)
     };
@@ -1349,7 +1293,7 @@ mod tests {
     use super::*;
     use crate::diff::diff as compute_diff;
     use crate::recording::arbitrary;
-    use crate::{Edge, Plot, Recorder, Timebase};
+    use crate::{Plot, Recorder, Timebase};
 
     /// The pump of the terminal tests, with a fault text.
     fn pump(start: u64, fault: Option<u64>, end: u64) -> Recording {
@@ -1446,34 +1390,6 @@ mod tests {
             escape("a\u{fffe}b\u{ffff}c\u{1}"),
             "a\u{fffd}b\u{fffd}c\u{fffd}"
         );
-    }
-
-    #[test]
-    fn rulers_are_cut_at_the_edge_and_lengths_dont_overlap() {
-        // Changes on every tick: the first 400 are shown. `on` rises every 10 ticks, `late` is
-        // on from tick 395 to 450.
-        let mut rec = Recorder::new(Timebase::ticks());
-        let (on, late) = (rec.bool("on"), rec.bool("late"));
-        let clock = rec.bool("clock");
-        for t in 0..600 {
-            rec.tick(t);
-            rec.set(clock, t % 2 == 0);
-            rec.set(on, t % 10 > 4);
-            rec.set(late, (395..450).contains(&t));
-        }
-        let plot = Plot::all()
-            .ruler("late", Edge::rise("late"), Edge::fall("late"))
-            .ruler("on", Edge::rise("on"), Edge::rise("on"));
-        let svg = recording(&rec.finish(), &View::of(plot));
-        let lengths: Vec<_> = texts(&svg)
-            .into_iter()
-            .filter(|(_, _, s)| s.ends_with(" ticks"))
-            .collect();
-        assert_eq!(lengths[0].2, "55 ticks", "one end is not shown");
-        assert!(lengths[0].0 < image_width(&svg) - MARGIN);
-        for pair in lengths[1..].windows(2) {
-            assert!(pair[1].0 - pair[0].0 >= 8.0 * CHAR, "{pair:?}");
-        }
     }
 
     /// The legend of abbreviations makes a narrow image wider.

@@ -23,6 +23,7 @@ use crate::value::{Value, value_from_text};
 /// let any = Edge::change("pump.level");
 /// let running = Edge::becomes("pump.state", "Running");
 /// let full = Edge::becomes("pump.level", 100);
+/// let too_high = Edge::above("pump.level", 90);
 /// assert_eq!(running.to_string(), "pump.state=Running");
 /// assert_eq!(on.to_string(), "pump.on:rise");
 /// ```
@@ -40,6 +41,8 @@ enum Condition {
     Fall,
     Change,
     Becomes(String),
+    Above(String),
+    Below(String),
 }
 
 impl Edge {
@@ -77,6 +80,31 @@ impl Edge {
         Self::new(path, Condition::Becomes(value.to_string()))
     }
 
+    /// An int or real signal becoming greater than `limit`, which can't have more decimals than the signal.
+    ///
+    /// For a noisy signal, a ruler can end at another limit than where it starts. In between, it doesn't
+    /// matter how often the signal goes above the first one:
+    ///
+    /// ```
+    /// use wavesnap::{Edge, Plot};
+    ///
+    /// let plot = Plot::all().ruler("too hot", Edge::above("temp", 83.0), Edge::below("temp", 79.0));
+    /// ```
+    #[must_use]
+    pub fn above(path: &str, limit: impl fmt::Display) -> Self {
+        Self::new(path, Condition::Above(limit.to_string()))
+    }
+
+    /// An int or real signal becoming less than `limit`, see [`above`](Self::above).
+    #[must_use]
+    pub fn below(path: &str, limit: impl fmt::Display) -> Self {
+        Self::new(path, Condition::Below(limit.to_string()))
+    }
+
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+
     /// As fields of a [review file](crate::review).
     pub(crate) fn fields(&self) -> [&str; 3] {
         let (on, value) = match &self.on {
@@ -84,6 +112,8 @@ impl Edge {
             Condition::Fall => ("fall", ""),
             Condition::Change => ("change", ""),
             Condition::Becomes(value) => ("becomes", value.as_str()),
+            Condition::Above(limit) => ("above", limit.as_str()),
+            Condition::Below(limit) => ("below", limit.as_str()),
         };
         [on, &self.path, value]
     }
@@ -94,6 +124,8 @@ impl Edge {
             "fall" => Self::fall(path),
             "change" => Self::change(path),
             "becomes" => Self::becomes(path, value),
+            "above" => Self::above(path, value),
+            "below" => Self::below(path, value),
             _ => return None,
         })
     }
@@ -113,6 +145,8 @@ impl fmt::Display for Edge {
             Condition::Fall => write!(f, "{}:fall", self.path),
             Condition::Change => write!(f, "{}:change", self.path),
             Condition::Becomes(value) => write!(f, "{}={value}", self.path),
+            Condition::Above(limit) => write!(f, "{}>{limit}", self.path),
+            Condition::Below(limit) => write!(f, "{}<{limit}", self.path),
         }
     }
 }
@@ -130,6 +164,8 @@ enum On {
     Fall,
     Change,
     Becomes(Value),
+    Above(i128),
+    Below(i128),
     /// The signal never has this value.
     Never,
 }
@@ -156,6 +192,18 @@ pub(crate) fn resolve(w: &Recording, edge: &Edge) -> Result<Trigger, String> {
         .lookup(&edge.path)
         .ok_or_else(|| format!("there is no signal `{}`", edge.path))?;
     let kind = &w.decl(id).kind;
+    let value = |kind: &Kind, text: &str| match value_from_text(kind, text) {
+        Some(value) => match value.check_fits(kind) {
+            Ok(()) => Ok(Some(value)),
+            Err(e) => Err(format!("signal `{}`: {e}", edge.path)),
+        },
+        None if matches!(kind, Kind::Enum { .. }) => Ok(None),
+        None => Err(format!(
+            "`{text}` is not a value of `{}`, which is {}",
+            edge.path,
+            kind.keyword()
+        )),
+    };
     let on = match &edge.on {
         Condition::Rise | Condition::Fall if *kind != Kind::Bool => {
             return Err(format!(
@@ -167,23 +215,25 @@ pub(crate) fn resolve(w: &Recording, edge: &Edge) -> Result<Trigger, String> {
         Condition::Rise => On::Rise,
         Condition::Fall => On::Fall,
         Condition::Change => On::Change,
-        Condition::Becomes(text) => match value_from_text(kind, text) {
-            Some(value) => {
-                value
-                    .check_fits(kind)
-                    .map_err(|e| format!("signal `{}`: {e}", edge.path))?;
-                On::Becomes(value)
-            }
+        Condition::Becomes(text) => match value(kind, text)? {
+            Some(value) => On::Becomes(value),
             // Labels are known only once they have occurred.
-            None if matches!(kind, Kind::Enum { .. }) => On::Never,
-            None => {
-                return Err(format!(
-                    "`{text}` is not a value of `{}`, which is {}",
-                    edge.path,
-                    kind.keyword()
-                ));
-            }
+            None => On::Never,
         },
+        Condition::Above(text) | Condition::Below(text) => {
+            let limit = value(kind, text)?.as_ref().and_then(number);
+            match (limit, &edge.on) {
+                (Some(limit), Condition::Above(_)) => On::Above(limit),
+                (Some(limit), _) => On::Below(limit),
+                (None, _) => {
+                    return Err(format!(
+                        "above and below need an int or real signal, `{}` is {}",
+                        edge.path,
+                        kind.keyword()
+                    ));
+                }
+            }
+        }
     };
     Ok(Trigger { id, on })
 }
@@ -203,6 +253,29 @@ pub(crate) fn messages_with(w: &Recording, field: &str, value: &str) -> Result<V
     Ok((0..w.messages().len()).filter(has_it).collect())
 }
 
+/// An int or real in units of its last decimal.
+fn number(value: &Value) -> Option<i128> {
+    match value {
+        Value::Int(i) => Some(*i),
+        Value::Real(units) => Some(i128::from(*units)),
+        _ => None,
+    }
+}
+
+impl Trigger {
+    /// Whether a signal that has always had this value could have got it by this edge.
+    fn is_met_by(&self, value: &Value) -> bool {
+        match &self.on {
+            On::Rise => *value == Value::Bool(true),
+            On::Fall => *value == Value::Bool(false),
+            On::Becomes(target) => value == target,
+            On::Above(limit) => number(value).is_some_and(|x| x > *limit),
+            On::Below(limit) => number(value).is_some_and(|x| x < *limit),
+            On::Change | On::Never => false,
+        }
+    }
+}
+
 /// Where `trigger` occurs in `w`.
 pub(crate) fn occurrences(w: &Recording, trigger: &Trigger) -> Vec<Tick> {
     let changes = w.trace(trigger.id).changes();
@@ -210,38 +283,100 @@ pub(crate) fn occurrences(w: &Recording, trigger: &Trigger) -> Vec<Tick> {
         .iter()
         .enumerate()
         .filter(|&(i, (_, value))| {
-            let before = i.checked_sub(1).map(|j| &changes[j].1);
-            let edge = before.is_some_and(|b| !b.is_undefined()) && !value.is_undefined();
-            edge && match &trigger.on {
-                On::Rise => *value == Value::Bool(true),
-                On::Fall => *value == Value::Bool(false),
-                On::Change => true,
-                On::Becomes(target) => value == target,
-                On::Never => false,
-            }
+            let Some((_, before)) = i.checked_sub(1).map(|j| &changes[j]) else {
+                return false;
+            };
+            let is_edge = !before.is_undefined() && !value.is_undefined();
+            // Every change is to another value, but not always to the other side of a limit.
+            let is_new =
+                !matches!(trigger.on, On::Above(_) | On::Below(_)) || !trigger.is_met_by(before);
+            is_edge && is_new && (trigger.on == On::Change || trigger.is_met_by(value))
         })
         .map(|(_, (tick, _))| *tick)
         .collect()
 }
 
-/// A ruler's measurements: from each occurrence of `from` to the first occurrence of `to` at or
-/// after it (after it, if both are the same trigger), unless `from` occurs again first.
-pub(crate) fn measure(w: &Recording, from: &Trigger, to: &Trigger) -> Vec<Range<Tick>> {
-    let starts = occurrences(w, from);
+/// One measurement of a ruler, or an occurrence of a marker, which has no length.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Stretch {
+    pub(crate) ticks: Range<Tick>,
+    /// Whether it starts there. If not, it was already so when the recording began.
+    pub(crate) starts: bool,
+    /// Whether it ends there. If not, the recording ended first.
+    pub(crate) ends: bool,
+}
+
+impl Stretch {
+    pub(crate) fn point(tick: Tick) -> Self {
+        Self {
+            ticks: tick..tick,
+            starts: true,
+            ends: true,
+        }
+    }
+
+    pub(crate) fn is_whole(&self) -> bool {
+        self.starts && self.ends
+    }
+
+    pub(crate) fn len(&self) -> u64 {
+        self.ticks.end.0 - self.ticks.start.0
+    }
+}
+
+/// A ruler's measurements: from each occurrence of `from` to the first occurrence of `to` at or after it.
+///
+/// - If both are of the same signal, it ends at a later change than the one it starts with. It can then also
+///   start with the recording.
+/// - If `from` occurs again before `to`, it starts there instead, except if `from` is a limit: between two
+///   limits, only the first time counts.
+/// - The last one is still open at the end of the recording if `to` doesn't occur, unless it is already so when
+///   it starts, and except for a period, where `from` and `to` are the same.
+pub(crate) fn measure(w: &Recording, from: &Trigger, to: &Trigger) -> Vec<Stretch> {
+    let is_period = from == to;
+    let one_signal = from.id == to.id;
+    let is_limit = matches!(from.on, On::Above(_) | On::Below(_));
+    let at_first = (w.trace(from.id).changes().first())
+        .filter(|(_, value)| one_signal && !is_period && from.is_met_by(value));
+    let mut starts: Vec<(Tick, bool)> = at_first
+        .map(|(tick, _)| (*tick, false))
+        .into_iter()
+        .collect();
+    starts.extend(occurrences(w, from).into_iter().map(|tick| (tick, true)));
     let ends = occurrences(w, to);
-    let same = from == to;
-    starts
-        .iter()
-        .enumerate()
-        .filter_map(|(i, &start)| {
-            let next = starts.get(i + 1).copied().unwrap_or(Tick(u64::MAX));
-            let before = |&end: &Tick| if same { end <= start } else { end < start };
-            ends.get(ends.partition_point(before))
-                .copied()
-                .filter(|&end| end < next || (same && end == next))
-                .map(|end| start..end)
-        })
-        .collect()
+    let mut out: Vec<Stretch> = Vec::new();
+    for (i, &(start, has_start)) in starts.iter().enumerate() {
+        if is_limit
+            && out
+                .last()
+                .is_some_and(|last| !last.ends || start < last.ticks.end)
+        {
+            continue;
+        }
+        let next = (starts.get(i + 1))
+            .filter(|_| !is_limit)
+            .map(|(tick, _)| *tick);
+        let before = |&end: &Tick| {
+            if one_signal {
+                end <= start
+            } else {
+                end < start
+            }
+        };
+        let end = (ends.get(ends.partition_point(before)).copied())
+            .filter(|&end| next.is_none_or(|next| end < next || (one_signal && end == next)));
+        // It doesn't wait for what is already so.
+        let is_waiting = || !to.is_met_by(w.value_at(to.id, start));
+        if end.is_none() && (next.is_some() || is_period || !is_waiting()) {
+            continue;
+        }
+        out.push(Stretch {
+            ticks: start..end.unwrap_or(w.end()),
+            starts: has_start,
+            ends: end.is_some(),
+        });
+    }
+    out
 }
 
 #[cfg(test)]
@@ -292,7 +427,12 @@ mod tests {
     fn rulers_pair_each_start_with_the_next_end_before_the_next_start() {
         let w = recording();
         let at = |edge: Edge| resolve(&w, &edge).unwrap();
-        let measure = |from, to| measure(&w, &at(from), &at(to));
+        let measure = |from, to| -> Vec<Range<Tick>> {
+            let whole = measure(&w, &at(from), &at(to))
+                .into_iter()
+                .filter(Stretch::is_whole);
+            whole.map(|stretch| stretch.ticks).collect()
+        };
         let rise = || Edge::rise("on");
         let fall = || Edge::fall("on");
         assert_eq!(
@@ -322,7 +462,120 @@ mod tests {
         }
         let w = rec.finish();
         let at = |path| resolve(&w, &Edge::rise(path)).unwrap();
-        assert_eq!(measure(&w, &at("from"), &at("to")), [Tick(3)..Tick(3)]);
+        assert_eq!(
+            measure(&w, &at("from"), &at("to")),
+            [Stretch::point(Tick(3))]
+        );
+    }
+
+    /// `(start, end)`, with `None` where it is open.
+    fn spans(w: &Recording, from: &Edge, to: &Edge) -> Vec<(Option<u64>, Option<u64>)> {
+        let at = |edge| resolve(w, edge).unwrap();
+        let stretches = measure(w, &at(from), &at(to)).into_iter();
+        let ends = |s: Stretch| {
+            (
+                s.starts.then_some(s.ticks.start.0),
+                s.ends.then_some(s.ticks.end.0),
+            )
+        };
+        stretches.map(ends).collect()
+    }
+
+    #[test]
+    fn rulers_can_be_open() {
+        let w = recording();
+        let (rise, fall) = (Edge::rise("on"), Edge::fall("on"));
+        // Off from the start, and on at the end.
+        assert_eq!(
+            spans(&w, &fall, &rise),
+            [(None, Some(1)), (Some(3), Some(4)), (Some(5), Some(7))]
+        );
+        assert_eq!(spans(&w, &rise, &fall)[2..], [(Some(7), None)]);
+        // A period isn't.
+        assert_eq!(spans(&w, &fall, &fall), [(Some(3), Some(5))]);
+        // Nor does one start with the recording if another signal ends it.
+        let zero = Edge::becomes("n", 0);
+        assert_eq!(
+            spans(&w, &fall, &zero),
+            [(Some(3), Some(3)), (Some(5), Some(6))]
+        );
+        // `n` never becomes 3, so all but the last start are given up.
+        assert_eq!(spans(&w, &rise, &Edge::becomes("n", 3)), [(Some(7), None)]);
+        let one = Edge::becomes("n", 1);
+        assert_eq!(
+            spans(&w, &rise, &one),
+            [(Some(1), Some(1)), (Some(4), Some(4)), (Some(7), Some(7))]
+        );
+        let is_zero = Edge::below("n", 1);
+        assert_eq!(
+            spans(&w, &fall, &is_zero),
+            [(Some(3), Some(3)), (Some(5), Some(6))]
+        );
+        // All of the time.
+        let never = Edge::becomes("n", 9);
+        let less = Edge::below("n", 5);
+        assert_eq!(spans(&w, &less, &never), [(None, None)]);
+    }
+
+    /// `motor` is still on when `start` is pressed again, so nothing is waited for.
+    #[test]
+    fn rulers_dont_wait_for_what_is_so() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let (start, motor) = (rec.bool("start"), rec.bool("motor"));
+        for t in 0..20 {
+            rec.tick(t);
+            rec.set(start, t % 10 == 5);
+            rec.set(motor, t >= 7);
+        }
+        let w = rec.finish();
+        let (start, motor) = (Edge::rise("start"), Edge::rise("motor"));
+        assert_eq!(spans(&w, &start, &motor), [(Some(5), Some(7))]);
+        let off = Edge::fall("motor");
+        assert_eq!(spans(&w, &start, &off), [(Some(15), None)]);
+    }
+
+    /// The change that starts one doesn't end it.
+    #[test]
+    fn from_a_value_to_the_next_change() {
+        let w = recording();
+        let two = Edge::becomes("n", 2);
+        let change = Edge::change("n");
+        assert_eq!(
+            spans(&w, &two, &change),
+            [(Some(2), Some(3)), (Some(5), Some(6))]
+        );
+        // The end of one is also the start of the next.
+        assert_eq!(
+            spans(&w, &change, &two),
+            [(Some(1), Some(2)), (Some(4), Some(5)), (Some(7), None)]
+        );
+    }
+
+    #[test]
+    fn limits() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let temp = rec.real("temp", 1);
+        for (t, x) in (0..).zip([7.0, 8.1, 8.0, 8.2, 7.9, 8.4, 6.0, 9.0]) {
+            rec.tick(t);
+            rec.set(temp, x);
+        }
+        let w = rec.finish();
+        let at = |edge| occurrences(&w, &resolve(&w, &edge).unwrap());
+        assert_eq!(at(Edge::above("temp", 8)), ticks(&[1, 3, 5, 7]));
+        assert_eq!(at(Edge::below("temp", 8.0)), ticks(&[4, 6]));
+        // 8.0 is neither above nor below.
+        let limit =
+            |high: f64, low: f64| spans(&w, &Edge::above("temp", high), &Edge::below("temp", low));
+        assert_eq!(
+            limit(8.0, 8.0),
+            [(Some(1), Some(4)), (Some(5), Some(6)), (Some(7), None)]
+        );
+        // Going above it again doesn't matter.
+        assert_eq!(limit(8.0, 7.0), [(Some(1), Some(6)), (Some(7), None)]);
+        assert_eq!(limit(6.5, 7.0), [(None, Some(6)), (Some(7), None)]);
+        assert_eq!(limit(6.5, 1.0), [(None, None)]);
+        assert_eq!(Edge::above("temp", 8.5).to_string(), "temp>8.5");
+        assert_eq!(Edge::below("temp", 8.5).to_string(), "temp<8.5");
     }
 
     #[test]
@@ -343,6 +596,11 @@ mod tests {
             "`0.5` is not a value of `n`, which is int"
         );
         assert!(error(Edge::becomes("n", 256)).starts_with("signal `n`: "));
+        assert!(error(Edge::above("n", 256)).starts_with("signal `n`: "));
+        assert_eq!(
+            error(Edge::below("on", 1)),
+            "above and below need an int or real signal, `on` is bool"
+        );
     }
 
     #[test]

@@ -403,7 +403,7 @@ impl Row {
         self.blocks.push(Block::Participants(names));
     }
 
-    /// Marks every occurrence of `at` above the curves.
+    /// Marks every occurrence of `at`, see [`Plot::marker`](crate::Plot::marker).
     ///
     /// # Panics
     /// If `label` contains a line break or other control character.
@@ -412,8 +412,8 @@ impl Row {
         self.annotate(label, AnnotationKind::Marker(at));
     }
 
-    /// Measures from each occurrence of `from` to the next occurrence of `to`, unless `from` occurs
-    /// again first.
+    /// Measures from each occurrence of `from` to the next occurrence of `to`, see
+    /// [`Plot::ruler`](crate::Plot::ruler).
     ///
     /// # Panics
     /// If `label` contains a line break or other control character.
@@ -690,6 +690,11 @@ impl Curves {
         (self.signals.iter())
             .filter_map(|path| recording.lookup(path))
             .collect()
+    }
+
+    /// Whether there is a curve of the signal, or it is a guide.
+    pub(crate) fn shows(&self, path: &str) -> bool {
+        self.looks.contains_key(path) || self.guides.contains_key(path)
     }
 
     pub(crate) fn look(&self, path: &str) -> Look {

@@ -10,8 +10,8 @@
 //!    focus (the first difference), at one column per tick.
 //!
 //! Never below one column per tick: every change in the shown range gets its own column, so no
-//! pulse can vanish. In an image, columns can be narrower than a pixel instead of step 3, see
-//! [`Axis::overview`].
+//! pulse can vanish. Instead of step 3, columns can also be narrower than a pixel or a cell of the
+//! terminal, see [`Axis::overview`].
 
 use std::ops::Range;
 
@@ -61,16 +61,10 @@ pub(crate) struct Axis {
 }
 
 impl Axis {
-    /// Lays out `full` in at most `width` columns. `events` are the ticks where any shown row
+    /// Lays out `full` in `width` columns if it fits, or else in up to `most`, which are narrower than a pixel or
+    /// a cell of the terminal then, but a pulse is still a line. `events` are the ticks where any shown row
     /// changes (unsorted, any range); `focus` is where a window starts (minus context).
-    pub(crate) fn new(full: Range<Tick>, events: &[Tick], focus: Tick, width: usize) -> Self {
-        let width = width.max(GAP_WIDTH + 1);
-        Self::fitting(&full, events, width)
-            .unwrap_or_else(|pieces| Self::windowed(full, &pieces, focus, width))
-    }
-
-    /// The same, but with up to `most` columns instead of a window: for images, where columns can be
-    /// narrower than a pixel, and a pulse is still a line. Then all of `full` is shown. Quiet stretches are
+    /// Then all of `full` is shown. Quiet stretches are
     /// folded only if that makes the rest much wider.
     pub(crate) fn overview(
         full: Range<Tick>,
@@ -155,9 +149,9 @@ impl Axis {
     }
 
     /// Exactly the ticks of `range` (clamped to `full`), as wide as fits: up to
-    /// [`MAX_ZOOM`] columns per tick, no folding. If `range` has more ticks than `width`, the
-    /// first `width` of them at one column per tick.
-    pub(crate) fn range(full: Range<Tick>, range: Range<Tick>, width: usize) -> Self {
+    /// [`MAX_ZOOM`] columns per tick, no folding. If `range` has more ticks than `width`, one column per tick
+    /// for the first `most` of them, as in an [overview](Self::overview).
+    pub(crate) fn range(full: Range<Tick>, range: Range<Tick>, width: usize, most: usize) -> Self {
         let width = width.max(1);
         let start = range.start.max(full.start).min(full.end);
         let end = range.end.min(full.end).max(start);
@@ -174,7 +168,8 @@ impl Axis {
             axis.scale = (width / len).clamp(1, MAX_ZOOM);
             axis.pieces = vec![Piece::Ticks(start..end)];
         } else {
-            axis.pieces = vec![Piece::Ticks(start..Tick(start.0 + width as u64))];
+            let end = end.min(Tick(start.0 + most.max(width) as u64));
+            axis.pieces = vec![Piece::Ticks(start..end)];
         }
         axis
     }
@@ -290,13 +285,19 @@ mod tests {
 
     use super::*;
 
+    /// With a window instead of narrower columns.
+    fn fitted(full: Range<Tick>, events: &[Tick], focus: Tick, width: usize) -> Axis {
+        let width = width.max(GAP_WIDTH + 1);
+        Axis::overview(full, events, focus, width, width)
+    }
+
     fn ticks(ts: &[u64]) -> Vec<Tick> {
         ts.iter().copied().map(Tick).collect()
     }
 
     #[test]
     fn everything_fits_scaled_up() {
-        let axis = Axis::new(Tick(0)..Tick(10), &ticks(&[3]), Tick(0), 36);
+        let axis = fitted(Tick(0)..Tick(10), &ticks(&[3]), Tick(0), 36);
         assert_eq!(axis.pieces, [Piece::Ticks(Tick(0)..Tick(10))]);
         assert_eq!(axis.scale, 3);
         assert_eq!(axis.width(), 30);
@@ -305,14 +306,14 @@ mod tests {
 
     #[test]
     fn scale_is_capped() {
-        let axis = Axis::new(Tick(0)..Tick(2), &[], Tick(0), 80);
+        let axis = fitted(Tick(0)..Tick(2), &[], Tick(0), 80);
         assert_eq!(axis.scale, MAX_SCALE);
     }
 
     #[test]
     fn quiet_stretches_fold() {
         // changes at 0, 3, 1000; 2000 ticks into 40 columns
-        let axis = Axis::new(Tick(0)..Tick(2000), &ticks(&[0, 3, 1000]), Tick(0), 40);
+        let axis = fitted(Tick(0)..Tick(2000), &ticks(&[0, 3, 1000]), Tick(0), 40);
         assert_eq!(
             axis.pieces,
             [
@@ -329,7 +330,7 @@ mod tests {
     #[test]
     fn busy_recording_is_windowed_at_focus() {
         let events: Vec<Tick> = (0..1000).map(Tick).collect();
-        let axis = Axis::new(Tick(0)..Tick(1000), &events, Tick(500), 20);
+        let axis = fitted(Tick(0)..Tick(1000), &events, Tick(500), 20);
         assert_eq!(axis.pieces, [Piece::Ticks(Tick(496)..Tick(516))]);
         assert_eq!(axis.scale, 1);
         assert!(axis.is_windowed());
@@ -338,29 +339,31 @@ mod tests {
     #[test]
     fn explicit_ranges_zoom_without_folding() {
         let full = Tick(0)..Tick(1000);
-        let axis = Axis::range(full.clone(), Tick(10)..Tick(20), 80);
+        let axis = Axis::range(full.clone(), Tick(10)..Tick(20), 80, 80);
         assert_eq!(axis.pieces, [Piece::Ticks(Tick(10)..Tick(20))]);
         assert_eq!(axis.scale, 8);
         assert!(axis.is_windowed());
 
-        let axis = Axis::range(full.clone(), Tick(10)..Tick(11), 200);
+        let axis = Axis::range(full.clone(), Tick(10)..Tick(11), 200, 200);
         assert_eq!(axis.scale, MAX_ZOOM);
 
-        let axis = Axis::range(full.clone(), Tick(990)..Tick(2000), 80);
+        let axis = Axis::range(full.clone(), Tick(990)..Tick(2000), 80, 80);
         assert_eq!(
             axis.pieces,
             [Piece::Ticks(Tick(990)..Tick(1000))],
             "clamped to full"
         );
 
-        let axis = Axis::range(full, Tick(0)..Tick(500), 80);
-        assert_eq!(axis.pieces, [Piece::Ticks(Tick(0)..Tick(80))]);
-        assert_eq!(axis.scale, 1);
+        for (most, end) in [(80, 80), (300, 300), (1000, 500), (5, 80)] {
+            let axis = Axis::range(full.clone(), Tick(0)..Tick(500), 80, most);
+            assert_eq!(axis.pieces, [Piece::Ticks(Tick(0)..Tick(end))]);
+            assert_eq!(axis.scale, 1);
+        }
     }
 
     #[test]
     fn empty_range() {
-        let axis = Axis::new(Tick(0)..Tick(0), &[], Tick(0), 20);
+        let axis = fitted(Tick(0)..Tick(0), &[], Tick(0), 20);
         assert_eq!(axis.width(), 0);
         assert!(!axis.is_windowed());
     }
@@ -413,7 +416,7 @@ mod tests {
             width in 1usize..120,
         ) {
             let events: Vec<Tick> = raw_events.into_iter().map(Tick).collect();
-            let axis = Axis::new(Tick(0)..Tick(len), &events, Tick(focus), width);
+            let axis = fitted(Tick(0)..Tick(len), &events, Tick(focus), width);
             prop_assert!(axis.width() <= width.max(GAP_WIDTH + 1));
             prop_assert!(axis.width() > 0);
 

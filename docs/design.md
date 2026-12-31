@@ -43,11 +43,11 @@ Every arrow except the `Recorder` is a pure function over public, read-only data
 | `record` | `Recorder`, and `Sampler` with `sample!` for whole structs |
 | `representation` | the interface for showing recordings: sections, rows and their blocks |
 | `view`, `table`, `sequence` | `View`, and the included representations `Plot`, `Table` and `Sequence` |
-| `annotation` | edges of signals; markers and rulers |
+| `annotation` | edges of signals; where markers and rulers occur |
 | `format` | the `.wave` format: writer, parser, errors |
 | `diff` | comparison |
 | `align` | matching two sequences, such as the rows of two tables |
-| `render` | pictures: `table` for everything made of rows, `diagram` for messages next to them; for curves `layout` (time axis), `plot` (what to draw), `term` and `svg` (how); `summary` names what differs |
+| `render` | pictures: `table` for everything made of rows, `diagram` for messages next to them; for curves `layout` (time axis), `plot` and `markers` (what to draw), `term` and `svg` (how); `summary` names what differs |
 | `runtime` | `assert_snapshot`, `check`, snapshot files |
 | `review` | the file that tells `cargo wavesnap` how a test shows its recordings |
 
@@ -249,8 +249,15 @@ well: one representation is easier to read than several.
   that differs is always drawn.
 - **Markers and rulers are attached to edges** instead of ticks, so they always match the recording. An
   edge that an old recording doesn't have just doesn't occur.
-- **A tick never gets less than one column**, so no pulse can vanish. If the ticks don't fit, quiet
-  stretches are folded; if that isn't enough, a window around the first difference is shown.
+- **They explain what a signal does**, so they stand below its plot, with a line from the curve, and their
+  label can be a sentence. One marker is one row, never two in a row where they would fit, so that the height
+  of an image doesn't depend on the data. For the same reason, the text always starts on the left and the
+  length stands behind it: two images laid over each other can be read. In the terminal, where nothing is laid
+  over each other, the text is on the bracket.
+- **What is open is said**: a stretch that the recording cuts off has an arrow and "at least".
+- **The whole recording is shown**, in the terminal too. If the ticks don't fit, quiet stretches are folded; if
+  that isn't enough, several ticks share a column. It shows all of their values, so no pulse can vanish, and
+  what differs in less than a column has a close-up.
 - Accepted and new share one y-axis. They are drawn on top of each other with colors, and one above
   the other without.
 - **Step is the default interpolation**, as a value computed once per cycle holds for the cycle.

@@ -363,7 +363,8 @@ impl Plot {
         self
     }
 
-    /// Marks every occurrence of `at`.
+    /// Marks every occurrence of `at`, below the plot of its signal. The label can be a whole sentence: like the
+    /// rest of the view, it isn't compared.
     ///
     /// # Panics
     /// If `label` contains a line break or other control character.
@@ -378,8 +379,44 @@ impl Plot {
     }
 
     /// Measures from each occurrence of `from` to the next occurrence of `to`, unless `from` occurs
-    /// again first. Shown as a labelled distance, in time if the period of a tick is known. The
-    /// length is taken from the recording, so it is as reliable as the curves.
+    /// again first. The length is in time if the period of a tick is known. It is taken from the recording, so it
+    /// is as reliable as the curves.
+    ///
+    /// If both are edges of one signal, the ruler stands below its plot and explains what the signal does
+    /// meanwhile. The label can be a whole sentence: like the rest of the view, it isn't compared. A ruler between
+    /// two signals stands above all plots.
+    ///
+    /// ```
+    /// use wavesnap::render::{TermOptions, terminal};
+    /// use wavesnap::{Edge, Plot, Recorder, Timebase, View};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// let temp = rec.int::<u8>("temp");
+    /// for t in 0..40 {
+    ///     rec.tick(t);
+    ///     rec.set(temp, if t < 20 { 50 + 2 * t as u8 } else { 130 - 2 * t as u8 });
+    /// }
+    ///
+    /// let plot = Plot::all()
+    ///     .ruler("too hot", Edge::above("temp", 70), Edge::below("temp", 70))
+    ///     .ruler("below 60 again", Edge::below("temp", 60), Edge::above("temp", 60));
+    /// let text = terminal(&rec.finish(), &View::of(plot), &TermOptions::default().width(50));
+    /// assert_eq!(text.lines().collect::<Vec<_>>(), [
+    ///     "temp 90 ┤                ⣀⡤⠖⠒⠋⠓⠒⠦⣄⡀",
+    ///     "     80 ┤          ⣀●⡤⠖⠋⠉⠁        ⠉⠉⠓⠦⣄⣀●",
+    ///     "     60 ┤     ⣀●⠤⠖⠋⠁┊                   ⠉⠓⠦⠤⣄⡀",
+    ///     "     50 ┤⣀⡤⠖⠒⠋⠁┊    ┊                   ┊    ●⠓⠒⠦",
+    ///     "               ┊    ├ too hot 20 ticks ─┤    ┊",
+    ///     "         ←─────┤                             ├──→",
+    ///     "         below 60 again 2 open",
+    ///     "        └┬────┬────┬────┬────┬────┬────┬────┬────",
+    ///     "tick     0    5    10   15   20   25   30   35",
+    /// ]);
+    /// ```
+    ///
+    /// What is so when the recording begins or ends is open there: `at least 6 ticks`. That is only known for
+    /// edges of one signal at the beginning, and also for two signals at the end, where the second one is
+    /// missing.
     ///
     /// # Panics
     /// If `label` contains a line break or other control character.
