@@ -1775,6 +1775,43 @@ mod tests {
     }
 
     /// Without their units, 3 ticks would look like 3 ms.
+    /// Dotted lines show that much more time has passed than usual: over four times the median, if there are enough
+    /// messages to tell what is usual.
+    #[test]
+    fn long_pauses() {
+        // The first message comes after 100 ticks, which is no pause.
+        let record = |value: u8, times: &[u64]| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let mut now = 100;
+            for time in [0].iter().chain(times) {
+                now += time;
+                rec.tick(now);
+                rec.message_with("a", "b", "x", &value, |s, v| {
+                    s.field("value", *v);
+                });
+            }
+            rec.finish()
+        };
+        let view = View::of(crate::Sequence::all());
+        let pauses = |times: &[u64]| {
+            let (old, new) = (record(1, times), record(2, times));
+            let count = |grid: &Grid| {
+                let lines = terminal(grid);
+                lines.iter().filter(|line| line.contains('┊')).count()
+            };
+            let alone = count(&Grid::of_recording(&new, &view));
+            assert_eq!(count(&grid(&old, &new, &view)), alone, "{times:?}");
+            alone
+        };
+        assert_eq!(pauses(&[2, 2, 2, 9]), 1);
+        assert_eq!(pauses(&[2, 2, 2, 8]), 0);
+        assert_eq!(pauses(&[2, 2, 9]), 0, "too few");
+        assert_eq!(pauses(&[1, 1, 2, 2, 7]), 0, "the median is 2");
+        assert_eq!(pauses(&[9, 2, 2, 9, 2, 2]), 2);
+        // Messages at the same time don't make everything else a pause.
+        assert_eq!(pauses(&[0, 0, 0, 0, 0, 0, 2, 2, 2, 2, 9]), 1);
+    }
+
     #[test]
     fn times_have_a_unit_if_it_changes() {
         let record = |timebase| {

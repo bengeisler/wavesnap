@@ -202,6 +202,42 @@ mod tests {
         assert_eq!(less(1.6, 0.5), [""; 0], "it fails");
     }
 
+    /// Another signal may differ as well; that isn't what the tolerance hides.
+    #[test]
+    fn differences_of_others() {
+        let record = |a: f64, tolerance: f64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let (x, y) = (rec.real("x", 1), rec.real("y", 1));
+            rec.tolerance(y, tolerance);
+            rec.set(x, a);
+            rec.set(y, 1.0);
+            rec.finish()
+        };
+        assert_eq!(
+            checks_less(&record(1.0, 0.5), &record(3.0, 2.0)),
+            ["tolerance of y: ±0.5 → ±2.0"]
+        );
+    }
+
+    /// The ticks of fields are positions of messages, which say nothing as a time.
+    #[test]
+    fn fields_later_on() {
+        let record = |second: f64| {
+            let mut rec = Recorder::new(Timebase::cycles(Duration::from_secs(1)));
+            for (t, tolerance) in [(0, 1.0), (5, second)] {
+                rec.tick(t);
+                rec.message_with("a", "b", "set", &7_u8, |s, v| {
+                    s.field("value", *v).tolerance(tolerance);
+                });
+            }
+            rec.finish()
+        };
+        assert_eq!(
+            checks_less(&record(1.0), &record(3.0)),
+            ["tolerance of set.value later on: ±1 → ±3"]
+        );
+    }
+
     #[test]
     fn other_decimals() {
         let less = |old: u8, new: u8, tolerance: f64| {

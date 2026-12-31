@@ -733,6 +733,16 @@ mod tests {
         )
     }
 
+    /// Not the same as no snapshot at all.
+    #[test]
+    #[should_panic(expected = "wavesnap: can't read `")]
+    fn a_snapshot_that_cannot_be_read() {
+        let dir = TempDir::new("unreadable");
+        let files = dir.files();
+        fs::create_dir_all(&files.accepted).unwrap();
+        let _ = files.read_accepted(&pump(3));
+    }
+
     /// Compared with another state, tests write next to its snapshots, and only what is worth a look.
     #[test]
     fn comparing_with_a_base() {
