@@ -55,6 +55,11 @@ To review a branch that someone else or an agent wrote, compare it with `main`:
 `cargo wavesnap review --base main`, or `report --base main` for a page to attach to a pull request. See
 [`cargo-wavesnap`](cargo-wavesnap#reviewing-a-branch).
 
+## Example
+
+[Tests of a servo axis](examples/servo), with everything that wavesnap can draw. Smaller ones are in the
+[documentation](https://docs.rs/wavesnap/latest/wavesnap/examples/): timers, a PID controller, SPI and more.
+
 ## Crates
 
 - [`wavesnap`](wavesnap): recording, the `.wave` format, comparison, plots, tables, sequence diagrams,

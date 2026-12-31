@@ -1,0 +1,15 @@
+[package]
+name = "servo"
+version = "0.0.0"
+description = "Tests of a servo axis with wavesnap"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dev-dependencies]
+wavesnap = { path = "../../wavesnap" }
+
+[lints]
+workspace = true

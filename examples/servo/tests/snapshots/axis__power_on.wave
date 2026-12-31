@@ -1,0 +1,93 @@
+---
+version: 1
+source: examples/servo/tests/axis.rs:47
+time-unit: cycle
+period: 1ms
+---
+signal brake_opens bool
+signal position real prec=2 unit=mm
+signal state enum
+signal torque real prec=0 unit=%
+
+@0
+  brake_opens=0
+  position=0.00
+  state=NotReadyToSwitchOn
+  torque=0
+@24
+  state=SwitchOnDisabled
+@25
+  state=ReadyToSwitchOn
+@35
+  state=SwitchedOn
+@36
+  torque=1
+@37
+  torque=2
+@39
+  torque=3
+@40
+  torque=4
+@42
+  torque=5
+@43
+  torque=6
+@44
+  torque=7
+@45
+  torque=8
+@47
+  torque=9
+@48
+  torque=10
+@50
+  torque=11
+@51
+  torque=12
+@52
+  torque=13
+@53
+  torque=14
+@55
+  torque=15
+@56
+  torque=16
+@58
+  torque=17
+@59
+  torque=18
+@60
+  torque=19
+@61
+  torque=20
+@63
+  torque=21
+@64
+  torque=22
+@66
+  torque=23
+@67
+  torque=24
+@68
+  torque=25
+@69
+  torque=26
+@71
+  torque=27
+@72
+  torque=28
+@74
+  torque=29
+@75
+  torque=30
+@76
+  brake_opens=1
+@96
+  state=OperationEnabled
+@98
+  torque=29
+@99
+  torque=27
+end @100
+
+tolerance signal torque 3

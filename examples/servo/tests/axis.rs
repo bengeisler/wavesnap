@@ -1,0 +1,271 @@
+//! A test for each section of the README. `change` draws the pictures of what goes wrong.
+
+mod common;
+
+use std::ops::Range;
+
+use common::{change, each_cycle, record};
+use servo::{Setup, Step};
+use wavesnap::render::{TermOptions, terminal_diff};
+use wavesnap::{
+    Cut, Edge, Interpolation, Plot, Radix, Recording, Representation, Row, Section, Sequence, View,
+    assert_snapshot, diff, sample,
+};
+
+const README: &str = include_str!("../README.md");
+
+/// All code in the README is from here.
+#[test]
+fn readme() {
+    let words = |text: &str| text.split_whitespace().collect::<String>();
+    let tests = words(include_str!("axis.rs"));
+    for block in README.split("```rust\n").skip(1) {
+        let (code, _) = block.split_once("```").unwrap();
+        assert!(tests.contains(&words(code)), "{code}");
+    }
+}
+
+#[test]
+fn power_on() {
+    let run = |setup| {
+        record(setup, Step::SwitchOn, 0..100, |s, axis| {
+            let drive = &axis.drive;
+            sample!(s, drive => {
+                state,
+                brake_opens,
+                torque: prec(0).unit("%").tolerance(3.0),
+                position: prec(2).unit("mm"),
+            });
+        })
+    };
+    let view = View::of(Plot::all().ruler(
+        "power-on",
+        Edge::becomes("state", "ReadyToSwitchOn"),
+        Edge::becomes("state", "OperationEnabled"),
+    ));
+    let accepted = run(Setup::default());
+    assert_snapshot("power_on", &accepted, &view);
+
+    let setup = Setup {
+        brake_opens_after: 0,
+        ..Setup::default()
+    };
+    change("power_on", &accepted, &run(setup), &view);
+}
+
+#[test]
+fn commands() {
+    let run = |setup| {
+        let (mut status, mut control) = (0, 0);
+        each_cycle(setup, Step::SwitchOn, 0..120, |rec, axis| {
+            let (drive, controller) = (&axis.drive, &axis.controller);
+            if drive.status() != status {
+                status = drive.status();
+                rec.message_with("drive", "plc", "statusword", drive, |s, drive| {
+                    s.field("value", drive.status());
+                    s.debug("state", drive.state);
+                });
+            }
+            if controller.control != control {
+                control = controller.control;
+                rec.message_with("plc", "drive", "controlword", &control, |s, value| {
+                    s.field("value", *value);
+                });
+            }
+        })
+    };
+    let sequence = Sequence::of(["plc", "drive"])
+        .explain("controlword.value", 0x06, "Shut down")
+        .explain("controlword.value", 0x07, "Switch on")
+        .explain("controlword.value", 0x0F, "Enable operation")
+        .ruler("response", "controlword", "statusword");
+    let view = View::of(sequence).radix("value", Radix::Hex);
+    let accepted = run(Setup::default());
+    assert_snapshot("commands", &accepted, &view);
+
+    let setup = Setup {
+        no_voltage: true,
+        ..Setup::default()
+    };
+    change("commands", &accepted, &run(setup), &view);
+}
+
+#[test]
+fn homing() {
+    let recording = record(Setup::default(), Step::FindSwitch, 0..800, |s, axis| {
+        let drive = &axis.drive;
+        s.debug("step", axis.controller.step);
+        s.field("switch", drive.switch());
+        sample!(s, drive => {
+            speed: prec(1).unit("mm/s"),
+            position: prec(2).unit("mm"),
+        });
+    });
+    let plot = Plot::all()
+        .interpolation("speed", Interpolation::Linear)
+        .marker("zero", Edge::fall("switch"));
+    assert_snapshot("homing", &recording, &View::of(plot));
+}
+
+/// A row for each step, with the position at its end.
+#[derive(Debug)]
+struct Steps;
+
+impl Representation for Steps {
+    fn sections(&self, recording: &Recording) -> Vec<Cut> {
+        recording.cuts_at_changes(["step"])
+    }
+
+    fn draw(&self, _: &Section, row: &mut Row) {
+        row.value("step");
+        row.duration();
+        row.last("position");
+    }
+}
+
+#[test]
+fn steps() {
+    let run = |setup| {
+        record(setup, Step::SwitchOn, 0..2000, |s, axis| {
+            s.debug("step", axis.controller.step);
+            s.field("position", axis.drive.position)
+                .prec(1)
+                .unit("mm")
+                .tolerance(0.5);
+        })
+    };
+    let view = View::of(Steps);
+    let accepted = run(Setup::default());
+    assert_snapshot("steps", &accepted, &view);
+
+    let setup = Setup {
+        homing_speed: 50.0,
+        ..Setup::default()
+    };
+    let new = run(setup);
+    let options = TermOptions::default().context(true);
+    let text = terminal_diff(&accepted, &new, &diff(&accepted, &new), &view, &options);
+    assert!(README.contains(text.trim_end()), "{text}");
+}
+
+#[test]
+fn moving() {
+    let run = |setup| {
+        record(setup, Step::Move, 0..800, |s, axis| {
+            let (drive, controller) = (&axis.drive, &axis.controller);
+            let is_moving = controller.step == Step::Move;
+            s.field("setpoint", controller.setpoint).prec(1).unit("mm");
+            sample!(s, drive => {
+                position: prec(1).unit("mm").tolerance(1.0),
+                following_error: prec(3).unit("mm").tolerance(if is_moving { 0.15 } else { 0.05 }),
+            });
+        })
+    };
+    let view = View::of(Plot::all().guide("setpoint", "position"));
+    let accepted = run(Setup::default());
+    assert_snapshot("moving", &accepted, &view);
+
+    let setup = Setup {
+        gain: 40.0,
+        ..Setup::default()
+    };
+    change("moving", &accepted, &run(setup), &view);
+}
+
+#[test]
+fn stopping() {
+    let run = |setup| {
+        record(setup, Step::Stopped, 0..80, |s, axis| {
+            let drive = &axis.drive;
+            sample!(s, drive => {
+                brake_opens,
+                torque: prec(0).unit("%"),
+                position: prec(2).unit("mm"),
+            });
+        })
+    };
+    let view = View::of(Plot::all().ruler(
+        "motor holds",
+        Edge::fall("brake_opens"),
+        Edge::below("torque", 1),
+    ));
+    let accepted = run(Setup::default());
+    assert_snapshot("stopping", &accepted, &view);
+
+    let setup = Setup {
+        torque_off_after: 0,
+        ..Setup::default()
+    };
+    change("stopping", &accepted, &run(setup), &view);
+}
+
+#[test]
+fn blocked() {
+    let setup = Setup {
+        obstacle: Some(120.0),
+        ..Setup::default()
+    };
+    let mut error = 0;
+    let recording = each_cycle(setup, Step::Move, 350..500, |rec, axis| {
+        let drive = &axis.drive;
+        rec.sample_with("", drive, |s, drive| {
+            sample!(s, drive => {
+                state,
+                brake_opens,
+                torque: prec(0).unit("%"),
+                following_error: prec(1).unit("mm"),
+            });
+        });
+        if drive.error != error {
+            error = drive.error;
+            rec.log(&format!("fault {error:#06x}"));
+        }
+    });
+    assert_snapshot("blocked", &recording, &View::default());
+}
+
+#[test]
+fn whole_cycle() {
+    let run = |setup| {
+        record(setup, Step::SwitchOn, 0..2000, |s, axis| {
+            let drive = &axis.drive;
+            s.debug("step", axis.controller.step);
+            sample!(s, drive => { brake_opens, position: prec(1).unit("mm") });
+        })
+    };
+    let view = View::default();
+    let accepted = run(Setup::default());
+    assert_snapshot("whole_cycle", &accepted, &view);
+
+    let setup = Setup {
+        brake_opens_after: 0,
+        ..Setup::default()
+    };
+    change("whole_cycle", &accepted, &run(setup), &view);
+}
+
+#[test]
+fn telegrams() {
+    let run = |lost: Range<u64>| {
+        let mut t = 0;
+        each_cycle(Setup::default(), Step::Move, 0..800, |rec, axis| {
+            if t % 4 == 0 && !lost.contains(&t) {
+                rec.message_with("plc", "drive", "setpoint", axis, |s, axis| {
+                    s.field("position", axis.controller.setpoint)
+                        .prec(1)
+                        .unit("mm");
+                });
+            }
+            if t % 4 == 1 {
+                rec.message_with("drive", "plc", "actual", axis, |s, axis| {
+                    s.field("position", axis.drive.position).prec(1).unit("mm");
+                });
+            }
+            t += 1;
+        })
+    };
+    let view = View::of(Sequence::all());
+    let accepted = run(0..0);
+    assert_snapshot("telegrams", &accepted, &view);
+    change("telegrams", &accepted, &run(300..305), &view);
+}

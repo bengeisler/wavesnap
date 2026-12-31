@@ -1,0 +1,2198 @@
+---
+version: 1
+source: examples/servo/tests/axis.rs:139
+time-unit: cycle
+period: 1ms
+---
+signal position real prec=1 unit=mm
+signal step enum
+
+@0
+  position=0.0
+  step=SwitchOn
+@96
+  step=FindSwitch
+@106
+  position=-0.1
+@111
+  position=-0.2
+@115
+  position=-0.3
+@118
+  position=-0.4
+@120
+  position=-0.5
+@122
+  position=-0.6
+@124
+  position=-0.7
+@126
+  position=-0.8
+@128
+  position=-0.9
+@130
+  position=-1.0
+@131
+  position=-1.1
+@133
+  position=-1.2
+@134
+  position=-1.3
+@135
+  position=-1.4
+@137
+  position=-1.5
+@138
+  position=-1.6
+@139
+  position=-1.7
+@140
+  position=-1.8
+@142
+  position=-1.9
+@143
+  position=-2.0
+@144
+  position=-2.1
+@145
+  position=-2.2
+@146
+  position=-2.3
+@148
+  position=-2.4
+@149
+  position=-2.5
+@150
+  position=-2.6
+@151
+  position=-2.7
+@152
+  position=-2.8
+@154
+  position=-2.9
+@155
+  position=-3.0
+@156
+  position=-3.1
+@157
+  position=-3.2
+@159
+  position=-3.3
+@160
+  position=-3.4
+@161
+  position=-3.5
+@162
+  position=-3.6
+@163
+  position=-3.7
+@165
+  position=-3.8
+@166
+  position=-3.9
+@167
+  position=-4.0
+@168
+  position=-4.1
+@170
+  position=-4.2
+@171
+  position=-4.3
+@172
+  position=-4.4
+@173
+  position=-4.5
+@175
+  position=-4.6
+@176
+  position=-4.7
+@177
+  position=-4.8
+@178
+  position=-4.9
+@180
+  position=-5.0
+@181
+  position=-5.1
+@182
+  position=-5.2
+@183
+  position=-5.3
+@185
+  position=-5.4
+@186
+  position=-5.5
+@187
+  position=-5.6
+@188
+  position=-5.7
+@190
+  position=-5.8
+@191
+  position=-5.9
+@192
+  position=-6.0
+@193
+  position=-6.1
+@195
+  position=-6.2
+@196
+  position=-6.3
+@197
+  position=-6.4
+@198
+  position=-6.5
+@200
+  position=-6.6
+@201
+  position=-6.7
+@202
+  position=-6.8
+@203
+  position=-6.9
+@205
+  position=-7.0
+@206
+  position=-7.1
+@207
+  position=-7.2
+@208
+  position=-7.3
+@210
+  position=-7.4
+@211
+  position=-7.5
+@212
+  position=-7.6
+@213
+  position=-7.7
+@215
+  position=-7.8
+@216
+  position=-7.9
+@217
+  position=-8.0
+@218
+  position=-8.1
+@220
+  position=-8.2
+@221
+  position=-8.3
+@222
+  position=-8.4
+@223
+  position=-8.5
+@225
+  position=-8.6
+@226
+  position=-8.7
+@227
+  position=-8.8
+@228
+  position=-8.9
+@230
+  position=-9.0
+@231
+  position=-9.1
+@232
+  position=-9.2
+@233
+  position=-9.3
+@235
+  position=-9.4
+@236
+  position=-9.5
+@237
+  position=-9.6
+@238
+  position=-9.7
+@240
+  position=-9.8
+@241
+  position=-9.9
+@242
+  position=-10.0
+@243
+  position=-10.1
+@245
+  position=-10.2
+@246
+  position=-10.3
+@247
+  position=-10.4
+@248
+  position=-10.5
+@250
+  position=-10.6
+@251
+  position=-10.7
+@252
+  position=-10.8
+@253
+  position=-10.9
+@255
+  position=-11.0
+@256
+  position=-11.1
+@257
+  position=-11.2
+@258
+  position=-11.3
+@260
+  position=-11.4
+@261
+  position=-11.5
+@262
+  position=-11.6
+@263
+  position=-11.7
+@265
+  position=-11.8
+@266
+  position=-11.9
+@267
+  position=-12.0
+@268
+  position=-12.1
+@270
+  position=-12.2
+@271
+  position=-12.3
+@272
+  position=-12.4
+@273
+  position=-12.5
+@275
+  position=-12.6
+@276
+  position=-12.7
+@277
+  position=-12.8
+@278
+  position=-12.9
+@280
+  position=-13.0
+@281
+  position=-13.1
+@282
+  position=-13.2
+@283
+  position=-13.3
+@285
+  position=-13.4
+@286
+  position=-13.5
+@287
+  position=-13.6
+@288
+  position=-13.7
+@290
+  position=-13.8
+@291
+  position=-13.9
+@292
+  position=-14.0
+@293
+  position=-14.1
+@295
+  position=-14.2
+@296
+  position=-14.3
+@297
+  position=-14.4
+@298
+  position=-14.5
+@300
+  position=-14.6
+@301
+  position=-14.7
+@302
+  position=-14.8
+@303
+  position=-14.9
+@305
+  position=-15.0
+@306
+  position=-15.1
+@307
+  position=-15.2
+@308
+  position=-15.3
+@310
+  position=-15.4
+@311
+  position=-15.5
+@312
+  position=-15.6
+@313
+  position=-15.7
+@315
+  position=-15.8
+@316
+  position=-15.9
+@317
+  position=-16.0
+@318
+  position=-16.1
+@320
+  position=-16.2
+@321
+  position=-16.3
+@322
+  position=-16.4
+@323
+  position=-16.5
+@325
+  position=-16.6
+@326
+  position=-16.7
+@327
+  position=-16.8
+@328
+  position=-16.9
+@330
+  position=-17.0
+@331
+  position=-17.1
+@332
+  position=-17.2
+@333
+  position=-17.3
+@335
+  position=-17.4
+@336
+  position=-17.5
+@337
+  position=-17.6
+@338
+  position=-17.7
+@340
+  position=-17.8
+@341
+  position=-17.9
+@342
+  position=-18.0
+@343
+  position=-18.1
+@345
+  position=-18.2
+@346
+  position=-18.3
+@347
+  position=-18.4
+@348
+  position=-18.5
+@350
+  position=-18.6
+@351
+  position=-18.7
+@352
+  position=-18.8
+@353
+  position=-18.9
+@355
+  position=-19.0
+@356
+  position=-19.1
+@357
+  position=-19.2
+@358
+  position=-19.3
+@360
+  position=-19.4
+@361
+  position=-19.5
+@362
+  position=-19.6
+@363
+  position=-19.7
+@365
+  position=-19.8
+@366
+  position=-19.9
+@367
+  position=-20.0
+@368
+  position=-20.1
+@370
+  position=-20.2
+@371
+  position=-20.3
+@372
+  position=-20.4
+@373
+  position=-20.5
+@375
+  position=-20.6
+@376
+  position=-20.7
+@377
+  position=-20.8
+@378
+  position=-20.9
+@380
+  position=-21.0
+@381
+  position=-21.1
+@382
+  position=-21.2
+@383
+  position=-21.3
+@385
+  position=-21.4
+@386
+  position=-21.5
+@387
+  position=-21.6
+@388
+  position=-21.7
+@390
+  position=-21.8
+@391
+  position=-21.9
+@392
+  position=-22.0
+@393
+  position=-22.1
+@395
+  position=-22.2
+@396
+  position=-22.3
+@397
+  position=-22.4
+@398
+  position=-22.5
+@400
+  position=-22.6
+@401
+  position=-22.7
+@402
+  position=-22.8
+@403
+  position=-22.9
+@405
+  position=-23.0
+@406
+  position=-23.1
+@407
+  position=-23.2
+@408
+  position=-23.3
+@410
+  position=-23.4
+@411
+  position=-23.5
+@412
+  position=-23.6
+@413
+  position=-23.7
+@415
+  position=-23.8
+@416
+  position=-23.9
+@417
+  position=-24.0
+@418
+  position=-24.1
+@420
+  position=-24.2
+@421
+  position=-24.3
+@422
+  position=-24.4
+@423
+  position=-24.5
+@425
+  position=-24.6
+@426
+  position=-24.7
+@427
+  position=-24.8
+@428
+  position=-24.9
+@430
+  position=-25.0
+@431
+  position=-25.1
+@432
+  position=-25.2
+@433
+  position=-25.3
+@435
+  position=-25.4
+@436
+  position=-25.5
+@437
+  position=-25.6
+@438
+  position=-25.7
+@440
+  position=-25.8
+@441
+  position=-25.9
+@442
+  position=-26.0
+@443
+  position=-26.1
+@445
+  position=-26.2
+@446
+  position=-26.3
+@447
+  position=-26.4
+@448
+  position=-26.5
+@450
+  position=-26.6
+@451
+  position=-26.7
+@452
+  position=-26.8
+@453
+  position=-26.9
+@455
+  position=-27.0
+@456
+  position=-27.1
+@457
+  position=-27.2
+@458
+  position=-27.3
+@460
+  position=-27.4
+@461
+  position=-27.5
+@462
+  position=-27.6
+@463
+  position=-27.7
+@465
+  position=-27.8
+@466
+  position=-27.9
+@467
+  position=-28.0
+@468
+  position=-28.1
+@470
+  position=-28.2
+@471
+  position=-28.3
+@472
+  position=-28.4
+@473
+  position=-28.5
+@475
+  position=-28.6
+@476
+  position=-28.7
+@477
+  position=-28.8
+@478
+  position=-28.9
+@480
+  position=-29.0
+@481
+  position=-29.1
+@482
+  position=-29.2
+@483
+  position=-29.3
+@485
+  position=-29.4
+@486
+  position=-29.5
+@487
+  position=-29.6
+@488
+  position=-29.7
+@490
+  position=-29.8
+@491
+  position=-29.9
+@492
+  position=-30.0
+@493
+  position=-30.1
+@495
+  position=-30.2
+@496
+  position=-30.3
+@497
+  position=-30.4
+@498
+  position=-30.5
+@500
+  position=-30.6
+@501
+  position=-30.7
+@502
+  position=-30.8
+@503
+  position=-30.9
+@505
+  position=-31.0
+@506
+  position=-31.1
+@507
+  position=-31.2
+@508
+  position=-31.3
+@510
+  position=-31.4
+@511
+  position=-31.5
+@512
+  position=-31.6
+@513
+  position=-31.7
+@515
+  position=-31.8
+@516
+  position=-31.9
+@517
+  position=-32.0
+@518
+  position=-32.1
+@520
+  position=-32.2
+@521
+  position=-32.3
+@522
+  position=-32.4
+@523
+  position=-32.5
+@525
+  position=-32.6
+@526
+  position=-32.7
+@527
+  position=-32.8
+@528
+  position=-32.9
+@530
+  position=-33.0
+@531
+  position=-33.1
+@532
+  position=-33.2
+@533
+  position=-33.3
+@535
+  position=-33.4
+@536
+  position=-33.5
+@537
+  position=-33.6
+@538
+  position=-33.7
+@540
+  position=-33.8
+@541
+  position=-33.9
+@542
+  position=-34.0
+@543
+  position=-34.1
+@545
+  position=-34.2
+@546
+  position=-34.3
+@547
+  position=-34.4
+@548
+  position=-34.5
+@550
+  position=-34.6
+@551
+  position=-34.7
+@552
+  position=-34.8
+@553
+  position=-34.9
+@555
+  position=-35.0
+@556
+  position=-35.1
+@557
+  position=-35.2
+@558
+  position=-35.3
+@560
+  position=-35.4
+@561
+  position=-35.5
+@562
+  position=-35.6
+@563
+  position=-35.7
+@565
+  position=-35.8
+@566
+  position=-35.9
+@567
+  position=-36.0
+@568
+  position=-36.1
+@570
+  position=-36.2
+@571
+  position=-36.3
+@572
+  position=-36.4
+@573
+  position=-36.5
+@575
+  position=-36.6
+@576
+  position=-36.7
+@577
+  position=-36.8
+@578
+  position=-36.9
+@580
+  position=-37.0
+@581
+  position=-37.1
+@582
+  position=-37.2
+@583
+  position=-37.3
+@585
+  position=-37.4
+@586
+  position=-37.5
+@587
+  position=-37.6
+@588
+  position=-37.7
+@590
+  position=-37.8
+@591
+  position=-37.9
+@592
+  position=-38.0
+@593
+  position=-38.1
+@595
+  position=-38.2
+@596
+  position=-38.3
+@597
+  position=-38.4
+@598
+  position=-38.5
+@600
+  position=-38.6
+@601
+  position=-38.7
+@602
+  position=-38.8
+@603
+  position=-38.9
+@605
+  position=-39.0
+@606
+  position=-39.1
+@607
+  position=-39.2
+@608
+  position=-39.3
+@610
+  position=-39.4
+@611
+  position=-39.5
+@612
+  position=-39.6
+@613
+  position=-39.7
+@615
+  position=-39.8
+@616
+  position=-39.9
+@617
+  position=-40.0
+@618
+  position=-40.1
+@620
+  position=-40.2
+@621
+  position=-40.3
+@622
+  position=-40.4
+@623
+  position=-40.5
+@625
+  position=-40.6
+@626
+  position=-40.7
+@628
+  position=-40.8
+@629
+  position=-40.9
+@631
+  position=-41.0
+@633
+  position=-41.1
+@635
+  position=-41.2
+@637
+  position=-41.3
+@639
+  position=-41.4
+@642
+  position=-41.5
+@645
+  position=-41.6
+@649
+  position=-41.7
+@657
+  position=-41.8
+@658
+  step=LeaveSwitch
+@662
+  position=-41.7
+@671
+  position=-41.6
+@679
+  position=-41.5
+@687
+  position=-41.4
+@696
+  position=-41.3
+@706
+  position=-41.2
+@715
+  position=-41.1
+@725
+  position=-41.0
+@735
+  position=-40.9
+@745
+  position=-40.8
+@755
+  position=-40.7
+@765
+  position=-40.6
+@775
+  position=-40.5
+@785
+  position=-40.4
+@795
+  position=-40.3
+@805
+  position=-40.2
+@815
+  position=-40.1
+@825
+  position=-40.0
+@830
+  position=0.0
+  step=Move
+@835
+  position=0.1
+@840
+  position=0.2
+@844
+  position=0.3
+@847
+  position=0.4
+@849
+  position=0.5
+@852
+  position=0.6
+@854
+  position=0.7
+@855
+  position=0.8
+@857
+  position=0.9
+@859
+  position=1.0
+@860
+  position=1.1
+@862
+  position=1.2
+@863
+  position=1.3
+@865
+  position=1.4
+@866
+  position=1.5
+@867
+  position=1.6
+@868
+  position=1.7
+@870
+  position=1.8
+@871
+  position=1.9
+@872
+  position=2.0
+@873
+  position=2.1
+@874
+  position=2.2
+@875
+  position=2.3
+@876
+  position=2.4
+@877
+  position=2.5
+@878
+  position=2.6
+@879
+  position=2.7
+@880
+  position=2.8
+@881
+  position=2.9
+@882
+  position=3.0
+@883
+  position=3.1
+@884
+  position=3.2
+@885
+  position=3.4
+@886
+  position=3.5
+@887
+  position=3.6
+@888
+  position=3.7
+@889
+  position=3.8
+@890
+  position=4.0
+@891
+  position=4.1
+@892
+  position=4.2
+@893
+  position=4.4
+@894
+  position=4.5
+@895
+  position=4.6
+@896
+  position=4.8
+@897
+  position=4.9
+@898
+  position=5.1
+@899
+  position=5.2
+@900
+  position=5.4
+@901
+  position=5.5
+@902
+  position=5.7
+@903
+  position=5.8
+@904
+  position=6.0
+@905
+  position=6.1
+@906
+  position=6.3
+@907
+  position=6.4
+@908
+  position=6.6
+@909
+  position=6.8
+@910
+  position=6.9
+@911
+  position=7.1
+@912
+  position=7.3
+@913
+  position=7.4
+@914
+  position=7.6
+@915
+  position=7.8
+@916
+  position=8.0
+@917
+  position=8.2
+@918
+  position=8.3
+@919
+  position=8.5
+@920
+  position=8.7
+@921
+  position=8.9
+@922
+  position=9.1
+@923
+  position=9.3
+@924
+  position=9.5
+@925
+  position=9.7
+@926
+  position=9.9
+@927
+  position=10.1
+@928
+  position=10.3
+@929
+  position=10.5
+@930
+  position=10.7
+@931
+  position=10.9
+@932
+  position=11.1
+@933
+  position=11.3
+@934
+  position=11.5
+@935
+  position=11.7
+@936
+  position=12.0
+@937
+  position=12.2
+@938
+  position=12.4
+@939
+  position=12.6
+@940
+  position=12.9
+@941
+  position=13.1
+@942
+  position=13.3
+@943
+  position=13.6
+@944
+  position=13.8
+@945
+  position=14.0
+@946
+  position=14.3
+@947
+  position=14.5
+@948
+  position=14.7
+@949
+  position=15.0
+@950
+  position=15.2
+@951
+  position=15.5
+@952
+  position=15.7
+@953
+  position=16.0
+@954
+  position=16.2
+@955
+  position=16.5
+@956
+  position=16.8
+@957
+  position=17.0
+@958
+  position=17.3
+@959
+  position=17.5
+@960
+  position=17.8
+@961
+  position=18.1
+@962
+  position=18.4
+@963
+  position=18.6
+@964
+  position=18.9
+@965
+  position=19.2
+@966
+  position=19.5
+@967
+  position=19.7
+@968
+  position=20.0
+@969
+  position=20.3
+@970
+  position=20.6
+@971
+  position=20.9
+@972
+  position=21.2
+@973
+  position=21.5
+@974
+  position=21.8
+@975
+  position=22.1
+@976
+  position=22.4
+@977
+  position=22.7
+@978
+  position=23.0
+@979
+  position=23.3
+@980
+  position=23.6
+@981
+  position=23.9
+@982
+  position=24.2
+@983
+  position=24.5
+@984
+  position=24.8
+@985
+  position=25.1
+@986
+  position=25.4
+@987
+  position=25.8
+@988
+  position=26.1
+@989
+  position=26.4
+@990
+  position=26.7
+@991
+  position=27.1
+@992
+  position=27.4
+@993
+  position=27.7
+@994
+  position=28.1
+@995
+  position=28.4
+@996
+  position=28.7
+@997
+  position=29.1
+@998
+  position=29.4
+@999
+  position=29.8
+@1000
+  position=30.1
+@1001
+  position=30.5
+@1002
+  position=30.8
+@1003
+  position=31.2
+@1004
+  position=31.5
+@1005
+  position=31.9
+@1006
+  position=32.2
+@1007
+  position=32.6
+@1008
+  position=33.0
+@1009
+  position=33.3
+@1010
+  position=33.7
+@1011
+  position=34.1
+@1012
+  position=34.4
+@1013
+  position=34.8
+@1014
+  position=35.2
+@1015
+  position=35.6
+@1016
+  position=35.9
+@1017
+  position=36.3
+@1018
+  position=36.7
+@1019
+  position=37.1
+@1020
+  position=37.5
+@1021
+  position=37.9
+@1022
+  position=38.3
+@1023
+  position=38.6
+@1024
+  position=39.0
+@1025
+  position=39.4
+@1026
+  position=39.8
+@1027
+  position=40.2
+@1028
+  position=40.6
+@1029
+  position=41.0
+@1030
+  position=41.4
+@1031
+  position=41.8
+@1032
+  position=42.2
+@1033
+  position=42.7
+@1034
+  position=43.1
+@1035
+  position=43.5
+@1036
+  position=43.9
+@1037
+  position=44.3
+@1038
+  position=44.7
+@1039
+  position=45.1
+@1040
+  position=45.5
+@1041
+  position=45.9
+@1042
+  position=46.3
+@1043
+  position=46.7
+@1044
+  position=47.1
+@1045
+  position=47.5
+@1046
+  position=47.9
+@1047
+  position=48.3
+@1048
+  position=48.7
+@1049
+  position=49.1
+@1050
+  position=49.5
+@1051
+  position=49.9
+@1052
+  position=50.3
+@1053
+  position=50.7
+@1054
+  position=51.1
+@1055
+  position=51.5
+@1056
+  position=51.9
+@1057
+  position=52.3
+@1058
+  position=52.7
+@1059
+  position=53.1
+@1060
+  position=53.5
+@1061
+  position=53.9
+@1062
+  position=54.3
+@1063
+  position=54.7
+@1064
+  position=55.1
+@1065
+  position=55.5
+@1066
+  position=55.9
+@1067
+  position=56.3
+@1068
+  position=56.7
+@1069
+  position=57.1
+@1070
+  position=57.5
+@1071
+  position=57.9
+@1072
+  position=58.3
+@1073
+  position=58.7
+@1074
+  position=59.1
+@1075
+  position=59.5
+@1076
+  position=59.9
+@1077
+  position=60.3
+@1078
+  position=60.7
+@1079
+  position=61.1
+@1080
+  position=61.5
+@1081
+  position=61.9
+@1082
+  position=62.3
+@1083
+  position=62.7
+@1084
+  position=63.1
+@1085
+  position=63.5
+@1086
+  position=63.9
+@1087
+  position=64.3
+@1088
+  position=64.7
+@1089
+  position=65.1
+@1090
+  position=65.5
+@1091
+  position=65.9
+@1092
+  position=66.3
+@1093
+  position=66.7
+@1094
+  position=67.1
+@1095
+  position=67.5
+@1096
+  position=67.9
+@1097
+  position=68.3
+@1098
+  position=68.7
+@1099
+  position=69.1
+@1100
+  position=69.5
+@1101
+  position=69.9
+@1102
+  position=70.3
+@1103
+  position=70.7
+@1104
+  position=71.1
+@1105
+  position=71.5
+@1106
+  position=71.9
+@1107
+  position=72.3
+@1108
+  position=72.7
+@1109
+  position=73.1
+@1110
+  position=73.5
+@1111
+  position=73.9
+@1112
+  position=74.3
+@1113
+  position=74.7
+@1114
+  position=75.1
+@1115
+  position=75.5
+@1116
+  position=75.9
+@1117
+  position=76.3
+@1118
+  position=76.7
+@1119
+  position=77.1
+@1120
+  position=77.5
+@1121
+  position=77.9
+@1122
+  position=78.3
+@1123
+  position=78.7
+@1124
+  position=79.1
+@1125
+  position=79.5
+@1126
+  position=79.9
+@1127
+  position=80.3
+@1128
+  position=80.7
+@1129
+  position=81.1
+@1130
+  position=81.5
+@1131
+  position=81.9
+@1132
+  position=82.3
+@1133
+  position=82.7
+@1134
+  position=83.1
+@1135
+  position=83.5
+@1136
+  position=83.9
+@1137
+  position=84.3
+@1138
+  position=84.7
+@1139
+  position=85.1
+@1140
+  position=85.5
+@1141
+  position=85.9
+@1142
+  position=86.3
+@1143
+  position=86.7
+@1144
+  position=87.1
+@1145
+  position=87.5
+@1146
+  position=87.9
+@1147
+  position=88.3
+@1148
+  position=88.7
+@1149
+  position=89.1
+@1150
+  position=89.5
+@1151
+  position=89.9
+@1152
+  position=90.3
+@1153
+  position=90.7
+@1154
+  position=91.1
+@1155
+  position=91.5
+@1156
+  position=91.9
+@1157
+  position=92.3
+@1158
+  position=92.7
+@1159
+  position=93.1
+@1160
+  position=93.5
+@1161
+  position=93.9
+@1162
+  position=94.3
+@1163
+  position=94.7
+@1164
+  position=95.1
+@1165
+  position=95.5
+@1166
+  position=95.9
+@1167
+  position=96.3
+@1168
+  position=96.7
+@1169
+  position=97.1
+@1170
+  position=97.5
+@1171
+  position=97.9
+@1172
+  position=98.3
+@1173
+  position=98.7
+@1174
+  position=99.1
+@1175
+  position=99.5
+@1176
+  position=99.9
+@1177
+  position=100.3
+@1178
+  position=100.7
+@1179
+  position=101.1
+@1180
+  position=101.5
+@1181
+  position=101.9
+@1182
+  position=102.3
+@1183
+  position=102.7
+@1184
+  position=103.1
+@1185
+  position=103.5
+@1186
+  position=103.9
+@1187
+  position=104.3
+@1188
+  position=104.7
+@1189
+  position=105.1
+@1190
+  position=105.5
+@1191
+  position=105.9
+@1192
+  position=106.3
+@1193
+  position=106.7
+@1194
+  position=107.1
+@1195
+  position=107.5
+@1196
+  position=107.9
+@1197
+  position=108.3
+@1198
+  position=108.7
+@1199
+  position=109.1
+@1200
+  position=109.5
+@1201
+  position=109.9
+@1202
+  position=110.3
+@1203
+  position=110.7
+@1204
+  position=111.1
+@1205
+  position=111.5
+@1206
+  position=111.9
+@1207
+  position=112.3
+@1208
+  position=112.7
+@1209
+  position=113.1
+@1210
+  position=113.5
+@1211
+  position=113.9
+@1212
+  position=114.3
+@1213
+  position=114.7
+@1214
+  position=115.1
+@1215
+  position=115.5
+@1216
+  position=115.9
+@1217
+  position=116.3
+@1218
+  position=116.7
+@1219
+  position=117.1
+@1220
+  position=117.5
+@1221
+  position=117.9
+@1222
+  position=118.3
+@1223
+  position=118.7
+@1224
+  position=119.1
+@1225
+  position=119.5
+@1226
+  position=119.9
+@1227
+  position=120.3
+@1228
+  position=120.7
+@1229
+  position=121.1
+@1230
+  position=121.5
+@1231
+  position=121.9
+@1232
+  position=122.3
+@1233
+  position=122.7
+@1234
+  position=123.1
+@1235
+  position=123.5
+@1236
+  position=123.9
+@1237
+  position=124.3
+@1238
+  position=124.7
+@1239
+  position=125.1
+@1240
+  position=125.5
+@1241
+  position=125.9
+@1242
+  position=126.3
+@1243
+  position=126.7
+@1244
+  position=127.1
+@1245
+  position=127.5
+@1246
+  position=127.9
+@1247
+  position=128.3
+@1248
+  position=128.7
+@1249
+  position=129.1
+@1250
+  position=129.5
+@1251
+  position=129.9
+@1252
+  position=130.3
+@1253
+  position=130.7
+@1254
+  position=131.1
+@1255
+  position=131.5
+@1256
+  position=131.9
+@1257
+  position=132.3
+@1258
+  position=132.7
+@1259
+  position=133.1
+@1260
+  position=133.5
+@1261
+  position=133.9
+@1262
+  position=134.3
+@1263
+  position=134.7
+@1264
+  position=135.1
+@1265
+  position=135.5
+@1266
+  position=135.9
+@1267
+  position=136.3
+@1268
+  position=136.7
+@1269
+  position=137.1
+@1270
+  position=137.5
+@1271
+  position=137.9
+@1272
+  position=138.3
+@1273
+  position=138.7
+@1274
+  position=139.1
+@1275
+  position=139.5
+@1276
+  position=139.9
+@1277
+  position=140.3
+@1278
+  position=140.7
+@1279
+  position=141.1
+@1280
+  position=141.5
+@1281
+  position=141.9
+@1282
+  position=142.3
+@1283
+  position=142.7
+@1284
+  position=143.1
+@1285
+  position=143.5
+@1286
+  position=143.9
+@1287
+  position=144.3
+@1288
+  position=144.7
+@1289
+  position=145.1
+@1290
+  position=145.5
+@1291
+  position=145.9
+@1292
+  position=146.3
+@1293
+  position=146.7
+@1294
+  position=147.1
+@1295
+  position=147.5
+@1296
+  position=147.9
+@1297
+  position=148.3
+@1298
+  position=148.7
+@1299
+  position=149.1
+@1300
+  position=149.5
+@1301
+  position=149.9
+@1302
+  position=150.3
+@1303
+  position=150.7
+@1304
+  position=151.1
+@1305
+  position=151.5
+@1306
+  position=151.9
+@1307
+  position=152.3
+@1308
+  position=152.7
+@1309
+  position=153.1
+@1310
+  position=153.5
+@1311
+  position=153.9
+@1312
+  position=154.3
+@1313
+  position=154.7
+@1314
+  position=155.1
+@1315
+  position=155.5
+@1316
+  position=155.9
+@1317
+  position=156.3
+@1318
+  position=156.7
+@1319
+  position=157.1
+@1320
+  position=157.5
+@1321
+  position=157.9
+@1322
+  position=158.3
+@1323
+  position=158.7
+@1324
+  position=159.1
+@1325
+  position=159.5
+@1326
+  position=159.9
+@1327
+  position=160.3
+@1328
+  position=160.7
+@1329
+  position=161.1
+@1330
+  position=161.5
+@1331
+  position=161.9
+@1332
+  position=162.3
+@1333
+  position=162.7
+@1334
+  position=163.1
+@1335
+  position=163.5
+@1336
+  position=163.8
+@1337
+  position=164.2
+@1338
+  position=164.6
+@1339
+  position=165.0
+@1340
+  position=165.4
+@1341
+  position=165.7
+@1342
+  position=166.1
+@1343
+  position=166.5
+@1344
+  position=166.8
+@1345
+  position=167.2
+@1346
+  position=167.6
+@1347
+  position=167.9
+@1348
+  position=168.3
+@1349
+  position=168.7
+@1350
+  position=169.0
+@1351
+  position=169.4
+@1352
+  position=169.7
+@1353
+  position=170.1
+@1354
+  position=170.4
+@1355
+  position=170.8
+@1356
+  position=171.1
+@1357
+  position=171.4
+@1358
+  position=171.8
+@1359
+  position=172.1
+@1360
+  position=172.4
+@1361
+  position=172.8
+@1362
+  position=173.1
+@1363
+  position=173.4
+@1364
+  position=173.8
+@1365
+  position=174.1
+@1366
+  position=174.4
+@1367
+  position=174.7
+@1368
+  position=175.0
+@1369
+  position=175.4
+@1370
+  position=175.7
+@1371
+  position=176.0
+@1372
+  position=176.3
+@1373
+  position=176.6
+@1374
+  position=176.9
+@1375
+  position=177.2
+@1376
+  position=177.5
+@1377
+  position=177.8
+@1378
+  position=178.1
+@1379
+  position=178.4
+@1380
+  position=178.7
+@1381
+  position=179.0
+@1382
+  position=179.3
+@1383
+  position=179.6
+@1384
+  position=179.9
+@1385
+  position=180.1
+@1386
+  position=180.4
+@1387
+  position=180.7
+@1388
+  position=181.0
+@1389
+  position=181.3
+@1390
+  position=181.5
+@1391
+  position=181.8
+@1392
+  position=182.1
+@1393
+  position=182.3
+@1394
+  position=182.6
+@1395
+  position=182.9
+@1396
+  position=183.1
+@1397
+  position=183.4
+@1398
+  position=183.6
+@1399
+  position=183.9
+@1400
+  position=184.1
+@1401
+  position=184.4
+@1402
+  position=184.6
+@1403
+  position=184.9
+@1404
+  position=185.1
+@1405
+  position=185.4
+@1406
+  position=185.6
+@1407
+  position=185.9
+@1408
+  position=186.1
+@1409
+  position=186.3
+@1410
+  position=186.6
+@1411
+  position=186.8
+@1412
+  position=187.0
+@1413
+  position=187.3
+@1414
+  position=187.5
+@1415
+  position=187.7
+@1416
+  position=187.9
+@1417
+  position=188.2
+@1418
+  position=188.4
+@1419
+  position=188.6
+@1420
+  position=188.8
+@1421
+  position=189.0
+@1422
+  position=189.2
+@1423
+  position=189.4
+@1424
+  position=189.6
+@1425
+  position=189.8
+@1426
+  position=190.0
+@1427
+  position=190.2
+@1428
+  position=190.4
+@1429
+  position=190.6
+@1430
+  position=190.8
+@1431
+  position=191.0
+@1432
+  position=191.2
+@1433
+  position=191.4
+@1434
+  position=191.6
+@1435
+  position=191.8
+@1436
+  position=191.9
+@1437
+  position=192.1
+@1438
+  position=192.3
+@1439
+  position=192.5
+@1440
+  position=192.6
+@1441
+  position=192.8
+@1442
+  position=193.0
+@1443
+  position=193.2
+@1444
+  position=193.3
+@1445
+  position=193.5
+@1446
+  position=193.6
+@1447
+  position=193.8
+@1448
+  position=194.0
+@1449
+  position=194.1
+@1450
+  position=194.3
+@1451
+  position=194.4
+@1452
+  position=194.6
+@1453
+  position=194.7
+@1454
+  position=194.9
+@1455
+  position=195.0
+@1456
+  position=195.1
+@1457
+  position=195.3
+@1458
+  position=195.4
+@1459
+  position=195.6
+@1460
+  position=195.7
+@1461
+  position=195.8
+@1462
+  position=196.0
+@1463
+  position=196.1
+@1464
+  position=196.2
+@1465
+  position=196.3
+@1466
+  position=196.5
+@1467
+  position=196.6
+@1468
+  position=196.7
+@1469
+  position=196.8
+@1470
+  position=196.9
+@1471
+  position=197.0
+@1472
+  position=197.1
+@1473
+  position=197.2
+@1474
+  position=197.4
+@1475
+  position=197.5
+@1476
+  position=197.6
+@1477
+  position=197.7
+@1478
+  position=197.8
+@1480
+  position=197.9
+@1481
+  position=198.0
+@1482
+  position=198.1
+@1483
+  position=198.2
+@1484
+  position=198.3
+@1485
+  position=198.4
+@1486
+  position=198.5
+@1488
+  position=198.6
+@1489
+  position=198.7
+@1490
+  position=198.8
+@1492
+  position=198.9
+@1493
+  position=199.0
+@1495
+  position=199.1
+@1496
+  position=199.2
+@1498
+  position=199.3
+@1500
+  position=199.4
+@1502
+  position=199.5
+@1504
+  position=199.6
+@1506
+  position=199.7
+@1509
+  position=199.8
+@1512
+  position=199.9
+@1515
+  position=200.0
+@1521
+  position=200.1
+@1525
+  step=InPosition
+@1537
+  position=200.0
+@1725
+  step=Stopped
+end @2000
+
+tolerance signal position 0.5

@@ -1,7 +1,7 @@
 # Shortcuts for development. CI (.github/workflows/ci.yml) runs the same commands.
 
 .DEFAULT_GOAL := help
-.PHONY: help check fmt fmt-check lint test doc deny lookbook package
+.PHONY: help check fmt fmt-check lint test doc deny package
 
 # Fails on the lints of cargo, rustc, clippy and rustdoc alike.
 DENY_WARNINGS := CARGO_BUILD_WARNINGS=deny
@@ -31,11 +31,8 @@ doc: ## Build the documentation
 deny: ## Check advisories, licenses and sources (needs cargo-deny)
 	cargo deny check advisories licenses sources
 
-lookbook: ## Draw target/lookbook/index.html, a page with what wavesnap can do
-	cargo run --package lookbook -- target/lookbook
-
 # In a new directory each time: for a path it has seen before, cargo reuses the older copy of
 # wavesnap with the same version that it keeps in ~/.cargo. `cargo clean` removes the directories.
 package: ## Build the crates as crates.io would get them, without publishing
 	mkdir -p target
-	cargo package --workspace --exclude lookbook --allow-dirty --target-dir "$$(mktemp -d target/package-XXXXXX)"
+	cargo package --workspace --exclude servo --allow-dirty --target-dir "$$(mktemp -d target/package-XXXXXX)"
