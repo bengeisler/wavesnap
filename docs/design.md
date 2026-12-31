@@ -219,6 +219,8 @@ happened. A delay is easy to see in the picture.
 Both renderers draw the same `Picture`, made from recordings and a view. Every signal is a plot with a y-axis, bools and enums as
 well: one representation is easier to read than several.
 
+- **Times on the axis are round** if stretches where nothing changes are folded so often that there isn't room
+  for the exact time after each. The axis is dashed there; a single fold has a `⋯`.
 - **What is left out is named.** Below a plot of some signals stand the names of the others. A signal
   that differs is always drawn.
 - **Markers and rulers are attached to edges** instead of ticks, so they always match the recording. An

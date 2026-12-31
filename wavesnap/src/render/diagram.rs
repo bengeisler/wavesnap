@@ -1222,6 +1222,66 @@ mod tests {
         assert!(fails);
     }
 
+    /// The dotted line of a log entry goes from the first to the last participant, except for the text.
+    #[test]
+    fn log_entries_go_across_all_participants() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.message("a", "b", "m");
+        rec.log("short");
+        rec.message("b", "c", "m");
+        rec.log("many words ".repeat(20).trim_end());
+        let svg = crate::render::document(&rec.finish(), &View::of(Sequence::all())).text;
+        let boxes = svg.split("<rect class=\"box\"").skip(1);
+        let lanes: Vec<f64> = boxes
+            .map(|b| attribute(b, "x") + attribute(b, "width") / 2.0)
+            .collect();
+        // From, y, to.
+        let number = |text: &str| text.parse::<f64>().unwrap();
+        let dotted: Vec<(f64, f64, f64)> = (svg.split("<path class=\"log \" d=\"M").skip(1))
+            .map(|d| d.split_once('"').unwrap().0)
+            .map(|d| {
+                let (x, rest) = d.split_once(' ').unwrap();
+                let (y, end) = rest.split_once('H').unwrap();
+                (number(x), number(y), number(end))
+            })
+            .collect();
+        let near = |a: f64, b: f64| (a - b).abs() < 0.2;
+        let mut count = 0;
+        for pair in dotted.chunks(2) {
+            let [left, right] = pair else {
+                panic!("{dotted:?}")
+            };
+            assert!(
+                near(left.0, lanes[0] - CHAR) && near(right.2, lanes[2] + CHAR),
+                "{pair:?}"
+            );
+            assert!(near(left.1, right.1), "{pair:?}");
+            let text = (texts(&svg).into_iter())
+                .find(|t| near(t.2, left.1 + 4.0) && t.0 > lanes[0])
+                .unwrap();
+            assert!(
+                near(left.2, text.0 - CHAR) && near(right.0, text.1 + CHAR),
+                "{pair:?} {text:?}"
+            );
+            // In the middle.
+            assert!(
+                (text.0 + text.1 - lanes[0] - lanes[2]).abs() < 2.1 * CHAR,
+                "{text:?}"
+            );
+            count += 1;
+        }
+        assert!(count >= 3, "the long one has several");
+        let below = dotted[4].1 - dotted[2].1;
+        assert!(near(below, LINE), "{below}");
+        // The time is next to the last line.
+        let last = dotted.last().unwrap().1;
+        assert!(
+            texts(&svg)
+                .iter()
+                .any(|t| near(t.2, last + 4.0) && t.0 < lanes[0])
+        );
+    }
+
     /// Long names and values, everything abbreviated or nothing.
     fn long(lens: &[(usize, usize, usize)], short: bool) -> (Recording, View) {
         let mut rec = Recorder::new(Timebase::ticks());

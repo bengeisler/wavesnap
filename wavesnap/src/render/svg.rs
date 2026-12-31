@@ -13,7 +13,7 @@ use std::ops::Range;
 
 use super::diagram::COLORS;
 use super::diagram::legend_svg;
-use super::layout::{Axis, Column, Piece};
+use super::layout::{Axis, Column, GAP_WIDTH, Piece};
 use super::log::{self, Entry, RADIUS};
 use super::names::Columns;
 use super::plot::{
@@ -935,44 +935,50 @@ fn time_axis(
             Piece::Gap(_) => None,
         })
         .collect();
-    let mut free = f64::NEG_INFINITY;
-    for (i, column) in columns.iter().enumerate() {
-        let x = plot_x + i as f64 * column_width;
-        match column {
-            Column::Gap { index: 1, .. } if x + column_width / 2.0 >= free - CHAR => {
-                text(body, x + column_width / 2.0, y + FONT + 4.0, "muted", "⋯");
-            }
-            // A number is in the way: on the axis line instead, as in the terminal.
-            Column::Gap { index: 1, .. } => {
-                let x = x + column_width / 2.0;
-                let _ = write!(
-                    body,
-                    r#"<rect x="{}" y="{}" width="{}" height="4" fill="var(--ws-bg)"/>"#,
-                    n(x),
-                    n(y - 2.0),
-                    n(CHAR),
-                );
-                text(body, x, y + FONT * 0.35, "muted", "⋯");
-            }
-            Column::Tick { tick, first: true }
-                if x >= free && (tick.0 % step == 0 || piece_starts.contains(tick)) =>
-            {
-                let label = labels.label(*tick);
-                let end = x + label.chars().count() as f64 * CHAR;
-                if end > plot_x + plot_width + MARGIN {
-                    continue;
-                }
-                let _ = write!(
-                    body,
-                    r#"<line class="axis" x1="{x}" y1="{}" x2="{x}" y2="{}"/>"#,
-                    n(y),
-                    n(y + 4.0),
-                    x = n(x),
-                );
-                text(body, x, y + FONT + 4.0, "muted", &label);
-                free = end + CHAR;
-            }
-            _ => {}
+    let x_of = |i: usize| plot_x + i as f64 * column_width;
+    let right = plot_x + plot_width + MARGIN;
+    let ticks: Vec<Label> = (columns.iter().enumerate())
+        .filter_map(|(i, column)| match column {
+            Column::Tick { tick, first: true } => Some((x_of(i), *tick)),
+            _ => None,
+        })
+        .map(|(x, tick)| Label {
+            from: x,
+            to: x + (labels.label(tick).chars().count() + 1) as f64 * CHAR,
+            tick,
+        })
+        .filter(|label| label.to - CHAR <= right)
+        .collect();
+    for label in time_labels(&ticks, &piece_starts, step) {
+        let _ = write!(
+            body,
+            r#"<line class="axis" x1="{x}" y1="{}" x2="{x}" y2="{}"/>"#,
+            n(y),
+            n(y + 4.0),
+            x = n(label.from),
+        );
+        let content = labels.label(label.tick);
+        text(body, label.from, y + FONT + 4.0, "muted", &content);
+    }
+    // The line is interrupted where time is folded. Many gaps make it dashed, a single one has a sign.
+    let gaps: Vec<f64> = (columns.iter().enumerate())
+        .filter(|(_, column)| matches!(column, Column::Gap { index: 0, .. }))
+        .map(|(i, _)| x_of(i) + GAP_WIDTH as f64 * column_width / 2.0)
+        .collect();
+    for (i, middle) in gaps.iter().enumerate() {
+        let near = |other: Option<&f64>| other.is_some_and(|x| (x - middle).abs() < MIN_TIME_GAP);
+        let is_alone = !near(i.checked_sub(1).and_then(|i| gaps.get(i))) && !near(gaps.get(i + 1));
+        let width = GAP_WIDTH as f64 * column_width;
+        let width = if is_alone { width.max(CHAR) } else { width };
+        let _ = write!(
+            body,
+            r#"<rect x="{}" y="{}" width="{}" height="2" fill="var(--ws-bg)"/>"#,
+            n(middle - width / 2.0),
+            n(y - 1.0),
+            n(width),
+        );
+        if is_alone {
+            text(body, middle - CHAR / 2.0, y + FONT * 0.35, "muted", "⋯");
         }
     }
     text(body, MARGIN, y + FONT + 4.0, "muted", &labels.caption());
@@ -1013,6 +1019,57 @@ fn write_legend<'a>(body: &mut String, x: f64, y: f64, areas: impl Iterator<Item
             meaning,
         );
     }
+}
+
+/// A possible label of the time axis: from its mark to the end of the space after it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Label {
+    from: f64,
+    to: f64,
+    tick: Tick,
+}
+
+/// The labels of the time axis: every `step` ticks, and where time goes on after a fold. If there isn't
+/// enough room for the latter, round numbers instead, as many as fit well.
+fn time_labels(ticks: &[Label], starts: &[Tick], step: u64) -> Vec<Label> {
+    let is_free = |shown: &[Label], label: &Label, gap: f64| {
+        (shown.iter()).all(|other| label.to + gap <= other.from || other.to + gap <= label.from)
+    };
+    let add = |shown: &mut Vec<Label>, gap: f64, wanted: &dyn Fn(u64) -> bool| {
+        for label in ticks.iter().filter(|label| wanted(label.tick.0)) {
+            if is_free(shown, label, gap) {
+                shown.push(*label);
+            }
+        }
+    };
+    let is_start = |tick: u64| starts.contains(&Tick(tick));
+    let mut shown = Vec::new();
+    add(&mut shown, 0.0, &is_start);
+    let all = ticks.iter().filter(|label| is_start(label.tick.0)).count();
+    if shown.len() == all {
+        add(&mut shown, 0.0, &|tick| tick.is_multiple_of(step));
+    } else {
+        shown.clear();
+        // The roundest first, then finer ones where there is a lot of room, but no odd ones.
+        let mut round = step.saturating_mul(100);
+        while round >= (step / 10).max(1) {
+            let gap = if round >= step {
+                0.0
+            } else {
+                MIN_TIME_GAP / 2.0
+            };
+            add(&mut shown, gap, &|tick| tick.is_multiple_of(round));
+            // 100, 50, 20, 10, …
+            let is_five = round.to_string().starts_with('5');
+            round = if is_five { round / 5 * 2 } else { round / 2 };
+        }
+    }
+    // Better an odd one than none.
+    if shown.is_empty() {
+        shown.extend(ticks.first());
+    }
+    shown.sort_by(|a, b| a.from.total_cmp(&b.from));
+    shown
 }
 
 /// How many characters fit between `x` and the right margin of an image `width` wide.
@@ -1267,41 +1324,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn folds_dont_cover_numbers() {
-        // Many short pulses, far apart: many folds, each next to a number.
-        let mut rec = Recorder::new(Timebase::ticks());
-        let on = rec.bool("on");
-        for i in 0..30 {
-            rec.tick(i * 1000);
-            rec.set(on, true);
-            rec.tick(i * 1000 + 1);
-            rec.set(on, false);
-        }
-        let svg = recording(&rec.finish(), &View::default());
-        let axis: Vec<_> = svg
-            .split("<text")
-            .skip(1)
-            .filter(|t| t.contains(">⋯<") || t.contains("000</text>"))
-            .collect();
-        let row = |t: &str| {
-            t.split_once(" y=\"")
-                .unwrap()
-                .1
-                .split_once('"')
-                .unwrap()
-                .0
-                .to_owned()
-        };
-        let numbers: Vec<&&str> = axis.iter().filter(|t| t.contains("000<")).collect();
-        let folds: Vec<&&str> = axis.iter().filter(|t| t.contains('⋯')).collect();
-        assert!(folds.len() >= 29 && !numbers.is_empty());
-        assert!(
-            folds.iter().any(|f| row(f) != row(numbers[0])),
-            "some moved to the axis line"
-        );
-    }
-
     /// The legend of abbreviations makes a narrow image wider.
     #[test]
     fn long_abbreviated_names_stay_inside_the_image() {
@@ -1452,6 +1474,63 @@ mod tests {
         // The plot doesn't say that the end is meant.
         let shorter = record(90, &|t| (ramp(t), true));
         assert_eq!(lines(&old, &shorter), ["end: 1000 ms → 900 ms"]);
+    }
+
+    /// Labels of the time axis at `(x, tick)`, each 30 pixels wide.
+    fn labelled(ticks: &[(f64, u64)], starts: &[u64], step: u64) -> Vec<u64> {
+        let label = |&(from, tick): &(f64, u64)| Label {
+            from,
+            to: from + 30.0,
+            tick: Tick(tick),
+        };
+        let ticks: Vec<Label> = ticks.iter().map(label).collect();
+        let starts: Vec<Tick> = starts.iter().map(|t| Tick(*t)).collect();
+        (time_labels(&ticks, &starts, step).into_iter())
+            .map(|label| label.tick.0)
+            .collect()
+    }
+
+    #[test]
+    fn times_after_a_few_folds_are_exact() {
+        // 10 pixels per tick, with a fold after tick 3.
+        let ticks = [0, 1, 2, 3, 97, 98, 99, 100, 101, 102, 103]
+            .into_iter()
+            .zip(0..);
+        let ticks: Vec<(f64, u64)> = ticks.map(|(tick, i)| (f64::from(i) * 10.0, tick)).collect();
+        assert_eq!(labelled(&ticks, &[0, 97], 5), [0, 97, 100]);
+        assert_eq!(labelled(&ticks[..4], &[0], 1), [0, 3], "touching is fine");
+    }
+
+    #[test]
+    fn times_after_many_folds_are_round() {
+        // A fold every 20 pixels.
+        let starts = [3, 88, 100, 113, 131, 150, 164, 200, 220, 235, 1000];
+        let ticks: Vec<(f64, u64)> = (starts.iter().zip(0..))
+            .map(|(tick, i)| (f64::from(i) * 20.0, *tick))
+            .collect();
+        // 1000, 200 and 100, then 150 between them. 220 is too close, and 3 is not round.
+        assert_eq!(labelled(&ticks, &starts, 50), [100, 150, 200, 1000]);
+        assert_eq!(labelled(&ticks[..2], &starts, 50), [3]);
+    }
+
+    /// Where time is folded, the axis has a sign, or dashes if there are many.
+    #[test]
+    fn folds_interrupt_the_axis() {
+        let signs = |distance: u64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let on = rec.bool("on");
+            for t in (0..3000).step_by(usize::try_from(distance).unwrap()) {
+                rec.tick(t);
+                rec.set(on, (t / distance).is_multiple_of(2));
+            }
+            rec.tick(2999);
+            let svg = recording(&rec.finish(), &View::default());
+            let breaks = svg.matches("height=\"2\" fill=\"var(--ws-bg)\"").count();
+            (breaks, svg.matches(">⋯<").count())
+        };
+        assert_eq!(signs(1000), (3, 3));
+        // As many as fit.
+        assert_eq!(signs(20), (128, 0));
     }
 
     /// The last label of the time axis stays in the image.

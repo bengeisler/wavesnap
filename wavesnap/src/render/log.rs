@@ -430,8 +430,23 @@ mod tests {
             ]
         );
         let svg = document_diff(&old, &new, &d, &view).text;
+        assert!(svg.contains(">1500</text>"), "{svg}");
+        // `log`, then the entry below what is above it.
+        let place = |content: &str| {
+            let (before, _) = svg.split_once(&format!(">{content}</text>")).unwrap();
+            let (_, x) = before.rsplit_once(" x=\"").unwrap();
+            let (x, y) = x.split_once("\" y=\"").unwrap();
+            [x, y].map(|n| {
+                n.split_once('"')
+                    .map_or(n, |(n, _)| n)
+                    .parse::<f64>()
+                    .unwrap()
+            })
+        };
+        let ([label_x, label_y], [x, y]) = (place("log"), place("1500"));
+        assert!((label_y - y).abs() < 0.1 && (x - label_x - 5.0 * CHAR).abs() < 0.1);
         assert!(
-            svg.contains(">1500</text>") && svg.contains(">log</text>"),
+            (label_x - MARGIN).abs() < 0.1 && y > place("3000")[1] + FONT,
             "{svg}"
         );
     }
@@ -479,6 +494,134 @@ mod tests {
                 .text
                 .contains("number")
         );
+    }
+
+    /// Texts of an image as `(left, right, baseline, content)`.
+    #[allow(clippy::cast_precision_loss, reason = "short texts")]
+    fn texts(svg: &str) -> Vec<(f64, f64, f64, String)> {
+        (svg.split("<text").skip(1))
+            .map(|t| {
+                let (attributes, rest) = t.split_once('>').unwrap();
+                let content = rest.split_once("</text>").unwrap().0.to_owned();
+                let of = |name: &str| -> f64 {
+                    let (_, rest) = attributes.split_once(&format!(" {name}=\"")).unwrap();
+                    rest.split_once('"').unwrap().0.parse().unwrap()
+                };
+                let width = content.chars().count() as f64 * CHAR;
+                let x = match attributes {
+                    a if a.contains("middle") => of("x") - width / 2.0,
+                    a if a.contains("\"end\"") => of("x") - width,
+                    _ => of("x"),
+                };
+                (x, x + width, of("y"), content)
+            })
+            .collect()
+    }
+
+    /// Below a plot: the number, both times, and the text, in as many lines as it needs.
+    #[test]
+    fn texts_below_a_plot_have_their_place() {
+        let long = "a long text with many words ".repeat(12);
+        let old = record(&[(4, "start"), (15, long.trim_end()), (25, "gone")]);
+        let new = record(&[(4, "start"), (17, long.trim_end())]);
+        let svg = document_diff(&old, &new, &diff(&old, &new), &View::default()).text;
+        let near = |a: f64, b: f64| (a - b).abs() < 0.3;
+        let all = texts(&svg);
+        let (_, width) = svg.split_once(" width=\"").unwrap();
+        let width: f64 = width.split_once('"').unwrap().0.parse().unwrap();
+        let (_, height) = svg.split_once(" height=\"").unwrap();
+        let height: f64 = height.split_once('"').unwrap().0.parse().unwrap();
+        for (left, right, y, content) in &all {
+            assert!(
+                *left >= 0.0 && *right <= width + 0.1 && *y < height,
+                "{content}"
+            );
+        }
+        // Two rows of numbers: above, and next to the texts. The latter are at the margin.
+        let numbers: Vec<_> = (all.iter())
+            .filter(|t| ["1", "2", "3"].contains(&&*t.3) && t.0 < 40.0)
+            .collect();
+        assert_eq!(numbers.len(), 3);
+        for number in &numbers {
+            assert!(
+                near(f64::midpoint(number.0, number.1), MARGIN + RADIUS),
+                "{number:?}"
+            );
+        }
+        let line = |y: f64| -> Vec<_> { all.iter().filter(|t| (t.2 - y).abs() < 1.0).collect() };
+        let start = MARGIN + 24.0;
+        let first = line(numbers[0].2);
+        assert!(
+            near(first[1].0, start) && first[1].3 == "400 ms  start",
+            "{first:?}"
+        );
+        let second = line(numbers[1].2);
+        assert_eq!((&*second[1].3, &*second[2].3), ("1500", "1700 ms"));
+        assert!(
+            near(second[1].0, start) && near(second[2].0, second[1].1 + CHAR),
+            "{second:?}"
+        );
+        assert!(near(second[3].0, second[2].1 + 2.0 * CHAR), "{second:?}");
+        // As long as the image allows, and the next one below it, neither closer nor further.
+        let lines: Vec<_> = all.iter().filter(|t| t.3.contains("words")).collect();
+        assert!(
+            lines.len() >= 2 && lines[0].1 > width - 12.0 * CHAR,
+            "{lines:?}"
+        );
+        for pair in lines.windows(2) {
+            assert!(near(pair[1].2 - pair[0].2, FONT + 4.0) && near(pair[1].0, pair[0].0));
+        }
+        let distance = FONT + 6.0;
+        assert!(near(second[1].2 - first[1].2, distance));
+        let third = line(numbers[2].2);
+        assert_eq!(third[1].3, "- 2500 ms  gone");
+        assert!(
+            near(third[1].2 - lines[lines.len() - 1].2, distance),
+            "{third:?}"
+        );
+        // Behind each of them is as much color as text.
+        let washes = svg.matches("class=\"area gone\"").count();
+        assert_eq!(
+            (washes, svg.matches("class=\"area fresh\"").count()),
+            (2, 1)
+        );
+    }
+
+    /// The numbers and their lines are at the ticks, from the first row down to the axis.
+    #[test]
+    fn numbers_are_where_it_happened() {
+        let svg = document(&record(&[(3, "a"), (3, "b"), (15, "c")]), &View::default()).text;
+        let numbers_of = |element: &str, names: [&str; 2]| {
+            names.map(|name| {
+                let (_, rest) = element.split_once(&format!(" {name}=\"")).unwrap();
+                rest.split_once('"').unwrap().0.parse::<f64>().unwrap()
+            })
+        };
+        let axis = svg.split("<line class=\"axis\"").nth(1).unwrap();
+        let ([x1, x2], [axis_y, _]) = (
+            numbers_of(axis, ["x1", "x2"]),
+            numbers_of(axis, ["y1", "y2"]),
+        );
+        let circles: Vec<[f64; 2]> = (svg.split("<circle").skip(1).take(3))
+            .map(|c| numbers_of(c, ["cx", "cy"]))
+            .collect();
+        let near = |a: f64, b: f64| (a - b).abs() < 0.2;
+        for (circle, tick) in circles.iter().zip([3.0, 3.0, 15.0]) {
+            assert!(near(circle[0], x1 + (x2 - x1) * tick / 30.0), "{circle:?}");
+        }
+        // No title: they start at the margin, 20 pixels per row.
+        let rows = circles.iter().map(|c| c[1] - MARGIN).collect::<Vec<_>>();
+        assert!(
+            near(rows[0], 10.0) && near(rows[1], 30.0) && near(rows[2], 10.0),
+            "{rows:?}"
+        );
+        for line in svg.split("log-line\" d=\"M").skip(1) {
+            let end = line.split_once('V').unwrap().1.split_once('"').unwrap().0;
+            assert!(near(end.parse().unwrap(), axis_y), "{end}");
+        }
+        // The plots are below all rows.
+        let grid = svg.split("class=\"grid\"").nth(1).unwrap();
+        assert!(numbers_of(grid, ["y1", "y2"])[0] > MARGIN + 40.0);
     }
 
     /// A line starts below all numbers that it would cross.
