@@ -51,7 +51,10 @@
 //!     }
 //! }
 //!
-//! let view = View::of(Sequence::of(["plc", "valve"])).title("Open and close the valve");
+//! let sequence = Sequence::of(["plc", "valve"])
+//!     .ruler("opens", "open", "arrived")
+//!     .ruler("closes", "close", "arrived");
+//! let view = View::of(sequence).title("Open and close the valve");
 //! assert_snapshot("handshake", &rec.finish(), &view);
 //! ```
 //!

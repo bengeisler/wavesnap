@@ -298,7 +298,8 @@ pub(crate) struct Look {
     pub(crate) interpolation: Interpolation,
 }
 
-/// Signals as curves over time, for courses and the timing between signals.
+/// Signals as curves over time, for courses and the timing between signals. An enum or a text is a strip with a box
+/// for each state instead, as names have no order.
 ///
 /// ```
 /// use wavesnap::{Edge, Plot, Scale};

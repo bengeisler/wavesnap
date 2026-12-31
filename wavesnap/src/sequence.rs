@@ -5,6 +5,7 @@ use std::fmt;
 use crate::annotation::messages_with;
 use crate::recording::{Event, Message, Recording};
 use crate::representation::{Output, Representation, Row, Section};
+use crate::time::Tick;
 use crate::view::one_line;
 
 /// A sequence diagram, for communication and handshakes: an arrow per message between its sender and
@@ -60,6 +61,15 @@ pub struct Sequence {
     /// In order; `None`: all.
     participants: Option<Vec<Box<str>>>,
     explanations: Vec<Explanation>,
+    rulers: Vec<Ruler>,
+}
+
+/// From a message to another one, by their names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Ruler {
+    label: Box<str>,
+    from: Box<str>,
+    to: Box<str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,7 +97,7 @@ impl Sequence {
                     .map(|s| s.as_ref().into())
                     .collect(),
             ),
-            explanations: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -128,6 +138,81 @@ impl Sequence {
             text: one_line("explanation", text),
         });
         self
+    }
+
+    /// Measures from each message with the name `from` to the next one with the name `to`, unless `from` is sent
+    /// again first. A bracket next to them has the time between them, however many others there are in between, such
+    /// as that of a response. It is taken from the recording, like all times.
+    ///
+    /// ```
+    /// use wavesnap::render::{TermOptions, terminal};
+    /// use wavesnap::{Recorder, Sequence, Timebase, View};
+    ///
+    /// let mut rec = Recorder::new(Timebase::cycles(std::time::Duration::from_millis(10)));
+    /// rec.message("plc", "safety", "request");
+    /// rec.tick(2);
+    /// rec.message("plc", "drive", "set_speed");
+    /// rec.tick(13);
+    /// rec.message("safety", "plc", "granted");
+    ///
+    /// let sequence = Sequence::all().ruler("enable", "request", "granted");
+    /// let text = terminal(&rec.finish(), &View::of(sequence), &TermOptions::default().width(80));
+    /// assert_eq!(text.lines().collect::<Vec<_>>(), [
+    ///     "@ [ms]  Δ [ms]   plc         safety       drive",
+    ///     "0       0         │── request ─►│           │    ┄┐",
+    ///     "20      20        │─────── set_speed ──────►│     │ enable  130 ms",
+    ///     "130     110       │◄─ granted ──│           │    ┄┘",
+    ///     "140     10        ┴             ┴           ┴",
+    /// ]);
+    /// ```
+    ///
+    /// If the recording ends before `to` is sent, the bracket is open and has the time until then: `at least 20 ms`. In
+    /// an overview of [very many messages](Self#very-many-messages), a ruler is only in a diagram that has both.
+    ///
+    /// # Panics
+    /// If `label` contains a line break or other control character.
+    #[must_use]
+    #[track_caller]
+    pub fn ruler(mut self, label: &str, from: &str, to: &str) -> Self {
+        self.rulers.push(Ruler {
+            label: one_line("label", label),
+            from: from.into(),
+            to: to.into(),
+        });
+        self
+    }
+
+    /// The rulers with the messages that `names` send each other, by their positions.
+    fn measure(&self, recording: &Recording, names: &[Box<str>], row: &mut Row, section: &Section) {
+        let messages = recording.messages();
+        let is_shown = |m: &Message| names.contains(&m.from) && names.contains(&m.to);
+        for ruler in &self.rulers {
+            let find = |name: &str, after: usize| {
+                let mut later = messages.iter().enumerate().skip(after);
+                later
+                    .find(|(_, m)| *m.name == *name && is_shown(m))
+                    .map(|(i, _)| i)
+            };
+            let mut next = find(&ruler.from, 0);
+            if next.is_none() && section.start() == Tick(0) {
+                row.no_span(&ruler.label);
+            }
+            while let Some(from) = next {
+                next = find(&ruler.from, from + 1);
+                let to = find(&ruler.to, from + 1);
+                // The last of a period doesn't wait for another one.
+                let is_open = next.is_none() && ruler.from != ruler.to;
+                let is_measured = match (to, next) {
+                    (Some(to), Some(next)) => to <= next,
+                    (Some(_), None) => true,
+                    (None, _) => is_open,
+                };
+                let is_here = (section.start()..section.end()).contains(&messages[from].tick);
+                if is_measured && is_here {
+                    row.span(&ruler.label, from, to);
+                }
+            }
+        }
     }
 
     fn names(&self, recording: &Recording) -> Vec<Box<str>> {
@@ -192,6 +277,7 @@ impl Representation for Sequence {
                 Event::Log(_) => row.log(position),
             }
         }
+        self.measure(section.recording(), &names, row, section);
     }
 
     fn check(&self, recording: &Recording) -> Result<(), String> {

@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 use super::TermOptions;
 use super::log::{RADIUS, number};
 use super::names::Columns;
+use super::spans::{Span, levels};
 use super::svg::{CHAR, FONT, MARGIN, n, page, text, wrap, wrapped};
 use super::table::{ASCII_EXCEEDED, EXCEEDED, Grid, Line, Mark, NEW, OLD, Shown};
 
@@ -152,6 +153,20 @@ fn need(arrow: &Arrow, medium: Medium) -> (usize, usize) {
 }
 
 impl Layout {
+    pub(super) fn width(&self) -> usize {
+        self.width
+    }
+
+    /// Which of the [`lines`](Self::lines) of a message has its arrow.
+    pub(super) fn arrow_line(&self, arrow: &Arrow) -> usize {
+        let labels = self.label(arrow).len();
+        if labels == 1 && arrow.from != arrow.to {
+            0
+        } else {
+            labels
+        }
+    }
+
     pub(super) fn terminal(grid: &Grid, available: usize) -> Self {
         Self::new(
             &grid.lanes,
@@ -528,6 +543,88 @@ impl Layout {
     }
 }
 
+/// Between two lengths of a ruler, and what a bracket needs with the room after it.
+const SVG_SPAN: (usize, usize) = (1, 7);
+
+fn terminal_span(ascii: bool) -> (usize, usize) {
+    (if ascii { 4 } else { 3 }, 5)
+}
+
+/// How many characters all brackets need in the terminal.
+pub(super) fn brackets_width(spans: &[Span], ascii: bool) -> usize {
+    let (between, around) = terminal_span(ascii);
+    levels(spans, between, around).last().copied().unwrap_or(0)
+}
+
+/// What stands to the right of `count` lines of a diagram. `lines`: the line of each row, if it is shown. A ruler
+/// has both or isn't shown.
+pub(super) fn brackets(
+    spans: &[Span],
+    lines: &[Option<usize>],
+    count: usize,
+    opts: &TermOptions,
+) -> Vec<String> {
+    let [down, up, both, line, open, reach] = if opts.ascii {
+        ["+", "+", "+", "|", "v", "."]
+    } else {
+        ["┐", "┘", "┤", "│", "▼", "┄"]
+    };
+    let (between, around) = terminal_span(opts.ascii);
+    let starts = levels(spans, between, around);
+    let mut canvases: Vec<Canvas> = (0..count).map(|_| Canvas(Vec::new())).collect();
+    let shown: Vec<(&Span, usize, usize)> = (spans.iter())
+        .filter_map(|span| Some((span, lines[span.rows[0]]?, lines[span.rows[1]]?)))
+        .collect();
+    // From the arrows to the brackets, below everything else.
+    for (span, from, to) in &shown {
+        let len = starts[span.level] + 1;
+        let ends = [Some(*from), span.is_whole.then_some(*to)];
+        for i in ends.into_iter().flatten() {
+            let canvas = &mut canvases[i];
+            if canvas.0.len() < len {
+                canvas.put(0, &reach.repeat(len), DIM);
+            }
+        }
+    }
+    let mut taken: Vec<(usize, usize)> = Vec::new();
+    for (span, from, to) in shown {
+        let code = match span.mark {
+            Mark::Same => "",
+            Mark::Gone => OLD,
+            Mark::New => NEW,
+        };
+        let x = starts[span.level] + 1;
+        for (i, canvas) in canvases.iter_mut().enumerate().take(to + 1).skip(from) {
+            let ch = match i {
+                _ if i == from && taken.contains(&(x, i)) => both,
+                _ if i == from => down,
+                _ if i == to && !span.is_whole => open,
+                _ if i == to && taken.contains(&(x, i)) => both,
+                _ if i == to => up,
+                _ => line,
+            };
+            canvas.put(x, ch, code);
+        }
+        taken.extend([(x, from), (x, to)]);
+        let canvas = &mut canvases[usize::midpoint(from, to)];
+        let mut x = x + 2;
+        canvas.put(x - 1, &format!(" {}  ", span.label), code);
+        x += span.label.chars().count() + 2;
+        if let Some(old) = &span.old {
+            canvas.put(x, old, OLD);
+            x += old.chars().count();
+            canvas.put(x, if opts.ascii { " -> " } else { " → " }, "");
+            x += between;
+        }
+        let code = if span.old.is_some() { NEW } else { code };
+        canvas.put(x, &span.length, code);
+    }
+    canvases
+        .into_iter()
+        .map(|canvas| canvas.finish(opts.color))
+        .collect()
+}
+
 /// Styles of values and log entries that differ.
 pub(super) const COLORS: &str = "\
 .wavesnap .strong{font-weight:600}.wavesnap .gone{fill:var(--ws-gone)}.wavesnap .struck{text-decoration:line-through}\
@@ -544,7 +641,9 @@ const CSS: &str = "\
 .wavesnap .end{stroke:var(--ws-muted);stroke-width:2}.wavesnap .box{fill:none;stroke:var(--ws-muted);stroke-width:1}\
 .wavesnap .arrow{fill:none;stroke:var(--ws-fg);stroke-width:1}.wavesnap .head{fill:var(--ws-fg)}\
 .wavesnap .arrow.gone{stroke:var(--ws-gone);stroke-dasharray:4 3;fill:none}.wavesnap .head.gone{fill:var(--ws-gone)}\
-.wavesnap .arrow.fresh{stroke:var(--ws-fresh);fill:none}.wavesnap .head.fresh{fill:var(--ws-fresh)}";
+.wavesnap .arrow.fresh{stroke:var(--ws-fresh);fill:none}.wavesnap .head.fresh{fill:var(--ws-fresh)}\
+.wavesnap .ruler.gone{fill:none;stroke:var(--ws-gone);stroke-dasharray:4 3}.wavesnap .ruler.fresh{fill:none;stroke:var(--ws-fresh)}\
+.wavesnap .reach{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-dasharray:1 3}";
 
 /// Where the columns and the participants of a diagram are.
 struct Places {
@@ -553,6 +652,8 @@ struct Places {
     /// Where the participants start.
     left: usize,
     layout: Layout,
+    /// Where each level of rulers starts, from the end of the layout, and the end of the last one.
+    levels: Vec<usize>,
     /// For a page that can hide what is gone or new: the lines of the participants go on behind it.
     can_hide: bool,
 }
@@ -569,23 +670,25 @@ impl Places {
             columns.push(left);
             left += chars(heading).max(widest.unwrap_or(0)) + 3;
         }
+        let levels = levels(&grid.spans, SVG_SPAN.0, SVG_SPAN.1);
         let layout = Layout::new(
             &grid.lanes,
             grid.arrows(),
             grid.longest_log(),
-            most.saturating_sub(left),
+            most.saturating_sub(left + levels.last().copied().unwrap_or(0)),
             Medium::Svg,
         );
         Self {
             columns,
             left,
             layout,
+            levels,
             can_hide: false,
         }
     }
 
     fn width(&self) -> usize {
-        self.left + self.layout.width
+        self.left + self.layout.width + self.levels.last().copied().unwrap_or(0)
     }
 }
 
@@ -692,6 +795,7 @@ fn rows(body: &mut String, grid: &Grid, places: &Places, mut y: f64, width: f64)
         left,
         layout,
         can_hide,
+        ..
     } = places;
     let x_of = |chars: usize| MARGIN + chars as f64 * CHAR;
     for (heading, x) in grid.headings.iter().zip(columns) {
@@ -712,9 +816,13 @@ fn rows(body: &mut String, grid: &Grid, places: &Places, mut y: f64, width: f64)
     y += 6.0;
     // Up to where the line of each participant is drawn. It leaves out labels.
     let mut drawn = vec![y; lane_x.len()];
+    // The arrow of each row.
+    let mut bases = Vec::new();
     for line in &grid.lines {
         let (top, before) = (y, drawn.clone());
-        y = row(body, line, layout, columns, &lane_x, &mut drawn, y, width);
+        let base;
+        (base, y) = row(body, line, layout, columns, &lane_x, &mut drawn, y, width);
+        bases.push(base);
         let class = match line.mark {
             Mark::Same => continue,
             Mark::Gone => "gone",
@@ -733,6 +841,10 @@ fn rows(body: &mut String, grid: &Grid, places: &Places, mut y: f64, width: f64)
     if !ends {
         y += 12.0;
     }
+    if ends && let Some(base) = bases.last_mut() {
+        *base = y;
+    }
+    spans_svg(body, grid, places, &lane_x, &bases);
     for (x, from) in lane_x.iter().zip(&drawn) {
         lane(body, *x, *from, y);
         if ends {
@@ -741,6 +853,73 @@ fn rows(body: &mut String, grid: &Grid, places: &Places, mut y: f64, width: f64)
         }
     }
     if ends { y + 8.0 } else { y }
+}
+
+/// The rulers to the right of the arrows, whose rows are at `bases`.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn spans_svg(body: &mut String, grid: &Grid, places: &Places, lane_x: &[f64], bases: &[f64]) {
+    let start = MARGIN + (places.left + places.layout.width) as f64 * CHAR;
+    for span in &grid.spans {
+        let class = match span.mark {
+            Mark::Same => "",
+            Mark::Gone => " gone",
+            Mark::New => " fresh",
+        };
+        let x = start + places.levels[span.level] as f64 * CHAR + 20.0;
+        let [from, to] = span.rows.map(|row| bases[row]);
+        for row in span
+            .rows
+            .iter()
+            .filter(|row| span.is_whole || **row == span.rows[0])
+        {
+            let arrow = grid.lines[*row].arrow.as_ref();
+            let end = arrow.map_or(start, |arrow| lane_x[arrow.from.max(arrow.to)]);
+            let _ = write!(
+                body,
+                r#"<path class="reach" d="M{} {}H{}"/>"#,
+                n(end + 6.0),
+                n(bases[*row]),
+                n(x - 8.0),
+            );
+        }
+        // An open end has an arrow, as in curves.
+        let last = if span.is_whole {
+            format!("H{}", n(x - 6.0))
+        } else {
+            format!(
+                "M{} {}L{} {}L{} {}",
+                n(x - 4.0),
+                n(to - 7.0),
+                n(x),
+                n(to),
+                n(x + 4.0),
+                n(to - 7.0)
+            )
+        };
+        let _ = write!(
+            body,
+            r#"<path class="ruler{class}" d="M{} {}H{}V{}{last}"/>"#,
+            n(x - 6.0),
+            n(from),
+            n(x),
+            n(to),
+        );
+        let y = f64::midpoint(from, to) + 4.0;
+        let chars = |text: &str| text.chars().count() as f64 * CHAR;
+        let _ = write!(
+            body,
+            r#"<rect class="explains" x="{}" y="{}" width="{}" height="19" rx="3"/>"#,
+            n(x + 8.0),
+            n(y - FONT - 1.0),
+            n(chars(&span.label) + 12.0),
+        );
+        text(body, x + 14.0, y, class.trim_start(), &span.label);
+        let x = x + 14.0 + chars(&span.label) + 16.0;
+        match &span.old {
+            Some(old) => pair(body, x, y, [old, &span.length], None, true),
+            None => text(body, x, y, class.trim_start(), &span.length),
+        }
+    }
 }
 
 /// The explanations of abbreviations. Returns the y below them.
@@ -993,7 +1172,7 @@ fn log_svg(
     }
 }
 
-/// A row at `y`; returns the y below it.
+/// A row at `y`; returns the y of its arrow, and the y below it.
 #[allow(
     clippy::cast_precision_loss,
     clippy::too_many_arguments,
@@ -1008,7 +1187,7 @@ fn row(
     drawn: &mut [f64],
     y: f64,
     width: f64,
-) -> f64 {
+) -> (f64, f64) {
     let x_of = |chars: usize| MARGIN + chars as f64 * CHAR;
     let labels = line.arrow.as_ref().map(|arrow| layout.label(arrow));
     let log = line.log.as_ref().map(|text| layout.log_label(text));
@@ -1068,10 +1247,10 @@ fn row(
     let left = lane_x.first().map_or(0.0, |x| x - x_of(layout.lanes[0]));
     if let Some(lines) = log {
         log_svg(body, layout, &lines, all, (lane_x, drawn), left, base);
-        return base;
+        return (base, base);
     }
     let (Some(arrow), Some(labels)) = (&line.arrow, labels) else {
-        return base;
+        return (base, base);
     };
     label_svg(body, &labels, all, (lane_x, drawn), left, y + ABOVE);
     arrow_svg(
@@ -1084,7 +1263,7 @@ fn row(
     if !explanations.is_empty() {
         explanations_svg(body, &explanations, all, (lane_x, drawn), left, base);
     }
-    base + below
+    (base, base + below)
 }
 
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
@@ -1547,6 +1726,131 @@ mod tests {
         assert!(diff(&w, &record(7, true)).is_empty());
     }
 
+    /// A request with a response after so many ticks, if at all, and something else in between.
+    fn answered(after: Option<u64>) -> Recording {
+        let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
+        rec.message("plc", "safety", "request");
+        rec.tick(1);
+        rec.message("plc", "drive", "speed");
+        if let Some(after) = after {
+            rec.tick(after);
+            rec.message("safety", "plc", "granted");
+        }
+        rec.tick(20);
+        rec.finish()
+    }
+
+    #[test]
+    fn rulers_between_messages() {
+        let view = View::of(
+            Sequence::all()
+                .ruler("enable", "request", "granted")
+                .ruler("stop", "stop", "stopped"),
+        );
+        let (old, late, never) = (answered(Some(5)), answered(Some(9)), answered(None));
+        let opts = TermOptions::default().width(80);
+        let text = |new: &Recording| {
+            let text = crate::render::terminal_diff(&old, new, &diff(&old, new), &view, &opts);
+            let lines = text
+                .lines()
+                .filter(|line| line.contains("enable") || line.contains("stop"));
+            lines
+                .map(|l| l.rsplit('│').next().unwrap().trim().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(text(&late), ["enable  50 → 90 ms", "stop: never"]);
+        assert_eq!(
+            text(&never),
+            ["enable  50 → at least 210 ms", "stop: never"]
+        );
+
+        let svg =
+            |new: &Recording| crate::render::document_diff(&old, new, &diff(&old, new), &view).text;
+        let of = |svg: &str, name: &str| texts(svg).into_iter().find(|t| t.3 == name).unwrap();
+        let svg_of_late = svg(&late);
+        let (label, before, after) = (
+            of(&svg_of_late, "enable"),
+            // The first one is the time since the message before.
+            texts(&svg_of_late)
+                .into_iter()
+                .rfind(|t| t.3 == "50")
+                .unwrap(),
+            of(&svg_of_late, "90 ms"),
+        );
+        assert!(label.1 < before.0 && before.1 < after.0);
+        // In the middle, right of all participants.
+        let (request, granted) = (of(&svg_of_late, "request"), of(&svg_of_late, "granted"));
+        assert!(request.2 < label.2 && label.2 < granted.2 + LINE);
+        assert!(label.0 > of(&svg_of_late, "drive").1);
+        let brackets = |svg: &str| svg.matches("<path class=\"ruler\"").count();
+        assert_eq!((brackets(&svg_of_late), brackets(&svg(&never))), (1, 1));
+        // What the test measures decides nothing.
+        assert_eq!(view.check(&never), Ok(()));
+    }
+
+    /// From each message to the next one of the other kind, unless the first one is sent again before.
+    #[test]
+    fn rulers_start_again() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        for (tick, name) in (0..).zip(["ask", "ask", "tell", "tell", "ask", "end", "tell"]) {
+            rec.tick(tick * tick);
+            rec.message("a", "b", name);
+        }
+        rec.message("b", "c", "tell");
+        let w = rec.finish();
+        let lengths = |sequence: Sequence| {
+            let text = crate::render::terminal(&w, &View::of(sequence), &TermOptions::default());
+            let texts = text.lines().filter_map(|line| line.split_once("it  "));
+            texts
+                .map(|(_, length)| length.trim_end_matches(['│', ' ']).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let all = Sequence::all;
+        assert_eq!(
+            lengths(all().ruler("it", "ask", "tell")),
+            ["3 ticks", "20 ticks"]
+        );
+        // The time from one to the next, for as long as there is another one.
+        assert_eq!(
+            lengths(all().ruler("it", "ask", "ask")),
+            ["1 tick", "15 ticks"]
+        );
+        assert_eq!(
+            lengths(all().ruler("it", "end", "ask")),
+            ["at least 12 ticks"]
+        );
+        // Messages of others don't count.
+        let of = Sequence::of(["b", "c"]);
+        assert_eq!(lengths(of.clone().ruler("it", "ask", "tell")), [""; 0]);
+        assert_eq!(lengths(of.ruler("it", "tell", "end")), ["at least 1 tick"]);
+    }
+
+    #[test]
+    fn spans_need_a_message() {
+        #[derive(Debug)]
+        struct Measured(usize, Option<usize>);
+        impl crate::Representation for Measured {
+            fn output(&self) -> crate::Output {
+                crate::Output::Drawing
+            }
+            fn draw(&self, section: &crate::Section, row: &mut crate::Row) {
+                for (i, _) in section.messages() {
+                    row.arrow(i);
+                }
+                row.span("time", self.0, self.1);
+            }
+        }
+        let w = answered(Some(5));
+        let check = |from, to| View::of(Measured(from, to)).check(&w);
+        assert_eq!((check(0, None), check(0, Some(2))), (Ok(()), Ok(())));
+        let none = |i| Err(format!("`time`: there is no message {i}"));
+        assert_eq!((check(3, None), check(0, Some(3))), (none(3), none(3)));
+        // Without a row for the end, an open one goes nowhere.
+        let text = |view| crate::render::terminal(&w, &view, &TermOptions::default().width(80));
+        assert!(text(View::of(Measured(0, Some(2)))).contains("time  50 ms"));
+        assert!(!text(View::of(Measured(0, None))).contains("time"));
+    }
+
     #[test]
     fn explanations_need_a_field() {
         let w = valve(500, 90, "closed");
@@ -1710,6 +2014,11 @@ mod tests {
             let field = format!("message_{i}.quite_a_long_field_{}", fields - 1);
             sequence = sequence.explain(&field, value, why.trim_end());
         }
+        let last = format!("message_{}", lens.len() - 1);
+        sequence = sequence
+            .ruler("from the first to the last message", "message_0", &last)
+            .ruler("step", "message_1", "message_2")
+            .ruler("a response that never comes", "message_0", "nothing");
         let mut view = View::of(sequence).title(&"A title ".repeat(30));
         if short {
             for (i, name) in names.iter().enumerate() {

@@ -216,11 +216,24 @@ is wrong, after a forgotten commit or a bad merge. Where the test can't write it
 pulse doesn't vanish that way, as it is still a line. In the terminal it would, so a tick has at least a
 column there, and only a part is shown if necessary.
 
+**A state is a box with its name in it**, as long as the state. A curve with a level for each state suggests an
+order that they don't have, and needs a row for each. So signals with names as values (enums and texts) have a
+strip of boxes, as in a logic analyzer. In a picture of differences, there is one for each recording: two names can't be
+drawn over each other. A box that is too short for its name has it outside, in at most three rows. What is the same
+in both recordings is named once, so a name above the strips is always a difference. If there are more short states than
+that, an image has a close-up with nothing but them, and in a narrow terminal there is a curve again: a name is never
+left out without saying so.
+
 **A log entry is a numbered line through all plots**, with its text below. It answers what the signals did when
 the alarm came. The numbers stay readable with many entries, which texts in the plot wouldn't, and there is no
 second way to draw a few of them, as one more entry would change the whole picture. In a sequence diagram,
 each entry has a row across all participants, and there the order counts. If only the log differs, all signals
 of the view are drawn.
+
+**A ruler in a sequence diagram is a bracket next to the arrows.** It answers how long a response took, whatever was
+sent in between, which would otherwise be a sum of the times on the left. The rows aren't to scale, so the time is a
+text. In a picture of differences, one bracket has both times. It goes to where the new recording ends if the response is
+missing: `130 → at least 390 ms`.
 
 **An explanation belongs to the view, a log entry to the data.** What the system says is logged, and a test
 fails if it says something else. What a reader should know about a value is written below the messages that

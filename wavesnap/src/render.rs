@@ -97,6 +97,7 @@ mod markers;
 mod names;
 mod plot;
 pub(crate) use plot::{TimeLabels, value_text};
+mod spans;
 mod states;
 mod summary;
 pub(crate) use summary::largest_difference;

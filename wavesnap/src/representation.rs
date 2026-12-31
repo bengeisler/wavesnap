@@ -103,8 +103,9 @@ pub enum Output {
     ///
     /// - Curves over time, with [`curve`](Row::curve), [`marker`](Row::marker) and
     ///   [`ruler`](Row::ruler). They always span the whole recording, so sections make no difference.
-    /// - Messages as [`arrow`](Row::arrow)s, from top to bottom. The blocks of a [text](Self::Text) can
-    ///   stand next to them, such as the step in which a message is sent.
+    /// - Messages as [`arrow`](Row::arrow)s, from top to bottom, with the time from one to another as a
+    ///   [`span`](Row::span). The blocks of a [text](Self::Text) can stand next to them, such as the step in which a
+    ///   message is sent.
     Drawing,
 }
 
@@ -354,7 +355,7 @@ impl Row {
         });
     }
 
-    /// The course of a signal.
+    /// The course of a signal: a line, or for an enum or a text, a box for each state with its name.
     ///
     /// ```
     /// # use wavesnap::Row;
@@ -388,6 +389,24 @@ impl Row {
     pub fn explain(&mut self, message: usize, text: &str) {
         self.blocks
             .push(Block::Explanation(message, one_line("explanation", text)));
+    }
+
+    /// Measures from one message to another, both with an [arrow](Self::arrow): a bracket next to them, with the
+    /// time. Without the second one, up to the end of the recording. See [`Sequence::ruler`](crate::Sequence::ruler).
+    ///
+    /// # Panics
+    /// If `label` contains a line break or other control character.
+    #[track_caller]
+    pub fn span(&mut self, label: &str, from: usize, to: Option<usize>) {
+        let label = one_line("label", label);
+        self.blocks.push(Block::Span(label, Some((from, to))));
+    }
+
+    /// The first message of a [`span`](Self::span) doesn't occur.
+    #[track_caller]
+    pub(crate) fn no_span(&mut self, label: &str) {
+        self.blocks
+            .push(Block::Span(one_line("label", label), None));
     }
 
     /// A log entry, across all participants: the one at this position in [`Recording::log`], see
@@ -482,6 +501,8 @@ pub(crate) enum Block {
     Arrow(usize),
     Log(usize),
     Explanation(usize, Box<str>),
+    /// From one message to another one, or to the end. `None`: there is no such message.
+    Span(Box<str>, Option<(usize, Option<usize>)>),
     Participants(Vec<Box<str>>),
 }
 
@@ -513,6 +534,7 @@ impl Block {
             Block::Arrow(_) => ("arrow", Place::Arrows),
             Block::Log(_) => ("log entry", Place::Arrows),
             Block::Explanation(..) => ("explanation", Place::Arrows),
+            Block::Span(..) => ("span", Place::Arrows),
             Block::Participants(_) => ("list of participants", Place::Arrows),
         }
     }
@@ -598,6 +620,13 @@ pub(crate) fn check(
             Block::Arrow(i) | Block::Explanation(i, _) if *i < recording.messages().len() => {}
             Block::Arrow(i) | Block::Explanation(i, _) => {
                 return Err(format!("there is no message {i}"));
+            }
+            Block::Span(label, ends) => {
+                let (from, to) = ends.map_or((None, None), |(from, to)| (Some(from), to));
+                let count = recording.messages().len();
+                if let Some(i) = from.into_iter().chain(to).find(|i| *i >= count) {
+                    return Err(format!("`{label}`: there is no message {i}"));
+                }
             }
             Block::Log(i) if *i < recording.log().len() => {}
             Block::Log(i) => return Err(format!("there is no log entry {i}")),

@@ -147,6 +147,11 @@ impl Lines {
             Block::Arrow(i) => self.line(&["arrow", &i.to_string()]),
             Block::Log(i) => self.line(&["log", &i.to_string()]),
             Block::Explanation(i, text) => self.line(&["explain", &i.to_string(), text]),
+            Block::Span(label, ends) => {
+                let (from, to) = ends.map_or((None, None), |(from, to)| (Some(from), to));
+                let [from, to] = [from, to].map(|i| i.map_or(String::new(), |i| i.to_string()));
+                self.line(&["span", label, &from, &to]);
+            }
             Block::Participants(names) => {
                 let names = names.iter().map(|n| &**n);
                 self.line(
@@ -294,6 +299,14 @@ fn block(fields: &[&str]) -> Option<Block> {
         ["after"] => Block::After,
         ["arrow", i] => Block::Arrow(i.parse().ok()?),
         ["log", i] => Block::Log(i.parse().ok()?),
+        ["span", label, "", ""] => Block::Span(label.into(), None),
+        ["span", label, from, to] => {
+            let to = match to {
+                "" => None,
+                to => Some(to.parse().ok()?),
+            };
+            Block::Span(label.into(), Some((from.parse().ok()?, to)))
+        }
         ["explain", i, text] => Block::Explanation(i.parse().ok()?, text.into()),
         ["participants", ref names @ ..] => {
             Block::Participants(names.iter().map(|&n| n.into()).collect())
@@ -368,7 +381,7 @@ mod tests {
     use crate::diff::tests::pair;
     use crate::recording::arbitrary;
     use crate::render::{TermOptions, document, document_diff, terminal_diff};
-    use crate::{Recorder, Representation, Row, Section, Table, Timebase, diff};
+    use crate::{Recorder, Representation, Row, Section, Sequence, Table, Timebase, diff};
 
     /// The recording as the tool reads it from the file.
     fn from_file(w: &Recording) -> Recording {
@@ -447,6 +460,32 @@ mod tests {
         let new = small(1);
         let review = read(&text, None, &from_file(&new)).unwrap();
         assert_eq!(document(&review.new, &review.view), document(&new, &view));
+    }
+
+    #[test]
+    fn rulers_of_messages() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        for (tick, name) in (0..).zip(["ask", "tell", "ask"]) {
+            rec.tick(3 * tick);
+            rec.message("a", "b", name);
+        }
+        let w = rec.finish();
+        let sequence = Sequence::all()
+            .ruler("answer", "ask", "tell")
+            .ruler("none", "x", "y");
+        let view = View::of(sequence);
+        let text = write(&view, None, &w);
+        let spans: Vec<&str> = text.lines().filter(|l| l.starts_with("span")).collect();
+        assert_eq!(
+            spans,
+            ["span\tanswer\t0\t1", "span\tanswer\t2\t", "span\tnone\t\t"]
+        );
+        let review = read(&text, None, &from_file(&w)).unwrap();
+        assert_eq!(document(&review.new, &review.view), document(&w, &view));
+        for broken in ["span\tanswer\tx\t1", "span\tanswer\t0\tx"] {
+            let text = text.replace(spans[0], broken);
+            assert!(read(&text, None, &from_file(&w)).is_none(), "{broken}");
+        }
     }
 
     #[test]

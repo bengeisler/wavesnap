@@ -5,12 +5,13 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::ops::Range;
 
-use super::diagram::{self, Arrow, Item, Layout, Tone};
+use super::diagram::{self, Arrow, Item, Layout, Tone, brackets};
 use super::log::Entry;
 use super::names::{Columns, Names};
 use super::plot::{
     TimeLabels, event_lines, left_out, legend, log_line, one_line, same_type, value_text,
 };
+use super::spans::{Measured, Span, spans};
 use super::summary::{Visible, summary, within_tolerance};
 use super::svg::{DARK, LIGHT};
 use super::{Drawing, TermOptions};
@@ -72,6 +73,7 @@ impl Column {
             | Block::Arrow(_)
             | Block::Log(_)
             | Block::Explanation(..)
+            | Block::Span(..)
             | Block::Participants(_) => {
                 return None;
             }
@@ -144,6 +146,9 @@ enum Data {
     Other,
 }
 
+/// The messages of a [`Block::Span`].
+type SpanEnds = Option<(usize, Option<usize>)>;
+
 /// One recording as rows.
 pub(super) struct Side<'a> {
     pub(super) w: &'a Recording,
@@ -156,6 +161,8 @@ pub(super) struct Side<'a> {
     rows: Vec<SideRow<'a>>,
     /// Who the representation wants above the arrows.
     participants: Vec<Box<str>>,
+    /// From one message to another, see [`Block::Span`].
+    spans: Vec<(Box<str>, SpanEnds)>,
 }
 
 /// A row of a representation. If it shows several messages, there is one for each.
@@ -222,6 +229,7 @@ impl<'a> Side<'a> {
     pub(super) fn new(w: &'a Recording, view: &'a View, end: Tick) -> Self {
         let is_drawing = view.output() == Output::Drawing;
         let mut participants = Vec::new();
+        let mut spans = Vec::new();
         let mut rows: Vec<SideRow> = Vec::new();
         for laid in view.lay_out(w) {
             let mut events = Vec::new();
@@ -233,6 +241,7 @@ impl<'a> Side<'a> {
                     Block::Log(i) if i < w.log().len() => events.push(Happened::Log(i)),
                     Block::Arrow(_) | Block::Log(_) => {}
                     Block::Explanation(i, text) => explanations.push((i, text)),
+                    Block::Span(label, ends) => spans.push((label, ends)),
                     Block::Participants(names) => {
                         for name in names {
                             if !participants.contains(&name) {
@@ -316,7 +325,39 @@ impl<'a> Side<'a> {
             with_unit: false,
             rows,
             participants,
+            spans,
         }
+    }
+
+    /// The rulers whose messages have rows. `line_of`: the line of a row.
+    fn measured(&self, line_of: impl Fn(usize) -> Option<usize>) -> Vec<Measured> {
+        let row_of = |message: usize| {
+            let is_it = |row: &SideRow| row.message.as_ref().is_some_and(|m| m.index == message);
+            self.rows.iter().position(is_it)
+        };
+        let messages = self.w.messages();
+        (self.spans.iter())
+            .filter_map(|(label, ends)| {
+                let (from, to) = (*ends)?;
+                let end = match to {
+                    Some(to) => row_of(to)?,
+                    None => self.rows.iter().position(|row| row.is_end)?,
+                };
+                let until = to.map_or(self.w.end(), |to| messages[to].tick);
+                Some(Measured {
+                    label: label.clone(),
+                    rows: [line_of(row_of(from)?)?, line_of(end)?],
+                    ticks: until.0.saturating_sub(messages[from].tick.0),
+                    is_whole: to.is_some(),
+                })
+            })
+            .collect()
+    }
+
+    /// Lines about rulers that start nowhere.
+    fn without_span(&self) -> impl Iterator<Item = String> {
+        let nowhere = self.spans.iter().filter(|(_, ends)| ends.is_none());
+        nowhere.map(|(label, _)| format!("{label}: never"))
     }
 
     /// Whether every row is a message or a log entry, with nothing next to it but times.
@@ -368,6 +409,7 @@ impl<'a> Side<'a> {
             lengths: window.lengths,
             // Only those with a message here.
             participants: Vec::new(),
+            spans: self.spans.clone(),
             ..*self
         }
     }
@@ -560,6 +602,7 @@ impl<'a> Side<'a> {
             | Block::Arrow(_)
             | Block::Log(_)
             | Block::Explanation(..)
+            | Block::Span(..)
             | Block::Participants(_) => text(String::new()),
         }
     }
@@ -748,6 +791,8 @@ pub(super) struct Grid {
     /// The participants of the messages.
     pub(super) lanes: Vec<String>,
     pub(super) lines: Vec<Line>,
+    /// Brackets next to the arrows.
+    pub(super) spans: Vec<Span>,
     /// Log entries that differ and have no row, and how times are written.
     pub(super) log: Vec<Entry>,
     pub(super) labels: TimeLabels,
@@ -931,7 +976,7 @@ fn columns_of_both(a: &Side, b: &Side) -> Vec<Column> {
     columns
 }
 
-/// The rows of the accepted recording (`a`) and the new one, matched.
+/// The rows of the accepted recording (`a`) and the new one, matched, with the brackets next to them.
 fn lines_of_both(
     a: &Side,
     b: &Side,
@@ -939,7 +984,7 @@ fn lines_of_both(
     who: &[Box<str>],
     names: &Names,
     long: u64,
-) -> Vec<Line> {
+) -> (Vec<Line>, Vec<Span>) {
     let cells = |side: &Side| -> Vec<Vec<Option<Cell>>> {
         (0..side.rows.len())
             .map(|i| side.cells(i, columns))
@@ -970,7 +1015,15 @@ fn lines_of_both(
         is_end: false,
         cells: (cells.iter().cloned()).map(only).collect(),
     };
-    pairs
+    let line_of = |is_it: &dyn Fn(&Pair) -> bool| pairs.iter().position(is_it);
+    let old = a.measured(|row| {
+        line_of(&|pair| matches!(pair, Pair::Gone(i) | Pair::Both(i, _) if *i == row))
+    });
+    let new = b.measured(|row| {
+        line_of(&|pair| matches!(pair, Pair::New(j) | Pair::Both(_, j) if *j == row))
+    });
+    let spans = spans(Some(&old), &new, &b.labels);
+    let lines = pairs
         .into_iter()
         .map(|pair| match pair {
             Pair::Gone(i) => {
@@ -994,7 +1047,8 @@ fn lines_of_both(
                     .collect(),
             },
         })
-        .collect()
+        .collect();
+    (lines, spans)
 }
 
 impl Grid {
@@ -1019,6 +1073,7 @@ impl Grid {
         }
         if view.output() == Output::Drawing {
             notes.extend(side.hidden_messages());
+            notes.extend(side.without_span());
             let shown = side.log();
             let hidden = (w.log().iter().zip(0..)).filter(|(_, i)| !shown.contains(i));
             notes.extend(hidden.map(|(e, _)| log_line(&side.labels, e.tick, &e.text)));
@@ -1036,6 +1091,7 @@ impl Grid {
             headings,
             lanes: participants,
             lines,
+            spans: spans(None, &side.measured(Some), &side.labels),
             log: Vec::new(),
             labels: side.labels,
             notes,
@@ -1053,7 +1109,7 @@ impl Grid {
         let columns = columns_of_both(&a, &b);
         let names = Names::new(view, vec![old, new]);
         let who = participants(&[&b, &a]);
-        let lines = lines_of_both(&a, &b, &columns, &who, &names, b.long_time());
+        let (lines, spans) = lines_of_both(&a, &b, &columns, &who, &names, b.long_time());
         let differs = lines.iter().any(Line::differs);
         let visible = visible(&a, &b, &columns, diff, differs);
         let mut notes = summary(old, new, diff, &visible);
@@ -1065,6 +1121,7 @@ impl Grid {
             .collect();
         let shown = shown.into_iter().map(SignalId::from_index);
         notes.extend(shown.filter_map(|id| within_tolerance(old, new, diff, id)));
+        notes.extend(b.without_span());
         notes.extend(legend(view));
         let headings = (columns.iter())
             .map(|c| c.heading(&[new, old], &names, time_unit))
@@ -1076,6 +1133,7 @@ impl Grid {
             headings,
             lanes: participants,
             lines,
+            spans,
             log: hidden_log(&a, &b, diff, differs),
             labels: b.labels,
             notes,
@@ -1089,7 +1147,7 @@ impl Grid {
         let parts: Vec<Side> = sides.iter().map(|side| side.part(window)).collect();
         let recordings: Vec<&Recording> = parts.iter().rev().map(|side| side.w).collect();
         let names = Names::new(view, recordings.clone());
-        let (columns, who, lines) = match parts.as_slice() {
+        let (columns, who, (lines, spans)) = match parts.as_slice() {
             [a, b] => {
                 let (columns, who) = (columns_of_both(a, b), participants(&[b, a]));
                 let lines = lines_of_both(a, b, &columns, &who, &names, window.usual);
@@ -1098,9 +1156,10 @@ impl Grid {
             [side, ..] => {
                 let (columns, who) = (side.columns(), participants(&[side]));
                 let lines = lines(side, &columns, &who, &names, window.usual);
-                (columns, who, lines)
+                let spans = spans(None, &side.measured(Some), &side.labels);
+                (columns, who, (lines, spans))
             }
-            [] => (Vec::new(), Vec::new(), Vec::new()),
+            [] => (Vec::new(), Vec::new(), (Vec::new(), Vec::new())),
         };
         let labels = sides[sides.len() - 1].labels;
         let headings = (columns.iter())
@@ -1116,6 +1175,7 @@ impl Grid {
             lanes: who.iter().map(|name| names.short(name)).collect(),
             short: names.legend(),
             lines,
+            spans,
             log: Vec::new(),
             labels,
             notes: Vec::new(),
@@ -1332,12 +1392,18 @@ impl Grid {
         let mut rows = rows.into_iter();
         let headings = rows.next().filter(|h| !h.is_empty());
         let left: usize = sign(Mark::Same).len() + widths.iter().map(|w| w + 2).sum::<usize>();
-        let layout = Layout::terminal(self, opts.width.saturating_sub(left));
+        let layout = Layout::terminal(
+            self,
+            opts.width
+                .saturating_sub(left + diagram::brackets_width(&self.spans, opts.ascii)),
+        );
         let lanes = (headings.iter())
             .map(|h| format(sign(Mark::Same), h) + &layout.heading(&self.lanes))
             .map(|line| line.trim_end().to_owned())
             .collect();
         let mut plots = Vec::new();
+        // The line of each row that has its arrow.
+        let mut arrow_lines = vec![None; self.lines.len()];
         let mut next = 0;
         let skipped = |out: &mut Vec<String>, from: usize, to: usize| {
             if to > from {
@@ -1355,6 +1421,7 @@ impl Grid {
             if line.is_late {
                 plots.extend(layout.pause(opts).map(|line| " ".repeat(left) + &line));
             }
+            arrow_lines[i] = Some(plots.len() + arrow.map_or(0, |a| layout.arrow_line(a)));
             let drawn = match (arrow, &line.log) {
                 (Some(arrow), _) => layout.lines(arrow, line.mark, opts),
                 (None, Some(text)) => layout.log(text, line.mark, opts),
@@ -1370,6 +1437,14 @@ impl Grid {
             }
         }
         skipped(&mut plots, next, self.lines.len());
+        let brackets = brackets(&self.spans, &arrow_lines, plots.len(), opts);
+        for (line, bracket) in plots.iter_mut().zip(brackets) {
+            if !bracket.is_empty() {
+                let free = (left + layout.width() + 1).saturating_sub(visible_width(line));
+                line.push_str(&" ".repeat(free));
+                line.push_str(&bracket);
+            }
+        }
         Drawing {
             title: self.title.clone(),
             legend: Columns::new(&self.short, opts.width).text(),
@@ -1405,7 +1480,12 @@ impl Grid {
         let free = MAX_ROWS.saturating_sub(shown.len());
         let more: Vec<usize> = (0..self.lines.len()).filter(deviates).take(free).collect();
         shown.extend(more);
+        // A bracket needs both of its ends.
+        let differ =
+            (self.spans.iter()).filter(|span| span.mark != Mark::Same || span.old.is_some());
+        shown.extend(differ.flat_map(|span| span.rows));
         shown.sort_unstable();
+        shown.dedup();
         // Always how far it goes.
         let end = self.lines.iter().position(|line| line.is_end);
         shown.extend(end.filter(|end| !shown.contains(end)));
@@ -1469,6 +1549,17 @@ fn written(cell: &Shown, mark: Mark, opts: &TermOptions) -> (usize, String) {
             )
         }
     }
+}
+
+/// How many characters are seen, without the codes of colors.
+fn visible_width(line: &str) -> usize {
+    let mut parts = line.split('\x1b');
+    let first = parts.next().map_or(0, |part| part.chars().count());
+    let after = parts.map(|part| {
+        part.split_once('m')
+            .map_or(0, |(_, text)| text.chars().count())
+    });
+    first + after.sum::<usize>()
 }
 
 fn heading_text(heading: &str, opts: &TermOptions) -> String {

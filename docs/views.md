@@ -168,20 +168,19 @@ differences isn't affected.
 | Block | Shows |
 |---|---|
 | `start`, `after`, `duration` | when the section starts, how long after the one before, how long it lasts |
-| `span(from, to)` | the time between two moments, such as a request and its response |
 | `value(signal)`, `last(signal)` | the value at the start or the end of the section |
 | `bar(signal, range)` | the last value, also as the length of a bar |
-| `curve(signal)` | the course during the section, as a line |
-| `band(signal)` | the same as a band with the values written in it, as in a Gantt chart |
+| `curve(signal)` | the course during the section: a line, or for states, boxes with their names |
 | `arrow(message)`, `participants(names)` | a message between two participants, with its fields; who stands where |
+| `span(label, from, to)` | the time from one message to another, such as a request and its response, as a bracket |
 | `log(entry)` | a log entry, across all participants |
 | `explain(message, text)` | a text of the view's own below an arrow |
 | `note(text)` | a text of the representation's own; looks different from data |
 
 - A representation names what to show and where; **the core reads the value and writes it.** It may look
   at values to decide what to draw, but a value it writes itself is a note, and looks like one.
-- **Moments** come from the recording, such as a message or a signal's change. So `span` is computed by
-  the core, too.
+- **Moments** come from the recording, such as a message or a signal's change. So the time of a `span` is computed
+  by the core, too.
 - **A cell says so if it isn't the whole truth:** if a signal changes during the section, `value` and
   `last` write `0.0 …` and `… 7.0`.
 - A section can have several lines, for example one per arrow. A block is never dropped: what doesn't
@@ -517,8 +516,6 @@ An earlier version made the report from the sections of the representation. A re
 could hide a change behind a bad key, and that it explained shifts badly if several things run in
 parallel. Hence the separate list.
 
-Not tried: `span` and `band`.
-
 ## What changes for the existing code
 
 | Today | Then |
@@ -537,8 +534,7 @@ Each step leaves everything working:
 
 1. Separate data from drawing options: types, comparison, file format.
 2. The list of differences, in the output of failing tests and in the review tool.
-3. The core of the pictures: sections, rows, blocks. `Plot` moves onto it. Still missing: the blocks `span` and
-   `band`.
+3. The core of the pictures: sections, rows, blocks. `Plot` moves onto it.
 4. `Table`.
 5. Messages with fields, and `Sequence`. Very many, such as cyclic telegrams, are an overview over time.
 6. `ton.review` (done), and the counts when accepting.
