@@ -10,7 +10,8 @@
 //!    focus (the first difference), at one column per tick.
 //!
 //! Never below one column per tick: every change in the shown range gets its own column, so no
-//! pulse can vanish.
+//! pulse can vanish. In an image, columns can be narrower than a pixel instead of step 3, see
+//! [`Axis::overview`].
 
 use std::ops::Range;
 
@@ -26,6 +27,8 @@ pub(crate) const FOLD_KEEP: u64 = 2;
 pub(crate) const MAX_SCALE: usize = 4;
 /// Ticks shown before the focus when windowing.
 pub(crate) const CONTEXT: u64 = 4;
+/// In an [overview](Axis::overview), quiet stretches are folded if that saves more than this factor.
+const WORTH_FOLDING: u64 = 4;
 /// Most columns per tick for an explicit range ([`Axis::range`]), i.e. the deepest zoom.
 pub(crate) const MAX_ZOOM: usize = 64;
 
@@ -62,6 +65,52 @@ impl Axis {
     /// changes (unsorted, any range); `focus` is where a window starts (minus context).
     pub(crate) fn new(full: Range<Tick>, events: &[Tick], focus: Tick, width: usize) -> Self {
         let width = width.max(GAP_WIDTH + 1);
+        Self::fitting(&full, events, width)
+            .unwrap_or_else(|pieces| Self::windowed(full, &pieces, focus, width))
+    }
+
+    /// The same, but with up to `most` columns instead of a window: for images, where columns can be
+    /// narrower than a pixel, and a pulse is still a line. Then all of `full` is shown. Quiet stretches are
+    /// folded only if that makes the rest much wider.
+    pub(crate) fn overview(
+        full: Range<Tick>,
+        events: &[Tick],
+        focus: Tick,
+        width: usize,
+        most: usize,
+    ) -> Self {
+        let pieces = match Self::fitting(&full, events, width) {
+            Ok(axis) => return axis,
+            Err(pieces) => pieces,
+        };
+        let (ticks, gaps) = count(&pieces);
+        let folded = ticks + GAP_WIDTH as u64 * gaps;
+        let len = full.end.0 - full.start.0;
+        let pieces = if len <= most as u64 && len / WORTH_FOLDING <= folded {
+            vec![Piece::Ticks(full.clone())]
+        } else if folded <= most as u64 {
+            pieces
+        } else {
+            return Self::windowed(full, &pieces, focus, most);
+        };
+        Axis {
+            pieces,
+            scale: 1,
+            full,
+        }
+    }
+
+    fn windowed(full: Range<Tick>, pieces: &[Piece], focus: Tick, width: usize) -> Self {
+        let start = focus.0.saturating_sub(CONTEXT).min(full.end.0 - 1);
+        Axis {
+            pieces: window(pieces, start, width),
+            scale: 1,
+            full,
+        }
+    }
+
+    /// Everything in at most `width` columns, if necessary with folds. Otherwise, the pieces with folds.
+    fn fitting(full: &Range<Tick>, events: &[Tick], width: usize) -> Result<Self, Vec<Piece>> {
         let len = full.end.0.saturating_sub(full.start.0);
         let mut axis = Axis {
             pieces: Vec::new(),
@@ -69,12 +118,12 @@ impl Axis {
             full: full.clone(),
         };
         if len == 0 {
-            return axis;
+            return Ok(axis);
         }
         if len <= width as u64 {
-            axis.pieces = vec![Piece::Ticks(full)];
+            axis.pieces = vec![Piece::Ticks(full.clone())];
             axis.scale = (width / usize::try_from(len).expect("len ≤ width")).clamp(1, MAX_SCALE);
-            return axis;
+            return Ok(axis);
         }
 
         let mut bounds: Vec<u64> = events
@@ -96,17 +145,13 @@ impl Axis {
             }
         }
         let (ticks, gaps) = count(&pieces);
-        if ticks + GAP_WIDTH as u64 * gaps <= width as u64 {
-            let room = width - GAP_WIDTH * usize::try_from(gaps).expect("gaps ≤ width");
-            axis.scale =
-                (room / usize::try_from(ticks).expect("ticks ≤ width")).clamp(1, MAX_SCALE);
-            axis.pieces = pieces;
-            return axis;
+        if ticks + GAP_WIDTH as u64 * gaps > width as u64 {
+            return Err(pieces);
         }
-
-        let start = focus.0.saturating_sub(CONTEXT).min(full.end.0 - 1);
-        axis.pieces = window(&pieces, start, width);
-        axis
+        let room = width - GAP_WIDTH * usize::try_from(gaps).expect("gaps ≤ width");
+        axis.scale = (room / usize::try_from(ticks).expect("ticks ≤ width")).clamp(1, MAX_SCALE);
+        axis.pieces = pieces;
+        Ok(axis)
     }
 
     /// Exactly the ticks of `range` (clamped to `full`), as wide as fits: up to
@@ -318,6 +363,34 @@ mod tests {
         let axis = Axis::new(Tick(0)..Tick(0), &[], Tick(0), 20);
         assert_eq!(axis.width(), 0);
         assert!(!axis.is_windowed());
+    }
+
+    #[test]
+    fn overviews_show_everything() {
+        let overview = |len: u64, events: &[u64]| {
+            Axis::overview(Tick(0)..Tick(len), &ticks(events), Tick(700), 100, 1000)
+        };
+        let columns = |axis: &Axis| axis.columns().len();
+        // As before, if it fits, with or without folds.
+        assert_eq!(overview(50, &[]).scale, 2);
+        assert_eq!(overview(5000, &[3]).pieces.len(), 2);
+        // One column per tick, although there are folds: they wouldn't save much.
+        let events: Vec<u64> = (0..90).map(|i| i * 10).collect();
+        let axis = overview(900, &events);
+        assert_eq!((columns(&axis), axis.is_windowed()), (900, false));
+        assert_eq!(axis.pieces, [Piece::Ticks(Tick(0)..Tick(900))]);
+        // Here they do: 5 columns for 25 ticks.
+        let events: Vec<u64> = (0..30).map(|i| i * 25).collect();
+        let axis = overview(750, &events);
+        assert_eq!((columns(&axis), axis.is_windowed()), (150, false));
+        // Or it wouldn't fit without.
+        let events: Vec<u64> = (0..101).map(|i| i * 10).collect();
+        let axis = overview(1010, &events);
+        assert_eq!((columns(&axis), axis.is_windowed()), (505, false));
+        // Too much in any case.
+        let events: Vec<u64> = (0..5000).collect();
+        let axis = overview(5000, &events);
+        assert_eq!(axis.shown(), Tick(700 - CONTEXT)..Tick(1700 - CONTEXT));
     }
 
     proptest! {

@@ -240,6 +240,22 @@ impl<'a> Track<'a> {
         }
     }
 
+    /// A track of the same signal in two other recordings.
+    pub(super) fn of_part<'b>(
+        &self,
+        old: Side<'b>,
+        new: Side<'b>,
+        spans: &'b [Range<Tick>],
+    ) -> Track<'b> {
+        Track {
+            path: self.path.clone(),
+            label: self.label.clone(),
+            sides: Vec::new(),
+            changed: Some((old, new, spans)),
+            guides: Vec::new(),
+        }
+    }
+
     /// A track with both sides, which differ in `spans`.
     fn changed(old: Side<'a>, new: Side<'a>, spans: &'a [Range<Tick>], view: &Shown) -> Self {
         Track {
@@ -1292,11 +1308,16 @@ pub(super) fn visible_span(
 
 /// Whether a column shows a tick inside one of `spans`.
 pub(super) fn column_in(column: &Column, spans: &[Range<Tick>]) -> bool {
+    let ticks = ticks_of(column);
+    let next = spans.partition_point(|s| s.end <= ticks.start);
+    spans.get(next).is_some_and(|s| s.start < ticks.end)
+}
+
+/// The ticks that a column shows.
+pub(super) fn ticks_of(column: &Column) -> Range<Tick> {
     match column {
-        Column::Tick { tick, .. } => spans.iter().any(|s| s.contains(tick)),
-        Column::Gap { range, .. } => spans
-            .iter()
-            .any(|s| s.start < range.end && range.start < s.end),
+        Column::Tick { tick, .. } => *tick..Tick(tick.0 + 1),
+        Column::Gap { range, .. } => range.clone(),
     }
 }
 

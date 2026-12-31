@@ -190,11 +190,19 @@ longer labels. So a text can't overflow; if there isn't enough room, the picture
 Accepted and new are drawn over each other, and the stretches where they differ are marked. That is how
 most tools for signals do it, and it is easier to grasp than any text.
 
-**An image has text only for what can't be seen in it.** A line names a signal and where it differs if the
-lines are less than 4 pixels apart (36.0 and 35.9 look the same in a curve), if a stretch is that narrow, or
-if it isn't drawn at all: `temp: differs 1500–1600 ms (by at most 0.1 °C)`. Units, kinds, the log and the
-end always have one. The terminal is coarser, and its text is searched and copied, so there every signal
-that differs has a line. The lines are made from the data alone.
+**What can't be seen in an image has a close-up.** Curves may be less than 4 pixels apart (36.0 and 35.9 look
+the same), or a stretch may be that narrow. Then a letter marks the place, and the signal is drawn again below
+the picture, for as short a time as it takes to see the difference clearly. Of a long stretch, that is its
+start: as long as the curve itself changes much more, a small distance stays invisible.
+
+There are at most four close-ups, one per signal. Other places have a line, made from the data alone: `temp:
+differs 1500–1600 ms (by at most 0.1 °C)`. So do units, kinds and the end, which can't be drawn. The terminal
+is coarser, and its text is searched and copied, so there every signal that differs has a line, and the
+review tool can zoom.
+
+**An image shows the whole recording.** If it has more ticks than the image has pixels, several share one. A
+pulse doesn't vanish that way, as it is still a line. In the terminal it would, so a tick has at least a
+column there, and only a part is shown if necessary.
 
 **A log entry is a numbered line through all plots**, with its text below. It answers what the signals did when
 the alarm came. The numbers stay readable with many entries, which texts in the plot wouldn't, and there is no

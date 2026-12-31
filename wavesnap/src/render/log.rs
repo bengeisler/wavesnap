@@ -1,6 +1,6 @@
 //! How log entries are written, below plots and tables.
 
-use std::fmt::Write as _;
+use std::fmt::{Display, Write as _};
 
 use super::TermOptions;
 use super::diagram::{fails, pair, wash};
@@ -187,8 +187,8 @@ pub(super) fn that_fit(mut entries: Vec<Entry>) -> (Vec<Entry>, Option<String>) 
     )
 }
 
-/// A number in a circle around `(x, y)`.
-pub(super) fn number(body: &mut String, class: &str, x: f64, y: f64, number: usize) {
+/// A number or letter in a circle around `(x, y)`.
+pub(super) fn number(body: &mut String, class: &str, x: f64, y: f64, number: impl Display) {
     let _ = write!(
         body,
         r#"<circle class="number {class}" cx="{}" cy="{}" r="{}"/>"#,

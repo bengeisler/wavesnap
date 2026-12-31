@@ -8,6 +8,7 @@ pub(crate) mod arbitrary;
 pub(crate) mod builder;
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::{Tick, Timebase};
@@ -338,6 +339,33 @@ impl Recording {
         self.arranged(&other.signals, other.fields())
     }
 
+    /// Only this signal, in these ticks: it has no value before them, and the recording ends after them.
+    pub(crate) fn part(&self, id: SignalId, ticks: &Range<Tick>) -> Recording {
+        let end = ticks.end.min(self.end);
+        let trace = self.trace(id);
+        let first = Some((ticks.start, trace.value_at(ticks.start).clone()))
+            .filter(|(tick, value)| *tick < end && *value != Value::Undefined);
+        let later = trace
+            .changes
+            .iter()
+            .filter(|(t, _)| ticks.start < *t && *t < end);
+        let mut decl = self.decl(id).clone();
+        decl.tolerance.end_at(end);
+        let part = Recording {
+            timebase: self.timebase,
+            end,
+            signals: vec![decl],
+            traces: vec![Trace {
+                changes: first.into_iter().chain(later.cloned()).collect(),
+            }],
+            log: Vec::new(),
+            messages: Vec::new(),
+            fields: None,
+        };
+        debug_assert_eq!(part.check_invariants(), Ok(()));
+        part
+    }
+
     /// The same with the order of these declarations.
     pub(crate) fn arranged(&self, like: &[SignalDecl], fields: &[SignalDecl]) -> Recording {
         let rank: HashMap<&str, usize> = (like.iter().map(|d| d.path.as_str())).zip(0..).collect();
@@ -601,6 +629,48 @@ mod tests {
             with_log(&[(3, "a")]).check_invariants().is_err(),
             "at the end"
         );
+    }
+
+    #[test]
+    fn a_part_has_the_same_values() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let (_, n) = (rec.bool("other"), rec.int::<u8>("n"));
+        rec.tick(2);
+        rec.tolerance(n, 1);
+        for (tick, value) in [(2, 5), (4, 6), (7, 7)] {
+            rec.tick(tick);
+            rec.set(n, value);
+        }
+        rec.tolerance(n, 3);
+        rec.tick(9);
+        rec.set_undefined(n);
+        let w = rec.finish();
+        for (from, to) in [
+            (0, 10),
+            (0, 2),
+            (1, 3),
+            (3, 5),
+            (4, 7),
+            (5, 8),
+            (9, 10),
+            (6, 99),
+        ] {
+            let part = w.part(n.id(), &(Tick(from)..Tick(to)));
+            assert_eq!(part.end(), Tick(to.min(10)));
+            assert_eq!(part.signals().len(), 1);
+            let id = SignalId::from_index(0);
+            for t in (from..to.min(10)).map(Tick) {
+                assert_eq!(
+                    part.value_at(id, t),
+                    w.value_at(n.id(), t),
+                    "{t} in {from}..{to}"
+                );
+                assert_eq!(
+                    part.decl(id).tolerance.at(t),
+                    w.decl(n.id()).tolerance.at(t)
+                );
+            }
+        }
     }
 
     #[test]

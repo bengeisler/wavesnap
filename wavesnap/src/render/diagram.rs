@@ -459,7 +459,7 @@ impl Layout {
 pub(super) const COLORS: &str = "\
 .wavesnap .strong{font-weight:600}.wavesnap .gone{fill:var(--ws-gone)}.wavesnap .struck{text-decoration:line-through}\
 .wavesnap .fresh{fill:var(--ws-fresh)}.wavesnap .area{fill-opacity:.12}.wavesnap .fails,.wavesnap .area.fails{fill:var(--ws-muted);fill-opacity:.2}\
-.wavesnap .blue{fill:var(--ws-new)}.wavesnap .log-line{stroke-opacity:.45}.wavesnap .number{fill:none;stroke:var(--ws-fg);stroke-width:1}\
+.wavesnap .blue{fill:var(--ws-new)}.wavesnap .log-line{stroke-opacity:.45}.wavesnap .number{fill:var(--ws-bg);stroke:var(--ws-fg);stroke-width:1}\
 .wavesnap .number.blue{stroke:var(--ws-new)}.wavesnap .number.gone{stroke:var(--ws-gone)}.wavesnap .number.fresh{stroke:var(--ws-fresh)}";
 
 /// Styles of arrows, and of what is around them.

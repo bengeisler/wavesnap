@@ -1,0 +1,425 @@
+//! Close-ups below an image: places where a signal differs, but where that can't be seen well in the picture
+//! of the whole recording.
+
+use std::fmt::Write as _;
+use std::ops::Range;
+
+use super::layout::Axis;
+use super::log;
+use super::plot::{Side, TimeLabels, Track, column_of};
+use super::svg::{
+    CHAR, FONT, Frame, MARGIN, MIN_VISIBLE, PlotSpec, draw_plot, hidden, n, plots, text, time_axis,
+};
+use crate::recording::Recording;
+use crate::signal::SignalId;
+use crate::time::Tick;
+
+/// An image has at most this many.
+const MAX: usize = 4;
+/// Columns of a close-up.
+const COLUMNS: usize = 192;
+/// Between two of them, and above each row.
+const GAP: f64 = 24.0;
+/// How far curves have to be apart, and how wide a stretch has to be. More than in the picture itself, as
+/// this is what a close-up is for.
+const CLEAR: f64 = 10.0;
+/// The room for a letter above a plot.
+const LETTER: f64 = 2.0 * log::RADIUS + 4.0;
+
+/// One signal, for a short time.
+pub(super) struct CloseUp<'a> {
+    track: &'a Track<'a>,
+    letter: char,
+    /// The stretch that can't be seen well.
+    span: Range<Tick>,
+    part: Part,
+    full: Range<Tick>,
+}
+
+/// The recordings during the close-up.
+struct Part {
+    ticks: Range<Tick>,
+    old: Recording,
+    new: Recording,
+    spans: Vec<Range<Tick>>,
+}
+
+impl Part {
+    fn new(track: &Track, ticks: Range<Tick>) -> Option<Self> {
+        let (old, new, spans) = track.changed?;
+        let within = |span: &Range<Tick>| span.start.max(ticks.start)..span.end.min(ticks.end);
+        Some(Part {
+            old: old.w.part(old.id, &ticks),
+            new: new.w.part(new.id, &ticks),
+            spans: spans
+                .iter()
+                .map(within)
+                .filter(|s| s.start < s.end)
+                .collect(),
+            ticks,
+        })
+    }
+
+    /// The same signal in the parts.
+    fn track<'b>(&'b self, whole: &Track) -> Option<Track<'b>> {
+        let (old, new, _) = whole.changed?;
+        let side = |w, look| Side {
+            w,
+            id: SignalId::from_index(0),
+            look,
+        };
+        Some(whole.of_part(
+            side(&self.old, old.look),
+            side(&self.new, new.look),
+            &self.spans,
+        ))
+    }
+}
+
+impl<'a> CloseUp<'a> {
+    /// The first hidden place of each signal, for as many as there is room for.
+    pub(super) fn all(
+        tracks: &'a [(&'a Track<'a>, Vec<PlotSpec>)],
+        frame: &Frame,
+        shown: &Range<Tick>,
+        full: &Range<Tick>,
+    ) -> Vec<Self> {
+        let hidden = tracks.iter().filter_map(|(track, specs)| {
+            let span = hidden(specs, frame, shown, MIN_VISIBLE)?;
+            Some((*track, best(track, &span, frame.width, full)?, span))
+        });
+        (hidden.take(MAX).zip('A'..))
+            .map(|((track, part, span), letter)| CloseUp {
+                track,
+                letter,
+                span,
+                part,
+                full: full.clone(),
+            })
+            .collect()
+    }
+
+    pub(super) fn is_of(&self, track: &Track) -> bool {
+        self.track.path == track.path
+    }
+
+    /// The signal, if this is the only place where it differs.
+    pub(super) fn says_it_all(&self) -> Option<&'a str> {
+        let (_, _, spans) = self.track.changed?;
+        (spans.len() == 1).then_some(self.track.path.as_str())
+    }
+
+    /// Puts the letter where the place is, above a plot at `y`. Returns how much lower the plot has to be.
+    #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+    pub(super) fn mark(&self, body: &mut String, frame: &Frame, y: f64) -> f64 {
+        let x_of = |tick| {
+            let column = column_of(frame.columns, tick)?;
+            Some(frame.plot_x + column as f64 * frame.column_width)
+        };
+        let Some(from) = x_of(self.span.start) else {
+            return 0.0;
+        };
+        // In the middle of a narrow stretch, at the start of a wide one.
+        let to = x_of(self.span.end).unwrap_or(from);
+        let x = from + ((to - from) / 2.0).clamp(0.0, log::RADIUS);
+        log::number(body, "", x, y + LETTER / 2.0, self.letter);
+        LETTER
+    }
+
+    /// Draws it at the top left of `body`, `width` wide. Returns its height.
+    fn draw(&self, body: &mut String, labels: &TimeLabels, width: f64) -> f64 {
+        let Some(track) = self.part.track(self.track) else {
+            return 0.0;
+        };
+        let specs = plots(&track);
+        log::number(
+            body,
+            "",
+            MARGIN + log::RADIUS,
+            log::RADIUS + 1.0,
+            self.letter,
+        );
+        let y = log::RADIUS + 1.0 + FONT * 0.35;
+        text(body, MARGIN + 24.0, y, "", &self.track.label);
+        let axis = Axis::range(self.full.clone(), self.part.ticks.clone(), COLUMNS);
+        let columns = axis.columns();
+        let frame = frame_of(&specs, &columns, width);
+        let mut y = y + 10.0;
+        for spec in &specs {
+            y = draw_plot(body, &frame, spec, None, y);
+        }
+        time_axis(body, &axis, &frame, y, labels, labels.unit())
+    }
+}
+
+/// Where the plots of a close-up go.
+#[allow(clippy::cast_precision_loss, reason = "a few hundred columns")]
+fn frame_of<'a>(specs: &[PlotSpec], columns: &'a [super::layout::Column], width: f64) -> Frame<'a> {
+    let chars = |s: &str| s.chars().count();
+    let ticks = specs.iter().flat_map(|spec| {
+        let most = spec.axis.label_width();
+        spec.axis
+            .ticks
+            .iter()
+            .map(move |(_, label)| chars(label).min(most))
+    });
+    let captions = specs
+        .iter()
+        .filter_map(|spec| spec.caption)
+        .map(chars)
+        .max();
+    // The unit of time also stands on the left.
+    let left = ticks.max().unwrap_or(0).max(5) + captions.map_or(0, |c| c + 1);
+    let plot_x = MARGIN + (left + 2) as f64 * CHAR;
+    Frame {
+        columns,
+        column_width: (width - MARGIN - plot_x) / columns.len().max(1) as f64,
+        plot_x,
+        width,
+    }
+}
+
+/// How wide one of two next to each other is.
+fn half(width: f64) -> f64 {
+    (width - GAP) / 2.0
+}
+
+/// The longest part in which the start of `span` can be seen clearly, with some time before it.
+fn best(track: &Track, span: &Range<Tick>, width: f64, full: &Range<Tick>) -> Option<Part> {
+    let length = span.end.0 - span.start.0;
+    let around = |before: u64, after: u64| {
+        let start = span.start.0.saturating_sub(before).max(full.start.0);
+        Tick(start)..Tick(span.start.0.saturating_add(after).min(full.end.0))
+    };
+    let lead = (length / 2).max(4);
+    let whole = (length <= 50).then(|| around(lead, length + lead));
+    let starts = [200, 100, 50, 25, 12].map(|ticks| around(ticks / 4, ticks - ticks / 4));
+    whole.into_iter().chain(starts).find_map(|ticks| {
+        let part = Part::new(track, ticks)?;
+        let axis = Axis::range(full.clone(), part.ticks.clone(), COLUMNS);
+        let columns = axis.columns();
+        let track = part.track(track)?;
+        let specs = plots(&track);
+        let frame = frame_of(&specs, &columns, half(width));
+        // Others in it needn't be clear.
+        let first = hidden(&specs, &frame, &axis.shown(), CLEAR);
+        let is_clear = first.is_none_or(|hidden| hidden.start > span.start);
+        drop(specs);
+        is_clear.then_some(part)
+    })
+}
+
+/// All close-ups below `y`, two in a row. Returns the y below them.
+pub(super) fn draw(
+    body: &mut String,
+    close_ups: &[CloseUp],
+    labels: &TimeLabels,
+    mut y: f64,
+    width: f64,
+) -> f64 {
+    for row in close_ups.chunks(2) {
+        y += GAP;
+        let mut height = 0.0_f64;
+        for (close_up, x) in row.iter().zip([0.0, half(width) + GAP]) {
+            let mut content = String::new();
+            height = height.max(close_up.draw(&mut content, labels, half(width)));
+            let _ = write!(
+                body,
+                r#"<g transform="translate({} {})">{content}</g>"#,
+                n(x),
+                n(y),
+            );
+        }
+        y += height;
+    }
+    y
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::render::document_diff;
+    use crate::{Plot, Recorder, Timebase, View, diff};
+
+    /// `names` for 30 s in cycles of 10 ms: a slow ramp up to 100, with `by` added in `ticks`.
+    fn record(names: &[&str], ticks: &Range<u64>, by: f64) -> Recording {
+        let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
+        let signals: Vec<_> = names.iter().map(|name| rec.real(name, 1)).collect();
+        for t in 0..3000_u32 {
+            rec.tick(t.into());
+            for signal in &signals {
+                let more = if ticks.contains(&t.into()) { by } else { 0.0 };
+                rec.set(*signal, f64::from(t) / 30.0 + more);
+            }
+        }
+        rec.finish()
+    }
+
+    fn image(names: &[&str], ticks: &Range<u64>, by: f64) -> String {
+        let (old, new) = (record(names, &(0..0), 0.0), record(names, ticks, by));
+        document_diff(&old, &new, &diff(&old, &new), &View::default()).text
+    }
+
+    /// The close-ups in an image.
+    fn parts(svg: &str) -> Vec<&str> {
+        svg.split("<g transform").skip(1).collect()
+    }
+
+    /// The labels of its time axis.
+    fn times(part: &str) -> Vec<f64> {
+        let labels = part.split("class=\"axis\"").skip(2);
+        labels
+            .map(|l| {
+                l.split("</text>")
+                    .next()
+                    .unwrap()
+                    .rsplit_once('>')
+                    .unwrap()
+                    .1
+            })
+            .map(|l| l.parse().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_short_difference_is_wide() {
+        let svg = image(&["p"], &(1500..1501), 50.0);
+        let [part] = parts(&svg)[..] else {
+            panic!("{svg}")
+        };
+        let times = times(part);
+        // 4 ticks before and after it.
+        assert_eq!(
+            (times[0], times[times.len() - 1]),
+            (14.96, 15.04),
+            "{times:?}"
+        );
+        for class in ["gone-line", "fresh-line", "differs"] {
+            assert_eq!(
+                part.matches(&format!("class=\"{class}\"")).count(),
+                1,
+                "{class}"
+            );
+        }
+        assert!(
+            part.contains(">A</text>") && part.contains(">p</text>") && part.contains(">s</text>")
+        );
+        // It is named above as well, and there is no line about it.
+        assert_eq!(svg.matches(">A</text>").count(), 2);
+        assert!(!svg.contains("differs 15") && !svg.contains("showing"));
+    }
+
+    /// The curves rise by 20 during the difference, which is 0.2.
+    #[test]
+    fn of_a_long_difference_the_start_is_shown() {
+        let svg = image(&["p"], &(1500..2100), 0.2);
+        let [part] = parts(&svg)[..] else {
+            panic!("{svg}")
+        };
+        let times = times(part);
+        let (first, last) = (times[0], times[times.len() - 1]);
+        assert!(
+            (14.8..15.0).contains(&first) && (15.0..15.8).contains(&last),
+            "{times:?}"
+        );
+        assert!(!svg.contains("differs 15"));
+    }
+
+    #[test]
+    fn what_can_be_seen_has_none() {
+        assert_eq!(parts(&image(&["p"], &(1500..2100), 20.0)), [""; 0]);
+        assert_eq!(parts(&image(&["p"], &(0..0), 0.0)), [""; 0]);
+    }
+
+    #[test]
+    fn at_most_four_two_in_a_row() {
+        let svg = image(&["a", "b", "c", "d", "e"], &(1500..1501), 50.0);
+        let parts = parts(&svg);
+        assert_eq!(parts.len(), 4);
+        let place = |part: &str| -> (f64, f64) {
+            let (_, place) = part.split_once("translate(").unwrap();
+            let (x, y) = place.split_once(')').unwrap().0.split_once(' ').unwrap();
+            (x.parse().unwrap(), y.parse().unwrap())
+        };
+        let places: Vec<(f64, f64)> = parts.iter().map(|p| place(p)).collect();
+        let near = |a: f64, b: f64| (a - b).abs() < 0.2;
+        assert!(
+            near(places[0].0, 0.0) && near(places[2].0, 0.0),
+            "{places:?}"
+        );
+        assert!(near(places[0].1, places[1].1) && near(places[2].1, places[3].1));
+        let (_, width) = svg.split_once(" width=\"").unwrap();
+        let width: f64 = width.split_once('"').unwrap().0.parse().unwrap();
+        assert!(
+            near(places[1].0, (width - GAP) / 2.0 + GAP),
+            "{places:?} {width}"
+        );
+        assert!(places[2].1 > places[0].1 + 96.0 + GAP);
+        // All of it is in the image.
+        let (_, height) = svg.split_once(" height=\"").unwrap();
+        let height: f64 = height.split_once('"').unwrap().0.parse().unwrap();
+        let lowest = parts[3].split(" y=\"").skip(1);
+        let lowest = lowest.map(|y| y.split_once('"').unwrap().0.parse().unwrap());
+        let lowest = lowest.fold(0.0, f64::max);
+        assert!(places[3].1 + lowest < height, "{lowest}");
+        // The last one has a line instead.
+        for (name, line) in [("a", false), ("d", false), ("e", true)] {
+            assert_eq!(
+                svg.contains(&format!(">{name}: differs 15–15.01 s")),
+                line,
+                "{name}"
+            );
+        }
+    }
+
+    /// The letter stands above the place, and moves the plot down.
+    #[test]
+    fn letters_are_where_the_places_are() {
+        let marked = |ticks: Range<u64>, by: f64| {
+            let svg = image(&["p"], &ticks, by);
+            let number = |element: &str, name: &str| -> f64 {
+                let (_, rest) = element.split_once(&format!(" {name}=\"")).unwrap();
+                rest.split_once('"').unwrap().0.parse().unwrap()
+            };
+            let circle = svg.split("<circle").nth(1).unwrap();
+            let gray = svg.split("class=\"differs\"").nth(2).unwrap();
+            let gray = format!(" {gray}");
+            let (x, from) = (number(circle, "cx"), number(&gray, "x"));
+            let (y, top) = (number(circle, "cy"), number(&gray, "y"));
+            (x - from, number(&gray, "width"), top - y)
+        };
+        let (x, width, above) = marked(1500..1501, 50.0);
+        assert!(
+            (x - width / 2.0).abs() < 0.2 && above > log::RADIUS,
+            "{x} {width} {above}"
+        );
+        let (x, width, above) = marked(1500..2100, 0.2);
+        assert!(
+            (x - log::RADIUS).abs() < 0.2 && width > 100.0 && above > log::RADIUS,
+            "{x}"
+        );
+    }
+
+    /// Kinds that can't share a plot have one each, with a caption.
+    #[test]
+    fn captions_and_guides() {
+        let mut old = Recorder::new(Timebase::ticks());
+        let p = old.int::<u8>("p");
+        let mut new = Recorder::new(Timebase::ticks());
+        let q = new.bool("p");
+        for t in 0..2000_u16 {
+            old.tick(t.into());
+            new.tick(t.into());
+            old.set(p, u8::try_from(t % 200).unwrap());
+            new.set(q, t % 3 == 0);
+        }
+        let (old, new) = (old.finish(), new.finish());
+        let svg = document_diff(&old, &new, &diff(&old, &new), &View::of(Plot::all())).text;
+        assert!(
+            svg.contains(">accepted</text>") && svg.contains("p: kind"),
+            "{svg}"
+        );
+    }
+}

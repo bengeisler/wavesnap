@@ -319,6 +319,11 @@ impl Tolerance {
         }
     }
 
+    /// Forgets what applies from `end` on.
+    pub(crate) fn end_at(&mut self, end: Tick) {
+        self.changes.retain(|(tick, _)| *tick < end);
+    }
+
     /// Divides all numbers, which must be multiples of `divisor`.
     pub(crate) fn divide(&mut self, divisor: i64) {
         for (_, units) in &mut self.changes {

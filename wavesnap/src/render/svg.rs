@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::ops::Range;
 
+use super::close_up::{self, CloseUp};
 use super::diagram::COLORS;
 use super::diagram::legend_svg;
 use super::layout::{Axis, Column, GAP_WIDTH, Piece};
@@ -18,7 +19,7 @@ use super::log::{self, Entry, RADIUS};
 use super::names::Columns;
 use super::plot::{
     LaneItem, Numbers, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of,
-    has_band, nice_step, spans_apart, start_of, starts_sample, truncate, visible_span,
+    has_band, nice_step, spans_apart, start_of, starts_sample, ticks_of, truncate, visible_span,
 };
 use super::summary::Visible;
 use super::table::Mark;
@@ -34,9 +35,13 @@ pub(super) const CHAR: f64 = 7.2;
 pub(super) const MARGIN: f64 = 12.0;
 /// Width of the plot area in "columns" of the [`Axis`], and in pixels.
 const COLUMNS: usize = 640;
+/// If more are needed, they are narrower than a pixel, but there are at most this many.
+const MOST_COLUMNS: usize = 20_000;
 const PLOT_WIDTH: f64 = 960.0;
 /// A difference that is smaller in either direction is easily missed, so a line below names it.
-const MIN_VISIBLE: f64 = 4.0;
+pub(super) const MIN_VISIBLE: f64 = 4.0;
+/// Columns narrower than this share the points of a curve.
+const THIN: f64 = 0.5;
 /// Room for the number of a log entry.
 const NUMBER: f64 = 20.0;
 /// Height of int and real plots; distance between two levels of discrete plots, and the most
@@ -108,14 +113,14 @@ enum Style {
 }
 
 /// One plot: an axis, the curves on it, and an optional caption under the track label.
-struct PlotSpec<'a> {
-    axis: YAxis,
+pub(super) struct PlotSpec<'a> {
+    pub(super) axis: YAxis,
     curves: Vec<(Side<'a>, Style)>,
-    caption: Option<&'static str>,
+    pub(super) caption: Option<&'static str>,
     /// Where the curves are apart, so each has its own color.
     apart: Vec<Range<Tick>>,
     /// Where the test fails, as the values differ by more than the tolerance. The background is gray there.
-    fails: &'a [Range<Tick>],
+    pub(super) fails: &'a [Range<Tick>],
     /// The accepted and the new side, if values may differ by a tolerance.
     tolerance: Option<(Side<'a>, Side<'a>)>,
 }
@@ -129,7 +134,7 @@ pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -
 }
 
 /// The plots of a track, see [`PlotSpec`].
-fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
+pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
     let mut axes = track.axes(true).into_iter();
     let mut specs = Vec::new();
     for (side, role) in &track.sides {
@@ -226,17 +231,18 @@ fn draw(picture: &Picture, legend: bool) -> String {
 
     let plot_x = plot_start(picture, &tracks);
 
-    let axis = Axis::new(
+    let axis = Axis::overview(
         picture.full.clone(),
         &picture.events(),
         picture.focus,
         COLUMNS,
+        MOST_COLUMNS,
     );
     let columns = axis.columns();
-    let column_width = if columns.is_empty() {
-        PLOT_WIDTH
-    } else {
-        round1(PLOT_WIDTH / columns.len() as f64)
+    let column_width = match columns.len() {
+        0 => PLOT_WIDTH,
+        few @ 1..=COLUMNS => round1(PLOT_WIDTH / few as f64),
+        many => PLOT_WIDTH / many as f64,
     };
     let plot_width = column_width * columns.len() as f64;
     let mut width = plot_x + plot_width + MARGIN;
@@ -277,7 +283,14 @@ fn draw(picture: &Picture, legend: bool) -> String {
     let guides_top = y;
     // The background goes first, but reaches as far down as the plots do.
     let mut plots = String::new();
+    // On top of all lines.
+    let mut letters = String::new();
+    let close_ups = CloseUp::all(&tracks, &frame, &axis.shown(), &picture.full);
     for (track, specs) in &tracks {
+        if let Some(close_up) = close_ups.iter().find(|c| c.is_of(track)) {
+            // The letter stands above the plot.
+            y += close_up.mark(&mut letters, &frame, y);
+        }
         for (i, spec) in specs.iter().enumerate() {
             let label = (i == 0).then_some(track.label.as_str());
             y = draw_plot(&mut plots, &frame, spec, label, y);
@@ -298,18 +311,26 @@ fn draw(picture: &Picture, legend: bool) -> String {
             x = n(x),
         );
     }
-    y = time_axis(&mut body, &axis, &columns, column_width, plot_x, y, picture);
     let labels = picture.time_labels();
+    body.push_str(&letters);
+    y = time_axis(&mut body, &axis, &frame, y, &labels, &labels.caption());
     y = write_log(&mut body, &picture.log, &labels, y, width);
     let part = (axis.is_windowed()).then(|| labels.part(&axis.shown(), &axis.full));
+    let mut signals = visible(&tracks, &frame, &axis.shown());
+    signals.extend(close_ups.iter().filter_map(CloseUp::says_it_all));
     let visible = Visible {
-        signals: visible(&tracks, &frame, &axis.shown()),
+        signals,
         ..Visible::default()
     };
     for note in part.into_iter().chain(picture.notes(Some(&visible))) {
         y = wrapped(&mut body, MARGIN, y, width, 4.0, &note);
     }
-    let styles = if picture.log.is_empty() { "" } else { COLORS };
+    y = close_up::draw(&mut body, &close_ups, &labels, y, width);
+    let styles = if picture.log.is_empty() && close_ups.is_empty() {
+        ""
+    } else {
+        COLORS
+    };
     page(width, y + MARGIN, &body, styles)
 }
 
@@ -493,18 +514,18 @@ fn draw_numbers(body: &mut String, log: &[Entry], numbers: &Numbers, top: f64, b
 }
 
 /// Where plots go horizontally.
-struct Frame<'a> {
-    columns: &'a [Column],
-    column_width: f64,
-    plot_x: f64,
+pub(super) struct Frame<'a> {
+    pub(super) columns: &'a [Column],
+    pub(super) column_width: f64,
+    pub(super) plot_x: f64,
     /// Of the whole image.
-    width: f64,
+    pub(super) width: f64,
 }
 
 /// One plot at `y`: track label (if given) and caption, shaded differences, grid lines with y
 /// labels, the curves, the text legend. Returns the y below it.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
-fn draw_plot(
+pub(super) fn draw_plot(
     body: &mut String,
     frame: &Frame,
     spec: &PlotSpec,
@@ -587,6 +608,11 @@ fn draw_plot(
             stairs(columns, column_width, plot_x, y_at)
         };
         for (class, lines) in classes(spec, *style, curve, &apart) {
+            let lines = if column_width < THIN {
+                thinned(lines)
+            } else {
+                lines
+            };
             let d = path(&lines);
             if !d.is_empty() {
                 let _ = write!(body, r#"<path class="{class}" d="{d}"/>"#);
@@ -604,6 +630,58 @@ type Point = (f64, f64);
 
 /// A corner of a [`band`]: x, and the y of its top and bottom edge.
 type Corner = (f64, f64, f64);
+
+/// Points at the same place are drawn as if they were one.
+#[allow(clippy::cast_possible_truncation, reason = "about a thousand pixels")]
+fn place(x: f64) -> i64 {
+    (x / THIN).floor() as i64
+}
+
+/// A band with one corner per half a pixel, as wide as all of those there. The last one stays where it is.
+fn thinned_band(corners: &[Corner]) -> Vec<Corner> {
+    let near = corners.chunk_by(|a, b| place(a.0) == place(b.0));
+    let widest = near.map(|near| {
+        let top = near.iter().map(|c| c.1).fold(f64::INFINITY, f64::min);
+        let bottom = near.iter().map(|c| c.2).fold(f64::NEG_INFINITY, f64::max);
+        (near[0].0, top, bottom)
+    });
+    let mut out: Vec<Corner> = widest.collect();
+    out.extend(corners.last());
+    out.dedup();
+    out
+}
+
+/// Curves with at most four points per half a pixel: the first, the highest, the lowest and the last one.
+/// Pieces that are closer than that are one. They look the same, but an image of a long recording stays
+/// small.
+fn thinned(lines: Vec<Vec<Point>>) -> Vec<Vec<Point>> {
+    let mut joined: Vec<Vec<Point>> = Vec::new();
+    for line in lines {
+        let end = joined
+            .last()
+            .and_then(|line| line.last())
+            .map(|point| point.0);
+        let start = line.first().map(|point| point.0);
+        match (joined.last_mut(), end.zip(start)) {
+            (Some(last), Some((end, start))) if start - end < THIN => last.extend(line),
+            _ => joined.push(line),
+        }
+    }
+    let thin = |line: Vec<Point>| -> Vec<Point> {
+        let mut out = Vec::new();
+        for near in line.chunk_by(|a, b| place(a.0) == place(b.0)) {
+            let by_y = |a: &usize, b: &usize| near[*a].1.total_cmp(&near[*b].1);
+            let lowest = (0..near.len()).min_by(by_y).unwrap_or(0);
+            let highest = (0..near.len()).max_by(by_y).unwrap_or(0);
+            let mut kept = [0, lowest, highest, near.len() - 1];
+            kept.sort_unstable();
+            out.extend(kept.map(|i| near[i]));
+        }
+        out.dedup();
+        out
+    };
+    joined.into_iter().map(thin).collect()
+}
 
 /// Where the accepted and the new curve of a plot are apart, from left to right: where their values
 /// differ, and where only one of them goes on.
@@ -624,46 +702,68 @@ fn visible<'a>(
     frame: &Frame,
     shown: &Range<Tick>,
 ) -> HashSet<&'a str> {
-    let drawn = |span: &Range<Tick>| shown.start <= span.start && span.end <= shown.end;
     (tracks.iter())
-        .filter(|(_, specs)| {
-            let mut changed = specs
-                .iter()
-                .filter(|spec| !spec.fails.is_empty())
-                .peekable();
-            changed.peek().is_some()
-                && changed.all(|spec| spec.fails.iter().all(drawn) && stands_out(spec, frame))
-        })
+        .filter(|(_, specs)| specs.iter().any(|spec| !spec.fails.is_empty()))
+        .filter(|(_, specs)| hidden(specs, frame, shown, MIN_VISIBLE).is_none())
         .map(|(track, _)| track.path.as_str())
         .collect()
 }
 
-/// Whether each stretch where the test fails is wide enough to be seen, and the curves are far enough
-/// apart somewhere in it.
-fn stands_out(spec: &PlotSpec, frame: &Frame) -> bool {
-    let fails = |c: &Column| column_in(c, spec.fails);
-    let wide = |(from, to): &(f64, f64)| to - from >= MIN_VISIBLE;
+/// The first stretch where a signal fails that can't be seen well: it isn't in `shown`, or narrower than
+/// `least` pixels, or the curves aren't that far apart anywhere in it.
+pub(super) fn hidden(
+    specs: &[PlotSpec],
+    frame: &Frame,
+    shown: &Range<Tick>,
+    least: f64,
+) -> Option<Range<Tick>> {
+    let of_spec = |spec: &PlotSpec| {
+        let is_drawn = |span: &&Range<Tick>| shown.start <= span.start && span.end <= shown.end;
+        let missing = spec.fails.iter().find(|span| !is_drawn(span)).cloned();
+        let fails = |c: &Column| column_in(c, spec.fails);
+        let far = far_apart(spec, least);
+        let unclear = (areas(frame, spec, fails).into_iter())
+            .zip(runs(frame.columns, fails))
+            .find(|((from, to), run)| {
+                to - from < least || !frame.columns[run.clone()].iter().any(&far)
+            })
+            .map(|(_, run)| {
+                let columns = &frame.columns[run];
+                let end = columns.last().map_or(Tick(0), |c| ticks_of(c).end);
+                start_of(&columns[0])..end
+            });
+        missing
+            .into_iter()
+            .chain(unclear)
+            .min_by_key(|span| span.start)
+    };
+    specs
+        .iter()
+        .filter_map(of_spec)
+        .min_by_key(|span| span.start)
+}
+
+/// Whether the curves of a plot are at least `least` pixels apart in a column, or only one is there.
+fn far_apart(spec: &PlotSpec, least: f64) -> impl Fn(&Column) -> bool {
     let height = plot_height(spec);
     let sides: Vec<Side> = (spec.curves.iter())
         .filter(|(_, style)| matches!(style, Style::Old | Style::New))
         .map(|(side, _)| *side)
         .collect();
-    let y_of = |side: &Side, c: &Column| {
-        let position = spec.axis.position(side.decl(), side.value(c)?)?;
-        Some(spec.axis.fraction(position) * height)
-    };
-    let far = |c: &Column| match sides.as_slice() {
-        [old, new] => match (y_of(old, c), y_of(new, c)) {
-            (Some(a), Some(b)) => (a - b).abs() >= MIN_VISIBLE,
-            (a, b) => a.is_some() != b.is_some(),
-        },
-        // Each has a plot of its own.
-        _ => true,
-    };
-    areas(frame, spec, fails).iter().all(wide)
-        && runs(frame.columns, fails)
-            .into_iter()
-            .all(|run| frame.columns[run].iter().any(far))
+    move |c: &Column| {
+        let y_of = |side: &Side| {
+            let position = spec.axis.position(side.decl(), side.value(c)?)?;
+            Some(spec.axis.fraction(position) * height)
+        };
+        match sides.as_slice() {
+            [old, new] => match (y_of(old), y_of(new)) {
+                (Some(a), Some(b)) => (a - b).abs() >= least,
+                (a, b) => a.is_some() != b.is_some(),
+            },
+            // Each has a plot of its own.
+            _ => true,
+        }
+    }
 }
 
 /// The left and right ends of the stretches where `differs`, as the curves of a plot show them: straight
@@ -713,13 +813,16 @@ fn classes(
 /// Splits a curve into what is within one of the `areas`, with vertical lines at their edges, and the
 /// rest.
 fn split(curve: &[Vec<Point>], areas: &[(f64, f64)]) -> (Vec<Vec<Point>>, Vec<Vec<Point>>) {
-    let is_within = |x: f64| areas.iter().any(|(from, to)| *from <= x && x <= *to);
+    // Of many areas, only those near a line matter.
+    let from_x = |x: f64| &areas[areas.partition_point(|(_, to)| *to < x)..];
+    let is_within = |x: f64| from_x(x).first().is_some_and(|(from, _)| *from <= x);
     let (mut within, mut outside) = (Vec::new(), Vec::new());
     for line in curve {
         let mut last = None;
         for pair in line.windows(2) {
             let ((x1, y1), (x2, y2)) = (pair[0], pair[1]);
-            let edges = areas.iter().flat_map(|(from, to)| [*from, *to]);
+            let near = from_x(x1).iter().take_while(|(from, _)| *from < x2);
+            let edges = near.flat_map(|(from, to)| [*from, *to]);
             let mut xs: Vec<f64> = edges.filter(|x| x1 < *x && *x < x2).collect();
             xs.push(x2);
             let y_at = |x: f64| {
@@ -875,6 +978,9 @@ fn band(
         let (_, t, b) = *corners.last().expect("pushed with a corner");
         corners.push((end, t, b));
         corners.dedup();
+        if column_width < THIN {
+            corners = thinned_band(&corners);
+        }
         let there = corners.iter().map(|(x, top, _)| (x, top));
         let back = corners.iter().rev().map(|(x, _, bottom)| (x, bottom));
         for (i, (x, y)) in there.chain(back).enumerate() {
@@ -907,15 +1013,20 @@ fn runs(columns: &[Column], pred: impl Fn(&Column) -> bool) -> Vec<Range<usize>>
     clippy::cast_sign_loss,
     reason = "pixel positions"
 )]
-fn time_axis(
+pub(super) fn time_axis(
     body: &mut String,
     axis: &Axis,
-    columns: &[Column],
-    column_width: f64,
-    plot_x: f64,
+    frame: &Frame,
     y: f64,
-    picture: &Picture,
+    labels: &TimeLabels,
+    caption: &str,
 ) -> f64 {
+    let &Frame {
+        columns,
+        column_width,
+        plot_x,
+        ..
+    } = frame;
     let plot_width = column_width * columns.len() as f64;
     let _ = write!(
         body,
@@ -924,7 +1035,6 @@ fn time_axis(
         n(plot_x + plot_width),
         y = n(y),
     );
-    let labels = TimeLabels::new(picture.timebase, axis.full.end);
     let tick_width = column_width * axis.scale as f64;
     let step = nice_step((MIN_TIME_GAP / tick_width).ceil().max(1.0) as u64);
     let piece_starts: Vec<Tick> = axis
@@ -981,7 +1091,7 @@ fn time_axis(
             text(body, middle - CHAR / 2.0, y + FONT * 0.35, "muted", "⋯");
         }
     }
-    text(body, MARGIN, y + FONT + 4.0, "muted", &labels.caption());
+    text(body, MARGIN, y + FONT + 4.0, "muted", caption);
     y + FONT + 4.0
 }
 
@@ -1431,49 +1541,101 @@ mod tests {
         assert_eq!(lines(&old, &record(100, &|t| (ramp(t), t != 50))), [""; 0]);
         let by = |d: f64| record(100, &|t| (ramp(t) + if t == 50 { d } else { 0.0 }, true));
         assert_eq!(lines(&old, &by(9.0)), [""; 0]);
-        let line = |d| format!("temp: differs 500–510 ms (by at most {d})");
-        assert_eq!(lines(&old, &by(1.0)), [line("1.0")]);
-        // Only one of several is too small.
+        // Too small, but there is a close-up.
+        assert_eq!(lines(&old, &by(1.0)), [""; 0]);
+        // It shows only one of several.
         let two = record(100, &|t| {
             let by = [(20, 30.0), (60, 0.1)].iter().find(|(at, _)| *at == t);
             (ramp(t) + by.map_or(0.0, |(_, by)| *by), true)
         });
-        assert_eq!(
-            lines(&old, &two),
-            ["temp: differs 200–210 ms, 600–610 ms (by at most 30.0)"]
-        );
-        // Too short to be seen, as every tick has something to show.
-        let long = |odd: u64| record(600, &|t| (if t % 2 == 0 { 0.0 } else { 9.0 }, t != odd));
-        assert_eq!(lines(&long(999), &long(300)), ["on: differs 3000–3010 ms"]);
-        // Not all of it is drawn.
-        let pulses = |odd: &[u64]| record(3000, &|t| (0.0, (t % 2 == 0) != odd.contains(&t)));
-        let part = lines(&pulses(&[]), &pulses(&[900, 2500]));
-        assert!(
-            part[0].starts_with("showing ") && part[0].ends_with(" s of 0–30 s"),
-            "{part:?}"
-        );
-        assert_eq!(part[1..], ["on: differs 9–9.01 s, 25–25.01 s"]);
-        // Its start is drawn, but not its end.
-        let slow = |fault: bool| {
-            record(3000, &|t| {
-                let on = t % 2 == 0;
-                (
-                    0.0,
-                    if fault && (900..2990).contains(&t) {
-                        !on
-                    } else {
-                        on
-                    },
-                )
+        let line = "temp: differs 200–210 ms, 600–610 ms (by at most 30.0)";
+        assert_eq!(lines(&old, &two), [line]);
+        // Next to a large step, it can't be seen in a close-up either.
+        let step = |by: f64| {
+            record(100, &|t| {
+                let high = if t % 2 == 0 { 0.0 } else { 900.0 };
+                (high + if t == 50 { by } else { 0.0 }, true)
             })
         };
+        let line = "temp: differs 500–510 ms (by at most 0.1)";
+        assert_eq!(lines(&step(0.0), &step(0.1)), [line]);
+        // Too short to be seen, as every tick has something to show.
+        let long = |odd: u64| record(600, &|t| (if t % 2 == 0 { 0.0 } else { 9.0 }, t != odd));
+        assert_eq!(lines(&long(999), &long(300)), [""; 0]);
+        // All of it is drawn.
+        let pulses = |count: u64, odd: &[u64]| {
+            record(count, &|t| (0.0, t.is_multiple_of(2) != odd.contains(&t)))
+        };
+        let line = "on: differs 9–9.01 s, 25–25.01 s";
         assert_eq!(
-            lines(&slow(false), &slow(true))[1..],
-            ["on: differs 9–29.9 s"]
+            lines(&pulses(3000, &[]), &pulses(3000, &[900, 2500])),
+            [line]
+        );
+        // Unless it is very long.
+        let odd = [900, 22_000];
+        let part = lines(&pulses(23_000, &[]), &pulses(23_000, &odd));
+        assert_eq!(
+            part,
+            [
+                "showing 8.96–208.96 s of 0–230 s",
+                "on: differs 9–9.01 s, 220–220.01 s"
+            ]
         );
         // The plot doesn't say that the end is meant.
         let shorter = record(90, &|t| (ramp(t), true));
         assert_eq!(lines(&old, &shorter), ["end: 1000 ms → 900 ms"]);
+    }
+
+    /// What shares half a pixel keeps its ends and its extremes, in their order.
+    #[test]
+    fn long_curves_have_few_points() {
+        let line = vec![
+            (0.0, 5.0),
+            (0.1, 9.0),
+            (0.2, 6.0),
+            (0.3, 1.0),
+            (0.4, 4.0),
+            (0.6, 4.0),
+            (0.7, 4.0),
+        ];
+        let thin = thinned(vec![line, vec![(3.0, 1.0)]]);
+        assert_eq!(
+            thin,
+            [
+                vec![
+                    (0.0, 5.0),
+                    (0.1, 9.0),
+                    (0.3, 1.0),
+                    (0.4, 4.0),
+                    (0.6, 4.0),
+                    (0.7, 4.0)
+                ],
+                vec![(3.0, 1.0)]
+            ]
+        );
+        let band = [
+            (0.0, 5.0, 8.0),
+            (0.2, 4.0, 7.0),
+            (0.3, 6.0, 9.0),
+            (0.7, 1.0, 2.0),
+        ];
+        assert_eq!(thinned_band(&band), [(0.0, 4.0, 9.0), (0.7, 1.0, 2.0)]);
+        assert_eq!(thinned_band(&band[..2]), [(0.0, 4.0, 8.0), (0.2, 4.0, 7.0)]);
+        // Closer than half a pixel.
+        let pieces = [(0.0, 0.2), (0.6, 0.9), (1.5, 1.6)].map(|(a, b)| vec![(a, 1.0), (b, 1.0)]);
+        let joined = thinned(pieces.to_vec());
+        assert_eq!(joined.iter().map(Vec::len).collect::<Vec<_>>(), [4, 2]);
+        let noise = |ticks: u64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let p = rec.int::<u64>("p");
+            for t in 0..ticks {
+                rec.tick(t);
+                rec.set(p, t * 7919 % 1009);
+            }
+            recording(&rec.finish(), &View::default())
+        };
+        let (short, long) = (noise(2_000).len(), noise(20_000).len());
+        assert!(long < 3 * short, "{short} {long}");
     }
 
     /// Labels of the time axis at `(x, tick)`, each 30 pixels wide.
@@ -1529,8 +1691,7 @@ mod tests {
             (breaks, svg.matches(">⋯<").count())
         };
         assert_eq!(signs(1000), (3, 3));
-        // As many as fit.
-        assert_eq!(signs(20), (128, 0));
+        assert_eq!(signs(40), (75, 0));
     }
 
     /// The last label of the time axis stays in the image.

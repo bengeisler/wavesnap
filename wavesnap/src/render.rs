@@ -80,6 +80,7 @@
 //! spaces, others `�`. Widths are counted in characters, so characters that take two columns in a
 //! terminal, such as CJK, shift the rest of their line.
 
+mod close_up;
 mod diagram;
 mod layout;
 mod log;

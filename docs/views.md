@@ -284,8 +284,8 @@ et: differs 50–130 ms, 180–240 ms (by at most 50 ms)
 ```
 
 - One line per signal that differs. It says where to look, also in a long recording, and names signals
-  that the picture doesn't show. An image has these lines only for what can't be seen in it: lines too close
-  to each other, stretches that are too narrow or not drawn.
+  that the picture doesn't show. An image has close-ups instead, where curves are too close to each other or
+  a stretch is too narrow.
 - For reals and for ints with a tolerance, it says by how much at most. In a curve, 36.0 and 35.9 look
   the same. Other ints may be step numbers or status words, where a distance means nothing.
 - A line names five stretches, then how many more there are and where the last one is.
