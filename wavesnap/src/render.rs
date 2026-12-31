@@ -15,7 +15,7 @@
 //! - As a file, it is Markdown, and its differences are an HTML page.
 //! - **Diffs:** rows are matched by their [key](crate::Cut), and cells that differ show the accepted
 //!   and the new value. When a row starts is not compared: if one takes longer, all later ones start
-//!   later. Rows that are gone or new have a `-` or `+` in front.
+//!   later. Rows that are gone have a `-` in front and are red, new ones a `+` and are green.
 //! - Below stand the signals that differ, unless the table shows all their values.
 //! - The terminal shows at most 100 rows, and in a diff only those near a difference. It says how many
 //!   it leaves out.

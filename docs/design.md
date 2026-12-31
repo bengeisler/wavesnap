@@ -206,7 +206,8 @@ well: one representation is easier to read than several.
   and compared like them.
 
 In the images, every plot has one signal, so color doesn't tell signals apart. It only says what is new
-(blue), accepted (gray) and different (red). Lines are 1 px wide, as steps are about where exactly they
+(blue), accepted (gray) and different (red). Rows and messages stand below each other, so they look like
+any other diff: `-` and red for what is gone, `+` and green for what is new. Lines are 1 px wide, as steps are about where exactly they
 are. An image shows up to 640 ticks before quiet stretches are folded.
 
 SVG images are committed next to the snapshots, so a pull request shows the picture. They follow the

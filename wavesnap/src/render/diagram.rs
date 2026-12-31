@@ -23,6 +23,9 @@ const FIELD_GAP: usize = 2;
 /// Width of the hook of a message to oneself.
 const HOOK: usize = 4;
 
+/// Terminal color of names of fields and the lines of participants.
+const DIM: &str = "2";
+
 /// Height of a line of a label, and of what is around it.
 const LINE: f64 = 15.0;
 const ABOVE: f64 = 14.0;
@@ -230,7 +233,7 @@ impl Canvas {
     fn new(layout: &Layout, lane: char) -> Self {
         let mut cells = vec![(' ', ""); layout.width];
         for &x in &layout.lanes {
-            cells[x] = (lane, OLD);
+            cells[x] = (lane, DIM);
         }
         Self(cells)
     }
@@ -316,7 +319,8 @@ impl Layout {
                     }
                     let code = all.unwrap_or(match tone {
                         Tone::Name | Tone::Value => "",
-                        Tone::Field | Tone::Old => OLD,
+                        Tone::Field => DIM,
+                        Tone::Old => OLD,
                         Tone::New => NEW,
                     });
                     canvas.put(x, text, code);
@@ -327,7 +331,7 @@ impl Layout {
             // The label may end where the line of a participant is.
             for &lane_x in &self.lanes {
                 if lane_x == x {
-                    canvas.put(x, &lane.to_string(), OLD);
+                    canvas.put(x, &lane.to_string(), DIM);
                 }
             }
             lines.push(canvas.finish(opts.color));
@@ -350,12 +354,12 @@ impl Layout {
 
 /// Added to the styles of all images.
 const CSS: &str = "\
-.wavesnap .strong{font-weight:600}.wavesnap .gone{fill:var(--ws-old)}.wavesnap .struck{text-decoration:line-through}\
-.wavesnap .fresh{fill:var(--ws-new)}.wavesnap .lane{stroke:var(--ws-muted);stroke-width:1;stroke-opacity:.45}\
+.wavesnap .strong{font-weight:600}.wavesnap .gone{fill:var(--ws-gone)}.wavesnap .struck{text-decoration:line-through}\
+.wavesnap .fresh{fill:var(--ws-fresh)}.wavesnap .area{fill-opacity:.12}.wavesnap .lane{stroke:var(--ws-muted);stroke-width:1;stroke-opacity:.45}\
 .wavesnap .box{fill:none;stroke:var(--ws-muted);stroke-width:1}\
 .wavesnap .arrow{fill:none;stroke:var(--ws-fg);stroke-width:1}.wavesnap .head{fill:var(--ws-fg)}\
-.wavesnap .arrow.gone{stroke:var(--ws-old);stroke-dasharray:4 3;fill:none}.wavesnap .head.gone{fill:var(--ws-old)}\
-.wavesnap .arrow.fresh{stroke:var(--ws-new);fill:none}.wavesnap .head.fresh{fill:var(--ws-new)}";
+.wavesnap .arrow.gone{stroke:var(--ws-gone);stroke-dasharray:4 3;fill:none}.wavesnap .head.gone{fill:var(--ws-gone)}\
+.wavesnap .arrow.fresh{stroke:var(--ws-fresh);fill:none}.wavesnap .head.fresh{fill:var(--ws-fresh)}";
 
 /// The SVG image of a grid with messages.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
@@ -368,7 +372,8 @@ pub(super) fn svg(grid: &Grid) -> String {
     };
     // Where each column of cells starts.
     let mut columns = Vec::new();
-    let mut left = 0;
+    // Rows that are gone or new have a sign in front, as in any diff.
+    let mut left = if grid.has_signs() { 2 } else { 0 };
     for (c, heading) in grid.headings.iter().enumerate() {
         let widest = grid
             .lines
@@ -401,16 +406,15 @@ pub(super) fn svg(grid: &Grid) -> String {
     if grid.is_diff {
         y += FONT;
         let mut x = MARGIN;
-        for (class, sample, meaning) in [
-            ("gone struck", "0", "accepted"),
-            ("fresh strong", "1", "new"),
+        for (background, class, sample, meaning) in [
+            ("gone", "gone struck", "0", "accepted"),
+            ("fresh", "fresh strong", "1", "new"),
         ] {
+            wash(&mut body, background, x, y, 1);
             text(&mut body, x, y, class, sample);
             text(&mut body, x + 2.0 * CHAR, y, "muted", meaning);
             x += 14.0 * CHAR;
         }
-        area(&mut body, x, y - FONT * 0.8, 20.0, FONT);
-        text(&mut body, x + 26.0, y, "muted", "differs");
         y += 8.0;
     }
 
@@ -479,15 +483,28 @@ fn lane(body: &mut String, x: f64, from: f64, to: f64) {
     );
 }
 
-/// Marks what differs.
-fn area(body: &mut String, x: f64, y: f64, width: f64, height: f64) {
+/// The background of what is `gone` or `fresh`.
+fn area(body: &mut String, class: &str, x: f64, y: f64, width: f64, height: f64) {
     let _ = write!(
         body,
-        r#"<rect class="differs" x="{}" y="{}" width="{}" height="{}"/>"#,
+        r#"<rect class="area {class}" x="{}" y="{}" width="{}" height="{}"/>"#,
         n(x),
         n(y),
         n(width),
         n(height)
+    );
+}
+
+/// The background of a text of `count` characters on the baseline `y`.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn wash(body: &mut String, class: &str, x: f64, y: f64, count: usize) {
+    area(
+        body,
+        class,
+        x - 3.0,
+        y - 11.0,
+        count as f64 * CHAR + 6.0,
+        15.0,
     );
 }
 
@@ -511,14 +528,15 @@ fn row(
     let labels = line.arrow.as_ref().map(|arrow| layout.label(arrow));
     let count = labels.as_ref().map_or(1, Vec::len);
     let base = y + ABOVE + count as f64 * LINE + BELOW;
-    if line.mark != Mark::Same {
-        area(body, 4.0, y + 9.0, width - 8.0, base - y - 1.0);
-    }
     let all = match line.mark {
         Mark::Same => None,
         Mark::Gone => Some("gone"),
         Mark::New => Some("fresh"),
     };
+    if let Some(class) = all {
+        area(body, class, 4.0, y + 9.0, width - 8.0, base - y - 1.0);
+        text(body, MARGIN, base + 4.0, class, line.mark.sign().trim_end());
+    }
     for (cell, x) in line.cells.iter().zip(columns) {
         let x = x_of(*x);
         match cell {
@@ -529,8 +547,8 @@ fn row(
             }
             Shown::Differs(old, new) => {
                 let gap = (old.chars().count() + 1) as f64 * CHAR;
-                let total = gap + new.chars().count() as f64 * CHAR;
-                area(body, x - 4.0, base - 10.0, total + 8.0, 19.0);
+                wash(body, "gone", x, base + 4.0, old.chars().count());
+                wash(body, "fresh", x + gap, base + 4.0, new.chars().count());
                 text(body, x, base + 4.0, "gone struck", old);
                 text(body, x + gap, base + 4.0, "fresh strong", new);
             }
@@ -549,10 +567,6 @@ fn row(
             if i > 0 {
                 x += FIELD_GAP as f64 * CHAR;
             }
-            if item.differs() && line.mark == Mark::Same {
-                let item_width = item.width(Medium::Svg) as f64 * CHAR;
-                area(body, x - 4.0, baseline - 11.0, item_width + 8.0, 15.0);
-            }
             for (k, (part, tone)) in item.0.iter().enumerate() {
                 if k > 0 {
                     x += CHAR;
@@ -566,6 +580,10 @@ fn row(
                     (Tone::Value, None) => "",
                     (Tone::Old, None) => "gone struck",
                 };
+                if let (Tone::Old | Tone::New, None) = (tone, all) {
+                    let class = if *tone == Tone::Old { "gone" } else { "fresh" };
+                    wash(body, class, x, baseline, part.chars().count());
+                }
                 text(body, x, baseline, class, part);
                 x += part.chars().count() as f64 * CHAR;
             }
@@ -637,7 +655,7 @@ mod tests {
 
     use super::*;
     use crate::diff::tests::pair;
-    use crate::{Recorder, Recording, Sequence, Timebase, View, diff};
+    use crate::{Radix, Recorder, Recording, Sequence, Timebase, View, diff};
 
     /// A valve that is opened: `ramp` in ms, `opened` in cycles of 10 ms.
     fn valve(ramp: u16, opened: u64, last: &str) -> Recording {
@@ -681,6 +699,29 @@ mod tests {
                 "+ 1600    500          │                  fault                   │",
                 "                       │◄─────────────────────────────────────────│",
             ]
+        );
+    }
+
+    /// The radix of a field is that of its path, or else of its name.
+    #[test]
+    fn fields_have_a_radix() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        for name in ["a", "b"] {
+            rec.message_with("x", "y", name, &(), |s, ()| {
+                s.field("word", 255_u8);
+            });
+        }
+        let w = rec.finish();
+        let text = |view: View| crate::render::terminal(&w, &view, &TermOptions::default());
+        let both = text(View::of(Sequence::all()).radix("word", Radix::Hex));
+        assert_eq!(both.matches("word 0xff").count(), 2, "{both}");
+        let one = View::of(Sequence::all())
+            .radix("word", Radix::Hex)
+            .radix("b.word", Radix::Bin);
+        let one = text(one);
+        assert!(
+            one.contains("a  word 0xff") && one.contains("b  word 0b11111111"),
+            "{one}"
         );
     }
 
@@ -761,10 +802,10 @@ mod tests {
         canvas.put(2, "cd", OLD);
         canvas.put(4, "e", NEW);
         canvas.put(5, "f  ", "");
-        assert_eq!(canvas.finish(true), "ab\x1b[2mcd\x1b[0m\x1b[31me\x1b[0mf");
+        assert_eq!(canvas.finish(true), "ab\x1b[31mcd\x1b[0m\x1b[32me\x1b[0mf");
         let mut canvas = Canvas(Vec::new());
         canvas.put(1, "x", NEW);
-        assert_eq!(canvas.finish(true), " \x1b[31mx\x1b[0m");
+        assert_eq!(canvas.finish(true), " \x1b[32mx\x1b[0m");
         let mut canvas = Canvas(Vec::new());
         canvas.put(0, "x", NEW);
         assert_eq!(canvas.finish(false), "x");

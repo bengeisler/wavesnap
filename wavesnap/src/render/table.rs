@@ -420,7 +420,7 @@ pub(super) enum Mark {
 }
 
 impl Mark {
-    fn sign(self) -> &'static str {
+    pub(super) fn sign(self) -> &'static str {
         match self {
             Mark::Same => "  ",
             Mark::Gone => "- ",
@@ -704,6 +704,11 @@ impl Grid {
         }
     }
 
+    /// Whether rows have a sign in front, as some are gone or new.
+    pub(super) fn has_signs(&self) -> bool {
+        self.lines.iter().any(|line| line.mark != Mark::Same)
+    }
+
     pub(super) fn arrows(&self) -> impl Iterator<Item = &Arrow> {
         self.lines.iter().filter_map(|line| line.arrow.as_ref())
     }
@@ -768,22 +773,28 @@ impl Grid {
             let _ = writeln!(out, "<p class=\"muted\">{short} = {meaning}</p>");
         }
         if self.is_diff {
-            out.push_str(
-                "<p class=\"muted\"><del>0</del> accepted <ins>1</ins> new \
-                 <span class=\"key\"></span> differs</p>\n",
-            );
+            out.push_str("<p class=\"muted\"><del>0</del> accepted <ins>1</ins> new</p>\n");
         }
-        out.push_str("<table>\n<tr>");
+        // A sign in front, as in any diff: colors alone don't reach everyone.
+        let signs = self.has_signs();
+        out.push_str(if signs {
+            "<table>\n<tr><th></th>"
+        } else {
+            "<table>\n<tr>"
+        });
         for heading in &self.headings {
             let _ = write!(out, "<th>{}</th>", html_text(heading));
         }
         out.push_str("</tr>\n");
         for line in &self.lines {
-            out.push_str(if line.mark == Mark::Same {
-                "<tr>"
-            } else {
-                "<tr class=\"differs\">"
+            out.push_str(match line.mark {
+                Mark::Same => "<tr>",
+                Mark::Gone => "<tr class=\"gone\">",
+                Mark::New => "<tr class=\"fresh\">",
             });
+            if signs {
+                let _ = write!(out, "<td>{}</td>", line.mark.sign().trim_end());
+            }
             for cell in &line.cells {
                 let _ = match (cell, line.mark) {
                     (Shown::Nothing, _) => write!(out, "<td></td>"),
@@ -803,7 +814,7 @@ impl Grid {
                     }
                     (Shown::Differs(old, new), _) => write!(
                         out,
-                        "<td class=\"differs\"><del>{}</del> <ins>{}</ins></td>",
+                        "<td><del>{}</del> <ins>{}</ins></td>",
                         html_text(old),
                         html_text(new)
                     ),
@@ -871,7 +882,7 @@ impl Grid {
             out
         };
         // Rows that are gone or new have a sign in front, as colors may be missing.
-        let signs = self.lines.iter().any(|l| l.mark != Mark::Same);
+        let signs = self.has_signs();
         let sign = |mark: Mark| if signs { mark.sign() } else { "" };
         let gap = if opts.ascii { ":" } else { "⋯" };
         let mut rows = rows.into_iter();
@@ -944,9 +955,9 @@ fn heading_text(heading: &str, opts: &TermOptions) -> String {
     }
 }
 
-/// Terminal colors of accepted and new values, as in plots.
-pub(super) const OLD: &str = "2";
-pub(super) const NEW: &str = "31";
+/// Terminal colors of what is gone and new, as in any other diff.
+pub(super) const OLD: &str = "31";
+pub(super) const NEW: &str = "32";
 
 /// The first line of a Markdown file, by which wavesnap knows that it wrote it.
 pub(super) const MARKDOWN_START: &str = "<!-- written by wavesnap -->";
@@ -955,9 +966,12 @@ const CSS: &str = "\
 body{margin:12px;background:var(--ws-bg);color:var(--ws-fg);font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}\
 p{margin:4px 0}.muted,th{color:var(--ws-muted);font-weight:400}\
 table{border-collapse:collapse;margin:8px 0}th,td{text-align:left;padding:3px 20px 3px 8px;border-bottom:1px solid var(--ws-grid);white-space:pre}\
-th{border-color:var(--ws-muted)}del{color:var(--ws-old)}ins{color:var(--ws-new);font-weight:600;text-decoration:none}\
-.differs{background:color-mix(in srgb,var(--ws-diff) 10%,transparent)}\
-.key{display:inline-block;width:20px;height:12px;margin-left:12px;background:color-mix(in srgb,var(--ws-diff) 10%,transparent)}\
+th{border-color:var(--ws-muted)}\
+del,ins{padding:1px 4px;border-radius:3px}del{color:var(--ws-gone);background:color-mix(in srgb,var(--ws-gone) 12%,transparent)}\
+ins{color:var(--ws-fresh);background:color-mix(in srgb,var(--ws-fresh) 12%,transparent);font-weight:600;text-decoration:none}\
+.gone{color:var(--ws-gone);background:color-mix(in srgb,var(--ws-gone) 12%,transparent)}\
+.fresh{color:var(--ws-fresh);background:color-mix(in srgb,var(--ws-fresh) 12%,transparent)}\
+tr.gone del,tr.fresh ins{padding:0;background:none;font-weight:400;text-decoration:none}\
 .muted ins{margin-left:12px}";
 
 /// Whether two cells of matched rows show the same. Values may differ by the tolerance.
@@ -1136,12 +1150,12 @@ mod tests {
             ]
         );
         let html = grid.html();
-        assert!(html.contains("<tr class=\"differs\"><td><del>1</del></td>"));
-        assert!(html.contains("<tr class=\"differs\"><td><ins>1</ins></td>"));
+        assert!(html.contains("<tr class=\"gone\"><td>-</td><td><del>1</del></td>"));
+        assert!(html.contains("<tr class=\"fresh\"><td>+</td><td><ins>1</ins></td>"));
         let colors = grid.terminal(&TermOptions::default().color(true));
         assert_eq!(
             colors.plots[1],
-            "- \x1b[2m1\x1b[0m         \x1b[2m1\x1b[0m           \x1b[2mB\x1b[0m"
+            "- \x1b[31m1\x1b[0m         \x1b[31m1\x1b[0m           \x1b[31mB\x1b[0m"
         );
         let ascii = grid.terminal(&TermOptions::default().ascii(true));
         assert_eq!((ascii.lanes.len(), ascii.plots.len()), (1, 4));

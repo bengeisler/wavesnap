@@ -881,7 +881,7 @@ fn readout(app: &App, drawing: &Drawing) -> Line<'static> {
     Line::from(spans)
 }
 
-/// One drawing line as styled spans: our ANSI codes (dim, red, reset) become styles, cursor
+/// One drawing line as styled spans: our ANSI codes (dim, red, green, reset) become styles, cursor
 /// columns are reversed, and with `focus_until` the label part is bold and underlined.
 fn styled(line: &str, cursor: &[usize], focus_until: Option<usize>) -> Line<'static> {
     let mut cells: Vec<(char, Style)> = Vec::new();
@@ -899,6 +899,7 @@ fn styled(line: &str, cursor: &[usize], focus_until: Option<usize>) -> Line<'sta
             style = match code.as_str() {
                 "[2" => Style::new().add_modifier(Modifier::DIM),
                 "[31" => Style::new().fg(Color::Red),
+                "[32" => Style::new().fg(Color::Green),
                 _ => Style::new(),
             };
         } else {

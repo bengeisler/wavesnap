@@ -49,11 +49,12 @@ const LANE_HEIGHT: f64 = 2.0 * FONT;
 const MIN_TIME_GAP: f64 = 48.0;
 
 /// Light and dark colors, as CSS custom properties. One hue for the data, as every plot shows one
-/// signal: color says only what is new (blue), accepted (gray), and different (red).
+/// signal: color says only what is new (blue), accepted (gray), and different (red). Rows and messages
+/// aren't drawn over each other, so they have the colors of any other diff: gone (red), new (green).
 pub(super) const LIGHT: &str = "--ws-bg:#ffffff;--ws-fg:#191919;--ws-muted:#666666;--ws-grid:#e7e7e7;\
---ws-new:#2370cd;--ws-old:#8a8a8a;--ws-diff:#dc3c3d";
+--ws-new:#2370cd;--ws-old:#8a8a8a;--ws-diff:#dc3c3d;--ws-gone:#c62f30;--ws-fresh:#0b7a1e";
 pub(super) const DARK: &str = "--ws-bg:#191919;--ws-fg:#efefef;--ws-muted:#9c9c9c;--ws-grid:#303030;\
---ws-new:#519ced;--ws-old:#8a8a8a;--ws-diff:#eb6263";
+--ws-new:#519ced;--ws-old:#8a8a8a;--ws-diff:#eb6263;--ws-gone:#f07f80;--ws-fresh:#3fbf52";
 
 /// Every selector is scoped to the root's `wavesnap` class, so an SVG inlined into a page
 /// (e.g. rustdoc) styles only itself. Colors follow `prefers-color-scheme`, or a page's
