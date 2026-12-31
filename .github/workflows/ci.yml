@@ -39,7 +39,7 @@ jobs:
       - run: cargo doc --workspace --no-deps
       # What `cargo publish` would upload builds on its own. In a new directory: cargo would
       # reuse an older copy of wavesnap with the same version.
-      - run: cargo package --workspace --target-dir "$(mktemp -d)"
+      - run: cargo package --workspace --exclude lookbook --target-dir "$(mktemp -d)"
 
   msrv:
     name: Minimum Rust version
