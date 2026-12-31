@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use super::TermOptions;
 use super::names::Columns;
 use super::svg::{CHAR, FONT, MARGIN, n, page, text, wrap, wrapped};
-use super::table::{Grid, Line, Mark, NEW, OLD, Shown};
+use super::table::{ASCII_EXCEEDED, EXCEEDED, Grid, Line, Mark, NEW, OLD, Shown};
 
 /// Characters an SVG image should have at most from left to right.
 const SVG_CHARS: usize = 136;
@@ -73,8 +73,10 @@ pub(super) enum Tone {
     Old,
     /// The new one.
     New,
-    /// After both: the tolerance, if it allows that.
+    /// After both: the tolerance that allows that.
     Allowed,
+    /// The same, if it doesn't.
+    Exceeded,
 }
 
 /// The terminal has an arrow between two values, as colors may be missing.
@@ -95,6 +97,13 @@ impl Item {
         has(Tone::Old) && has(Tone::New)
     }
 
+    /// Characters before the values that differ: the name of the field.
+    fn before_values(&self) -> usize {
+        let is_name = |(_, tone): &&(String, Tone)| !matches!(tone, Tone::Old | Tone::New);
+        let names = self.0.iter().take_while(is_name);
+        names.map(|(text, _)| text.chars().count() + 1).sum()
+    }
+
     fn width(&self, medium: Medium) -> usize {
         let parts: usize = self.0.iter().map(|(text, _)| text.chars().count()).sum();
         let arrow = if medium == Medium::Terminal && self.has_both() {
@@ -102,7 +111,13 @@ impl Item {
         } else {
             0
         };
-        parts + self.0.len() - 1 + arrow
+        let sign = if medium == Medium::Terminal && self.0.iter().any(|(_, t)| *t == Tone::Exceeded)
+        {
+            EXCEEDED.chars().count()
+        } else {
+            0
+        };
+        parts + self.0.len() - 1 + arrow + sign
     }
 }
 
@@ -334,17 +349,23 @@ impl Layout {
                     }
                     let code = all.unwrap_or(match tone {
                         Tone::Name | Tone::Value => "",
-                        Tone::Field | Tone::Allowed => DIM,
+                        Tone::Field | Tone::Allowed | Tone::Exceeded => DIM,
                         Tone::Old => OLD,
                         Tone::New => NEW,
                     });
-                    // As many characters as before, as the place is reserved.
-                    if opts.ascii && *tone == Tone::Allowed {
+                    // As many characters in ASCII, as the place is reserved.
+                    let is_tolerance = matches!(tone, Tone::Allowed | Tone::Exceeded);
+                    if opts.ascii && is_tolerance {
                         canvas.put(x, &text.replace('±', "~"), code);
                     } else {
                         canvas.put(x, text, code);
                     }
                     x += text.chars().count();
+                    if *tone == Tone::Exceeded {
+                        let sign = if opts.ascii { ASCII_EXCEEDED } else { EXCEEDED };
+                        canvas.put(x, sign, "");
+                        x += sign.chars().count();
+                    }
                 }
             }
             canvas.put(x, " ", "");
@@ -375,7 +396,7 @@ impl Layout {
 /// Added to the styles of all images.
 const CSS: &str = "\
 .wavesnap .strong{font-weight:600}.wavesnap .gone{fill:var(--ws-gone)}.wavesnap .struck{text-decoration:line-through}\
-.wavesnap .fresh{fill:var(--ws-fresh)}.wavesnap .area{fill-opacity:.12}.wavesnap .lane{stroke:var(--ws-muted);stroke-width:1;stroke-opacity:.45}\
+.wavesnap .fresh{fill:var(--ws-fresh)}.wavesnap .area{fill-opacity:.12}.wavesnap .fails,.wavesnap .area.fails{fill:var(--ws-muted);fill-opacity:.2}.wavesnap .lane{stroke:var(--ws-muted);stroke-width:1;stroke-opacity:.45}\
 .wavesnap .end{stroke:var(--ws-muted);stroke-width:2}.wavesnap .box{fill:none;stroke:var(--ws-muted);stroke-width:1}\
 .wavesnap .arrow{fill:none;stroke:var(--ws-fg);stroke-width:1}.wavesnap .head{fill:var(--ws-fg)}\
 .wavesnap .arrow.gone{stroke:var(--ws-gone);stroke-dasharray:4 3;fill:none}.wavesnap .head.gone{fill:var(--ws-gone)}\
@@ -385,24 +406,12 @@ const CSS: &str = "\
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 pub(super) fn svg(grid: &Grid) -> String {
     let chars = |s: &str| s.chars().count();
-    let cell_width = |cell: &Shown| match cell {
-        Shown::Nothing => 0,
-        Shown::Same(cell) => chars(&cell.text),
-        Shown::Differs(old, new, allowed) => {
-            let allowed = allowed.as_ref().map_or(0, |a| 1 + chars(a));
-            chars(old) + 1 + chars(new) + allowed
-        }
-    };
     // Where each column of cells starts.
     let mut columns = Vec::new();
     // Rows that are gone or new have a sign in front, as in any diff.
     let mut left = if grid.has_signs() { 2 } else { 0 };
     for (c, heading) in grid.headings.iter().enumerate() {
-        let widest = grid
-            .lines
-            .iter()
-            .map(|line| cell_width(&line.cells[c]))
-            .max();
+        let widest = grid.lines.iter().map(|line| width_of(&line.cells[c])).max();
         columns.push(left);
         left += chars(heading).max(widest.unwrap_or(0)) + 3;
     }
@@ -428,16 +437,7 @@ pub(super) fn svg(grid: &Grid) -> String {
     y = legend_svg(&mut body, &legend, y);
     if grid.is_diff {
         y += FONT;
-        let mut x = MARGIN;
-        for (background, class, sample, meaning) in [
-            ("gone", "gone struck", "0", "accepted"),
-            ("fresh", "fresh strong", "1", "new"),
-        ] {
-            wash(&mut body, background, x, y, 1);
-            text(&mut body, x, y, class, sample);
-            text(&mut body, x + 2.0 * CHAR, y, "muted", meaning);
-            x += 14.0 * CHAR;
-        }
+        colors(&mut body, y, grid.has_failing_values());
         y += 8.0;
     }
 
@@ -541,6 +541,69 @@ fn wash(body: &mut String, class: &str, x: f64, y: f64, count: usize) {
     );
 }
 
+/// What the colors mean, on the baseline `y`.
+fn colors(body: &mut String, y: f64, with_gray: bool) {
+    let mut x = MARGIN;
+    for (background, class, sample, meaning) in [
+        ("gone", "gone struck", "0", "accepted"),
+        ("fresh", "fresh strong", "1", "new"),
+        ("fails", "", "", "fails"),
+    ] {
+        if background == "fails" && !with_gray {
+            continue;
+        }
+        wash(body, background, x, y, 1);
+        text(body, x, y, class, sample);
+        text(body, x + 2.0 * CHAR, y, "muted", meaning);
+        x += 14.0 * CHAR;
+    }
+}
+
+/// How many characters a cell needs.
+fn width_of(cell: &Shown) -> usize {
+    let chars = |s: &str| s.chars().count();
+    match cell {
+        Shown::Nothing => 0,
+        Shown::Same(cell) => chars(&cell.text),
+        Shown::Differs {
+            old,
+            new,
+            tolerance,
+            ..
+        } => {
+            let tolerance = tolerance.as_ref().map_or(0, |t| 1 + chars(t));
+            chars(old) + 1 + chars(new) + tolerance
+        }
+    }
+}
+
+/// The accepted and the new value of a cell, and the tolerance.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn pair(body: &mut String, x: f64, y: f64, [old, new]: [&str; 2], tolerance: Option<&str>) {
+    let count = |s: &str| s.chars().count();
+    let after = |x: f64, s: &str| x + (count(s) + 1) as f64 * CHAR;
+    let new_x = after(x, old);
+    wash(body, "gone", x, y, count(old));
+    wash(body, "fresh", new_x, y, count(new));
+    text(body, x, y, "gone struck", old);
+    text(body, new_x, y, "fresh strong", new);
+    if let Some(tolerance) = tolerance {
+        text(body, after(new_x, new), y, "muted", tolerance);
+    }
+}
+
+/// The background of values that differ by more than allowed: like [`wash`], but larger.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn fails(body: &mut String, x: f64, y: f64, count: usize) {
+    let _ = write!(
+        body,
+        r#"<rect class="fails" x="{}" y="{}" width="{}" height="21"/>"#,
+        n(x - 5.0),
+        n(y - 14.0),
+        n(count as f64 * CHAR + 10.0),
+    );
+}
+
 /// A row at `y`; returns the y below it.
 #[allow(
     clippy::cast_precision_loss,
@@ -578,16 +641,16 @@ fn row(
                 let class = if cell.is_start() { "muted" } else { "" };
                 text(body, x, base + 4.0, all.unwrap_or(class), &cell.text);
             }
-            Shown::Differs(old, new, allowed) => {
-                let gap = (old.chars().count() + 1) as f64 * CHAR;
-                wash(body, "gone", x, base + 4.0, old.chars().count());
-                wash(body, "fresh", x + gap, base + 4.0, new.chars().count());
-                text(body, x, base + 4.0, "gone struck", old);
-                text(body, x + gap, base + 4.0, "fresh strong", new);
-                if let Some(allowed) = allowed {
-                    let gap = gap + (new.chars().count() + 1) as f64 * CHAR;
-                    text(body, x + gap, base + 4.0, "muted", allowed);
+            Shown::Differs {
+                old,
+                new,
+                tolerance,
+                fails: is_failing,
+            } => {
+                if *is_failing {
+                    fails(body, x, base + 4.0, width_of(cell));
                 }
+                pair(body, x, base + 4.0, [old, new], tolerance.as_deref());
             }
         }
     }
@@ -604,6 +667,11 @@ fn row(
             if i > 0 {
                 x += FIELD_GAP as f64 * CHAR;
             }
+            if all.is_none() && item.differs() {
+                let before = item.before_values();
+                let count = item.width(Medium::Svg) - before;
+                fails(body, x + before as f64 * CHAR, baseline, count);
+            }
             for (k, (part, tone)) in item.0.iter().enumerate() {
                 if k > 0 {
                     x += CHAR;
@@ -613,7 +681,7 @@ fn row(
                     (Tone::Name, Some(_)) | (Tone::New, None) => "fresh strong",
                     (_, Some(class)) => class,
                     (Tone::Name, None) => "strong",
-                    (Tone::Field | Tone::Allowed, None) => "muted",
+                    (Tone::Field | Tone::Allowed | Tone::Exceeded, None) => "muted",
                     (Tone::Value, None) => "",
                     (Tone::Old, None) => "gone struck",
                 };
@@ -870,6 +938,13 @@ mod tests {
         let item = |tones: &[Tone]| Item(tones.iter().map(|t| ("ab".to_owned(), *t)).collect());
         let widths = |item: Item| (item.width(Medium::Svg), item.width(Medium::Terminal));
         assert_eq!(widths(item(&[Tone::Field, Tone::Old, Tone::New])), (8, 10));
+        let exceeded = [Tone::Field, Tone::Old, Tone::New, Tone::Exceeded];
+        assert_eq!(widths(item(&exceeded)), (11, 15));
+        // One of two recordings may lack the field.
+        assert!(
+            item(&[Tone::Field, Tone::New]).differs() && item(&[Tone::Field, Tone::Old]).differs()
+        );
+        assert!(!item(&[Tone::Old, Tone::New, Tone::Allowed]).differs());
         assert_eq!(widths(item(&[Tone::Field, Tone::Old])), (5, 5));
         assert_eq!(widths(item(&[Tone::Field, Tone::New])), (5, 5));
         let (old, new) = (valve(500, 90, "closed"), valve(700, 90, "closed"));
@@ -900,6 +975,118 @@ mod tests {
                 (x, right, attribute(attributes, "y"), content)
             })
             .collect()
+    }
+
+    /// Text and gray areas next to each other, in characters from the left edge: `(x, count, text)`, with
+    /// an empty text for an area.
+    fn along(svg: &str, contains: &str) -> Vec<(f64, f64, String)> {
+        let chars = |x: f64| (x * 100.0).round() / 100.0;
+        let all = texts(svg);
+        let y = all.iter().find(|t| t.3 == contains).unwrap().2;
+        let mut out: Vec<(f64, f64, String)> = (all.into_iter())
+            .filter(|t| (t.2 - y).abs() < 0.1)
+            .map(|t| (chars((t.0 - MARGIN) / CHAR), chars((t.1 - t.0) / CHAR), t.3))
+            .collect();
+        for area in svg.split("<rect class=\"fails\"").skip(1) {
+            if (attribute(area, "y") + 14.0 - y).abs() < 0.1 {
+                let x = attribute(area, "x") + 5.0 - MARGIN;
+                let width = attribute(area, "width") - 10.0;
+                out.push((chars(x / CHAR), chars(width / CHAR), String::new()));
+            }
+        }
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out
+    }
+
+    /// Two values, the tolerance after them, and gray behind all three if it is exceeded.
+    #[test]
+    fn values_and_their_tolerance_are_next_to_each_other() {
+        /// The level next to the messages.
+        #[derive(Debug)]
+        struct WithLevel;
+        impl crate::Representation for WithLevel {
+            fn output(&self) -> crate::Output {
+                crate::Output::Drawing
+            }
+            fn sections(&self, recording: &Recording) -> Vec<crate::Cut> {
+                recording.cuts_at_messages()
+            }
+            fn draw(&self, section: &crate::Section, row: &mut crate::Row) {
+                row.value("level");
+                row.value("on");
+                for (index, _) in section.messages() {
+                    row.arrow(index);
+                }
+            }
+        }
+        let record = |level: u8, on: bool, position: u8, code: u8| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let (l, lamp) = (rec.int::<u8>("level"), rec.bool("on"));
+            rec.tolerance(l, 2);
+            rec.set(l, level);
+            rec.set(lamp, on);
+            rec.message_with("a", "b", "open", &position, |s, p| {
+                s.field("position", *p).tolerance(2);
+                s.field("code", code);
+            });
+            rec.finish()
+        };
+        let old = record(50, true, 80, 7);
+        let line = |new: &Recording| {
+            let svg =
+                crate::render::document_diff(&old, new, &diff(&old, new), &View::of(WithLevel));
+            let line = along(&svg.text, "position");
+            let cells = along(&svg.text, "50");
+            let start = line[0].0;
+            let label: Vec<_> = (line.into_iter())
+                .map(|(x, count, text)| ((x - start).round(), count.round(), text))
+                .collect();
+            (cells, label, svg.text.contains(">fails<"))
+        };
+        let own = |parts: &[(f64, f64, &str)]| -> Vec<(f64, f64, String)> {
+            parts
+                .iter()
+                .map(|(x, n, text)| (*x, *n, (*text).to_owned()))
+                .collect()
+        };
+        let (cells, label, fails) = line(&record(51, true, 82, 7));
+        assert_eq!(
+            cells,
+            own(&[
+                (0.0, 2.0, "50"),
+                (3.0, 2.0, "51"),
+                (6.0, 4.0, "(±2)"),
+                (13.0, 1.0, "1")
+            ])
+        );
+        let same = [
+            (0.0, 4.0, "open"),
+            (6.0, 8.0, "position"),
+            (15.0, 2.0, "80"),
+        ];
+        let code = (27.0, 4.0, "code");
+        let after = [
+            (18.0, 2.0, "82"),
+            (21.0, 4.0, "(±2)"),
+            code,
+            (32.0, 1.0, "7"),
+        ];
+        assert_eq!(label, own(&[same.as_slice(), &after].concat()));
+        assert!(!fails);
+        let (cells, label, fails) = line(&record(53, false, 83, 8));
+        let gray = |x, count| (x, count, "");
+        let level = [
+            (0.0, 2.0, "50"),
+            gray(0.0, 10.0),
+            (3.0, 2.0, "53"),
+            (6.0, 4.0, "(±2)"),
+        ];
+        let on = [(13.0, 1.0, "1"), gray(13.0, 3.0), (15.0, 1.0, "0")];
+        assert_eq!(cells, own(&[level.as_slice(), &on].concat()));
+        let position = [gray(15.0, 10.0), (18.0, 2.0, "83"), (21.0, 4.0, "(±2)")];
+        let code = [code, (32.0, 1.0, "7"), gray(32.0, 3.0), (34.0, 1.0, "8")];
+        assert_eq!(label, own(&[same.as_slice(), &position, &code].concat()));
+        assert!(fails);
     }
 
     /// Long names and values, everything abbreviated or nothing.

@@ -150,7 +150,9 @@ be exact once it has settled. `sample!` evaluates it at each sample, so it can d
 that state should be recorded as well: if it lasts longer in the new recording, so does the tolerance.
 
 In a table or at an arrow, there is no band. A difference is a difference there as well, in red and green,
-and the tolerance follows if it allows it: `1.18 → 1.20 (±0.05)`.
+and the tolerance of the signal follows: `1.18 → 1.20 (±0.05)`. Here too, the background is gray where the
+test fails. The terminal has no gray, so a sign follows a tolerance that is exceeded: `1.18 → 1.29 (±0.05) ✗`.
+Without a tolerance, every difference fails.
 
 There is no tolerance in time (an edge some ticks later).
 

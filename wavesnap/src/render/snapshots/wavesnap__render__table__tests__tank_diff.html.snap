@@ -3,16 +3,16 @@ source: wavesnap/src/render/table.rs
 expression: grid.html()
 ---
 <!doctype html>
-<html><head><meta charset="utf-8"><title>Fill, heat, drain</title><style>:root{--ws-bg:#ffffff;--ws-fg:#191919;--ws-muted:#666666;--ws-grid:#e7e7e7;--ws-new:#2370cd;--ws-gone:#c62f30;--ws-fresh:#0b7a1e}@media (prefers-color-scheme:dark){:root{--ws-bg:#191919;--ws-fg:#efefef;--ws-muted:#9c9c9c;--ws-grid:#303030;--ws-new:#519ced;--ws-gone:#f07f80;--ws-fresh:#3fbf52}}body{margin:12px;background:var(--ws-bg);color:var(--ws-fg);font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}p{margin:4px 0}.muted,th{color:var(--ws-muted);font-weight:400}table{border-collapse:collapse;margin:8px 0}th,td{text-align:left;padding:3px 20px 3px 8px;border-bottom:1px solid var(--ws-grid);white-space:pre}th{border-color:var(--ws-muted)}del,ins{padding:1px 4px;border-radius:3px}del{color:var(--ws-gone);background:color-mix(in srgb,var(--ws-gone) 12%,transparent)}ins{color:var(--ws-fresh);background:color-mix(in srgb,var(--ws-fresh) 12%,transparent);font-weight:600;text-decoration:none}.gone{color:var(--ws-gone);background:color-mix(in srgb,var(--ws-gone) 12%,transparent)}.fresh{color:var(--ws-fresh);background:color-mix(in srgb,var(--ws-fresh) 12%,transparent)}tr.gone del,tr.fresh ins{padding:0;background:none;font-weight:400;text-decoration:none}.muted ins{margin-left:12px}</style></head><body>
+<html><head><meta charset="utf-8"><title>Fill, heat, drain</title><style>:root{--ws-bg:#ffffff;--ws-fg:#191919;--ws-muted:#666666;--ws-grid:#e7e7e7;--ws-new:#2370cd;--ws-gone:#c62f30;--ws-fresh:#0b7a1e}@media (prefers-color-scheme:dark){:root{--ws-bg:#191919;--ws-fg:#efefef;--ws-muted:#9c9c9c;--ws-grid:#303030;--ws-new:#519ced;--ws-gone:#f07f80;--ws-fresh:#3fbf52}}body{margin:12px;background:var(--ws-bg);color:var(--ws-fg);font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}p{margin:4px 0}.muted,th{color:var(--ws-muted);font-weight:400}table{border-collapse:collapse;margin:8px 0}th,td{text-align:left;padding:3px 20px 3px 8px;border-bottom:1px solid var(--ws-grid);white-space:pre}th{border-color:var(--ws-muted)}del,ins{padding:1px 4px;border-radius:3px}del{color:var(--ws-gone);background:color-mix(in srgb,var(--ws-gone) 12%,transparent)}ins{color:var(--ws-fresh);background:color-mix(in srgb,var(--ws-fresh) 12%,transparent);font-weight:600;text-decoration:none}.gone{color:var(--ws-gone);background:color-mix(in srgb,var(--ws-gone) 12%,transparent)}.fresh{color:var(--ws-fresh);background:color-mix(in srgb,var(--ws-fresh) 12%,transparent)}tr.gone del,tr.fresh ins{padding:0;background:none;font-weight:400;text-decoration:none}.muted ins,.muted .fails{margin-left:12px}.fails{background:color-mix(in srgb,var(--ws-muted) 20%,transparent);padding:5px 6px;margin:0 -6px;white-space:pre}</style></head><body>
 <p>Fill, heat, drain</p>
-<p class="muted"><del>0</del> accepted <ins>1</ins> new</p>
+<p class="muted"><del>0</del> accepted <ins>1</ins> new <span class="fails">  </span> fails</p>
 <table>
 <tr><th>@ [ms]</th><th>for [ms]</th><th>step</th><th>valve</th><th>heater</th></tr>
 <tr><td class="muted">0</td><td>300</td><td>Idle</td><td>0</td><td>0</td></tr>
-<tr><td class="muted">300</td><td><del>800</del> <ins>1000</ins></td><td>Fill</td><td>1</td><td>0</td></tr>
+<tr><td class="muted">300</td><td><span class="fails"><del>800</del> <ins>1000</ins></span></td><td>Fill</td><td>1</td><td>0</td></tr>
 <tr><td class="muted">1300</td><td>1000</td><td>Heat</td><td>0</td><td>1</td></tr>
-<tr><td class="muted">2300</td><td>400</td><td>Drain</td><td>0</td><td><del>0</del> <ins>1</ins></td></tr>
-<tr><td class="muted">2700</td><td><del>700</del> <ins>500</ins></td><td>Idle</td><td>0</td><td>0</td></tr>
+<tr><td class="muted">2300</td><td>400</td><td>Drain</td><td>0</td><td><span class="fails"><del>0</del> <ins>1</ins></span></td></tr>
+<tr><td class="muted">2700</td><td><span class="fails"><del>700</del> <ins>500</ins></span></td><td>Idle</td><td>0</td><td>0</td></tr>
 <tr><td>3200</td><td>■</td><td></td><td></td><td></td></tr>
 </table>
 <p class="muted">level: differs 1100–1300 ms (by at most 4.0 l)</p>

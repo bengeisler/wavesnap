@@ -26,6 +26,10 @@ use crate::view::{Radix, View};
 const BAR: usize = 10;
 /// The terminal shows at most this many rows.
 const MAX_ROWS: usize = 100;
+
+/// After a tolerance that doesn't allow the difference, where there is no gray. Equally long.
+pub(super) const EXCEEDED: &str = " ✗";
+pub(super) const ASCII_EXCEEDED: &str = " !";
 /// Rows shown before and after one that differs, in the terminal.
 const CONTEXT: usize = 2;
 
@@ -489,8 +493,15 @@ pub(super) enum Shown {
     /// No such cell in this row.
     Nothing,
     Same(Cell),
-    /// Accepted and new, and the tolerance if it allows that: `(±0.05)`.
-    Differs(String, String, Option<String>),
+    /// Accepted and new.
+    Differs {
+        old: String,
+        new: String,
+        /// `(±0.05)`, if the signal has one.
+        tolerance: Option<String>,
+        /// Whether it doesn't allow that.
+        fails: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -527,7 +538,7 @@ impl Line {
             || self
                 .cells
                 .iter()
-                .any(|c| matches!(c, Shown::Differs(.., None)))
+                .any(|c| matches!(c, Shown::Differs { fails: true, .. }))
             || self.arrow.as_ref().is_some_and(Arrow::differs)
     }
 
@@ -535,7 +546,7 @@ impl Line {
     fn deviates(&self) -> bool {
         self.cells
             .iter()
-            .any(|c| matches!(c, Shown::Differs(.., Some(_))))
+            .any(|c| matches!(c, Shown::Differs { fails: false, .. }))
             || self.arrow.as_ref().is_some_and(Arrow::deviates)
     }
 }
@@ -571,8 +582,8 @@ fn participants(sides: &[&Side]) -> Vec<Box<str>> {
     all
 }
 
-/// `(±0.05)`, after two values that aren't the same although the tolerance allows it.
-fn allowed(decl: &SignalDecl, radix: Radix, tolerance: i64) -> String {
+/// `(±0.05)`, after two values that aren't the same.
+fn tolerance_text(decl: &SignalDecl, radix: Radix, tolerance: i64) -> String {
     let tolerance = match decl.kind {
         Kind::Real { .. } => Value::Real(tolerance),
         _ => Value::Int(tolerance.into()),
@@ -616,20 +627,27 @@ fn arrow(
     let find = |fields: &[(&SignalDecl, &Value)], decl: &SignalDecl| {
         fields.iter().position(|(d, _)| d.path == decl.path)
     };
-    let tolerance = |decl: &SignalDecl| field_tolerance(decl, message.index);
     for &(decl, value) in &message.fields {
         let values = match find(&before.fields, decl).map(|i| before.fields[i]) {
             Some((od, ov)) if same_value(ov, od, value, decl, 0) => {
                 vec![(decl, value, Tone::Value)]
             }
-            Some((od, ov)) if same_value(ov, od, value, decl, tolerance(decl)) => {
+            Some((od, ov)) => {
                 let mut item = field(decl, vec![(od, ov, Tone::Old), (decl, value, Tone::New)]);
-                let radix = side.view.radix_of_field(decl);
-                (item.0).push((allowed(decl, radix, tolerance(decl)), Tone::Allowed));
+                if !decl.tolerance.is_zero() && same_type(od, decl) {
+                    let tolerance = field_tolerance(decl, message.index);
+                    let is_allowed = same_value(ov, od, value, decl, tolerance);
+                    let text = tolerance_text(decl, side.view.radix_of_field(decl), tolerance);
+                    let tone = if is_allowed {
+                        Tone::Allowed
+                    } else {
+                        Tone::Exceeded
+                    };
+                    item.0.push((text, tone));
+                }
                 items.push(item);
                 continue;
             }
-            Some((od, ov)) => vec![(od, ov, Tone::Old), (decl, value, Tone::New)],
             None => vec![(decl, value, Tone::New)],
         };
         items.push(field(decl, values));
@@ -681,6 +699,12 @@ fn visible<'a>(
 }
 
 impl Grid {
+    /// Whether two values or times next to each other differ by more than allowed.
+    pub(super) fn has_failing_values(&self) -> bool {
+        let in_place = self.lines.iter().filter(|line| line.mark == Mark::Same);
+        in_place.into_iter().any(Line::differs)
+    }
+
     pub(super) fn of_recording(w: &Recording, view: &View) -> Self {
         let side = Side::new(w, view, w.end());
         let names = Names::new(view, vec![w]);
@@ -856,15 +880,15 @@ impl Grid {
                     .map(|cell| match cell {
                         Shown::Nothing => String::new(),
                         Shown::Same(cell) => markdown_text(&cell.text),
-                        Shown::Differs(old, new, allowed) => {
-                            let allowed = allowed
-                                .as_ref()
-                                .map_or_else(String::new, |a| format!(" {a}"));
-                            format!(
-                                "~~{}~~ **{}**{allowed}",
-                                markdown_text(old),
-                                markdown_text(new)
-                            )
+                        Shown::Differs {
+                            old,
+                            new,
+                            tolerance,
+                            fails,
+                        } => {
+                            let tolerance = after(tolerance.as_deref(), *fails, false);
+                            let (old, new) = (markdown_text(old), markdown_text(new));
+                            format!("~~{old}~~ **{new}**{tolerance}")
                         }
                     })
                     .collect();
@@ -892,7 +916,11 @@ impl Grid {
             let _ = writeln!(out, "<p class=\"muted\">{short} = {meaning}</p>");
         }
         if self.is_diff {
-            out.push_str("<p class=\"muted\"><del>0</del> accepted <ins>1</ins> new</p>\n");
+            out.push_str("<p class=\"muted\"><del>0</del> accepted <ins>1</ins> new");
+            if self.has_failing_values() {
+                out.push_str(" <span class=\"fails\">  </span> fails");
+            }
+            out.push_str("</p>\n");
         }
         // A sign in front, as in any diff: colors alone don't reach everyone.
         let signs = self.has_signs();
@@ -931,12 +959,25 @@ impl Grid {
                     (Shown::Same(cell), Mark::New) => {
                         write!(out, "<td><ins>{}</ins></td>", html_text(&cell.text))
                     }
-                    (Shown::Differs(old, new, allowed), _) => {
-                        let allowed = (allowed.as_ref()).map_or_else(String::new, |a| {
-                            format!(" <span class=\"muted\">{a}</span>")
+                    (
+                        Shown::Differs {
+                            old,
+                            new,
+                            tolerance,
+                            fails,
+                        },
+                        _,
+                    ) => {
+                        let tolerance = (tolerance.as_ref()).map_or_else(String::new, |t| {
+                            format!(" <span class=\"muted\">{t}</span>")
                         });
                         let (old, new) = (html_text(old), html_text(new));
-                        write!(out, "<td><del>{old}</del> <ins>{new}</ins>{allowed}</td>")
+                        let text = format!("<del>{old}</del> <ins>{new}</ins>{tolerance}");
+                        if *fails {
+                            write!(out, "<td><span class=\"fails\">{text}</span></td>")
+                        } else {
+                            write!(out, "<td>{text}</td>")
+                        }
                     }
                 };
             }
@@ -1057,6 +1098,24 @@ impl Grid {
     }
 }
 
+/// ` (±0.05)` after two values as plain text. There is no gray there, so a sign says if it is exceeded.
+fn after(tolerance: Option<&str>, fails: bool, ascii: bool) -> String {
+    let Some(tolerance) = tolerance else {
+        return String::new();
+    };
+    let sign = match (fails, ascii) {
+        (false, _) => "",
+        (true, false) => EXCEEDED,
+        (true, true) => ASCII_EXCEEDED,
+    };
+    let tolerance = if ascii {
+        tolerance.replace('±', "+-")
+    } else {
+        tolerance.to_owned()
+    };
+    format!(" {tolerance}{sign}")
+}
+
 /// The width a cell takes in the terminal, and what is written, which may have colors.
 fn written(cell: &Shown, mark: Mark, opts: &TermOptions) -> (usize, String) {
     let paint = |text: &str, code: &str| {
@@ -1079,14 +1138,19 @@ fn written(cell: &Shown, mark: Mark, opts: &TermOptions) -> (usize, String) {
             };
             (width(&cell.text), text)
         }
-        (Shown::Differs(old, new, allowed), _) => {
-            let allowed = allowed.as_ref().map_or_else(String::new, |a| {
-                let plus_minus = if opts.ascii { "+-" } else { "±" };
-                format!(" {}", a.replace('±', plus_minus))
-            });
+        (
+            Shown::Differs {
+                old,
+                new,
+                tolerance,
+                fails,
+            },
+            _,
+        ) => {
+            let tolerance = after(tolerance.as_deref(), *fails, opts.ascii);
             (
-                width(old) + width(new) + width(arrow) + 2 + width(&allowed),
-                format!("{} {arrow} {}{allowed}", paint(old, OLD), paint(new, NEW)),
+                width(old) + width(new) + width(arrow) + 2 + width(&tolerance),
+                format!("{} {arrow} {}{tolerance}", paint(old, OLD), paint(new, NEW)),
             )
         }
     }
@@ -1117,7 +1181,8 @@ ins{color:var(--ws-fresh);background:color-mix(in srgb,var(--ws-fresh) 12%,trans
 .gone{color:var(--ws-gone);background:color-mix(in srgb,var(--ws-gone) 12%,transparent)}\
 .fresh{color:var(--ws-fresh);background:color-mix(in srgb,var(--ws-fresh) 12%,transparent)}\
 tr.gone del,tr.fresh ins{padding:0;background:none;font-weight:400;text-decoration:none}\
-.muted ins{margin-left:12px}";
+.muted ins,.muted .fails{margin-left:12px}\
+.fails{background:color-mix(in srgb,var(--ws-muted) 20%,transparent);padding:5px 6px;margin:0 -6px;white-space:pre}";
 
 /// Compares the cells of matched rows.
 struct Compare<'a> {
@@ -1128,23 +1193,33 @@ struct Compare<'a> {
 impl Compare<'_> {
     /// What a row shows of two cells.
     fn shown(&self, x: Option<&Cell>, y: Option<&Cell>, view: &View) -> Shown {
-        if !self.same(x, y) {
-            let text = |c: Option<&Cell>| c.map_or_else(|| "–".to_owned(), |c| c.text.clone());
-            return Shown::Differs(text(x), text(y), None);
-        }
-        let (Some(x), Some(y)) = (x, y) else {
-            return Shown::Nothing;
-        };
-        if let (Data::Value(old_id, from, _), Data::Value(new_id, to, _)) = (&x.data, &y.data) {
+        let fails = !self.same(x, y);
+        let mut differs = fails;
+        let mut tolerance = None;
+        if let (Some(Data::Value(old_id, from, _)), Some(Data::Value(new_id, to, _))) =
+            (x.map(|c| &c.data), y.map(|c| &c.data))
+        {
             let (od, nd) = (self.old.decl(*old_id), self.new.decl(*new_id));
             let a = self.old.value_at(*old_id, *from);
             let b = self.new.value_at(*new_id, *to);
-            if !same_value(a, od, b, nd, 0) {
+            differs |= !same_value(a, od, b, nd, 0);
+            if !nd.tolerance.is_zero() && same_type(od, nd) {
                 let radix = view.radix_of(nd.path.as_str());
-                let allowed = allowed(nd, radix, nd.tolerance.at(*to));
-                return Shown::Differs(x.text.clone(), y.text.clone(), Some(allowed));
+                tolerance = Some(tolerance_text(nd, radix, nd.tolerance.at(*to)));
             }
         }
+        if differs {
+            let text = |c: Option<&Cell>| c.map_or_else(|| "–".to_owned(), |c| c.text.clone());
+            return Shown::Differs {
+                old: text(x),
+                new: text(y),
+                tolerance,
+                fails,
+            };
+        }
+        let Some(y) = y else {
+            return Shown::Nothing;
+        };
         Shown::Same(y.clone())
     }
 
@@ -1694,7 +1769,7 @@ mod tests {
             let grid = grid(&old, new, &View::of(Blocks));
             let cells = grid.lines.iter().flat_map(|l| &l.cells);
             cells
-                .filter(|c| matches!(c, Shown::Differs(.., None)))
+                .filter(|c| matches!(c, Shown::Differs { fails: true, .. }))
                 .count()
         };
         assert_eq!(differing(&count(&[1, 1, 3, 3, 12, 12], 0)), 0);
@@ -1741,6 +1816,41 @@ mod tests {
             &View::of(Table::of(["p"])),
         );
         assert_eq!(one.lines.len(), 4, "three values and the end");
+    }
+
+    /// Gray is behind what fails, with or without a tolerance.
+    #[test]
+    fn failing_cells_are_marked() {
+        let record = |pressure: f64, on: bool| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let (step, lamp) = (rec.int::<u8>("step"), rec.bool("on"));
+            let p = rec.real("p", 2);
+            rec.tolerance(p, 0.05);
+            rec.set(step, 1);
+            rec.set(p, pressure);
+            rec.set(lamp, on);
+            rec.finish()
+        };
+        let view = View::of(Table::of(["step", "p", "on"]));
+        let grid = |pressure, on| grid(&record(2.0, true), &record(pressure, on), &view);
+        let failing = grid(2.06, true);
+        assert!(terminal(&failing)[1].contains("2.00 → 2.06 (±0.05) ✗  1"));
+        let ascii = failing.terminal(&TermOptions::default().ascii(true)).plots;
+        assert!(ascii[0].contains("2.00 -> 2.06 (+-0.05) !  1"), "{ascii:?}");
+        let html = failing.html();
+        let cell = "<td><span class=\"fails\"><del>2.00</del> <ins>2.06</ins> \
+                    <span class=\"muted\">(±0.05)</span></span></td>";
+        assert!(
+            html.contains(cell) && html.contains("> fails</p>"),
+            "{html}"
+        );
+        assert!(failing.markdown().contains("~~2.00~~ **2.06** (±0.05) ✗ |"));
+        // Without a tolerance, nothing else could be meant.
+        let html = grid(2.0, false).html();
+        assert!(html.contains("<span class=\"fails\"><del>1</del> <ins>0</ins></span>"));
+        assert!(terminal(&grid(2.0, false))[1].ends_with("1 → 0"));
+        let html = grid(2.05, true).html();
+        assert!(html.contains("<ins>2.05</ins>") && !html.contains("class=\"fails\""));
     }
 
     /// What the tolerance allows is a difference like any other, and says that it is allowed.
@@ -1815,8 +1925,18 @@ mod tests {
         );
         let (text, differs) = texts(80);
         assert!(text.contains("position 80 %") && !differs, "{text}");
+        // A row that isn't the same is never folded.
+        let folded = |position| terminal(&grid(&record(2.0, true, position), &view)).join("\n");
+        assert!(folded(81).contains("position 80 → 81 % (±2)"));
+        assert!(folded(80).contains("⋯ 1 row") && !folded(80).contains("position"));
+        let ascii =
+            grid(&record(2.0, true, 83), &view).terminal(&TermOptions::default().ascii(true));
+        assert!(ascii.plots.join("\n").contains("position 80 > 83 % (~2) !"));
         let (text, differs) = texts(83);
-        assert!(text.contains("position 80 → 83 %") && !text.contains('±') && differs);
+        assert!(
+            text.contains("position 80 → 83 % (±2) ✗") && differs,
+            "{text}"
+        );
     }
 
     #[test]
