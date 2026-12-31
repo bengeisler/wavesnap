@@ -18,6 +18,7 @@ use crate::align::{Pair, align};
 use crate::diff::{Diff, LogDiff, MessageDiff, field_tolerance, same_value};
 use crate::recording::Recording;
 use crate::representation::{Block, Output};
+use crate::review::mark;
 use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::Tick;
 use crate::value::Value;
@@ -603,6 +604,8 @@ pub(super) struct Grid {
     /// Lines below the table.
     pub(super) notes: Vec<String>,
     pub(super) is_diff: bool,
+    /// Of the recording, if there is only one.
+    pub(super) mark: Option<String>,
 }
 
 /// Who takes part in the messages: as the representation says, then in the order of their messages.
@@ -811,6 +814,7 @@ impl Grid {
             labels: side.labels,
             notes,
             is_diff: false,
+            mark: (view.output() == Output::Drawing).then(|| mark(w)),
         }
     }
 
@@ -900,6 +904,7 @@ impl Grid {
             labels: b.labels,
             notes,
             is_diff: true,
+            mark: None,
         }
     }
 

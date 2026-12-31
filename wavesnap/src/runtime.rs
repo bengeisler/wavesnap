@@ -184,6 +184,17 @@ pub enum Outcome {
         /// A picture of the differences; `None` with `WAVESNAP_UPDATE=no`.
         diff_picture: Option<PathBuf>,
     },
+    /// The snapshot matches, but the image next to it shows another recording, and may not be written
+    /// (`WAVESNAP_UPDATE=no` or CI).
+    #[non_exhaustive]
+    WrongPicture {
+        /// The snapshot's name.
+        name: String,
+        /// Where the assertion is: `file:line`.
+        source: String,
+        /// The image.
+        picture: PathBuf,
+    },
 }
 
 impl Outcome {
@@ -216,6 +227,17 @@ impl Outcome {
         };
         match self {
             Outcome::Match | Outcome::Accepted { .. } => return out,
+            Outcome::WrongPicture {
+                name,
+                source,
+                picture,
+            } => {
+                let picture = picture.display();
+                return format!(
+                    "the image of snapshot `{name}` shows another recording ({source})\n  \
+                     image: {picture}\nRun the test where it may write files, and commit the image.\n"
+                );
+            }
             Outcome::New {
                 name,
                 source,
@@ -476,8 +498,9 @@ fn check_files(
         // include it, so it must show the accepted snapshot as rendered today.
         if mode != UpdateMode::No {
             write_picture(old);
+            return Outcome::Match;
         }
-        return Outcome::Match;
+        return check_picture(files, name, source, old);
     }
     let (pending, diff_picture) = match mode {
         UpdateMode::Always => {
@@ -529,6 +552,20 @@ fn check_files(
             view: view.clone(),
             pending,
         },
+    }
+}
+
+/// Whether the image next to a matching snapshot belongs to it, where it can't be written. If not, someone
+/// forgot to commit it, or merged badly. One of an older renderer is fine.
+fn check_picture(files: &SnapshotFiles, name: &str, source: &str, accepted: &Recording) -> Outcome {
+    let image = fs::read_to_string(files.picture("svg")).unwrap_or_default();
+    if !render::shows_another(&image, accepted) {
+        return Outcome::Match;
+    }
+    Outcome::WrongPicture {
+        name: name.to_owned(),
+        source: source.to_owned(),
+        picture: files.accepted_shown.with_extension("svg"),
     }
 }
 
@@ -851,6 +888,35 @@ mod tests {
             run(&files, &pump(5), UpdateMode::No),
             Outcome::Match
         ));
+    }
+
+    /// Where nothing may be written, an image of another recording fails the test.
+    #[test]
+    fn an_image_must_belong_to_its_snapshot() {
+        let dir = TempDir::new("mark");
+        let files = dir.files();
+        run(&files, &pump(3), UpdateMode::Always);
+        let path = files.picture("svg");
+        let passes = |image: &str| {
+            fs::write(&path, image).unwrap();
+            run(&files, &pump(3), UpdateMode::No)
+        };
+        let own = render::document(&pump(3), &View::default()).text;
+        assert!(passes(&own).passed());
+        // Drawn in another way, such as by an older version, which may not even have a mark.
+        assert!(passes(&own.replace("stroke-width:1", "stroke-width:2")).passed());
+        assert!(passes("<svg></svg>\n").passed());
+        let outcome = passes(&render::document(&pump(5), &View::default()).text);
+        assert!(!outcome.passed());
+        assert_eq!(
+            outcome.report(&TermOptions::default()),
+            "the image of snapshot `startup` shows another recording (tests/pump.rs:12)\n  \
+             image: tests/snapshots/pump__startup.svg\n\
+             Run the test where it may write files, and commit the image.\n"
+        );
+        // Where it may, it is written.
+        assert!(run(&files, &pump(3), UpdateMode::New).passed());
+        assert_eq!(fs::read_to_string(&path).unwrap(), own);
     }
 
     #[test]

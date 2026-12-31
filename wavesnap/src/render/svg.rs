@@ -25,6 +25,7 @@ use super::summary::Visible;
 use super::table::Mark;
 use crate::diff::Diff;
 use crate::recording::Recording;
+use crate::review::mark;
 use crate::time::Tick;
 use crate::view::{Interpolation, View};
 
@@ -33,7 +34,7 @@ pub(super) const FONT: f64 = 12.0;
 pub(super) const CHAR: f64 = 7.2;
 /// Outer margin.
 pub(super) const MARGIN: f64 = 12.0;
-/// Width of the plot area in "columns" of the [`Axis`], and in pixels.
+/// Width of the plot area in "columns" of the [`Axis`], and in pixels, both at most.
 const COLUMNS: usize = 640;
 /// If more are needed, they are narrower than a pixel, but there are at most this many.
 const MOST_COLUMNS: usize = 20_000;
@@ -85,7 +86,17 @@ const RULES: &str = "\
 .wavesnap .axis{stroke:var(--ws-muted);stroke-width:1}\
 .wavesnap .guide{stroke:var(--ws-muted);stroke-width:1;stroke-dasharray:3 3;opacity:.7}\
 .wavesnap .guide-line{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-dasharray:4 3}\
-.wavesnap .ruler{fill:none;stroke:var(--ws-fg);stroke-width:1}.wavesnap .marker{fill:var(--ws-fg)}";
+.wavesnap .ruler{fill:none;stroke:var(--ws-fg);stroke-width:1}.wavesnap .marker{fill:var(--ws-fg)}\
+.wavesnap .mark{font-size:10px;fill:var(--ws-muted);fill-opacity:.7}";
+
+/// In front of the [mark](crate::review::mark) of a recording.
+const MARK: &str = "data ";
+
+/// The mark in an image, if it has one.
+pub(super) fn mark_of(svg: &str) -> Option<&str> {
+    let (_, mark) = svg.strip_suffix("</text></svg>\n")?.rsplit_once('>')?;
+    mark.strip_prefix(MARK)
+}
 
 /// The complete style sheet.
 fn style() -> String {
@@ -126,11 +137,11 @@ pub(super) struct PlotSpec<'a> {
 }
 
 pub(super) fn recording(w: &Recording, view: &View) -> String {
-    draw(&Picture::of_recording(w, view), false)
+    draw(&Picture::of_recording(w, view), Some(&mark(w)))
 }
 
 pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> String {
-    draw(&Picture::of_diff(old, new, diff, view, false), true)
+    draw(&Picture::of_diff(old, new, diff, view, false), None)
 }
 
 /// The plots of a track, see [`PlotSpec`].
@@ -225,7 +236,8 @@ pub(super) const SVG_START: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" cl
 
 /// The whole SVG document.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
-fn draw(picture: &Picture, legend: bool) -> String {
+/// `mark`: of the recording, if there is only one.
+fn draw(picture: &Picture, mark: Option<&str>) -> String {
     let tracks: Vec<(&Track, Vec<PlotSpec>)> =
         picture.tracks.iter().map(|t| (t, plots(t))).collect();
 
@@ -239,10 +251,12 @@ fn draw(picture: &Picture, legend: bool) -> String {
         MOST_COLUMNS,
     );
     let columns = axis.columns();
-    let column_width = match columns.len() {
-        0 => PLOT_WIDTH,
-        few @ 1..=COLUMNS => round1(PLOT_WIDTH / few as f64),
-        many => PLOT_WIDTH / many as f64,
+    let column_width = if columns.is_empty() {
+        PLOT_WIDTH
+    } else {
+        // By ticks, as the number of columns per tick depends on how many there are.
+        let scale = axis.scale as f64;
+        fixed_width(PLOT_WIDTH * scale / columns.len() as f64) / scale
     };
     let plot_width = column_width * columns.len() as f64;
     let mut width = plot_x + plot_width + MARGIN;
@@ -254,14 +268,12 @@ fn draw(picture: &Picture, legend: bool) -> String {
 
     let mut body = String::new();
     let mut y = MARGIN;
-    if let Some(title) = &picture.title {
-        for line in wrap(title, chars_between(MARGIN, width)) {
-            text(&mut body, MARGIN, y + FONT, "", &line);
-            y += FONT + PAD;
-        }
+    for line in (picture.title.iter()).flat_map(|t| wrap(t, chars_between(MARGIN, width))) {
+        text(&mut body, MARGIN, y + FONT, "", &line);
+        y += FONT + PAD;
     }
     y = legend_svg(&mut body, &abbreviations, y);
-    if legend {
+    if mark.is_none() {
         write_legend(&mut body, plot_x, y, areas_drawn(&tracks, &picture.log));
         y += FONT + PAD;
     }
@@ -331,11 +343,20 @@ fn draw(picture: &Picture, legend: bool) -> String {
     } else {
         COLORS
     };
-    page(width, y + MARGIN, &body, styles)
+    page(width, y + MARGIN, &body, styles, mark)
 }
 
 /// The whole document, with styles in addition to those of all images.
-pub(super) fn page(width: f64, height: f64, body: &str, styles: &str) -> String {
+pub(super) fn page(
+    width: f64,
+    mut height: f64,
+    body: &str,
+    styles: &str,
+    mark: Option<&str>,
+) -> String {
+    if mark.is_some() {
+        height += 8.0;
+    }
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -353,6 +374,14 @@ pub(super) fn page(width: f64, height: f64, body: &str, styles: &str) -> String 
         style()
     );
     out.push_str(body);
+    // Last, so that it is found, see [`mark_of`].
+    if let Some(mark) = mark {
+        #[allow(clippy::cast_precision_loss, reason = "a few characters")]
+        let count = (MARK.len() + mark.len()) as f64;
+        let mark = format!("{MARK}{mark}");
+        let x = width - MARGIN - count * CHAR;
+        text(&mut out, x, height - 4.0, "mark", &mark);
+    }
     out.push_str("</svg>\n");
     out
 }
@@ -510,6 +539,17 @@ fn draw_numbers(body: &mut String, log: &[Entry], numbers: &Numbers, top: f64, b
             n(bottom),
         );
         log::number(body, class, x, y, i + 1);
+    }
+}
+
+/// The largest of …, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, … that is at most `width`. So a recording that is a bit
+/// longer only adds to the right of its image, and all else stays in place.
+fn fixed_width(width: f64) -> f64 {
+    let power = width.log2().floor().exp2();
+    if power * 1.5 <= width {
+        power * 1.5
+    } else {
+        power
     }
 }
 
@@ -1586,6 +1626,99 @@ mod tests {
         assert_eq!(lines(&old, &shorter), ["end: 1000 ms → 900 ms"]);
     }
 
+    #[test]
+    fn widths_have_steps() {
+        for (width, fixed) in [
+            (960.0, 768.0),
+            (9.6, 8.0),
+            (8.0, 8.0),
+            (6.1, 6.0),
+            (5.9, 4.0),
+            (1.0, 1.0),
+            (0.32, 0.25),
+            (0.4, 0.375),
+        ] {
+            assert!((fixed_width(width) - fixed).abs() < 1e-9, "{width}");
+        }
+    }
+
+    /// Laid over each other, two images only differ where the recordings do.
+    #[test]
+    fn what_did_not_change_stays_in_place() {
+        let record = |ticks: u32, peak: f64| {
+            let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
+            let (p, on) = (rec.real("p", 2), rec.bool("on"));
+            for t in 0..ticks {
+                rec.tick(t.into());
+                rec.set(
+                    p,
+                    if t == 20 {
+                        peak
+                    } else {
+                        f64::from(t % 10) / 10.0
+                    },
+                );
+                rec.set(on, t > 30);
+            }
+            recording(&rec.finish(), &View::default())
+        };
+        let elements = |svg: &str| -> Vec<String> {
+            let (_, body) = svg.split_once("</style>").unwrap();
+            let all = body.split_inclusive('>').map(str::to_owned);
+            all.filter(|e| !e.contains("class=\"mark\"")).collect()
+        };
+        let (image, higher) = (record(100, 1.21), record(100, 1.44));
+        let (a, b) = (elements(&image), elements(&higher));
+        assert_eq!(a.len(), b.len());
+        let differ = a.iter().zip(&b).filter(|(a, b)| a != b).map(|(a, _)| a);
+        let differ: Vec<&String> = differ.filter(|a| !a.contains("</text>")).collect();
+        assert_eq!(differ.len(), 1, "the curve: {differ:?}");
+        // Longer: the texts and marks on the left are where they were.
+        let longer = elements(&record(110, 1.21));
+        let labels = a
+            .windows(2)
+            .filter(|e| e[0].starts_with("<text") && !e[1].starts_with("data "));
+        for label in labels {
+            assert!(longer.windows(2).any(|e| e == label), "{label:?}");
+        }
+        assert!(image_width(&record(110, 1.21)) > image_width(&image));
+    }
+
+    /// Only images of one recording have a mark, which says which one it is.
+    #[test]
+    fn images_have_a_mark() {
+        let (old, new) = (pump(3, None, 16), pump(5, None, 16));
+        let image = recording(&old, &View::default());
+        assert_eq!(mark_of(&image), Some(&*mark(&old)));
+        assert_ne!(mark(&old), mark(&new));
+        let d = compute_diff(&old, &new);
+        assert_eq!(mark_of(&diff(&old, &new, &d, &View::default())), None);
+        assert_eq!(mark_of("<svg></svg>\n"), None);
+        assert_eq!(mark_of("<svg><text>data</text></svg>\n"), None);
+        // Another view shows the same data.
+        let view = View::of(Plot::of(["pump.on"])).title("On");
+        assert_eq!(mark_of(&recording(&old, &view)), Some(&*mark(&old)));
+        // Below all other texts, in the image.
+        let place = |text: &str| -> f64 {
+            text.split_once(" y=\"")
+                .unwrap()
+                .1
+                .split_once('"')
+                .unwrap()
+                .0
+                .parse()
+                .unwrap()
+        };
+        let texts: Vec<f64> = image.split("<text").skip(1).map(place).collect();
+        let (last, others) = texts.split_last().unwrap();
+        let (_, height) = image.split_once(" height=\"").unwrap();
+        let height: f64 = height.split_once('"').unwrap().0.parse().unwrap();
+        assert!(
+            others.iter().all(|y| y + FONT <= *last) && *last < height,
+            "{texts:?}"
+        );
+    }
+
     /// What shares half a pixel keeps its ends and its extremes, in their order.
     #[test]
     fn long_curves_have_few_points() {
@@ -1741,11 +1874,13 @@ mod tests {
             let svg = diff(&old, &new, &compute_diff(&old, &new), &view);
             let (_, grid) = svg.split_once("class=\"grid\" x1=\"").unwrap();
             let left: f64 = grid.split_once('"').unwrap().0.parse().unwrap();
+            let right = grid.split_once("x2=\"").unwrap().1;
+            let right: f64 = right.split_once('"').unwrap().0.parse().unwrap();
             let number = |rect: &str, name: &str| -> f64 {
                 let (_, rest) = rect.split_once(&format!(" {name}=\"")).unwrap();
                 rest.split_once('"').unwrap().0.parse().unwrap()
             };
-            let ticks = |x: f64| (x / PLOT_WIDTH * 70.0).round() / 10.0;
+            let ticks = |x: f64| (x / (right - left) * 70.0).round() / 10.0;
             // The first one is in the legend.
             (svg.split("class=\"differs\"").skip(2))
                 .map(|rect| {
@@ -1848,6 +1983,8 @@ mod tests {
         let d = d.split_once("Z\"").unwrap().0;
         let grid = svg.split_once(r#"class="grid" x1=""#).unwrap().1;
         let x0: f64 = grid.split_once('"').unwrap().0.parse().unwrap();
+        let x2 = grid.split_once("x2=\"").unwrap().1;
+        let x2: f64 = x2.split_once('"').unwrap().0.parse().unwrap();
         // The ends of the axis are labelled first: the lowest value, then the highest.
         let ys: Vec<f64> = (svg.split(r#"class="grid""#).skip(1).take(2))
             .map(|g| g.split_once("y1=\"").unwrap().1)
@@ -1857,7 +1994,7 @@ mod tests {
             let (x, y) = c.split_once(' ').unwrap();
             let (x, y): (f64, f64) = (x.parse().unwrap(), y.parse().unwrap());
             let bar = low + (y - ys[0]) / (ys[1] - ys[0]) * (high - low);
-            let ticks = (x - x0) / (PLOT_WIDTH / 3.0);
+            let ticks = (x - x0) / (x2 - x0) * 3.0;
             (
                 (ticks * 100.0).round() / 100.0,
                 (bar * 100.0).round() / 100.0,
@@ -1913,13 +2050,13 @@ mod tests {
 
     #[test]
     fn the_axis_has_room_for_the_band() {
-        // The values go from 1.0 to 2.1, the band from 0.8 to 2.2.
+        // The values go from 1.0 to 2.1, the band from 0.8 to 2.2, the axis to the next round values.
         for (prec, zeros) in [(1, ""), (3, "00")] {
             let svg = pressure(Interpolation::Step, &[1.0, 1.0, 2.1], prec);
-            let band = band_of(&svg, 0.8, 2.2).unwrap();
+            let band = band_of(&svg, 0.5, 2.5).unwrap();
             let ends = [f64::min, f64::max].map(|f| band.iter().map(|c| c.1).reduce(f).unwrap());
             assert_eq!(ends, [0.8, 2.2]);
-            for label in ["0.8", "2.2"].map(|label| format!(">{label}{zeros}<")) {
+            for label in ["0.5", "2.5"].map(|label| format!(">{label}{zeros}<")) {
                 assert!(svg.contains(&label), "{label}: {svg}");
             }
         }
@@ -1933,7 +2070,7 @@ mod tests {
         };
         let (old, new) = (record(3), record(9));
         let svg = diff(&old, &new, &compute_diff(&old, &new), &View::default());
-        assert!(svg.contains(">0<") && svg.contains(">9<") && !svg.contains(">-2<"));
+        assert!(svg.contains(">0<") && svg.contains(">10<") && !svg.contains(">-2<"));
     }
 
     #[test]

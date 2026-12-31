@@ -42,13 +42,27 @@ impl Replay {
     }
 }
 
-/// FNV-1a of the snapshot file without its header: the same for the recording in the test and the one
+/// Of the snapshot file without its header: the same for the recording in the test and the one
 /// read from the file.
 fn hash(recording: &Recording) -> u64 {
-    let text = Snapshot::new(recording.clone()).to_string();
+    fnv(&Snapshot::new(recording.clone()).to_string())
+}
+
+fn fnv(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     })
+}
+
+/// Six digits that identify the data of a recording. Images have them, so one can see that something changed
+/// that they don't show, and whether an image belongs to a snapshot.
+pub(crate) fn mark(recording: &Recording) -> String {
+    let text = Snapshot::new(recording.clone()).to_string();
+    // Tolerances aren't data.
+    let data = text
+        .split_once("\n\ntolerance ")
+        .map_or(&*text, |(data, _)| data);
+    format!("{:06x}", fnv(data.trim_end()) & 0xff_ffff)
 }
 
 /// The content of the file for a pending snapshot `new`, and the accepted one, if there is one.
@@ -376,6 +390,22 @@ mod tests {
         rec.set(a, value);
         rec.set(state, "Idle");
         rec.finish()
+    }
+
+    #[test]
+    fn a_mark_is_of_the_data() {
+        let record = |value: i16, tolerance: i32| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let n = rec.int::<i16>("n");
+            rec.tolerance(n, tolerance);
+            rec.set(n, value);
+            rec.finish()
+        };
+        assert_eq!(mark(&record(1, 0)).len(), 6);
+        assert_eq!(mark(&record(1, 0)), mark(&record(1, 5)));
+        assert_ne!(mark(&record(1, 5)), mark(&record(2, 5)));
+        // The same as from the file.
+        assert_eq!(mark(&from_file(&record(1, 5))), mark(&record(1, 5)));
     }
 
     #[test]

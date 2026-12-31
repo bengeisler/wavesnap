@@ -406,6 +406,84 @@ mod tests {
         );
     }
 
+    /// A quarter of the time before the difference, and as long as it can be seen clearly.
+    #[test]
+    fn how_long_a_close_up_is() {
+        let ticks = |span: Range<u64>, by: f64| {
+            let (old, new) = (record(&["p"], &(0..0), 0.0), record(&["p"], &span, by));
+            let spans = [Tick(span.start)..Tick(span.end)];
+            let look = crate::view::Look::default();
+            let id = SignalId::from_index(0);
+            let side = |w| Side { w, id, look };
+            let track = Track::between("p", side(&old), side(&new), &spans);
+            let part = best(&track, &spans[0], 1000.0, &(Tick(0)..Tick(3000)));
+            part.map(|part| (part.ticks.start.0, part.ticks.end.0))
+        };
+        // All of a short one, with half of its length around it, but at least 4 ticks.
+        assert_eq!(ticks(1500..1520, 50.0), Some((1490, 1530)));
+        assert_eq!(ticks(1500..1501, 50.0), Some((1496, 1505)));
+        assert_eq!(ticks(1500..1550, 50.0), Some((1475, 1575)));
+        // The start of a longer one.
+        assert_eq!(ticks(1500..1551, 50.0), Some((1450, 1650)));
+        assert_eq!(ticks(1500..2100, 0.8), Some((1475, 1575)));
+        assert_eq!(ticks(1500..2100, 0.4), Some((1488, 1538)));
+        assert_eq!(ticks(1500..2100, 0.2), Some((1494, 1519)));
+        // At the ends, there is less.
+        assert_eq!(ticks(2..3, 50.0), Some((0, 7)));
+        assert_eq!(ticks(2998..3000, 50.0), Some((2994, 3000)));
+    }
+
+    /// Everything stands below the letter and the name, and inside of its half of the image.
+    #[test]
+    fn a_close_up_has_its_place() {
+        let svg = image(&["p", "q"], &(1500..1501), 50.0);
+        let near = |a: f64, b: f64| (a - b).abs() < 0.2;
+        let number = |element: &str, name: &str| -> f64 {
+            let (_, rest) = element.split_once(&format!(" {name}=\"")).unwrap();
+            rest.split_once('"').unwrap().0.parse().unwrap()
+        };
+        let width = half(number(&svg, "width"));
+        for part in parts(&svg) {
+            let circle = part.split("<circle").nth(1).unwrap();
+            let (x, y) = (number(circle, "cx"), number(circle, "cy"));
+            assert!(
+                near(x, MARGIN + log::RADIUS) && near(y, log::RADIUS + 1.0),
+                "{x} {y}"
+            );
+            // The letter, then the name next to it.
+            let texts: Vec<&str> = part.split("<text").skip(1).collect();
+            let name = texts[1];
+            assert!(near(number(name, "x"), MARGIN + 24.0) && near(number(name, "y"), y + 4.2));
+            let gray = format!(" {}", part.split("class=\"differs\"").nth(1).unwrap());
+            assert!(near(number(&gray, "y"), y + 14.2), "{gray}");
+            // `20.0` and a gap of one, or the unit of time.
+            let grid = format!(" {}", part.split("class=\"grid\"").nth(1).unwrap());
+            let left = MARGIN + 7.0 * CHAR;
+            assert!(near(number(&grid, "x1"), left), "{grid} {left}");
+            assert!(near(number(&grid, "x2"), width - MARGIN), "{grid} {width}");
+            for text in &texts[2..] {
+                assert!(
+                    number(text, "y") > y + 14.0 && number(text, "x") >= MARGIN - 0.1,
+                    "{text}"
+                );
+            }
+        }
+        // Each letter is above the plot of its signal.
+        let circles: Vec<f64> = (svg.split("<circle").skip(1).take(2))
+            .map(|c| number(c, "cy"))
+            .collect();
+        let label = |name: &str| {
+            let (before, _) = svg.split_once(&format!(">{name}</text>")).unwrap();
+            number(before.rsplit_once("<text").unwrap().1, "y")
+        };
+        let (p, q) = (label("p"), label("q"));
+        assert!(
+            circles[0] < p && p < circles[1] && circles[1] < q,
+            "{circles:?} {p} {q}"
+        );
+        assert!(near(p - circles[0], q - circles[1]), "{circles:?} {p} {q}");
+    }
+
     /// Letters follow the time, not the order of the signals.
     #[test]
     fn letters_go_from_left_to_right() {

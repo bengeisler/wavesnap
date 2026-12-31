@@ -240,6 +240,23 @@ impl<'a> Track<'a> {
         }
     }
 
+    /// A changed signal, for tests.
+    #[cfg(test)]
+    pub(super) fn between(
+        name: &str,
+        old: Side<'a>,
+        new: Side<'a>,
+        spans: &'a [Range<Tick>],
+    ) -> Self {
+        Track {
+            path: name.to_owned(),
+            label: name.to_owned(),
+            sides: Vec::new(),
+            changed: Some((old, new, spans)),
+            guides: Vec::new(),
+        }
+    }
+
     /// A track of the same signal in two other recordings.
     pub(super) fn of_part<'b>(
         &self,
@@ -268,8 +285,10 @@ impl<'a> Track<'a> {
     }
 
     /// The y-axes in drawing order: one per one-sided side, then one shared by accepted and
-    /// new (same category) or one each. `with_bands`, there is room for what the tolerance allows.
-    pub(super) fn axes(&self, with_bands: bool) -> Vec<YAxis> {
+    /// new (same category) or one each. `for_image`, there is room for what
+    /// the tolerance allows, and numbers go from one round value to another, so that images of similar
+    /// recordings have the same scale.
+    pub(super) fn axes(&self, for_image: bool) -> Vec<YAxis> {
         // Guides share the axis of number plots, so they fit in; they come first, because the
         // last side decides the scale.
         let with_guides = |sides: &[Side<'a>], limits: &[(Side<'a>, Value)]| -> YAxis {
@@ -280,7 +299,7 @@ impl<'a> Track<'a> {
                 Vec::new()
             };
             all.extend_from_slice(sides);
-            let mut axis = YAxis::with_limits(&all, limits);
+            let mut axis = YAxis::with_limits(&all, limits, for_image);
             axis.label_guides(if numeric { &self.guides } else { &[] });
             if numeric && !self.guides.is_empty() {
                 let paths: Vec<String> = self
@@ -299,7 +318,7 @@ impl<'a> Track<'a> {
             .collect();
         if let Some((old, new, _)) = self.changed {
             if old.category() == new.category() {
-                let limits = if with_bands {
+                let limits = if for_image {
                     limits(old, new)
                 } else {
                     Vec::new()
@@ -853,14 +872,14 @@ impl YAxis {
     /// scale and the order of enum variants).
     #[cfg(test)]
     pub(super) fn new(sides: &[Side]) -> Self {
-        Self::with_limits(sides, &[])
+        Self::with_limits(sides, &[], false)
     }
 
-    /// The same, with room for these numbers.
-    fn with_limits(sides: &[Side], limits: &[(Side, Value)]) -> Self {
+    /// The same, with room for these numbers, and `rounded` if it should start and end at a round one.
+    fn with_limits(sides: &[Side], limits: &[(Side, Value)], rounded: bool) -> Self {
         let last = sides.last().expect("at least one side");
         match last.category() {
-            Category::Number => Self::numeric(sides, limits, *last),
+            Category::Number => Self::numeric(sides, limits, *last, rounded),
             Category::Bool => Self::discrete(&["0", "1"], false),
             Category::Enum => {
                 let mut known = HashSet::new();
@@ -908,7 +927,7 @@ impl YAxis {
     /// Ints and reals: from the smallest to the largest defined value of all sides and `limits`, labelled
     /// at both ends, at round values in between (linear) or at powers of ten (symlog). `last` (the
     /// new side) decides the scale and how labels are written.
-    fn numeric(sides: &[Side], limits: &[(Side, Value)], last: Side) -> Self {
+    fn numeric(sides: &[Side], limits: &[(Side, Value)], last: Side, rounded: bool) -> Self {
         let scale = last.look.scale;
         let mut axis = YAxis {
             low: 0.0,
@@ -943,13 +962,17 @@ impl YAxis {
         let Some([low, high]) = ends else {
             return axis;
         };
+        let [mut low, mut high] = [low, high].map(|(x, side, value)| (x, side, value.clone()));
+        if rounded && let Some(ends) = round_ends(last, low.0, high.0) {
+            [low, high] = ends.map(|(x, value)| (x, last, value));
+        }
         if scale == Scale::Linear {
             axis.origin = Some(low.0);
         }
         (axis.low, axis.high) = (axis.place(low.0), axis.place(high.0));
-        let mut values = vec![(axis.high, high.1, high.2.clone())];
+        let mut values = vec![(axis.high, high.1, high.2)];
         if axis.high > axis.low {
-            values.insert(0, (axis.low, low.1, low.2.clone()));
+            values.insert(0, (axis.low, low.1, low.2));
         }
         axis.ends = values.len();
         if scale == Scale::Linear {
@@ -1184,26 +1207,21 @@ fn number_labels(values: &[(f64, Side, Value)]) -> Vec<(f64, String)> {
     values.iter().map(|(p, ..)| *p).zip(labels).collect()
 }
 
-/// Round values (1, 2, 5 × 10ⁿ apart, or powers of two for hex and binary ints; about 4 steps
-/// over the range) strictly between `low` and `high`, not closer than half a step to either end.
-/// Ints get integer steps, reals steps of at least one unit of their last decimal.
+/// The distance of round values between `low` and `high`: 1, 2 or 5 times a power of ten, about four times in
+/// the range. Ints get integer steps, reals steps of at least one unit of their last decimal. With both
+/// ends, in units of the last value, and how many of these are one unit of the signal.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
     clippy::cast_sign_loss,
     reason = "the float only picks the size of a step"
 )]
-fn round_values(side: Side, low: Number, high: Number) -> Vec<Value> {
+fn round_step(side: Side, low: Number, high: Number) -> Option<(i128, [i128; 2], i128)> {
     let decl = side.decl();
-    let own = match decl.kind {
-        Kind::Real { prec } => prec,
-        _ => 0,
-    };
+    let own = decl.kind.decimals().unwrap_or(0);
     // Everything in units of the finest precision involved, so all steps are exact.
     let prec = own.max(low.prec).max(high.prec);
-    let (Some(low), Some(high)) = (low.units_at(prec), high.units_at(prec)) else {
-        return Vec::new();
-    };
+    let (low, high) = (low.units_at(prec)?, high.units_at(prec)?);
     let finest = 10i128.pow(u32::from(prec - own));
     let raw = (high.abs_diff(low) as f64 / 4.0).max(finest as f64);
     let step = if matches!(decl.kind, Kind::Int { .. }) && side.look.radix != Radix::Dec {
@@ -1215,7 +1233,20 @@ fn round_values(side: Side, low: Number, high: Number) -> Vec<Value> {
             .find(|s| s.is_none_or(|s| s as f64 >= raw * 0.999))
             .flatten()
     };
-    let Some(step) = step.filter(|s| *s > 0) else {
+    Some((step.filter(|s| *s > 0)?, [low, high], finest))
+}
+
+/// `units` of [`round_step`] as a value of the signal.
+fn value_of(side: Side, units: i128, finest: i128) -> Option<Value> {
+    match side.decl().kind {
+        Kind::Real { .. } => i64::try_from(units / finest).ok().map(Value::Real),
+        _ => Some(Value::Int(units / finest)),
+    }
+}
+
+/// Labels at round values strictly between `low` and `high`, not closer than half a step to either end.
+fn round_values(side: Side, low: Number, high: Number) -> Vec<Value> {
+    let Some((step, [low, high], finest)) = round_step(side, low, high) else {
         return Vec::new();
     };
     let first = low.div_euclid(step) + i128::from(low.rem_euclid(step) > 0);
@@ -1223,11 +1254,50 @@ fn round_values(side: Side, low: Number, high: Number) -> Vec<Value> {
     std::iter::successors(first.checked_mul(step), |x| x.checked_add(step))
         .take_while(|x| *x <= high)
         .filter(|x| x.abs_diff(low) >= half && x.abs_diff(high) >= half)
-        .filter_map(|x| match decl.kind {
-            Kind::Real { .. } => i64::try_from(x / finest).ok().map(Value::Real),
-            _ => Some(Value::Int(x / finest)),
-        })
+        .filter_map(|x| value_of(side, x, finest))
         .collect()
+}
+
+/// The next round values around `low` and `high`; for a symlog axis, powers of ten. `None` if there are none,
+/// or if the range is a single value.
+fn round_ends(side: Side, low: Number, high: Number) -> Option<[(Number, Value); 2]> {
+    if low.compare(high) == Ordering::Equal {
+        return None;
+    }
+    let (step, [low, high], finest) = round_step(side, low, high)?;
+    let ends = match side.look.scale {
+        Scale::Linear => {
+            let below = low.div_euclid(step).checked_mul(step)?;
+            let steps = high.div_euclid(step) + i128::from(high.rem_euclid(step) > 0);
+            let above = steps.checked_mul(step)?;
+            [below, above]
+        }
+        Scale::SymLog => {
+            let decimals = side.decl().kind.decimals()?;
+            let one = finest.checked_mul(10i128.pow(u32::from(decimals)))?;
+            [
+                -power_above(low.checked_neg()?, one)?,
+                power_above(high, one)?,
+            ]
+        }
+    };
+    let [low, high] = ends.map(|units| {
+        let value = value_of(side, units, finest)?;
+        Some((Number::of(side.decl(), &value)?, value))
+    });
+    Some([low?, high?])
+}
+
+/// The smallest of …, -100, -10, -1, 0, 1, 10, 100, … times `one` that is at least `x`.
+fn power_above(x: i128, one: i128) -> Option<i128> {
+    let powers = || std::iter::successors(Some(one), |power| power.checked_mul(10));
+    if x > 0 {
+        powers().find(|power| *power >= x)
+    } else {
+        let below = x.unsigned_abs();
+        let powers = powers().take_while(|power| power.unsigned_abs() <= below);
+        Some(powers.last().map_or(0, |power| -power))
+    }
 }
 
 /// Symlog ticks at ±1, ±10, ±100, … strictly between `low` and `high` (axis positions):
@@ -1925,6 +1995,50 @@ mod tests {
             ["0x0", "0x40", "0x80", "0xc0", "0x100"]
         );
         assert_eq!(labels(&[5, 5], false), ["5"]);
+    }
+
+    /// From one round value to another, whatever is between them.
+    #[test]
+    fn images_have_round_ends() {
+        let ends = |values: &[f64], prec: u8, scale: Scale| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let p = rec.real("p", prec);
+            for (t, v) in (0..).zip(values) {
+                rec.tick(t);
+                rec.set(p, *v);
+            }
+            let w = rec.finish();
+            let view = View::of(Plot::all().scale("p", scale));
+            let side = Side::new(&w, p.id(), &Shown::new(&view, &w, None));
+            let axis = YAxis::with_limits(&[side], &[], true);
+            let labels = axis.ticks[..axis.ends].iter().map(|(_, l)| l.clone());
+            labels.collect::<Vec<_>>()
+        };
+        let linear = |values: &[f64], prec| ends(values, prec, Scale::Linear);
+        assert_eq!(linear(&[0.17, 1.31], 2), ["0.00", "1.50"]);
+        assert_eq!(linear(&[0.21, 1.44], 2), ["0.00", "1.50"], "the same");
+        assert_eq!(linear(&[-0.3, 1.0], 1), ["-0.5", "1.0"]);
+        assert_eq!(linear(&[-7.0, -2.0], 0), ["-8", "-2"]);
+        assert_eq!(linear(&[0.0, 100.0], 0), ["0", "100"], "they are round");
+        assert_eq!(linear(&[5.3], 1), ["5.3"], "a single value stays");
+        let symlog = |values: &[f64], prec| ends(values, prec, Scale::SymLog);
+        assert_eq!(symlog(&[-50.0, 20_000.0], 0), ["-100", "100000"]);
+        assert_eq!(symlog(&[0.0, 1.0], 0), ["0", "1"]);
+        assert_eq!(symlog(&[30.0, 1000.0], 0), ["10", "1000"]);
+        assert_eq!(symlog(&[-300.0, -20.0], 1), ["-1000.0", "-10.0"]);
+        assert_eq!(symlog(&[0.2, 5.0], 1), ["0.0", "10.0"]);
+        // At the end of what a value can be, it isn't rounded.
+        let mut rec = Recorder::new(Timebase::ticks());
+        let n = rec.int::<i128>("n");
+        rec.set(n, i128::MIN);
+        rec.tick(1);
+        rec.set(n, i128::MAX);
+        let w = rec.finish();
+        for scale in [Scale::Linear, Scale::SymLog] {
+            let view = View::of(Plot::all().scale("n", scale));
+            let side = Side::new(&w, n.id(), &Shown::new(&view, &w, None));
+            assert_eq!(YAxis::with_limits(&[side], &[], true).ends, 2);
+        }
     }
 
     /// The axis of an int signal with these values, labels bottom to top.

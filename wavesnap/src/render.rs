@@ -579,6 +579,11 @@ pub fn is_document(text: &str) -> bool {
     text.starts_with(table::MARKDOWN_START) || text.starts_with(svg::SVG_START)
 }
 
+/// Whether an image of [`document`] shows another recording. `false` if it doesn't say so.
+pub(crate) fn shows_another(image: &str, recording: &Recording) -> bool {
+    svg::mark_of(image).is_some_and(|mark| mark != crate::review::mark(recording))
+}
+
 /// The differences between an accepted recording (`old`) and a new one, for a file; `diff` must be
 /// [`diff(old, new)`](crate::diff()). An SVG image of a [drawing](Output::Drawing), an HTML page of a
 /// [text](Output::Text), as Markdown has no colors.

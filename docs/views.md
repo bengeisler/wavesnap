@@ -401,8 +401,8 @@ the change is long merged.
 
 The images are made to be laid over each other, as in the onion skin view of GitHub:
 
-- **What didn't change stays in place.** A tick has a fixed width, so a longer recording only adds to the
-  right. Today, the whole time axis is rescaled. A table can't do this: a new row moves the rows below
+- **What didn't change stays in place.** The width of a tick and the ends of the y-axis have fixed steps, so a
+  recording that is a bit longer only adds to the right. A table can't do this: a new row moves the rows below
   it, and a view side by side suits it better.
 - **A change that isn't visible leaves a sign.** A small mark in the corner, such as `data 3f9a2c`, is a
   hash of the recording. If only the mark differs, the picture doesn't show what changed. The changed
@@ -522,8 +522,8 @@ Each step leaves everything working:
 
 1. Separate data from drawing options: types, comparison, file format.
 2. The list of differences, in the output of failing tests and in the review tool.
-3. The core of the pictures: sections, rows, blocks. `Plot` moves onto it. Still missing: images with a
-   fixed scale and a mark for the data, and the blocks `span` and `band`.
+3. The core of the pictures: sections, rows, blocks. `Plot` moves onto it. Still missing: the blocks `span` and
+   `band`.
 4. `Table`.
 5. Messages with fields, and `Sequence`. Still missing: a solution for very many messages, such as cyclic
    telegrams, of which only the changes matter.

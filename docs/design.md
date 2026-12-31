@@ -201,6 +201,16 @@ differs 1500–1600 ms (by at most 0.1 °C)`. So do units, kinds and the end, wh
 is coarser, and its text is searched and copied, so there every signal that differs has a line, and the
 review tool can zoom.
 
+**What didn't change stays in place**, as GitHub can lay two images over each other. The y-axis goes from one
+round value to another, and the width of a tick has steps (…, 4, 6, 8, 12 pixels, …). So a peak that is a bit
+higher moves nothing else, and a recording that is a bit longer only adds to the right. The scale comes from the
+recording alone, not from the image before it: otherwise, the same snapshot would look different depending on
+who accepted what.
+
+**An image says which data it shows:** `data 3f9a2c` in the corner are six digits of a hash. If only they
+differ between two images, something changed that can't be seen. And if they don't fit the snapshot, the image
+is wrong, after a forgotten commit or a bad merge. Where the test can't write it, as on CI, it fails.
+
 **An image shows the whole recording.** If it has more ticks than the image has pixels, several share one. A
 pulse doesn't vanish that way, as it is still a line. In the terminal it would, so a tick has at least a
 column there, and only a part is shown if necessary.

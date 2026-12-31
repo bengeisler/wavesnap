@@ -558,7 +558,8 @@ pub(super) fn svg(grid: &Grid) -> String {
     for note in &grid.notes {
         y = wrapped(&mut body, MARGIN, y, width, 4.0, note);
     }
-    page(width, y + MARGIN, &body, &format!("{COLORS}{CSS}"))
+    let styles = format!("{COLORS}{CSS}");
+    page(width, y + MARGIN, &body, &styles, grid.mark.as_deref())
 }
 
 /// The explanations of abbreviations. Returns the y below them.
