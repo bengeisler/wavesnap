@@ -8,7 +8,7 @@ use std::process::Command;
 
 use wavesnap::View;
 use wavesnap::format::Snapshot;
-use wavesnap::render::{TermOptions, terminal, terminal_diff};
+use wavesnap::render::{TermOptions, is_document, terminal, terminal_diff};
 
 /// Why a pending snapshot was not accepted or rejected.
 #[derive(Debug)]
@@ -61,23 +61,39 @@ impl Pending {
         !self.accepted.exists()
     }
 
-    /// The image next to the accepted snapshot (`<name>.svg`).
-    fn image(&self) -> PathBuf {
-        self.accepted.with_extension("svg")
+    /// The pictures the accepted snapshot may have: `<name>.svg` or `<name>.md`.
+    fn pictures(&self) -> [PathBuf; 2] {
+        ["svg", "md"].map(|e| self.accepted.with_extension(e))
     }
 
-    /// The image of the pending snapshot (`<name>.svg.new`).
-    fn pending_image(&self) -> PathBuf {
-        self.accepted.with_extension("svg.new")
+    /// The picture of the pending snapshot (`<name>.svg.new` or `<name>.md.new`) and that of the
+    /// accepted one it replaces.
+    fn pending_pictures(&self) -> [(PathBuf, PathBuf); 2] {
+        ["svg", "md"].map(|e| {
+            let new = self.accepted.with_extension(format!("{e}.new"));
+            (new, self.accepted.with_extension(e))
+        })
     }
 
-    /// The image of the differences (`<name>.diff.svg`), while pending.
-    pub(crate) fn diff_image(&self) -> PathBuf {
-        self.accepted.with_extension("diff.svg")
+    /// The pictures of the differences there may be while pending: `<name>.diff.svg` or
+    /// `<name>.diff.html`.
+    pub(crate) fn diff_pictures(&self) -> [PathBuf; 2] {
+        ["svg", "html"].map(|e| self.accepted.with_extension(format!("diff.{e}")))
     }
 
-    /// Replaces the accepted snapshot and its image with the pending ones; removes the diff
-    /// image. Only valid snapshots are accepted, and with `seen` only that file content.
+    /// What the test wrote for a representation that is text, as this tool doesn't have the view: the
+    /// differences as an HTML page, or a new snapshot as Markdown.
+    pub(crate) fn text_picture(&self) -> Option<TextPicture> {
+        let read = |extension| fs::read_to_string(self.accepted.with_extension(extension)).ok();
+        if self.is_new() {
+            read("md.new").map(TextPicture::Markdown)
+        } else {
+            read("diff.html").map(TextPicture::Html)
+        }
+    }
+
+    /// Replaces the accepted snapshot and its picture with the pending ones; removes that of the
+    /// differences. Only valid snapshots are accepted, and with `seen` only that file content.
     ///
     /// The `.wave.new` file is moved last: whatever fails before leaves the snapshot pending.
     pub(crate) fn accept(&self, seen: Option<&str>) -> Result<(), Problem> {
@@ -86,17 +102,30 @@ impl Pending {
             return Err(Problem::Changed);
         }
         parse(&text, &self.shown_new()).map_err(Problem::Invalid)?;
-        remove_if_exists(&self.diff_image()).map_err(Problem::Io)?;
-        if self.pending_image().exists() {
-            fs::rename(self.pending_image(), self.image()).map_err(Problem::Io)?;
+        for picture in self.diff_pictures() {
+            remove_if_exists(&picture).map_err(Problem::Io)?;
+        }
+        for (new, accepted) in self.pending_pictures() {
+            if !new.exists() {
+                continue;
+            }
+            fs::rename(new, &accepted).map_err(Problem::Io)?;
+            // The view may be of another type now.
+            for other in self.pictures().iter().filter(|p| **p != accepted) {
+                if fs::read_to_string(other).is_ok_and(|text| is_document(&text)) {
+                    remove_if_exists(other).map_err(Problem::Io)?;
+                }
+            }
         }
         Ok(fs::rename(&self.new, &self.accepted)?)
     }
 
-    /// Deletes the pending snapshot and its images, the `.wave.new` file last.
+    /// Deletes the pending snapshot and its pictures, the `.wave.new` file last.
     pub(crate) fn reject(&self) -> Result<(), Problem> {
-        remove_if_exists(&self.diff_image()).map_err(Problem::Io)?;
-        remove_if_exists(&self.pending_image()).map_err(Problem::Io)?;
+        let pending = self.pending_pictures().map(|(new, _)| new);
+        for picture in self.diff_pictures().iter().chain(&pending) {
+            remove_if_exists(picture).map_err(Problem::Io)?;
+        }
         Ok(fs::remove_file(&self.new)?)
     }
 
@@ -111,12 +140,12 @@ impl Pending {
         let new = load(&self.new, &self.shown_new())?;
         let mut out = format!("{} ({})\n", self.shown, self.status());
         if let Some(source) = &new.header.source {
-            writeln!(out, "source: {source}").expect("writing to a String");
+            writeln!(out, "source:  {source}").expect("writing to a String");
         }
-        let diff_image = self.diff_image();
-        if diff_image.exists() {
-            let shown = self.shown.trim_end_matches(".wave");
-            writeln!(out, "image:  {shown}.diff.svg").expect("writing to a String");
+        for picture in self.diff_pictures().iter().filter(|p| p.exists()) {
+            let shown =
+                Path::new(&self.shown).with_file_name(picture.file_name().unwrap_or_default());
+            writeln!(out, "picture: {}", shown.display()).expect("writing to a String");
         }
         out.push('\n');
         if self.is_new() {
@@ -143,6 +172,12 @@ impl Pending {
     pub(crate) fn status(&self) -> &'static str {
         if self.is_new() { "new" } else { "changed" }
     }
+}
+
+/// See [`Pending::text_picture`].
+pub(crate) enum TextPicture {
+    Html(String),
+    Markdown(String),
 }
 
 fn remove_if_exists(path: &Path) -> io::Result<()> {
@@ -383,6 +418,33 @@ pub(crate) mod tests {
         assert_eq!(accepted(), snapshot(4));
         assert!(matches!(a.accept(None), Err(Problem::Gone)));
         assert!(matches!(a.reject(), Err(Problem::Gone)));
+    }
+
+    #[test]
+    fn a_picture_of_another_type_replaces_the_old_one() {
+        let dir = TempDir::new("types");
+        let (curves, table) = (View::default(), View::of(wavesnap::Table::of(["pump.on"])));
+        let recording = snapshot(1).parse::<Snapshot>().unwrap().recording;
+        let ours = |view| wavesnap::render::document(&recording, view).text;
+        for name in ["a", "b", "c"] {
+            dir.write(&format!("s/{name}.wave.new"), &snapshot(1));
+            dir.write(&format!("s/{name}.diff.html"), "differences");
+        }
+        dir.write("s/a.md.new", &ours(&table));
+        dir.write("s/a.svg", &ours(&curves));
+        dir.write("s/b.svg.new", &ours(&curves));
+        dir.write("s/b.md", "# My notes about b");
+        dir.write("s/c.md.new", &ours(&table));
+        let found = find(&dir.0).unwrap();
+        found[0].accept(None).unwrap();
+        found[1].accept(None).unwrap();
+        found[2].reject().unwrap();
+        let mut files: Vec<_> = fs::read_dir(dir.0.join("s"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        assert_eq!(files, ["a.md", "a.wave", "b.md", "b.svg", "b.wave"]);
     }
 
     #[test]

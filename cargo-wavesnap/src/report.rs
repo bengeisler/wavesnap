@@ -1,7 +1,7 @@
 //! `cargo wavesnap report`: one self-contained HTML page with all pending snapshots.
 //!
-//! Per snapshot: path, status, source, the image (diff for changed snapshots, the recording for
-//! new ones) with zoom buttons, the line diff of the `.wave` files, and the commands to accept or
+//! Per snapshot: path, status, source, the picture (diff for changed snapshots, the recording for
+//! new ones), images with zoom buttons, the line diff of the `.wave` files, and the commands to accept or
 //! reject it. Images are embedded as `data:` URIs (which also keeps their CSS apart), and the
 //! page has no external resources, so it works offline and can be attached to a CI run.
 
@@ -9,9 +9,10 @@ use std::fmt::Write as _;
 use std::fs;
 
 use wavesnap::View;
-use wavesnap::render::{svg, svg_diff};
+use wavesnap::format::Snapshot;
+use wavesnap::render::{document, document_diff};
 
-use crate::pending::{Pending, load};
+use crate::pending::{Pending, TextPicture, load};
 
 /// Files with more lines than this get no line diff (the table would be too large).
 const MAX_DIFF_LINES: usize = 5000;
@@ -86,24 +87,13 @@ fn entry(html: &mut String, i: usize, p: &Pending) {
             }
         }
     };
-    let image = match &old {
-        Some(old) => {
-            let diff = wavesnap::diff(&old.recording, &new.recording);
-            if diff.is_empty() {
-                html.push_str("<p>No differences to the accepted snapshot.</p>");
-            }
-            svg_diff(&old.recording, &new.recording, &diff, &View::default())
+    match (p.text_picture(), &old) {
+        (Some(TextPicture::Html(page)), Some(_)) => frame(html, &p.shown, &page),
+        (Some(TextPicture::Markdown(text)), _) => {
+            let _ = write!(html, "<pre>{}</pre>", escape(&text));
         }
-        None => svg(&new.recording, &View::default()),
-    };
-    let _ = write!(
-        html,
-        "<div class=\"zoom\"><button data-zoom=\"1\" class=\"on\">1×</button>\
-         <button data-zoom=\"2\">2×</button><button data-zoom=\"4\">4×</button></div>\
-         <div class=\"image\"><img alt=\"recording of {}\" src=\"data:image/svg+xml;base64,{}\"></div>",
-        escape(&p.shown),
-        base64(image.as_bytes())
-    );
+        (_, old) => image(html, &p.shown, old.as_ref(), &new),
+    }
     let old_text = old
         .as_ref()
         .and_then(|_| fs::read_to_string(&p.accepted).ok())
@@ -114,6 +104,40 @@ fn entry(html: &mut String, i: usize, p: &Pending) {
     html.push_str("</details>");
     commands(html, p);
     html.push_str("</section>");
+}
+
+/// The recording, or its differences, as curves.
+fn image(html: &mut String, shown: &str, old: Option<&Snapshot>, new: &Snapshot) {
+    let picture = match old {
+        Some(old) => {
+            let diff = wavesnap::diff(&old.recording, &new.recording);
+            if diff.is_empty() {
+                html.push_str("<p>No differences to the accepted snapshot.</p>");
+            }
+            document_diff(&old.recording, &new.recording, &diff, &View::default())
+        }
+        None => document(&new.recording, &View::default()),
+    };
+    let _ = write!(
+        html,
+        "<div class=\"zoom\"><button data-zoom=\"1\" class=\"on\">1×</button>\
+         <button data-zoom=\"2\">2×</button><button data-zoom=\"4\">4×</button></div>\
+         <div class=\"image\"><img alt=\"recording of {}\" src=\"data:image/svg+xml;base64,{}\"></div>",
+        escape(shown),
+        base64(picture.text.as_bytes())
+    );
+}
+
+/// A page that the test wrote, in a frame of its own: its styles stay apart, and scripts don't run.
+fn frame(html: &mut String, shown: &str, page: &str) {
+    let lines = page.matches("<tr").count() + page.matches("<p").count();
+    let _ = write!(
+        html,
+        "<iframe sandbox title=\"differences of {}\" style=\"height:{}px\" srcdoc=\"{}\"></iframe>",
+        escape(shown),
+        (40 + 28 * lines).min(800),
+        escape(page)
+    );
 }
 
 /// The accept and reject commands, with copy buttons.
@@ -244,7 +268,7 @@ const STYLE: &str = "\
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}\
 header,main,nav,.empty{max-width:1200px;margin:0 auto;padding:0 24px}header{padding-top:24px}h1{margin:0;font-size:22px}\
 header p,.source{color:var(--muted);margin:4px 0}nav ul{list-style:none;padding:0}nav a{color:inherit;text-decoration:none;font-family:ui-monospace,monospace}\
-section{border:1px solid var(--line);border-radius:8px;padding:16px;margin:24px 0}h2{font:600 15px ui-monospace,monospace;margin:0 0 4px}\
+iframe{display:block;width:100%;border:1px solid var(--line);border-radius:6px;margin:8px 0;resize:vertical}section{border:1px solid var(--line);border-radius:8px;padding:16px;margin:24px 0}h2{font:600 15px ui-monospace,monospace;margin:0 0 4px}\
 .badge{display:inline-block;font:600 11px system-ui;padding:1px 6px;border-radius:10px;color:var(--bg);vertical-align:middle}\
 .badge.new{background:var(--new)}.badge.changed{background:var(--changed)}\
 .image{overflow-x:auto;border:1px solid var(--line);border-radius:6px;margin:8px 0}.image img{display:block;width:100%}\
@@ -335,6 +359,22 @@ mod tests {
             !html.contains("http://") && !html.contains("https://"),
             "no external resources"
         );
+    }
+
+    /// Only the test has the view, so its table is shown instead of curves.
+    #[test]
+    fn tables_come_from_the_test() {
+        let dir = TempDir::new("report-table");
+        dir.write("s/a.wave", &snapshot(2));
+        dir.write("s/a.wave.new", &snapshot(3));
+        dir.write("s/a.diff.html", "<table><tr><td>\"x\"</td></tr></table>");
+        dir.write("s/b.wave.new", &snapshot(3));
+        dir.write("s/b.md.new", "| at | a<b |\n");
+        let html = report(&find(&dir.0).unwrap());
+        assert!(html.contains("<iframe sandbox "));
+        assert!(html.contains("srcdoc=\"&lt;table&gt;&lt;tr&gt;&lt;td&gt;&quot;x&quot;"));
+        assert!(html.contains("<pre>| at | a&lt;b |\n</pre>"));
+        assert!(!html.contains("<img"));
     }
 
     #[test]

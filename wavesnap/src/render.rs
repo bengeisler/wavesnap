@@ -1,5 +1,28 @@
-//! Drawing recordings and diffs: as text for the terminal ([`terminal`], [`terminal_diff`]) and
-//! as SVG images ([`svg()`], [`svg_diff`]). Both draw the same plots; the terminal version:
+//! Drawing recordings and diffs: for the terminal ([`terminal`], [`terminal_diff`]) and as files
+//! ([`document`], [`document_diff`]).
+//!
+//! # Text
+//!
+//! A [representation](crate::Representation) that is [text](Output::Text) is a table, with notes below:
+//!
+//! ```text
+//! at       for               step   heater
+//! 0 ms     300 ms            Idle   0
+//! 300 ms   800 ms → 1000 ms  Fill   0
+//! 1300 ms  400 ms            Drain  0 → 1
+//! ```
+//!
+//! - As a file, it is Markdown, and its differences are an HTML page.
+//! - **Diffs:** rows are matched by their [key](crate::Cut), and cells that differ show the accepted
+//!   and the new value. When a row starts is not compared: if one takes longer, all later ones start
+//!   later. Rows that are gone or new have a `-` or `+` in front.
+//! - Below stand the signals that differ, unless the table shows all their values.
+//! - The terminal shows at most 100 rows, and in a diff only those near a difference. It says how many
+//!   it leaves out.
+//!
+//! # Drawings
+//!
+//! Curves are drawn as SVG images, or like this:
 //!
 //! ```text
 //! pump.on    accepted    1 ┤      ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒
@@ -60,6 +83,7 @@ mod plot;
 pub(crate) use plot::value_text;
 mod summary;
 mod svg;
+mod table;
 mod term;
 
 use std::io::IsTerminal;
@@ -67,8 +91,10 @@ use std::ops::Range;
 
 use crate::diff::Diff;
 use crate::recording::Recording;
+use crate::representation::Output;
 use crate::time::Tick;
 use crate::view::View;
+use table::Grid;
 
 /// How to draw for the terminal. Start from [`default`](Self::default) or
 /// [`from_env`](Self::from_env) and change what you need; every field has a method of the same
@@ -261,7 +287,7 @@ impl TermOptions {
 /// ```
 #[must_use]
 pub fn terminal(recording: &Recording, view: &View, opts: &TermOptions) -> String {
-    term::recording(recording, view, opts).to_string()
+    draw(recording, view, opts).to_string()
 }
 
 /// Draws the differences between an accepted recording (`old`) and a new one; `diff` must be
@@ -328,7 +354,7 @@ pub fn terminal_diff(
     view: &View,
     opts: &TermOptions,
 ) -> String {
-    term::diff(old, new, diff, view, opts).to_string()
+    draw_diff(old, new, diff, view, opts).to_string()
 }
 
 /// A terminal drawing in parts, for interactive views that scroll the plots but keep the time
@@ -399,7 +425,10 @@ impl std::fmt::Display for Drawing {
 /// [`terminal`] in parts, see [`Drawing`].
 #[must_use]
 pub fn draw(recording: &Recording, view: &View, opts: &TermOptions) -> Drawing {
-    term::recording(recording, view, opts)
+    match view.representation().output() {
+        Output::Text => Grid::of_recording(recording, view).terminal(opts),
+        Output::Drawing => term::recording(recording, view, opts),
+    }
 }
 
 /// [`terminal_diff`] in parts, see [`Drawing`].
@@ -441,36 +470,82 @@ pub fn draw_diff(
     view: &View,
     opts: &TermOptions,
 ) -> Drawing {
-    term::diff(old, new, diff, view, opts)
+    match view.representation().output() {
+        Output::Text => Grid::of_diff(old, new, diff, view).terminal(opts),
+        Output::Drawing => term::diff(old, new, diff, view, opts),
+    }
 }
 
-/// Draws a recording as an SVG image: the same plots as [`terminal`], as vector
-/// graphics. The output is deterministic, so it can be committed next to the snapshot.
+/// A picture as a file, from [`document`] or [`document_diff`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Document {
+    /// The extension of the file: `svg`, `md` or `html`.
+    pub extension: &'static str,
+    /// The content of the file.
+    pub text: String,
+}
+
+impl Document {
+    fn new(extension: &'static str, text: String) -> Self {
+        Self { extension, text }
+    }
+}
+
+/// The picture of a recording for a file next to its snapshot: an SVG image of a
+/// [drawing](Output::Drawing), Markdown of a [text](Output::Text).
+///
+/// Equal input gives identical text, so the file only changes when the picture does.
 ///
 /// ```
-/// use wavesnap::render::svg;
-/// use wavesnap::{Recorder, Timebase, View};
+/// use wavesnap::render::document;
+/// use wavesnap::{Recorder, Table, Timebase, View};
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// let on = rec.bool("pump.on");
+/// rec.set(on, false);
 /// rec.tick(3);
 /// rec.set(on, true);
-/// let image = svg(&rec.finish(), &View::default());
-/// assert!(image.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
-/// assert!(image.contains(">pump.on</text>"));
+/// let recording = rec.finish();
+///
+/// let image = document(&recording, &View::default());
+/// assert_eq!(image.extension, "svg");
+/// assert!(image.text.contains(">pump.on</text>"));
+///
+/// let table = document(&recording, &View::of(Table::of(["pump.on"])));
+/// assert_eq!(table.extension, "md");
+/// assert_eq!(table.text, "\
+/// <!-- written by wavesnap -->
+///
+/// | at | for | pump.on |
+/// |---|---|---|
+/// | tick 0 | 3 ticks | 0 |
+/// | tick 3 | to the end | 1 |
+/// ");
 /// ```
 #[must_use]
-pub fn svg(recording: &Recording, view: &View) -> String {
-    svg::recording(recording, view)
+pub fn document(recording: &Recording, view: &View) -> Document {
+    match view.representation().output() {
+        Output::Text => Document::new("md", Grid::of_recording(recording, view).markdown()),
+        Output::Drawing => Document::new("svg", svg::recording(recording, view)),
+    }
 }
 
-/// Draws the differences between an accepted recording (`old`) and a new one as an SVG image;
-/// `diff` must be [`diff(old, new)`](crate::diff()). Accepted values are drawn thick and gray,
-/// new ones on top, and the ticks where they differ are shaded red.
+/// Whether this file starts like those of [`document`]. A Markdown file next to a snapshot may be
+/// someone's notes. For `cargo wavesnap`.
+#[doc(hidden)]
+#[must_use]
+pub fn is_document(text: &str) -> bool {
+    text.starts_with(table::MARKDOWN_START) || text.starts_with(svg::SVG_START)
+}
+
+/// The differences between an accepted recording (`old`) and a new one, for a file; `diff` must be
+/// [`diff(old, new)`](crate::diff()). An SVG image of a [drawing](Output::Drawing), an HTML page of a
+/// [text](Output::Text), as Markdown has no colors.
 ///
 /// ```
-/// use wavesnap::render::svg_diff;
-/// use wavesnap::{Recorder, Timebase, View, diff};
+/// use wavesnap::render::document_diff;
+/// use wavesnap::{Recorder, Table, Timebase, View, diff};
 ///
 /// fn record(start: u64) -> wavesnap::Recording {
 ///     let mut rec = Recorder::new(Timebase::ticks());
@@ -482,10 +557,20 @@ pub fn svg(recording: &Recording, view: &View) -> String {
 ///     rec.finish()
 /// }
 /// let (old, new) = (record(3), record(5));
-/// let image = svg_diff(&old, &new, &diff(&old, &new), &View::default());
-/// assert!(image.contains(r#"class="differs""#));
+/// let d = diff(&old, &new);
+///
+/// let image = document_diff(&old, &new, &d, &View::default());
+/// assert_eq!(image.extension, "svg");
+/// assert!(image.text.contains(r#"class="differs""#));
+///
+/// let page = document_diff(&old, &new, &d, &View::of(Table::of(["pump.on"])));
+/// assert_eq!(page.extension, "html");
+/// assert!(page.text.contains("<del>3 ticks</del> <ins>5 ticks</ins>"));
 /// ```
 #[must_use]
-pub fn svg_diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> String {
-    svg::diff(old, new, diff, view)
+pub fn document_diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> Document {
+    match view.representation().output() {
+        Output::Text => Document::new("html", Grid::of_diff(old, new, diff, view).html()),
+        Output::Drawing => Document::new("svg", svg::diff(old, new, diff, view)),
+    }
 }

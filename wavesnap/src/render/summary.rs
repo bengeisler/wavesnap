@@ -1,6 +1,7 @@
 //! The lines below a drawing of differences: which signals differ, and where. They are made from the
 //! data alone, so they also name what a view leaves out and what is too small to see.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use super::plot::{TimeLabels, kind_text, log_line, one_line, quoted, same_type, timebase_text};
@@ -13,8 +14,14 @@ use crate::value::{Value, format_fixed};
 /// A line names at most this many stretches.
 const MAX_SPANS: usize = 5;
 
-/// Everything in `diff(old, new)`, at least one line per differing signal.
-pub(super) fn summary(old: &Recording, new: &Recording, diff: &Diff) -> Vec<String> {
+/// Everything in `diff(old, new)`, at least one line per differing signal. Where the values of the
+/// signals in `visible` differ is left out, as the picture shows it.
+pub(super) fn summary(
+    old: &Recording,
+    new: &Recording,
+    diff: &Diff,
+    visible: &HashSet<&str>,
+) -> Vec<String> {
     let labels = TimeLabels::new(new.timebase(), old.end().max(new.end()));
     let mut lines = Vec::new();
     for signal in &diff.signals {
@@ -33,7 +40,7 @@ pub(super) fn summary(old: &Recording, new: &Recording, diff: &Diff) -> Vec<Stri
                     };
                     lines.push(format!("{path}: unit {} → {}", text(from), text(to)));
                 }
-                if !spans.is_empty() {
+                if !spans.is_empty() && !visible.contains(path) {
                     let most = match unit {
                         None => largest_difference(old, new, path, spans),
                         Some(_) => None,
@@ -143,7 +150,7 @@ mod tests {
     use crate::{Recorder, diff};
 
     fn lines(old: &Recording, new: &Recording) -> Vec<String> {
-        summary(old, new, &diff(old, new))
+        summary(old, new, &diff(old, new), &HashSet::new())
     }
 
     /// `temp` in °C with `values` per tick, 100 ms each.

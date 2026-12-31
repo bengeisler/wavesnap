@@ -48,9 +48,9 @@ const MIN_TIME_GAP: f64 = 48.0;
 
 /// Light and dark colors, as CSS custom properties. One hue for the data, as every plot shows one
 /// signal: color says only what is new (blue), accepted (gray), and different (red).
-const LIGHT: &str = "--ws-bg:#ffffff;--ws-fg:#191919;--ws-muted:#666666;--ws-grid:#e7e7e7;\
+pub(super) const LIGHT: &str = "--ws-bg:#ffffff;--ws-fg:#191919;--ws-muted:#666666;--ws-grid:#e7e7e7;\
 --ws-new:#2370cd;--ws-old:#8a8a8a;--ws-diff:#dc3c3d";
-const DARK: &str = "--ws-bg:#191919;--ws-fg:#efefef;--ws-muted:#9c9c9c;--ws-grid:#303030;\
+pub(super) const DARK: &str = "--ws-bg:#191919;--ws-fg:#efefef;--ws-muted:#9c9c9c;--ws-grid:#303030;\
 --ws-new:#519ced;--ws-old:#8a8a8a;--ws-diff:#eb6263";
 
 /// Every selector is scoped to the root's `wavesnap` class, so an SVG inlined into a page
@@ -203,6 +203,9 @@ fn plot_start(picture: &Picture, tracks: &[(&Track, Vec<PlotSpec>)]) -> f64 {
     MARGIN + label_chars as f64 * CHAR + 16.0 + y_label_chars as f64 * CHAR + 8.0
 }
 
+/// How every image starts, by which wavesnap knows that it wrote it.
+pub(super) const SVG_START: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" class=\"wavesnap\"";
+
 /// The whole SVG document.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 fn draw(picture: &Picture, legend: bool) -> String {
@@ -286,7 +289,7 @@ fn draw(picture: &Picture, legend: bool) -> String {
         // Half a pixel off, as lines 1 px wide on whole coordinates are sharp then.
         // The line break after the root tag makes the SVG one raw HTML block in Markdown, so it
         // can be inlined into rustdoc with `#[doc = include_str!(..)]`.
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" class=\"wavesnap\" width=\"{w}\" height=\"{h}\" \
+        "{SVG_START} width=\"{w}\" height=\"{h}\" \
          viewBox=\"-0.5 -0.5 {w} {h}\" style=\"max-width:100%;height:auto\">",
         w = n(width),
         h = n(height),
@@ -850,7 +853,7 @@ fn round1(x: f64) -> f64 {
 }
 
 /// XML text and attribute escaping. Characters XML doesn't allow become `�`.
-fn escape(s: &str) -> String {
+pub(super) fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {

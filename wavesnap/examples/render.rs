@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use wavesnap::render::{TermOptions, svg, svg_diff, terminal, terminal_diff};
+use wavesnap::render::{TermOptions, document, document_diff, terminal, terminal_diff};
 use wavesnap::{Edge, Plot, Radix, Recorder, Recording, Scale, Timebase, View, diff};
 
 /// A pump that starts at `start`: level ramps up, pressure jumps, flow spans decades.
@@ -98,11 +98,14 @@ fn main() {
     std::fs::create_dir_all(&dir).expect("create target/wavesnap-demo");
     let diff = diff(&accepted, &new);
     for (name, image) in [
-        ("pump.svg", svg(&accepted, &view)),
-        ("pump.diff.svg", svg_diff(&accepted, &new, &diff, &view)),
+        ("pump.svg", document(&accepted, &view)),
+        (
+            "pump.diff.svg",
+            document_diff(&accepted, &new, &diff, &view),
+        ),
     ] {
         let path = dir.join(name);
-        std::fs::write(&path, image).expect("write image");
+        std::fs::write(&path, image.text).expect("write image");
         println!("\nwrote {}", path.canonicalize().unwrap_or(path).display());
     }
 }

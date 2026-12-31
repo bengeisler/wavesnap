@@ -37,21 +37,23 @@ cargo install cargo-wavesnap
 1. Write a test like the one above and run `cargo test`. It fails, as there is no accepted
    snapshot yet, and writes one for review.
 2. `cargo wavesnap review` shows it; press `a` to accept.
-3. Commit the `.wave` and `.svg` files in `snapshots/`. Add the files that only exist while a
+3. Commit the `.wave`, `.svg` and `.md` files in `snapshots/`. Add the files that only exist while a
    snapshot waits for review to `.gitignore`:
 
    ```gitignore
    *.wave.new
    *.svg.new
+   *.md.new
    *.diff.svg
+   *.diff.html
    ```
 
 On CI (`CI` is set) nothing is written: a missing or different snapshot just fails the test.
 
 ## Crates
 
-- [`wavesnap`](wavesnap): recording, the `.wave` format, comparison, terminal and SVG
-  rendering, `assert_snapshot`.
+- [`wavesnap`](wavesnap): recording, the `.wave` format, comparison, plots and tables,
+  `assert_snapshot`.
 - [`cargo-wavesnap`](cargo-wavesnap): `cargo wavesnap pending | review | accept | reject |
   report | show | diff`.
 

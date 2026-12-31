@@ -1,0 +1,18 @@
+---
+source: wavesnap/src/render/table.rs
+expression: grid.html()
+---
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Fill, heat, drain</title><style>:root{--ws-bg:#ffffff;--ws-fg:#191919;--ws-muted:#666666;--ws-grid:#e7e7e7;--ws-new:#2370cd;--ws-old:#8a8a8a;--ws-diff:#dc3c3d}@media (prefers-color-scheme:dark){:root{--ws-bg:#191919;--ws-fg:#efefef;--ws-muted:#9c9c9c;--ws-grid:#303030;--ws-new:#519ced;--ws-old:#8a8a8a;--ws-diff:#eb6263}}body{margin:12px;background:var(--ws-bg);color:var(--ws-fg);font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}p{margin:4px 0}.muted,th{color:var(--ws-muted);font-weight:400}table{border-collapse:collapse;margin:8px 0}th,td{text-align:left;padding:3px 20px 3px 8px;border-bottom:1px solid var(--ws-grid);white-space:pre}th{border-color:var(--ws-muted)}del{color:var(--ws-old)}ins{color:var(--ws-new);font-weight:600;text-decoration:none}.differs{background:color-mix(in srgb,var(--ws-diff) 10%,transparent)}.key{display:inline-block;width:20px;height:12px;margin-left:12px;background:color-mix(in srgb,var(--ws-diff) 10%,transparent)}.muted ins{margin-left:12px}</style></head><body>
+<p>Fill, heat, drain</p>
+<p class="muted"><del>0</del> accepted <ins>1</ins> new <span class="key"></span> differs</p>
+<table>
+<tr><th>at</th><th>for</th><th>step</th><th>valve</th><th>heater</th></tr>
+<tr><td class="muted">0 ms</td><td>300 ms</td><td>Idle</td><td>0</td><td>0</td></tr>
+<tr><td class="muted">300 ms</td><td class="differs"><del>800 ms</del> <ins>1000 ms</ins></td><td>Fill</td><td>1</td><td>0</td></tr>
+<tr><td class="muted">1300 ms</td><td>1000 ms</td><td>Heat</td><td>0</td><td>1</td></tr>
+<tr><td class="muted">2300 ms</td><td>400 ms</td><td>Drain</td><td>0</td><td class="differs"><del>0</del> <ins>1</ins></td></tr>
+<tr><td class="muted">2700 ms</td><td>to the end</td><td>Idle</td><td>0</td><td>0</td></tr>
+</table>
+<p class="muted">level: differs 1100–1300 ms (by at most 4.0 l)</p>
+</body></html>

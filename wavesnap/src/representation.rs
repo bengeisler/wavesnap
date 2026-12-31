@@ -1,0 +1,646 @@
+//! The interface for representations: [`Representation`] and what it works with. The included ones
+//! ([`Plot`](crate::Plot), [`Table`](crate::Table)) use nothing else.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use std::ops::Range;
+
+use crate::annotation::{Annotation, AnnotationKind, Edge, resolve};
+use crate::recording::Recording;
+use crate::render::value_text;
+use crate::signal::{Kind, SignalId};
+use crate::time::Tick;
+use crate::view::{Interpolation, Look, Radix, Scale, one_line};
+
+/// A way to show a recording, such as [`Plot`](crate::Plot) and [`Table`](crate::Table), or one of
+/// your own.
+///
+/// It answers two questions: where does a new [`Section`] start, and what does it show? It only names
+/// what to show. wavesnap reads the values and writes them, marks what changed, and names what isn't
+/// shown. So a representation can be confusing, but it can't show a wrong value, and it can't hide
+/// that a signal differs.
+///
+/// ```
+/// use wavesnap::{Cut, Recorder, Recording, Representation, Row, Section, Timebase, View};
+/// use wavesnap::render::{TermOptions, terminal};
+///
+/// /// One row per step, with the levels as bars.
+/// #[derive(Debug)]
+/// struct Tank;
+///
+/// impl Representation for Tank {
+///     fn sections(&self, recording: &Recording) -> Vec<Cut> {
+///         recording.cuts_at_changes(["step"])
+///     }
+///
+///     fn draw(&self, _: &Section, row: &mut Row) {
+///         row.start();
+///         row.value("step");
+///         row.bar("level", 0.0, 10.0);
+///     }
+/// }
+///
+/// let mut rec = Recorder::new(Timebase::ticks());
+/// let step = rec.enumeration("step", ["Idle", "Fill", "Drain"]);
+/// let level = rec.int::<u8>("level");
+/// for (t, (s, l)) in [("Idle", 0), ("Fill", 3), ("Fill", 7), ("Drain", 7)].into_iter().enumerate() {
+///     rec.tick(t as u64);
+///     rec.set(step, s);
+///     rec.set(level, l);
+/// }
+/// let text = terminal(&rec.finish(), &View::of(Tank), &TermOptions::default());
+/// assert_eq!(text.lines().collect::<Vec<_>>(), [
+///     "at      step   level",
+///     "tick 0  Idle   ░░░░░░░░░░ 0",
+///     "tick 1  Fill   ███████░░░ … 7",
+///     "tick 3  Drain  ███████░░░ 7",
+///     "shown in part: level",
+/// ]);
+/// ```
+///
+/// The accepted recording is drawn with today's representation as well. It may lack signals that the
+/// test records by now, so don't rely on them when looking at the data.
+///
+/// This interface may still change before 1.0.
+pub trait Representation: fmt::Debug + Send + Sync {
+    /// Whether it is text or a drawing. Always the same for a representation, as it decides the type of
+    /// the file next to the snapshot.
+    fn output(&self) -> Output {
+        Output::Text
+    }
+
+    /// Where sections start, in any order. There is always one at tick 0, and each goes on to the
+    /// next, so every tick is in exactly one. By default, the whole recording is one section.
+    fn sections(&self, recording: &Recording) -> Vec<Cut> {
+        let _ = recording;
+        Vec::new()
+    }
+
+    /// Shows a section, by adding blocks to `row`.
+    fn draw(&self, section: &Section, row: &mut Row);
+
+    /// Whether its options fit the recording. The test panics with the message if they don't. That
+    /// the signals in `row` exist is checked anyway.
+    ///
+    /// # Errors
+    /// What doesn't fit.
+    fn check(&self, recording: &Recording) -> Result<(), String> {
+        let _ = recording;
+        Ok(())
+    }
+}
+
+/// What a [`Representation`] consists of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Output {
+    /// Rows of cells: a Markdown file next to the snapshot. A row can have [`start`](Row::start),
+    /// [`duration`](Row::duration), [`value`](Row::value), [`last`](Row::last), [`bar`](Row::bar) and
+    /// [`note`](Row::note).
+    Text,
+    /// Curves over time: an SVG image next to the snapshot. It can have [`curve`](Row::curve),
+    /// [`marker`](Row::marker) and [`ruler`](Row::ruler). They always span the whole recording, so
+    /// sections make no difference yet.
+    Drawing,
+}
+
+/// Where a [`Section`] starts.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Cut {
+    tick: Tick,
+    key: Box<str>,
+}
+
+impl Cut {
+    /// A section that starts at `tick`. In a picture of differences, it is compared with one of the
+    /// accepted recording that has the same `key`, such as the name of a step. So keys needn't be
+    /// unique. With a bad key, more rows than necessary are shown as gone and new.
+    #[must_use]
+    pub fn new(tick: Tick, key: impl Into<Box<str>>) -> Self {
+        Self {
+            tick,
+            key: key.into(),
+        }
+    }
+}
+
+impl Recording {
+    /// A cut at every change of one of these signals, and at tick 0. The name of a group stands for
+    /// all its signals. The key is the value of the first signal.
+    ///
+    /// ```
+    /// use wavesnap::{Cut, Recorder, Tick, Timebase};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// let step = rec.enumeration("step", ["Idle", "Fill"]);
+    /// let valve = rec.bool("valve");
+    /// rec.set(step, "Idle");
+    /// rec.set(valve, false);
+    /// rec.tick(3);
+    /// rec.set(step, "Fill");
+    /// rec.tick(5);
+    /// rec.set(valve, true);
+    /// assert_eq!(rec.finish().cuts_at_changes(["step", "valve"]), [
+    ///     Cut::new(Tick(0), "Idle"),
+    ///     Cut::new(Tick(3), "Fill"),
+    ///     Cut::new(Tick(5), "Fill"),
+    /// ]);
+    /// ```
+    #[must_use]
+    pub fn cuts_at_changes<S: AsRef<str>>(&self, signals: impl IntoIterator<Item = S>) -> Vec<Cut> {
+        let ids: Vec<SignalId> = (self.expand(signals).iter())
+            .filter_map(|path| self.lookup(path))
+            .collect();
+        let mut ticks: Vec<Tick> = ids
+            .iter()
+            .flat_map(|id| self.trace(*id).changes().iter().map(|(t, _)| *t))
+            .chain([Tick(0)])
+            .collect();
+        ticks.sort_unstable();
+        ticks.dedup();
+        let key = |tick| {
+            ids.first().map_or_else(String::new, |id| {
+                value_text(self.decl(*id), Radix::Dec, self.value_at(*id, tick))
+            })
+        };
+        ticks.into_iter().map(|t| Cut::new(t, key(t))).collect()
+    }
+
+    /// The paths of the signals that `names` stand for, each once: a signal itself, or all signals of
+    /// a group. A name that is neither stays as it is, so that it is reported when it is shown.
+    ///
+    /// ```
+    /// use wavesnap::{Recorder, Timebase};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// rec.bool("pump.on");
+    /// rec.int::<u8>("pump.level");
+    /// rec.bool("alarm");
+    /// assert_eq!(rec.finish().expand(["alarm", "pump"]), ["alarm", "pump.on", "pump.level"]);
+    /// ```
+    #[must_use]
+    pub fn expand<S: AsRef<str>>(&self, names: impl IntoIterator<Item = S>) -> Vec<String> {
+        let mut paths = Vec::new();
+        let mut known = HashSet::new();
+        for name in names {
+            let name = name.as_ref();
+            let mut found = (self.signals().iter())
+                .map(|d| d.path.as_str())
+                .filter(|path| selects(name, path))
+                .peekable();
+            if found.peek().is_none() && known.insert(name.to_owned()) {
+                paths.push(name.to_owned());
+            }
+            for path in found {
+                if known.insert(path.to_owned()) {
+                    paths.push(path.to_owned());
+                }
+            }
+        }
+        paths
+    }
+}
+
+/// Whether `name` is `path` or one of its groups.
+pub(crate) fn selects(name: &str, path: &str) -> bool {
+    path.strip_prefix(name)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// A stretch of a recording, from one [`Cut`] to the next. A representation can look at the data to
+/// decide what to show.
+#[derive(Debug)]
+pub struct Section<'a> {
+    recording: &'a Recording,
+    ticks: Range<Tick>,
+    key: Box<str>,
+}
+
+impl<'a> Section<'a> {
+    /// The whole recording.
+    #[must_use]
+    pub fn recording(&self) -> &'a Recording {
+        self.recording
+    }
+
+    /// The first tick.
+    #[must_use]
+    pub fn start(&self) -> Tick {
+        self.ticks.start
+    }
+
+    /// The tick after the last one.
+    #[must_use]
+    pub fn end(&self) -> Tick {
+        self.ticks.end
+    }
+
+    /// The key of its [`Cut`]; empty at tick 0 without a cut there.
+    #[must_use]
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+}
+
+/// What a [`Section`] shows: blocks, in the order in which they are added.
+///
+/// All of them name a signal by its path. If it isn't there, the test panics; if only the accepted
+/// recording lacks it, it is shown as missing.
+#[derive(Debug, Default)]
+pub struct Row {
+    blocks: Vec<Block>,
+}
+
+impl Row {
+    /// When the section starts.
+    pub fn start(&mut self) {
+        self.blocks.push(Block::Start);
+    }
+
+    /// How long the section lasts. The last one goes on to the end of the recording.
+    pub fn duration(&mut self) {
+        self.blocks.push(Block::Duration);
+    }
+
+    /// The value of a signal when the section starts, followed by `…` if it changes later on.
+    pub fn value(&mut self, signal: &str) {
+        self.blocks.push(Block::Value(signal.into()));
+    }
+
+    /// The value of a signal when the section ends, after a `…` if it was another one before.
+    pub fn last(&mut self, signal: &str) {
+        self.blocks.push(Block::Last(signal.into()));
+    }
+
+    /// Like [`last`](Self::last), with a bar that is empty at `low` and full at `high`. For ints and
+    /// reals.
+    pub fn bar(&mut self, signal: &str, low: f64, high: f64) {
+        self.blocks.push(Block::Bar {
+            signal: signal.into(),
+            low,
+            high,
+        });
+    }
+
+    /// A text of your own in the column `name`. It is in italics, so that nobody takes it for data.
+    ///
+    /// # Panics
+    /// If `name` or `text` contains a line break or other control character.
+    #[track_caller]
+    pub fn note(&mut self, name: &str, text: &str) {
+        self.blocks.push(Block::Note {
+            name: one_line("note", name),
+            text: one_line("note", text),
+        });
+    }
+
+    /// The course of a signal.
+    ///
+    /// ```
+    /// # use wavesnap::Row;
+    /// # let row = &mut Row::default();
+    /// row.curve("tank.level").guide("tank.limit");
+    /// ```
+    pub fn curve(&mut self, signal: &str) -> Curve<'_> {
+        self.blocks.push(Block::Curve(CurveBlock {
+            signal: signal.into(),
+            look: Look::default(),
+            guides: Vec::new(),
+        }));
+        match self.blocks.last_mut() {
+            Some(Block::Curve(block)) => Curve { block },
+            _ => unreachable!("just added"),
+        }
+    }
+
+    /// Marks every occurrence of `at` above the curves.
+    ///
+    /// # Panics
+    /// If `label` contains a line break or other control character.
+    #[track_caller]
+    pub fn marker(&mut self, label: &str, at: Edge) {
+        self.annotate(label, AnnotationKind::Marker(at));
+    }
+
+    /// Measures from each occurrence of `from` to the next occurrence of `to`, unless `from` occurs
+    /// again first.
+    ///
+    /// # Panics
+    /// If `label` contains a line break or other control character.
+    #[track_caller]
+    pub fn ruler(&mut self, label: &str, from: Edge, to: Edge) {
+        self.annotate(label, AnnotationKind::Ruler(from, to));
+    }
+
+    #[track_caller]
+    fn annotate(&mut self, label: &str, kind: AnnotationKind) {
+        let label = one_line("label", label);
+        self.blocks
+            .push(Block::Annotation(Annotation { label, kind }));
+    }
+}
+
+/// Options of a [`Row::curve`].
+#[derive(Debug)]
+pub struct Curve<'a> {
+    block: &'a mut CurveBlock,
+}
+
+#[allow(
+    clippy::return_self_not_must_use,
+    clippy::must_use_candidate,
+    reason = "the options are set in the row"
+)]
+impl Curve<'_> {
+    /// The y-axis of an int or real signal.
+    pub fn scale(self, scale: Scale) -> Self {
+        self.block.look.scale = scale;
+        self
+    }
+
+    /// How the values of an int or real signal are connected.
+    pub fn interpolation(self, interpolation: Interpolation) -> Self {
+        self.block.look.interpolation = interpolation;
+        self
+    }
+
+    /// Draws `signal` as a dashed line in the same plot, such as a limit. Both are ints or reals.
+    pub fn guide(self, signal: &str) -> Self {
+        self.block.guides.push(signal.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum Block {
+    Start,
+    Duration,
+    Value(Box<str>),
+    Last(Box<str>),
+    Bar {
+        signal: Box<str>,
+        low: f64,
+        high: f64,
+    },
+    Note {
+        name: Box<str>,
+        text: Box<str>,
+    },
+    Curve(CurveBlock),
+    Annotation(Annotation),
+}
+
+impl Block {
+    /// What it is called, and where it belongs.
+    fn describe(&self) -> (&'static str, Output) {
+        match self {
+            Block::Start => ("start", Output::Text),
+            Block::Duration => ("duration", Output::Text),
+            Block::Value(_) => ("value", Output::Text),
+            Block::Last(_) => ("last", Output::Text),
+            Block::Bar { .. } => ("bar", Output::Text),
+            Block::Note { .. } => ("note", Output::Text),
+            Block::Curve(_) => ("curve", Output::Drawing),
+            Block::Annotation(a) => match a.kind {
+                AnnotationKind::Marker(_) => ("marker", Output::Drawing),
+                AnnotationKind::Ruler(..) => ("ruler", Output::Drawing),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CurveBlock {
+    signal: Box<str>,
+    /// Without the radix, which belongs to the view.
+    look: Look,
+    guides: Vec<Box<str>>,
+}
+
+/// A row with the ticks it covers.
+#[derive(Debug, Clone)]
+pub(crate) struct Laid {
+    pub(crate) ticks: Range<Tick>,
+    pub(crate) key: Box<str>,
+    pub(crate) blocks: Vec<Block>,
+}
+
+/// The rows of a representation for `recording`: without gaps or overlaps, whatever it returns.
+pub(crate) fn lay_out(representation: &dyn Representation, recording: &Recording) -> Vec<Laid> {
+    let end = recording.end();
+    let mut cuts = representation.sections(recording);
+    cuts.retain(|c| c.tick < end);
+    // Stable: of several at one tick, the first counts.
+    cuts.sort_by_key(|c| c.tick);
+    cuts.dedup_by_key(|c| c.tick);
+    if cuts.first().is_none_or(|c| c.tick != Tick(0)) {
+        cuts.insert(0, Cut::new(Tick(0), ""));
+    }
+    let ends: Vec<Tick> = (cuts.iter().skip(1).map(|c| c.tick)).chain([end]).collect();
+    cuts.into_iter()
+        .zip(ends)
+        .map(|(cut, end)| {
+            let section = Section {
+                recording,
+                ticks: cut.tick..end,
+                key: cut.key,
+            };
+            let mut row = Row::default();
+            representation.draw(&section, &mut row);
+            Laid {
+                ticks: section.ticks,
+                key: section.key,
+                blocks: row.blocks,
+            }
+        })
+        .collect()
+}
+
+/// Checks that every block fits the recording and the representation's output.
+pub(crate) fn check(
+    representation: &dyn Representation,
+    recording: &Recording,
+) -> Result<(), String> {
+    representation.check(recording)?;
+    let output = representation.output();
+    for block in lay_out(representation, recording)
+        .iter()
+        .flat_map(|row| &row.blocks)
+    {
+        let (name, belongs) = block.describe();
+        if belongs != output {
+            return Err(format!(
+                "a {name} needs `Output::{belongs:?}`, this representation is `Output::{output:?}`"
+            ));
+        }
+        match block {
+            Block::Start | Block::Duration | Block::Note { .. } => {}
+            Block::Value(signal) | Block::Last(signal) => {
+                kind(recording, signal)?;
+            }
+            Block::Bar { signal, .. } => number(recording, "bar", signal)?,
+            Block::Curve(curve) => {
+                kind(recording, &curve.signal)?;
+                for guide in &curve.guides {
+                    number(recording, "guide", guide)?;
+                    number(recording, "guide", &curve.signal)?;
+                }
+                if curve.look.scale != Scale::default() {
+                    number(recording, "scale", &curve.signal)?;
+                }
+                if curve.look.interpolation != Interpolation::default() {
+                    number(recording, "interpolation", &curve.signal)?;
+                }
+            }
+            Block::Annotation(annotation) => {
+                let edges = match &annotation.kind {
+                    AnnotationKind::Marker(at) => vec![at],
+                    AnnotationKind::Ruler(from, to) => vec![from, to],
+                };
+                for edge in edges {
+                    resolve(recording, edge).map_err(|e| format!("`{}`: {e}", annotation.label))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The kind of the signal at `path`, or that there is none.
+pub(crate) fn kind<'a>(recording: &'a Recording, path: &str) -> Result<&'a Kind, String> {
+    (recording.lookup(path))
+        .map(|id| &recording.decl(id).kind)
+        .ok_or_else(|| format!("there is no signal `{path}`"))
+}
+
+/// Checks that the signal at `path` is an int or real.
+pub(crate) fn number(recording: &Recording, what: &str, path: &str) -> Result<(), String> {
+    let kind = kind(recording, path)?;
+    match kind.decimals() {
+        Some(_) => Ok(()),
+        None => Err(format!(
+            "{what} needs an int or real signal, `{path}` is {}",
+            kind.keyword()
+        )),
+    }
+}
+
+/// The curves, markers and rulers of a drawing.
+#[derive(Debug, Default)]
+pub(crate) struct Curves {
+    /// Each signal once, in order.
+    signals: Vec<Box<str>>,
+    looks: BTreeMap<Box<str>, Look>,
+    /// Guide → the signal in whose plot it is drawn.
+    guides: BTreeMap<Box<str>, Box<str>>,
+    pub(crate) annotations: Vec<Annotation>,
+}
+
+impl Curves {
+    pub(crate) fn of(representation: &dyn Representation, recording: &Recording) -> Self {
+        let mut curves = Self::default();
+        for block in lay_out(representation, recording)
+            .into_iter()
+            .flat_map(|row| row.blocks)
+        {
+            match block {
+                Block::Curve(curve) => {
+                    for guide in curve.guides {
+                        curves.guides.insert(guide, curve.signal.clone());
+                    }
+                    if !curves.looks.contains_key(&curve.signal) {
+                        curves.signals.push(curve.signal.clone());
+                        curves.looks.insert(curve.signal, curve.look);
+                    }
+                }
+                Block::Annotation(a) if !curves.annotations.contains(&a) => {
+                    curves.annotations.push(a);
+                }
+                _ => {}
+            }
+        }
+        curves
+    }
+
+    /// The signals that `recording` has.
+    pub(crate) fn select(&self, recording: &Recording) -> Vec<SignalId> {
+        (self.signals.iter())
+            .filter_map(|path| recording.lookup(path))
+            .collect()
+    }
+
+    pub(crate) fn look(&self, path: &str) -> Look {
+        self.looks.get(path).copied().unwrap_or_default()
+    }
+
+    /// The path of the signal in whose plot the signal at `path` is drawn, if it is a guide.
+    pub(crate) fn guide_target(&self, path: &str) -> Option<&str> {
+        self.guides.get(path).map(|target| &**target)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::{Recorder, Timebase};
+
+    /// A curve, a marker and a ruler in each section; writes down what the sections are.
+    #[derive(Debug, Default)]
+    struct Repeating(Mutex<Vec<(Tick, Tick, String)>>);
+
+    impl Representation for Repeating {
+        fn output(&self) -> Output {
+            Output::Drawing
+        }
+
+        fn sections(&self, _: &Recording) -> Vec<Cut> {
+            [(5, "b"), (2, "a"), (5, "again"), (6, "at the end")]
+                .map(|(t, key)| Cut::new(Tick(t), key))
+                .to_vec()
+        }
+
+        fn draw(&self, section: &Section, row: &mut Row) {
+            let key = section.key().to_owned();
+            let ticks = (section.start(), section.end(), key);
+            self.0.lock().unwrap().push(ticks);
+            row.curve("on").guide("limit");
+            row.curve("on").scale(Scale::SymLog);
+            row.marker("m", Edge::rise("on"));
+            row.ruler("r", Edge::rise("on"), Edge::fall("on"));
+        }
+    }
+
+    fn six_ticks() -> Recording {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.bool("on");
+        rec.tick(5);
+        rec.finish()
+    }
+
+    #[test]
+    fn sections_have_no_gaps_and_no_overlaps() {
+        let repeating = Repeating::default();
+        lay_out(&repeating, &six_ticks());
+        let section = |from, to, key: &str| (Tick(from), Tick(to), key.to_owned());
+        assert_eq!(
+            *repeating.0.lock().unwrap(),
+            [section(0, 2, ""), section(2, 5, "a"), section(5, 6, "b")]
+        );
+    }
+
+    /// Drawings span the whole recording, so what several sections add is there once.
+    #[test]
+    fn a_drawing_has_everything_once() {
+        let curves = Curves::of(&Repeating::default(), &six_ticks());
+        assert_eq!(curves.signals, ["on".into()]);
+        assert_eq!(curves.annotations.len(), 2);
+        assert_eq!(curves.guide_target("limit"), Some("on"));
+        assert_eq!(
+            curves.look("on").scale,
+            Scale::Linear,
+            "the first one counts"
+        );
+    }
+}

@@ -53,8 +53,8 @@
 //!   based on the exact binary value), so comparisons and files are exact and platform-independent.
 //! - A [`Recording`] is immutable and always **canonical**: the same signal history always has
 //!   exactly one representation. [`diff()`] compares two recordings the way a snapshot test does.
-//! - A [`View`] says how a recording is shown: a [`Plot`] of some or all signals, with a title,
-//!   scales, markers and a legend.
+//! - A [`View`] says how a recording is shown: as curves ([`Plot`]), as a [`Table`] with a row per
+//!   change, or by a [`Representation`] of your own.
 //!
 //! # Recording
 //!
@@ -110,9 +110,9 @@
 //! The first run fails and writes `startup.wave.new` for review. `cargo wavesnap review` shows
 //! each pending snapshot and accepts or rejects it (see the `cargo-wavesnap` crate);
 //! `WAVESNAP_UPDATE=always` accepts all instead. From then on, a difference fails the test with
-//! a drawing of the accepted and the new recording. Every accepted snapshot has an SVG image
-//! next to it (`startup.svg`), and a failing one also writes an image of the differences
-//! (`startup.diff.svg`).
+//! a drawing of the accepted and the new recording. Every accepted snapshot has a picture
+//! next to it (`startup.svg`, or `startup.md` for a table), and a failing one also writes a picture
+//! of the differences (`startup.diff.svg` or `startup.diff.html`).
 //!
 //! # Reading the internals
 //!
@@ -128,8 +128,10 @@ pub mod format;
 mod record;
 mod recording;
 pub mod render;
+mod representation;
 mod runtime;
 mod signal;
+mod table;
 mod time;
 mod value;
 mod view;
@@ -142,8 +144,10 @@ pub use record::{
     Enum, Field, IntType, Numeric, Real, Recorder, SampleValue, Sampler, Signal, SignalType, Text,
 };
 pub use recording::{LogEntry, Recording, Trace};
+pub use representation::{Curve, Cut, Output, Representation, Row, Section};
 pub use runtime::{Outcome, assert_snapshot, check};
 pub use signal::{Kind, MAX_PREC, PathError, SignalDecl, SignalId, SignalPath};
+pub use table::Table;
 pub use time::{Tick, TimeUnit, Timebase};
 pub use value::Value;
 pub use view::{Interpolation, Plot, Radix, Scale, View};

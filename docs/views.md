@@ -1,8 +1,8 @@
 # Proposal: data and representations
 
 Status: a proposal, being built. Done so far: data and view are separated, the new `.wave` format,
-snapshots in doctests, the first examples, and the list of differences (steps 1 and 2 of the
-[order of work](#order-of-work)). Once it is complete, it moves into `design.md`.
+snapshots in doctests, the first examples, the list of differences, and the interface for
+representations with `Plot` and `Table` (steps 1 to 4 of the [order of work](#order-of-work)). Once it is complete, it moves into `design.md`.
 
 ## The promise
 
@@ -127,24 +127,33 @@ Time is compared exactly. There is no tolerance in time; a delay is seen in the 
 A representation answers two questions: where does a new section start, and what does it show?
 
 ```rust
-pub trait Representation {
-    fn sections(&self, rec: &Recording) -> Vec<Cut>;
+pub trait Representation: Debug + Send + Sync {
+    fn output(&self) -> Output;                          // Text (the default) or Drawing
+    fn sections(&self, recording: &Recording) -> Vec<Cut>;
     fn draw(&self, section: &Section, row: &mut Row);
 }
 ```
 
-This is the whole sequence diagram:
+**Text** is a table of cells: a Markdown file, an HTML page for its differences. **A drawing** is an SVG
+image. A representation is always the same of the two, as a snapshot would otherwise change the type of
+its file with the data.
+
+This is the whole sequence diagram, once there are messages:
 
 ```rust
 impl Representation for Sequence {
-    fn sections(&self, rec: &Recording) -> Vec<Cut> {
-        rec.cuts_at_messages()
+    fn output(&self) -> Output {
+        Output::Drawing
+    }
+
+    fn sections(&self, recording: &Recording) -> Vec<Cut> {
+        recording.cuts_at_messages()
     }
 
     fn draw(&self, section: &Section, row: &mut Row) {
-        row.start(section);
+        row.start();
         for message in section.messages() {
-            row.arrow(section, message);
+            row.arrow(message);
         }
     }
 }
@@ -210,15 +219,15 @@ own crate. A tank display:
 struct Tank;
 
 impl Representation for Tank {
-    fn sections(&self, rec: &Recording) -> Vec<Cut> {
-        rec.cuts_at_changes(["step"])
+    fn sections(&self, recording: &Recording) -> Vec<Cut> {
+        recording.cuts_at_changes(["step"])
     }
 
-    fn draw(&self, section: &Section, row: &mut Row) {
-        row.start(section);
-        row.value(section, "step");
-        row.bar(section, "level", 0.0..=10.0);
-        row.bar(section, "temp", 0.0..=100.0);
+    fn draw(&self, _: &Section, row: &mut Row) {
+        row.start();
+        row.value("step");
+        row.bar("level", 0.0, 10.0);
+        row.bar("temp", 0.0, 100.0);
     }
 }
 ```
@@ -305,9 +314,9 @@ Matching sections only affects the picture. Whether the test passes is always de
 | File | |
 |---|---|
 | `ton.wave` | the accepted data and the tolerances |
-| `ton.svg` | its picture |
-| `ton.wave.new`, `ton.svg.new` | waiting for review |
-| `ton.diff.svg` | while pending: the change as an image |
+| `ton.svg` or `ton.md` | its picture, depending on the representation |
+| `ton.wave.new`, `ton.svg.new` or `ton.md.new` | waiting for review |
+| `ton.diff.svg` or `ton.diff.html` | while pending: the change as a picture |
 | `ton.review` | while pending: the picture of the change, for `cargo wavesnap` |
 
 **Pictures are drawn by the test**, as only the test has the representation. The review tool shows the
@@ -477,8 +486,7 @@ An earlier version made the report from the sections of the representation. A re
 could hide a change behind a bad key, and that it explained shifts badly if several things run in
 parallel. Hence the separate list.
 
-Not tried: `span`, `band`, notes and log entries, naming what is shown in part in a cell, `ton.review`,
-and long recordings.
+Not tried: `span`, `band`, log entries as blocks, and `ton.review`.
 
 ## What changes for the existing code
 
@@ -498,7 +506,8 @@ Each step leaves everything working:
 
 1. Separate data from drawing options: types, comparison, file format.
 2. The list of differences, in the output of failing tests and in the review tool.
-3. The core of the pictures: sections, rows, blocks. `Plot` moves onto it.
+3. The core of the pictures: sections, rows, blocks. `Plot` moves onto it. Still missing: images with a
+   fixed scale and a mark for the data, and the blocks `span`, `band` and `log`.
 4. `Table`.
 5. Messages with fields, and `Sequence`.
 6. `ton.review`, the hashes, and the counts when accepting.

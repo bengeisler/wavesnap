@@ -1,10 +1,12 @@
 //! How a recording is shown: [`View`] and [`Plot`]. Nothing here can make a test fail.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use crate::annotation::{Annotation, AnnotationKind, Edge, resolve};
+use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::recording::Recording;
-use crate::signal::{Kind, SignalId};
+use crate::representation::{self, Output, Representation, Row, Section, kind, number, selects};
+use crate::signal::Kind;
 
 /// How integers are shown. Set with [`View::radix`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -43,7 +45,8 @@ pub enum Interpolation {
     Linear,
 }
 
-/// How a recording is shown to a reviewer: a [`Plot`] with a title and a legend.
+/// How a recording is shown to a reviewer: a [`Representation`], such as [`Plot`], with a title and a
+/// legend.
 ///
 /// A view belongs to the picture, not to the data. It is never compared, so **a changed view can't
 /// make a test fail**. What it leaves out is named below the picture, and a signal that differs
@@ -76,21 +79,29 @@ pub enum Interpolation {
 ///     "on: the lamp at the door",
 /// ]);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone)]
 pub struct View {
     pub(crate) title: Option<Box<str>>,
     pub(crate) legend: Vec<(Box<str>, Box<str>)>,
     radix: BTreeMap<Box<str>, Radix>,
-    pub(crate) plot: Plot,
+    representation: Arc<dyn Representation>,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self::of(Plot::all())
+    }
 }
 
 impl View {
-    /// A view of `plot`, without title and legend.
+    /// A view without title and legend.
     #[must_use]
-    pub fn of(plot: Plot) -> Self {
+    pub fn of(representation: impl Representation + 'static) -> Self {
         Self {
-            plot,
-            ..Self::default()
+            title: None,
+            legend: Vec::new(),
+            radix: BTreeMap::new(),
+            representation: Arc::new(representation),
         }
     }
 
@@ -131,75 +142,29 @@ impl View {
         self
     }
 
-    /// The options for the signal at `path`.
-    pub(crate) fn look(&self, path: &str) -> Look {
-        Look {
-            radix: self.radix.get(path).copied().unwrap_or_default(),
-            scale: self.plot.scale.get(path).copied().unwrap_or_default(),
-            interpolation: self
-                .plot
-                .interpolation
-                .get(path)
-                .copied()
-                .unwrap_or_default(),
-        }
+    /// The radix of the signal at `path`.
+    pub(crate) fn radix_of(&self, path: &str) -> Radix {
+        self.radix.get(path).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn representation(&self) -> &dyn Representation {
+        &*self.representation
     }
 
     /// Checks that everything the view names is in `recording` and fits. A view that doesn't is a
     /// bug in the test. When drawing, it is tolerated, as an accepted recording may be older than
     /// the view.
     pub(crate) fn check(&self, recording: &Recording) -> Result<(), String> {
-        let kind = |path: &str| -> Result<&Kind, String> {
-            recording
-                .lookup(path)
-                .map(|id| &recording.decl(id).kind)
-                .ok_or_else(|| format!("there is no signal `{path}`"))
-        };
-        let number = |what: &str, path: &str| match kind(path)? {
-            Kind::Int { .. } | Kind::Real { .. } => Ok(()),
-            other => Err(format!(
-                "{what} needs an int or real signal, `{path}` is {}",
-                other.keyword()
-            )),
-        };
-        let plot = &self.plot;
-        for path in plot.signals.iter().flatten() {
-            if !recording
-                .signals()
-                .iter()
-                .any(|d| selects(path, d.path.as_str()))
-            {
-                return Err(format!("there is no signal or group `{path}`"));
-            }
-        }
         for path in self.radix.keys() {
-            if !matches!(kind(path)?, Kind::Int { .. }) {
+            let kind = kind(recording, path)?;
+            if !matches!(kind, Kind::Int { .. }) {
                 return Err(format!(
                     "radix needs an int signal, `{path}` is {}",
-                    kind(path)?.keyword()
+                    kind.keyword()
                 ));
             }
         }
-        for path in plot.scale.keys() {
-            number("scale", path)?;
-        }
-        for path in plot.interpolation.keys() {
-            number("interpolation", path)?;
-        }
-        for (guide, target) in &plot.guides {
-            number("guide", guide)?;
-            number("guide", target)?;
-        }
-        for annotation in &plot.annotations {
-            let edges = match &annotation.kind {
-                AnnotationKind::Marker(at) => vec![at],
-                AnnotationKind::Ruler(from, to) => vec![from, to],
-            };
-            for edge in edges {
-                resolve(recording, edge).map_err(|e| format!("`{}`: {e}", annotation.label))?;
-            }
-        }
-        Ok(())
+        representation::check(self.representation(), recording)
     }
 }
 
@@ -233,7 +198,7 @@ pub struct Plot {
     interpolation: BTreeMap<Box<str>, Interpolation>,
     /// Guide → the signal in whose plot it is drawn.
     guides: BTreeMap<Box<str>, Box<str>>,
-    pub(crate) annotations: Vec<Annotation>,
+    annotations: Vec<Annotation>,
 }
 
 impl Plot {
@@ -306,36 +271,86 @@ impl Plot {
         self
     }
 
-    /// The signals of `recording` the plot shows, in its order, each once.
-    pub(crate) fn select(&self, recording: &Recording) -> Vec<SignalId> {
-        let Some(signals) = &self.signals else {
-            return recording.ids().collect();
-        };
-        let mut selected = Vec::new();
-        for name in signals {
-            for id in recording.ids() {
-                if selects(name, recording.decl(id).path.as_str()) && !selected.contains(&id) {
-                    selected.push(id);
+    /// The paths of the signals it shows, in its order, each once.
+    fn paths(&self, recording: &Recording) -> Vec<String> {
+        match &self.signals {
+            Some(names) => recording.expand(names),
+            None => (recording.signals().iter())
+                .map(|d| d.path.to_string())
+                .collect(),
+        }
+    }
+}
+
+impl Representation for Plot {
+    fn output(&self) -> Output {
+        Output::Drawing
+    }
+
+    fn draw(&self, section: &Section, row: &mut Row) {
+        let paths = self.paths(section.recording());
+        for path in &paths {
+            let mut curve = row.curve(path);
+            if let Some(scale) = self.scale.get(path.as_str()) {
+                curve = curve.scale(*scale);
+            }
+            if let Some(interpolation) = self.interpolation.get(path.as_str()) {
+                curve = curve.interpolation(*interpolation);
+            }
+            for (guide, _) in self.guides.iter().filter(|(_, target)| ***target == *path) {
+                curve = curve.guide(guide);
+            }
+        }
+        // A guide has its own interpolation, also if it is only shown in the plot of its target.
+        for (guide, target) in &self.guides {
+            if let Some(interpolation) = self.interpolation.get(guide)
+                && !paths.contains(&guide.to_string())
+                && paths.contains(&target.to_string())
+            {
+                row.curve(guide).interpolation(*interpolation);
+            }
+        }
+        for annotation in &self.annotations {
+            match &annotation.kind {
+                AnnotationKind::Marker(at) => row.marker(&annotation.label, at.clone()),
+                AnnotationKind::Ruler(from, to) => {
+                    row.ruler(&annotation.label, from.clone(), to.clone());
                 }
             }
         }
-        selected
     }
 
-    /// The path of the signal in whose plot the signal at `path` is drawn, if it is a guide.
-    pub(crate) fn guide_target(&self, path: &str) -> Option<&str> {
-        self.guides.get(path).map(|target| &**target)
+    fn check(&self, recording: &Recording) -> Result<(), String> {
+        check_names(recording, self.signals.iter().flatten())?;
+        for path in self.scale.keys() {
+            number(recording, "scale", path)?;
+        }
+        for path in self.interpolation.keys() {
+            number(recording, "interpolation", path)?;
+        }
+        for (guide, target) in &self.guides {
+            number(recording, "guide", guide)?;
+            number(recording, "guide", target)?;
+        }
+        Ok(())
     }
 }
 
-/// Whether `name` is `path` or one of its groups.
-fn selects(name: &str, path: &str) -> bool {
-    path.strip_prefix(name)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+/// Checks that each name is a signal or a group.
+pub(crate) fn check_names<'a>(
+    recording: &Recording,
+    names: impl IntoIterator<Item = &'a Box<str>>,
+) -> Result<(), String> {
+    for name in names {
+        if !(recording.signals().iter()).any(|d| selects(name, d.path.as_str())) {
+            return Err(format!("there is no signal or group `{name}`"));
+        }
+    }
+    Ok(())
 }
 
 #[track_caller]
-fn one_line(what: &str, text: &str) -> Box<str> {
+pub(crate) fn one_line(what: &str, text: &str) -> Box<str> {
     assert!(
         !text.contains(char::is_control),
         "wavesnap: {what} {text:?} contains control characters"
@@ -346,6 +361,7 @@ fn one_line(what: &str, text: &str) -> Box<str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::representation::Curves;
     use crate::{Recorder, Timebase};
 
     fn recording() -> Recording {
@@ -358,9 +374,7 @@ mod tests {
     }
 
     fn selected(plot: &Plot) -> Vec<String> {
-        let w = recording();
-        let ids = plot.select(&w);
-        ids.iter().map(|id| w.decl(*id).path.to_string()).collect()
+        plot.paths(&recording())
     }
 
     #[test]
@@ -378,6 +392,127 @@ mod tests {
             ["pump.level", "pump.on"]
         );
         assert_eq!(selected(&Plot::of([] as [&str; 0])), [] as [&str; 0]);
+    }
+
+    /// Only what can't be drawn in the plot of another signal gets a curve of its own.
+    #[test]
+    fn a_guide_keeps_its_interpolation() {
+        let linear = |plot: Plot| {
+            let curves = Curves::of(&plot.interpolation("limit", Interpolation::Linear), &{
+                let mut rec = Recorder::new(Timebase::ticks());
+                rec.int::<u8>("level");
+                rec.int::<u8>("limit");
+                rec.finish()
+            });
+            curves.look("limit").interpolation == Interpolation::Linear
+        };
+        assert!(linear(Plot::of(["level"]).guide("limit", "level")));
+        assert!(linear(Plot::all().guide("limit", "level")));
+        assert!(!linear(Plot::of([] as [&str; 0]).guide("limit", "level")));
+        assert!(!linear(Plot::of(["level"])));
+    }
+
+    /// The core checks what a representation shows, so that everyone gets the same messages.
+    #[test]
+    fn representations_must_fit_the_recording() {
+        type Draw = fn(&mut Row);
+        struct Custom(Output, Draw);
+        impl std::fmt::Debug for Custom {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("Custom")
+            }
+        }
+        impl Representation for Custom {
+            fn output(&self) -> Output {
+                self.0
+            }
+            fn draw(&self, _: &Section, row: &mut Row) {
+                self.1(row);
+            }
+        }
+        let check = |output, draw: Draw| View::of(Custom(output, draw)).check(&recording());
+        let text = |draw| check(Output::Text, draw);
+        let drawing = |draw| check(Output::Drawing, draw);
+        let missing = Err("there is no signal `nope`".to_owned());
+        assert_eq!(text(|row| row.value("nope")), missing);
+        assert_eq!(text(|row| row.last("nope")), missing);
+        assert_eq!(text(|row| row.bar("nope", 0.0, 1.0)), missing);
+        assert_eq!(
+            drawing(|row| {
+                row.curve("nope");
+            }),
+            missing
+        );
+        assert_eq!(
+            drawing(|row| {
+                row.curve("pump.level").guide("nope");
+            }),
+            missing
+        );
+        let error = |what: &str, path: &str, kind: &str| {
+            Err(format!(
+                "{what} needs an int or real signal, `{path}` is {kind}"
+            ))
+        };
+        assert_eq!(
+            text(|row| row.bar("state", 0.0, 1.0)),
+            error("bar", "state", "enum")
+        );
+        assert_eq!(
+            drawing(|row| {
+                row.curve("pumps").guide("pump.level");
+            }),
+            error("guide", "pumps", "bool")
+        );
+        assert_eq!(
+            drawing(|row| {
+                row.curve("pumps").scale(Scale::SymLog);
+            }),
+            error("scale", "pumps", "bool")
+        );
+        assert_eq!(
+            drawing(|row| {
+                row.curve("pumps").interpolation(Interpolation::Linear);
+            }),
+            error("interpolation", "pumps", "bool")
+        );
+        assert_eq!(
+            drawing(|row| row.marker("m", Edge::rise("state"))).unwrap_err(),
+            "`m`: rise and fall need a bool signal, `state` is enum"
+        );
+        let elsewhere = |name: &str, needs: &str, is: &str| {
+            Err(format!(
+                "a {name} needs `Output::{needs}`, this representation is `Output::{is}`"
+            ))
+        };
+        assert_eq!(
+            text(|row| {
+                row.curve("pump.on");
+            }),
+            elsewhere("curve", "Drawing", "Text")
+        );
+        assert_eq!(
+            text(|row| row.ruler("r", Edge::rise("pump.on"), Edge::fall("pump.on"))),
+            elsewhere("ruler", "Drawing", "Text")
+        );
+        assert_eq!(
+            drawing(Row::duration),
+            elsewhere("duration", "Text", "Drawing")
+        );
+        assert_eq!(
+            text(|row| {
+                row.start();
+                row.duration();
+                row.value("state");
+                row.bar("pump.level", 0.0, 1.0);
+                row.note("remark", "fine");
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            View::of(crate::Table::of(["pump", "pum"])).check(&recording()),
+            Err("there is no signal or group `pum`".to_owned())
+        );
     }
 
     #[test]

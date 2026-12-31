@@ -1123,7 +1123,11 @@ mod tests {
         let names: Vec<String> = (0..20).map(|i| format!("S{i}")).collect();
         let state = rec.enumeration("state", &names);
         let w = rec.finish();
-        let side = Side::new(&w, state.id(), &View::default());
+        let side = Side::new(
+            &w,
+            state.id(),
+            &super::super::plot::Shown::new(&View::default(), &w),
+        );
         let axis = TermAxis::new(YAxis::new(&[side]), 4, '…');
         assert_eq!(axis.rows, 8);
         let positions: std::collections::HashSet<usize> =

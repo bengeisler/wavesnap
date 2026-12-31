@@ -41,11 +41,12 @@ Every arrow except the `Recorder` is a pure function over public, read-only data
 | `time`, `signal`, `value`, `recording` | the data model |
 | `recording/builder` | builds recordings; the one place that enforces the invariants |
 | `record` | `Recorder`, and `Sampler` with `sample!` for whole structs |
-| `view` | how a recording is shown: titles, plots and their options |
+| `representation` | the interface for showing recordings: sections, rows and their blocks |
+| `view`, `table` | `View`, and the included representations `Plot` and `Table` |
 | `annotation` | edges of signals; markers and rulers |
 | `format` | the `.wave` format: writer, parser, errors |
 | `diff` | comparison |
-| `render` | drawings: `layout` (time axis), `plot` (what to draw), `term` and `svg` (how) |
+| `render` | pictures: `table` for text; for drawings `layout` (time axis), `plot` (what to draw), `term` and `svg` (how); `summary` names what differs |
 | `runtime` | `assert_snapshot`, `check`, snapshot files |
 
 `cargo-wavesnap` is a separate crate, so that its dependencies never reach a test build.
@@ -139,6 +140,23 @@ A passing test doesn't rewrite its snapshot, not even within the tolerance. Valu
 way.
 
 There is no tolerance in time (an edge some ticks later).
+
+## Representations
+
+`Plot` and `Table` use the same interface as everyone else's. A representation only names what to show.
+The core reads the values and writes them, so a representation can be confusing, but not wrong.
+
+**It is text or a drawing**, and always the same of the two, as that decides the type of the file next to
+the snapshot.
+
+- *Text is Markdown.* An SVG of a table has a fixed size, needs its own colors, and its changes can't
+  be read in a diff. HTML would have colors, but GitHub only shows its source.
+- *Its differences are HTML*, for the colors. They exist only while a snapshot is pending.
+
+**Rows are matched by a key**, such as the step, and then so that as many cells as possible are the same.
+When a row starts isn't compared: if one step takes longer, all later ones start later, and only the
+duration of that one step is marked. A signal whose values can all be read from the table needs no line
+below it. Every other one that differs has one, so nothing is hidden whatever the representation does.
 
 ## Showing differences
 

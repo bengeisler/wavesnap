@@ -1,0 +1,76 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 100ms
+---
+signal heater bool
+signal inlet bool
+signal outlet bool
+signal step enum
+signal tank.level real prec=1 unit=l
+signal tank.temp real prec=1 unit=°C
+
+@0
+  heater=0
+  inlet=0
+  outlet=0
+  step=Idle
+  tank.level=0.0
+  tank.temp=20.0
+@3
+  inlet=1
+  step=Fill
+  tank.level=1.0
+@4
+  tank.level=2.0
+@5
+  tank.level=3.0
+@6
+  tank.level=4.0
+@7
+  tank.level=5.0
+@8
+  tank.level=6.0
+@9
+  tank.level=7.0
+@10
+  tank.level=8.0
+@11
+  heater=1
+  inlet=0
+  step=Heat
+  tank.temp=24.0
+@12
+  tank.temp=28.0
+@13
+  tank.temp=32.0
+@14
+  tank.temp=36.0
+@15
+  tank.temp=40.0
+@16
+  tank.temp=44.0
+@17
+  tank.temp=48.0
+@18
+  tank.temp=52.0
+@19
+  tank.temp=56.0
+@20
+  tank.temp=60.0
+@21
+  heater=0
+  outlet=1
+  step=Drain
+  tank.level=6.0
+@22
+  tank.level=4.0
+@23
+  tank.level=2.0
+@24
+  tank.level=0.0
+@25
+  outlet=0
+  step=Idle
+end @32

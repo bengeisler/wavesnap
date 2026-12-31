@@ -321,7 +321,7 @@ fn spans(
 }
 
 /// Value equality as described on [`diff`].
-fn same_value(old: &Value, od: &SignalDecl, new: &Value, nd: &SignalDecl) -> bool {
+pub(crate) fn same_value(old: &Value, od: &SignalDecl, new: &Value, nd: &SignalDecl) -> bool {
     match (old, new) {
         (Value::Undefined, Value::Undefined) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
