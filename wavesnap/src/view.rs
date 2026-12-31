@@ -639,6 +639,11 @@ mod tests {
             drawing(|row| row.arrow(0)),
             Err("there is no message 0".to_owned())
         );
+        assert_eq!(text(|row| row.log(0)), no_text("log entry"));
+        assert_eq!(
+            drawing(|row| row.log(0)),
+            Err("there is no log entry 0".to_owned())
+        );
         assert_eq!(drawing(Row::after), Ok(()));
         assert_eq!(
             View::of(crate::Table::of(["pump", "pum"])).check(&recording()),

@@ -15,6 +15,9 @@ use crate::time::Tick;
 /// A drawing has at most this many log entries.
 const MAX_ENTRIES: usize = 20;
 
+/// Of the circle around a number.
+pub(super) const RADIUS: f64 = 8.0;
+
 /// An entry of one or two recordings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Entry {
@@ -188,9 +191,10 @@ pub(super) fn that_fit(mut entries: Vec<Entry>) -> (Vec<Entry>, Option<String>) 
 pub(super) fn number(body: &mut String, class: &str, x: f64, y: f64, number: usize) {
     let _ = write!(
         body,
-        r#"<circle class="number {class}" cx="{}" cy="{}" r="8"/>"#,
+        r#"<circle class="number {class}" cx="{}" cy="{}" r="{}"/>"#,
         n(x),
         n(y),
+        n(RADIUS),
     );
     let _ = write!(
         body,
@@ -376,6 +380,81 @@ mod tests {
         );
     }
 
+    /// A representation of one's own chooses its entries. Those without a row are listed.
+    #[test]
+    fn only_alarms() {
+        #[derive(Debug)]
+        struct Alarms;
+        impl crate::Representation for Alarms {
+            fn output(&self) -> crate::Output {
+                crate::Output::Drawing
+            }
+            fn sections(&self, _: &Recording) -> Vec<crate::Cut> {
+                vec![crate::Cut::new(Tick(10), "later")]
+            }
+            fn draw(&self, section: &crate::Section, row: &mut crate::Row) {
+                for (index, entry) in section.log().filter(|(_, e)| e.text.contains("alarm")) {
+                    assert_eq!(entry, &section.recording().log()[index]);
+                    row.start();
+                    row.log(index);
+                }
+            }
+        }
+        let (view, opts) = (View::of(Alarms), TermOptions::default());
+        let old = record(&[(4, "alarm 1"), (15, "start"), (25, "alarm 2")]);
+        assert_eq!(view.check(&old), Ok(()));
+        // There is no participant, so there is no line either.
+        assert_eq!(
+            lines(&terminal(&old, &view, &opts)),
+            [
+                "@ [ms]",
+                "400     ┄┄ alarm 1 ┄┄",
+                "2500    ┄┄ alarm 2 ┄┄",
+                "3000",
+                "constant: on = 0",
+                "not shown: 1 message",
+                "1500 ms  start",
+            ]
+        );
+        let new = record(&[(4, "alarm 1"), (16, "start"), (25, "alarm 3")]);
+        let d = diff(&old, &new);
+        assert_eq!(
+            lines(&terminal_diff(&old, &new, &d, &view, &opts)),
+            [
+                "  @ [ms]",
+                "  400     ┄┄ alarm 1 ┄┄",
+                "- 2500    ┄┄ alarm 2 ┄┄",
+                "+ 2500    ┄┄ alarm 3 ┄┄",
+                "  3000",
+                "log  1500 → 1600 ms  start",
+            ]
+        );
+        let svg = document_diff(&old, &new, &d, &view).text;
+        assert!(
+            svg.contains(">1500</text>") && svg.contains(">log</text>"),
+            "{svg}"
+        );
+    }
+
+    #[test]
+    fn one_participant() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.message("plc", "plc", "m");
+        rec.log("started");
+        let w = rec.finish();
+        let (view, opts) = (View::of(Sequence::all()), TermOptions::default());
+        assert_eq!(
+            lines(&terminal(&w, &view, &opts)),
+            [
+                "@ [tick]  Δ [tick]   plc",
+                "0         0           │   m",
+                "                      │◄─┘",
+                "0         0         ┄┄ started ┄┄",
+                "1         1           ┴",
+            ]
+        );
+    }
+
     #[test]
     fn numbers_in_an_image() {
         let (old, new) = changed();
@@ -400,6 +479,40 @@ mod tests {
                 .text
                 .contains("number")
         );
+    }
+
+    /// A line starts below all numbers that it would cross.
+    #[test]
+    fn numbers_at_the_same_time_are_below_each_other() {
+        let svg = document(
+            &record(&[(4, "a"), (4, "b"), (15, "c"), (4 + 20, "d")]),
+            &View::default(),
+        );
+        let number = |text: &str| text.parse::<f64>().unwrap();
+        let attribute = |element: &str, name: &str| {
+            let (_, rest) = element.split_once(&format!(" {name}=\"")).unwrap();
+            number(rest.split_once('"').unwrap().0)
+        };
+        let circles: Vec<(f64, f64)> = (svg.text.split("<circle").skip(1))
+            .map(|c| (attribute(c, "cx"), attribute(c, "cy")))
+            .take(4)
+            .collect();
+        let starts: Vec<f64> = (svg.text.split("log-line\" d=\"M").skip(1))
+            .map(|d| number(d.split_once(' ').unwrap().1.split_once('V').unwrap().0))
+            .collect();
+        let [a, b, c, d] = circles[..] else {
+            panic!("{circles:?}")
+        };
+        assert!(
+            (a.0 - b.0).abs() < 0.1 && b.1 - a.1 >= 2.0 * RADIUS,
+            "{circles:?}"
+        );
+        assert!(
+            (a.1 - c.1).abs() < 0.1 && (a.1 - d.1).abs() < 0.1,
+            "{circles:?}"
+        );
+        let below = |y: f64| y + RADIUS;
+        assert_eq!(starts, [below(b.1), below(b.1), below(c.1), below(d.1)]);
     }
 
     #[test]

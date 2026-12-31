@@ -14,7 +14,7 @@ use std::ops::Range;
 use super::diagram::COLORS;
 use super::diagram::legend_svg;
 use super::layout::{Axis, Column, Piece};
-use super::log::{self, Entry};
+use super::log::{self, Entry, RADIUS};
 use super::names::Columns;
 use super::plot::{
     LaneItem, Numbers, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of,
@@ -469,16 +469,23 @@ fn draw_moved(body: &mut String, frame: &Frame, log: &[Entry], top: f64, bottom:
 fn draw_numbers(body: &mut String, log: &[Entry], numbers: &Numbers, top: f64, bottom: f64) {
     for &(row, x, i, is_old) in &numbers.places {
         let (class, line) = match (log[i].differs(), is_old) {
-            (false, _) => ("blue", "new"),
+            (false, _) => ("blue", "new log-line"),
             (true, true) => ("gone", "gone-line"),
             (true, false) => ("fresh", "fresh-line"),
         };
-        let y = top + (row as f64 + 0.5) * NUMBER;
+        let y_of = |row: usize| top + (row as f64 + 0.5) * NUMBER;
+        let y = y_of(row);
+        // Not through the numbers below it.
+        let near = numbers
+            .places
+            .iter()
+            .filter(|place| (place.1 - x).abs() < RADIUS + 1.0);
+        let lowest = near.map(|place| place.0).max().unwrap_or(row);
         let _ = write!(
             body,
             r#"<path class="{line}" d="M{} {}V{}"/>"#,
             n(x),
-            n(y + 8.0),
+            n(y_of(lowest) + RADIUS),
             n(bottom),
         );
         log::number(body, class, x, y, i + 1);
