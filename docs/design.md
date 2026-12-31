@@ -165,8 +165,8 @@ the snapshot.
 **Rows are matched by a key**, such as the step, and then so that as many cells as possible are the same.
 When a row starts isn't compared: if one step takes longer, all later ones start later, and only the
 duration of that one step is marked. The end of the recording is a row as well. It is
-the same if it is at the same time or as long after the last row: many tests run for a fixed time, and
-then the last row only is shorter because another one is longer. A signal whose values can all be read
+compared literally: when it is, and how long the last row lasts. In a test that runs for a fixed time,
+the last row is marked if an earlier one takes longer. It did change, so the picture says so. A signal whose values can all be read
 from the table needs no line below it. Every other one that differs has one, so nothing is hidden whatever the representation does.
 
 **A diagram is laid out in characters**, for the terminal and for images, as all text is monospaced.
@@ -182,7 +182,9 @@ Below, one line per signal says where it differs, and measured values by how muc
 differs 1500–1600 ms (by at most 0.1 °C)`. The lines are made from the data alone. So they name what the picture
 can't show: 36.0 and 35.9 look the same in a curve.
 
-A tolerance is drawn as a band around the accepted curve, so it is visible where the new one leaves it. It
+A tolerance is drawn as a band around the accepted curve, so it is visible where the new one leaves it.
+Such plots need no other mark. Without one, the background is gray where values differ, as 36.0 and 35.9
+look the same. It
 doesn't stretch the y-axis: the band is cut at the edge of the plot, the new curve never is. The terminal
 has too few dots for it.
 

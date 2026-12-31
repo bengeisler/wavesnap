@@ -113,9 +113,7 @@ enum Data {
     After,
     /// How long it lasts.
     Duration,
-    /// How far the end is from the last row. See [`Ends`].
-    ToEnd,
-    /// When the end is.
+    /// When the end is. Compared, as nothing follows that would be later as well.
     End,
     /// The value at this tick, and whether the signal has others in the section.
     Value(SignalId, Tick, bool),
@@ -249,27 +247,18 @@ impl<'a> Side<'a> {
         self.rows.iter().filter(|row| !row.is_end)
     }
 
-    /// Whether each row has this block.
-    fn all_have(&self, is_it: fn(&Block) -> bool) -> bool {
-        self.own_rows().all(|row| row.blocks.iter().any(is_it))
-    }
-
     /// Whether each row says how long after the one before it starts.
     fn has_after(&self) -> bool {
-        self.all_have(|b| matches!(b, Block::After))
+        self.own_rows()
+            .all(|row| row.blocks.iter().any(|b| matches!(b, Block::After)))
     }
 
-    fn has_durations(&self) -> bool {
-        self.all_have(|b| matches!(b, Block::Duration))
-    }
-
-    /// Whether a cell says how far the end is from the last row.
-    fn shows_distance(&self) -> bool {
-        self.rows.iter().rev().take(2).any(|row| {
-            let in_end = |b: &Block| matches!(b, Block::After) && row.is_end;
-            let in_last = |b: &Block| matches!(b, Block::Duration) && !row.is_end;
-            row.blocks.iter().any(|b| in_end(b) || in_last(b))
-        })
+    /// Whether there is a row for the end that says when it is.
+    fn shows_end(&self) -> bool {
+        let has_time = |row: &SideRow| row.blocks.iter().any(|b| matches!(b, Block::Start));
+        self.rows
+            .last()
+            .is_some_and(|row| row.is_end && has_time(row))
     }
 
     /// The columns of all rows, in the order in which they appear.
@@ -319,7 +308,7 @@ impl<'a> Side<'a> {
                     }
                     Column::After if row.blocks.iter().any(has) => Some(Cell {
                         text: self.length(row.after),
-                        data: Data::ToEnd,
+                        data: Data::After,
                     }),
                     _ if Some(i) == symbol => Some(Cell {
                         text: END.to_owned(),
@@ -352,11 +341,7 @@ impl<'a> Side<'a> {
             },
             Block::Duration => Cell {
                 text: self.length(ticks.end.0 - ticks.start.0),
-                data: if ticks.end == self.w.end() {
-                    Data::ToEnd
-                } else {
-                    Data::Duration
-                },
+                data: Data::Duration,
             },
             Block::Value(signal) => self.value(signal, ticks, false, |value, partial| {
                 if partial {
@@ -536,41 +521,6 @@ impl Line {
     }
 }
 
-/// How the ends of two recordings compare. They are alike if they are at the same time, as many tests run
-/// for a fixed number of ticks, or as long after the last row. The latter only counts if the rows show all
-/// times, so that it is marked why the end is at another one.
-#[derive(Debug, Clone, Copy)]
-struct Ends {
-    alike: bool,
-    /// Whether the cells with the distance are marked if they aren't, or else the time.
-    mark_distance: bool,
-    /// Whether what isn't alike has a cell at all.
-    shown: bool,
-}
-
-impl Ends {
-    fn of(a: &Side, b: &Side) -> Self {
-        let distance = |side: &Side| side.rows.last().map(|row| row.after);
-        let same_distance = distance(a) == distance(b);
-        let timed = (a.has_after() && b.has_after()) || (a.has_durations() && b.has_durations());
-        let mark_distance = !same_distance && a.shows_distance() && b.shows_distance();
-        let has_time = |side: &Side| {
-            let end = side.rows.last().filter(|row| row.is_end);
-            end.is_some_and(|row| row.blocks.iter().any(|b| matches!(b, Block::Start)))
-        };
-        let alike = a.w.end() == b.w.end() || (timed && same_distance);
-        Ends {
-            alike,
-            mark_distance,
-            // Without any rows, there is none for the end either.
-            shown: [a, b]
-                .iter()
-                .all(|side| side.rows.last().is_some_and(|row| row.is_end))
-                && (alike || mark_distance || (has_time(a) && has_time(b))),
-        }
-    }
-}
-
 /// Everything a renderer writes.
 pub(super) struct Grid {
     pub(super) title: Option<String>,
@@ -688,7 +638,7 @@ fn visible<'a>(
     Visible {
         signals,
         messages,
-        end: false,
+        end: a.shows_end() && b.shows_end(),
     }
 }
 
@@ -763,11 +713,7 @@ impl Grid {
         let (old_cells, new_cells) = (cells(&a), cells(&b));
         let names = Names::new(view, vec![old, new]);
         let who = participants(&[&b, &a]);
-        let compare = Compare {
-            old,
-            new,
-            ends: Ends::of(&a, &b),
-        };
+        let compare = Compare { old, new };
         let same = |x: &Option<Cell>, y: &Option<Cell>| compare.same(x.as_ref(), y.as_ref());
         let pairs = align(a.rows.len(), b.rows.len(), |i, j| {
             (a.rows[i].key == b.rows[j].key).then(|| {
@@ -816,10 +762,7 @@ impl Grid {
             })
             .collect();
         let differs = lines.iter().any(Line::differs);
-        let visible = Visible {
-            end: compare.ends.shown,
-            ..visible(&a, &b, &columns, diff, differs)
-        };
+        let visible = visible(&a, &b, &columns, diff, differs);
         let mut notes = summary(old, new, diff, &visible);
         notes.extend(legend(view));
         let headings = (columns.iter())
@@ -1124,7 +1067,6 @@ tr.gone del,tr.fresh ins{padding:0;background:none;font-weight:400;text-decorati
 struct Compare<'a> {
     old: &'a Recording,
     new: &'a Recording,
-    ends: Ends,
 }
 
 impl Compare<'_> {
@@ -1137,8 +1079,6 @@ impl Compare<'_> {
         };
         match (&x.data, &y.data) {
             (Data::Start, Data::Start) => true,
-            (Data::ToEnd, Data::ToEnd) => self.ends.alike || !self.ends.mark_distance,
-            (Data::End, Data::End) => self.ends.alike || self.ends.mark_distance,
             (Data::Value(old_id, from, old_more), Data::Value(new_id, to, new_more)) => {
                 let (od, nd) = (self.old.decl(*old_id), self.new.decl(*new_id));
                 let a = self.old.value_at(*old_id, *from);
@@ -1252,7 +1192,7 @@ mod tests {
                 "300     800 → 1000  Fill   1      0",
                 "1300    1000        Heat   0      1",
                 "2300    400         Drain  0      0 → 1",
-                "2700    500         Idle   0      0",
+                "2700    700 → 500   Idle   0      0",
                 "3200    ■",
                 // Not in the table, so it is named here.
                 "level: differs 1100–1300 ms (by at most 4.0 l)",
@@ -1261,7 +1201,7 @@ mod tests {
         insta::assert_snapshot!("tank_diff.html", grid.html());
     }
 
-    /// The end differs if it is at another time and at another distance from the last row.
+    /// The end is compared like everything else: when it is, and how long the last row lasts.
     #[test]
     fn the_end_is_a_row_of_its_own() {
         let table = View::of(Table::of(["step"]));
@@ -1271,12 +1211,12 @@ mod tests {
             lines
         };
         assert_eq!(lines(4, 6), ["⋯ 2 rows", "10        ■"]);
-        // A test that runs for a fixed time: the last step only is shorter because A is longer.
+        // A test that runs for a fixed time.
         assert_eq!(
             lines(5, 5),
             [
                 "0         4 → 5       A",
-                "5         5           B",
+                "5         6 → 5       B",
                 "10        ■"
             ]
         );
@@ -1286,7 +1226,7 @@ mod tests {
             [
                 "0         4 → 5       A",
                 "5         6           B",
-                "11        ■"
+                "10 → 11   ■"
             ]
         );
         // The end alone is another one.
@@ -1295,7 +1235,7 @@ mod tests {
             [
                 "0         4           A",
                 "4         6 → 8       B",
-                "12        ■"
+                "10 → 12   ■"
             ]
         );
     }
@@ -1311,7 +1251,7 @@ mod tests {
         rec.finish()
     }
 
-    /// If the rows don't show all times, a different end is marked itself, or has a line below.
+    /// Whatever times the rows show, a different end is marked, or has a line below.
     #[test]
     fn the_end_is_never_hidden() {
         /// The first row has these cells as well.
@@ -1392,10 +1332,10 @@ mod tests {
         assert_eq!(
             terminal(&grid(&old, &new, &View::of(Table::of(["on"])))),
             [
-                "@      for             on",
-                "0 ms   3 ticks → 3 ms  0",
-                "3 ms   8 ms            1",
-                "11 ms  ■",
+                "@                for             on",
+                "0 ms             3 ticks → 3 ms  0",
+                "3 ms             8 ticks → 8 ms  1",
+                "tick 11 → 11 ms  ■",
                 "timebase: tick → cycle (1ms)",
             ]
         );

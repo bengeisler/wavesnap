@@ -52,9 +52,9 @@ const MIN_TIME_GAP: f64 = 48.0;
 /// signal. In a picture of differences, colors mean the same everywhere: what is gone is red, what is
 /// new is green, and what both have is as usual.
 pub(super) const LIGHT: &str = "--ws-bg:#ffffff;--ws-fg:#191919;--ws-muted:#666666;--ws-grid:#e7e7e7;\
---ws-new:#2370cd;--ws-old:#8a8a8a;--ws-gone:#c62f30;--ws-fresh:#0b7a1e";
+--ws-new:#2370cd;--ws-gone:#c62f30;--ws-fresh:#0b7a1e";
 pub(super) const DARK: &str = "--ws-bg:#191919;--ws-fg:#efefef;--ws-muted:#9c9c9c;--ws-grid:#303030;\
---ws-new:#519ced;--ws-old:#8a8a8a;--ws-gone:#f07f80;--ws-fresh:#3fbf52";
+--ws-new:#519ced;--ws-gone:#f07f80;--ws-fresh:#3fbf52";
 
 /// Every selector is scoped to the root's `wavesnap` class, so an SVG inlined into a page
 /// (e.g. rustdoc) styles only itself. Colors follow `prefers-color-scheme`, or a page's
@@ -64,7 +64,6 @@ const RULES: &str = "\
 .wavesnap text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;fill:var(--ws-fg)}\
 .wavesnap .muted{fill:var(--ws-muted)}.wavesnap .grid{stroke:var(--ws-grid);stroke-width:1}\
 .wavesnap .new{fill:none;stroke:var(--ws-new);stroke-width:1}\
-.wavesnap .old{fill:none;stroke:var(--ws-old);stroke-width:1}\
 .wavesnap .gone-line{fill:none;stroke:var(--ws-gone);stroke-width:1;stroke-dasharray:4 3}\
 .wavesnap .fresh-line{fill:none;stroke:var(--ws-fresh);stroke-width:1}\
 .wavesnap .differs{fill:var(--ws-muted);fill-opacity:.12}\
@@ -108,6 +107,18 @@ struct PlotSpec<'a> {
     spans: &'a [Range<Tick>],
     /// The accepted and the new side, if values may differ by a tolerance.
     tolerance: Option<(Side<'a>, Side<'a>)>,
+}
+
+impl<'a> PlotSpec<'a> {
+    /// Where the background is gray, as a small difference can't be seen in the curves. With a tolerance,
+    /// the new curve leaves the band there.
+    fn shaded(&self) -> &'a [Range<Tick>] {
+        if self.tolerance.is_some() {
+            &[]
+        } else {
+            self.spans
+        }
+    }
 }
 
 pub(super) fn recording(w: &Recording, view: &View) -> String {
@@ -245,9 +256,13 @@ fn draw(picture: &Picture, legend: bool) -> String {
     }
     y = legend_svg(&mut body, &abbreviations, y);
     if legend {
-        let mut specs = tracks.iter().flat_map(|(_, specs)| specs);
-        let tolerance = specs.any(|s| s.tolerance.is_some());
-        write_legend(&mut body, plot_x, y, tolerance);
+        let specs = || tracks.iter().flat_map(|(_, specs)| specs);
+        let areas = [
+            ("differs", specs().any(|s| !s.shaded().is_empty())),
+            ("tolerance", specs().any(|s| s.tolerance.is_some())),
+        ];
+        let areas = areas.iter().filter(|(_, drawn)| *drawn);
+        write_legend(&mut body, plot_x, y, areas.map(|(class, _)| *class));
         y += FONT + PAD;
     }
     let frame = Frame {
@@ -429,7 +444,7 @@ fn draw_plot(
     if let Some(caption) = spec.caption {
         text(body, MARGIN, top + FONT * 1.9, "muted", caption);
     }
-    for run in runs(columns, |c| column_in(c, spec.spans)) {
+    for run in runs(columns, |c| column_in(c, spec.shaded())) {
         let _ = write!(
             body,
             r#"<rect class="differs" x="{}" y="{}" width="{}" height="{}"/>"#,
@@ -548,11 +563,10 @@ fn classes(
             let (differs, same) = split(&curve, apart);
             let is_old = style == Style::Old;
             let mut parts = Vec::new();
-            // What both have is drawn once, unless they only have to be close.
+            // What both have is drawn once. Within a tolerance, that is the new one: the accepted one is in
+            // the middle of the band.
             if !is_old || spec.caption.is_some() {
                 parts.push(("new", same));
-            } else if spec.tolerance.is_some() {
-                parts.push(("old", same));
             }
             parts.push((if is_old { "gone-line" } else { "fresh-line" }, differs));
             return parts;
@@ -826,8 +840,8 @@ fn time_axis(
     y + FONT + 4.0
 }
 
-/// What the colors mean, above a diff, with "tolerance" if one is drawn.
-fn write_legend(body: &mut String, x: f64, y: f64, tolerance: bool) {
+/// What the colors mean, above a diff, with the `areas` that are drawn.
+fn write_legend<'a>(body: &mut String, x: f64, y: f64, areas: impl Iterator<Item = &'a str>) {
     let base = y + FONT * 0.8;
     let mid = n(y + FONT * 0.45);
     let mut x = x;
@@ -848,15 +862,12 @@ fn write_legend(body: &mut String, x: f64, y: f64, tolerance: bool) {
             meaning,
         );
     }
-    let area = |class| {
+    for class in areas {
         let (y, height) = (n(y), n(FONT));
-        format!(r#"<rect class="{class}" x="{{x}}" y="{y}" width="20" height="{height}"/>"#)
-    };
-    entry(area("differs"), "differs");
-    if tolerance {
-        // Around the accepted curve, which is gray there.
-        let line = format!(r#"<path class="old" d="M{{x}} {mid}H{{to}}"/>"#);
-        entry(area("tolerance") + &line, "tolerance");
+        entry(
+            format!(r#"<rect class="{class}" x="{{x}}" y="{y}" width="20" height="{height}"/>"#),
+            class,
+        );
     }
 }
 
@@ -1232,6 +1243,34 @@ mod tests {
         svg
     }
 
+    /// The background says where values differ, unless a band does.
+    #[test]
+    fn only_plots_without_a_tolerance_are_shaded() {
+        let shaded = |svg: &str| {
+            let (legend, plot) = svg.split_once("class=\"grid\"").unwrap();
+            let count = |s: &str| s.matches("class=\"differs\"").count();
+            // One in the legend exactly if there is one in a plot; the background is drawn first.
+            assert_eq!(count(plot), 0);
+            assert_eq!(legend.contains(">differs<"), count(legend) > 0);
+            count(legend)
+        };
+        assert_eq!(
+            shaded(&pressure(Interpolation::Step, &[1.0, 0.5, 2.5], 1)),
+            0
+        );
+        let record = |last: f64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let p = rec.real("p", 1);
+            rec.set(p, 36.0);
+            rec.tick(5);
+            rec.set(p, last);
+            rec.finish()
+        };
+        let (old, new) = (record(36.1), record(36.2));
+        let svg = diff(&old, &new, &compute_diff(&old, &new), &View::default());
+        assert_eq!(shaded(&svg), 2);
+    }
+
     /// The corners of the tolerance band, in ticks and bar.
     fn band_of(svg: &str, low: f64, high: f64) -> Option<Vec<(f64, f64)>> {
         let d = svg.split_once(r#"class="tolerance" d="M"#)?.1;
@@ -1317,9 +1356,9 @@ mod tests {
             diff(&old, &new, &compute_diff(&old, &new), &View::default())
         };
         let has_band = |svg: &str| {
-            let (key, line) = (svg.contains(">tolerance<"), svg.contains("class=\"old\""));
-            assert!(key == line && line == svg.contains("<path class=\"tolerance\""));
-            line
+            let key = svg.contains(">tolerance<");
+            assert_eq!(key, svg.contains("<path class=\"tolerance\""));
+            key
         };
         assert!(!has_band(&svg));
         assert!(has_band(&pressure(Interpolation::Step, &[1.0, 0.5], 1)));
@@ -1513,10 +1552,10 @@ mod tests {
             pieces(&record(&longer, 0), &old),
             named([("gone-line", 2), ("new", 2), ("fresh-line", 1)])
         );
-        // Within the tolerance, the accepted one is gray.
+        // Within the tolerance, the band stands for the accepted one.
         assert_eq!(
             classes(&old, &record(&[0, 0, 6, 9, 9], 1)),
-            ["tolerance", "old", "gone-line", "new", "fresh-line"]
+            ["tolerance", "gone-line", "new", "fresh-line"]
         );
         let none = Recorder::new(Timebase::ticks()).finish();
         assert_eq!(classes(&old, &none), ["gone-line"]);
