@@ -38,7 +38,9 @@ pub(super) const MARGIN: f64 = 12.0;
 const COLUMNS: usize = 640;
 /// If more are needed, they are narrower than a pixel, but there are at most this many.
 const MOST_COLUMNS: usize = 20_000;
-const PLOT_WIDTH: f64 = 960.0;
+/// 960 would be used up by round numbers of ticks, such as 60 or 240, which tests often have. One more would
+/// change the scale. So there is a tenth more.
+const PLOT_WIDTH: f64 = 1056.0;
 /// A difference that is smaller in either direction is easily missed, so a line below names it.
 pub(super) const MIN_VISIBLE: f64 = 4.0;
 /// Columns narrower than this share the points of a curve.
@@ -1639,6 +1641,18 @@ mod tests {
             (0.4, 0.375),
         ] {
             assert!((fixed_width(width) - fixed).abs() < 1e-9, "{width}");
+        }
+    }
+
+    /// Tests often have a round number of ticks. A few more don't change the scale.
+    #[test]
+    fn round_lengths_have_some_room() {
+        for ticks in [
+            50, 60, 80, 100, 120, 150, 160, 200, 240, 300, 400, 500, 600, 1000, 2000,
+        ] {
+            let width = |ticks: f64| fixed_width(PLOT_WIDTH / ticks);
+            let ticks = f64::from(ticks);
+            assert!((width(ticks) - width(ticks * 1.05)).abs() < 1e-9, "{ticks}");
         }
     }
 
