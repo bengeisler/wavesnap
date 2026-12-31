@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: invalid receiver "": use A-Z a-z 0-9 _ and dots
+ --> invalid-message--receiver.wave:7:3
+  |
+7 |   plc -> : open
+  |   ^^^^^^^^^^^^^

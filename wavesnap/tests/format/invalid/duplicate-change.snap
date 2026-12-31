@@ -1,7 +1,7 @@
 ---
 source: wavesnap/tests/format.rs
 ---
-error: `a` changes twice in one tick
+error: `a` is set twice
   --> duplicate-change.wave:12:3
    |
 12 |   a=1

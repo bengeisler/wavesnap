@@ -120,6 +120,7 @@
 //! `cargo doc -p wavesnap --document-private-items --open`.
 #![warn(missing_docs)]
 
+mod align;
 mod annotation;
 mod diff;
 #[cfg(any(doc, doctest))]
@@ -139,13 +140,13 @@ mod value;
 mod view;
 
 pub use annotation::Edge;
-pub use diff::{Change, Diff, Note, SignalDiff, diff};
+pub use diff::{Change, Diff, MessageDiff, Note, SignalDiff, diff};
 #[doc(hidden)]
 pub use record::autoref as __private;
 pub use record::{
     Enum, Field, IntType, Numeric, Real, Recorder, SampleValue, Sampler, Signal, SignalType, Text,
 };
-pub use recording::{LogEntry, Recording, Trace};
+pub use recording::{LogEntry, Message, Recording, Trace};
 pub use representation::{Curve, Cut, Output, Representation, Row, Section};
 pub use runtime::{Outcome, assert_snapshot, check};
 pub use signal::{Kind, MAX_PREC, PathError, SignalDecl, SignalId, SignalPath};

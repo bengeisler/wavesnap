@@ -2,17 +2,25 @@
 //! data alone, so they also name what a view leaves out and what is too small to see.
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::ops::Range;
 
-use super::plot::{TimeLabels, kind_text, log_line, one_line, quoted, same_type, timebase_text};
-use crate::diff::{Change, Diff, Note};
+use super::plot::{
+    TimeLabels, kind_text, log_line, message_text, one_line, quoted, same_type, timebase_text,
+    value_text,
+};
+use crate::diff::{Change, Diff, MessageDiff, Note, field_name};
 use crate::recording::Recording;
 use crate::signal::Kind;
 use crate::time::{Tick, Timebase};
 use crate::value::{Value, format_fixed};
+use crate::view::Radix;
 
 /// A line names at most this many stretches.
 const MAX_SPANS: usize = 5;
+
+/// A picture lists at most this many messages that differ.
+const MAX_MESSAGES: usize = 20;
 
 /// Everything in `diff(old, new)`, at least one line per differing signal. Where the values of the
 /// signals in `visible` differ is left out, as the picture shows it.
@@ -30,16 +38,7 @@ pub(super) fn summary(
             Change::Added => lines.push(format!("{path}: added")),
             Change::Removed => lines.push(format!("{path}: removed")),
             Change::Changed { kind, unit, spans } => {
-                if let Some((from, to)) = kind {
-                    let (from, to) = (kind_text(from), kind_text(to));
-                    lines.push(format!("{path}: kind {from} → {to}"));
-                }
-                if let Some((from, to)) = unit {
-                    let text = |unit: &Option<Box<str>>| {
-                        unit.as_deref().map_or_else(|| "none".to_owned(), quoted)
-                    };
-                    lines.push(format!("{path}: unit {} → {}", text(from), text(to)));
-                }
+                lines.extend(declaration(path, kind.as_ref(), unit.as_ref()));
                 if !spans.is_empty() && !visible.contains(path) {
                     let most = match unit {
                         None => largest_difference(old, new, path, spans),
@@ -50,6 +49,21 @@ pub(super) fn summary(
                 }
             }
         }
+    }
+    for field in &diff.fields {
+        let path = format!("field {}", field.path);
+        match &field.change {
+            Change::Added => lines.push(format!("{path}: added")),
+            Change::Removed => lines.push(format!("{path}: removed")),
+            Change::Changed { kind, unit, .. } => {
+                lines.extend(declaration(&path, kind.as_ref(), unit.as_ref()));
+            }
+        }
+    }
+    let messages = (diff.messages.iter()).map(|m| message(old, new, m, &labels));
+    lines.extend(messages.take(MAX_MESSAGES));
+    if let Some(more @ 1..) = diff.messages.len().checked_sub(MAX_MESSAGES) {
+        lines.push(format!("and {more} more messages that differ"));
     }
     if let Some((from, to)) = diff.end {
         let (from, to) = (labels.length(from.0), labels.length(to.0));
@@ -62,6 +76,66 @@ pub(super) fn summary(
     }
     lines.extend(diff.notes.iter().map(note_text));
     lines
+}
+
+/// A line each for another kind and another unit, given as `(old, new)`.
+#[allow(clippy::type_complexity, reason = "as in `Change`")]
+fn declaration(
+    path: &str,
+    kind: Option<&(Kind, Kind)>,
+    unit: Option<&(Option<Box<str>>, Option<Box<str>>)>,
+) -> Vec<String> {
+    let kind = kind.map(|(from, to)| {
+        let (from, to) = (kind_text(from), kind_text(to));
+        format!("{path}: kind {from} → {to}")
+    });
+    let unit = unit.map(|(from, to)| {
+        let text =
+            |unit: &Option<Box<str>>| unit.as_deref().map_or_else(|| "none".to_owned(), quoted);
+        format!("{path}: unit {} → {}", text(from), text(to))
+    });
+    kind.into_iter().chain(unit).collect()
+}
+
+/// `plc -> valve: open at 300 ms: ramp 500 → 700 ms`.
+fn message(old: &Recording, new: &Recording, diff: &MessageDiff, labels: &TimeLabels) -> String {
+    let line =
+        |w: &Recording, i: usize| log_line(labels, w.messages()[i].tick, &message_text(w, i));
+    match diff {
+        MessageDiff::Removed(i) => format!("message - {}", line(old, *i)),
+        MessageDiff::Added(j) => format!("message + {}", line(new, *j)),
+        MessageDiff::Changed {
+            old: i,
+            new: j,
+            fields,
+        } => {
+            let (before, now) = (&old.messages()[*i], &new.messages()[*j]);
+            let mut text = format!(
+                "{} -> {}: {} at {}",
+                now.from,
+                now.to,
+                now.name,
+                labels.point(now.tick)
+            );
+            if before.tick != now.tick {
+                let _ = write!(text, " (was at {})", labels.point(before.tick));
+            }
+            let value = |w: &Recording, index: usize, name: &str| {
+                (w.message_fields(index).into_iter())
+                    .find(|(decl, _)| field_name(decl) == name)
+                    .map_or_else(
+                        || "none".to_owned(),
+                        |(decl, value)| value_text(decl, Radix::Dec, value),
+                    )
+            };
+            for (k, name) in fields.iter().enumerate() {
+                let sign = if k == 0 { ':' } else { ',' };
+                let (a, b) = (value(old, *i, name), value(new, *j, name));
+                let _ = write!(text, "{sign} {name} {a} → {b}");
+            }
+            text
+        }
+    }
 }
 
 /// `110–130 ms, 180–240 ms`. Without a period, the ticks that differ: `tick 3, ticks 7–9`.
@@ -138,6 +212,7 @@ fn note_text(note: &Note) -> String {
             format!("timebase: {} → {}", text(old), text(new))
         }
         Note::LogOrder => "log entries reordered".to_owned(),
+        Note::EventOrder => "messages and log entries reordered".to_owned(),
     }
 }
 
@@ -311,6 +386,41 @@ mod tests {
         let none = record(&|_| ());
         assert_eq!(lines(&none, &bool), ["n: added"]);
         assert_eq!(lines(&bool, &none), ["n: removed"]);
+    }
+
+    #[test]
+    fn messages_say_what_changed() {
+        let record = |ramp: u16, opened: u64, closed: bool, count: u8| {
+            let mut rec = Recorder::new(Timebase::cycles(std::time::Duration::from_millis(10)));
+            rec.tick(30);
+            rec.message_with("plc", "valve", "open", &ramp, |s, ramp| {
+                s.field("ramp", *ramp).unit("ms");
+            });
+            rec.tick(opened);
+            rec.message("valve", "plc", "opened");
+            rec.tick(200);
+            rec.message("valve", "plc", if closed { "closed" } else { "fault" });
+            for i in 0..count {
+                rec.tick(201 + u64::from(i));
+                rec.message("a", "b", "c");
+            }
+            rec.tick(300);
+            rec.finish()
+        };
+        let old = record(500, 90, true, 0);
+        assert_eq!(
+            lines(&old, &record(700, 110, false, 0)),
+            [
+                "plc -> valve: open at 300 ms: ramp 500 → 700",
+                "valve -> plc: opened at 1100 ms (was at 900 ms)",
+                "message - 2000 ms  valve -> plc: closed",
+                "message + 2000 ms  valve -> plc: fault",
+            ]
+        );
+        let many = lines(&old, &record(500, 90, true, 25));
+        assert_eq!(many.len(), 21);
+        assert_eq!(many[20], "and 5 more messages that differ");
+        assert_eq!(lines(&old, &record(500, 90, true, 20)).len(), 20);
     }
 
     #[test]

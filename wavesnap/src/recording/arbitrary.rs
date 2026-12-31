@@ -10,8 +10,8 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::Index;
 
-use super::Recording;
 use super::builder::{RecordingBuilder, SetOutcome};
+use super::{Event, Recording};
 use crate::annotation::Edge;
 use crate::format::{Header, Snapshot};
 use crate::signal::{Kind, SignalDecl, SignalId, SignalPath};
@@ -86,13 +86,41 @@ fn decl(i: usize, kind: Kind, unit: Option<&str>, tolerance: bool) -> SignalDecl
     decl
 }
 
-/// Builds a recording from declarations, canonical per-signal change lists, and log entries with ticks
-/// that never decrease.
+/// Messages and log entries in their order, with the declarations of the fields.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Events {
+    pub(crate) list: Vec<(Tick, Entry)>,
+    pub(crate) fields: Vec<SignalDecl>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum Entry {
+    Log(String),
+    Message {
+        from: String,
+        to: String,
+        name: String,
+        /// By their path: `open.position`.
+        fields: Vec<(String, Value)>,
+    },
+}
+
+impl Events {
+    pub(crate) fn without_tolerance(mut self) -> Self {
+        for field in &mut self.fields {
+            field.tolerance = 0;
+        }
+        self
+    }
+}
+
+/// Builds a recording from declarations, canonical per-signal change lists, and events with ticks that
+/// never decrease.
 pub(crate) fn build(
     timebase: Timebase,
     decls: Vec<SignalDecl>,
     traces: &[Vec<(Tick, Value)>],
-    log: &[(Tick, String)],
+    events: &Events,
     end: Tick,
 ) -> Recording {
     let mut b = RecordingBuilder::new(timebase);
@@ -103,19 +131,44 @@ pub(crate) fn build(
         .flat_map(|(i, t)| t.iter().map(move |(tick, v)| (*tick, i, v)))
         .collect();
     all.sort_by_key(|(tick, i, _)| (*tick, *i));
-    let mut log = log.iter().peekable();
-    let mut log_before = |b: &mut RecordingBuilder, limit: Option<Tick>| {
-        while let Some((tick, text)) = log.next_if(|(t, _)| limit.is_none_or(|limit| *t < limit)) {
+    let mut fields = RecordingBuilder::new(Timebase::ticks());
+    for decl in &events.fields {
+        fields.declare(decl.clone()).unwrap();
+    }
+    let mut messages = 0;
+    let mut events = events.list.iter().peekable();
+    let mut events_before = |b: &mut RecordingBuilder, limit: Option<Tick>| {
+        while let Some((tick, entry)) =
+            events.next_if(|(t, _)| limit.is_none_or(|limit| *t < limit))
+        {
             b.advance(*tick).unwrap();
-            b.log(text).unwrap();
+            match entry {
+                Entry::Log(text) => b.log(text).unwrap(),
+                Entry::Message {
+                    from,
+                    to,
+                    name,
+                    fields: values,
+                } => {
+                    b.message(from, to, name).unwrap();
+                    fields.advance(Tick(messages)).unwrap();
+                    fields.clear_group(name);
+                    for (path, value) in values {
+                        let id = fields.lookup(path).unwrap();
+                        fields.set(id, value.clone()).unwrap();
+                    }
+                    messages += 1;
+                }
+            }
         }
     };
     for (tick, i, value) in all {
-        log_before(&mut b, Some(tick));
+        events_before(&mut b, Some(tick));
         b.advance(tick).unwrap();
         assert_eq!(b.set(ids[i], value.clone()), Ok(SetOutcome::Changed));
     }
-    log_before(&mut b, None);
+    events_before(&mut b, None);
+    b.set_fields(fields.finish(Tick(messages)).unwrap());
     b.finish(end).unwrap()
 }
 
@@ -125,11 +178,22 @@ pub(crate) fn traces(w: &Recording) -> Vec<Vec<(Tick, Value)>> {
 }
 
 /// The parts of a recording, for [`build`].
-pub(crate) fn log(w: &Recording) -> Vec<(Tick, String)> {
-    w.log()
-        .iter()
-        .map(|e| (e.tick, e.text.to_string()))
-        .collect()
+pub(crate) fn events(w: &Recording) -> Events {
+    let entry = |event: &Event| match event {
+        Event::Log(e) => Entry::Log(e.text.to_string()),
+        Event::Message(i, m) => Entry::Message {
+            from: m.from.to_string(),
+            to: m.to.to_string(),
+            name: m.name.to_string(),
+            fields: (w.message_fields(*i).into_iter())
+                .map(|(decl, value)| (decl.path.to_string(), value.clone()))
+                .collect(),
+        },
+    };
+    Events {
+        list: w.events().iter().map(|e| (e.tick(), entry(e))).collect(),
+        fields: w.fields().to_vec(),
+    }
 }
 
 /// Turns raw `(gap, value)` lists into canonical change lists: strictly increasing ticks
@@ -175,13 +239,68 @@ fn edge(path: &str, kind: &Kind, pick: Index) -> Edge {
     pick.get(&options).clone()
 }
 
-/// Arbitrary recordings with 0–4 signals of every kind and log entries: before, between, at and after
-/// the changes, and several at one tick.
+/// Fields of two messages, of several kinds.
+fn field_decls() -> Vec<SignalDecl> {
+    let decl = |path, kind| SignalDecl::new(SignalPath::new(path).unwrap(), kind);
+    let int = Kind::Int {
+        signed: false,
+        bits: 8,
+    };
+    let mode = Kind::Enum {
+        variants: vec!["fast".into(), "a b".into()],
+    };
+    let mut fields = vec![
+        decl("open.position", int.clone()),
+        decl("open.mode", mode),
+        decl("open.ramp.up", Kind::Real { prec: 2 }),
+        decl("ack.position", int),
+    ];
+    fields[0].tolerance = 5;
+    fields[2].unit = Some("ms".into());
+    fields
+}
+
+/// A log entry or a message with some of its fields.
+fn entry() -> impl Strategy<Value = Entry> {
+    let text = prop::sample::select(vec!["x", "raised alarms.a: \"quoted\" = 1", "a -> b: c"]);
+    let participant = || prop::sample::select(vec!["plc", "valve", "line.valve"]);
+    let message = (
+        participant(),
+        participant(),
+        prop::sample::select(vec!["open", "ack", "tick"]),
+        vec(prop::option::of(0..3_i64), 4),
+    );
+    prop_oneof![
+        text.prop_map(|t| Entry::Log(t.to_owned())),
+        message.prop_map(|(from, to, name, values)| {
+            let fields = (field_decls().iter().zip(values))
+                .filter(|(decl, _)| decl.path.segments().next() == Some(name))
+                .filter_map(|(decl, value)| {
+                    let v = value?;
+                    let value = match decl.kind {
+                        Kind::Int { .. } => Value::Int(i128::from(v) * 4),
+                        Kind::Enum { .. } => Value::Enum(u32::from(v == 0)),
+                        _ => Value::Real(v * 50),
+                    };
+                    Some((decl.path.to_string(), value))
+                })
+                .collect();
+            Entry::Message {
+                from: from.to_owned(),
+                to: to.to_owned(),
+                name: name.to_owned(),
+                fields,
+            }
+        }),
+    ]
+}
+
+/// Arbitrary recordings with 0–4 signals of every kind, messages and log entries: before, between, at
+/// and after the changes, and several at one tick.
 pub(crate) fn recording() -> impl Strategy<Value = Recording> {
-    let text = prop::sample::select(vec!["x", "raised alarms.a: \"quoted\" = 1", "é ü"]);
     (
         plain_recording(),
-        vec((any::<Index>(), 0..2u64, text), 0..4),
+        vec((any::<Index>(), 0..2u64, entry()), 0..6),
     )
         .prop_map(|(w, entries)| {
             let Some(last) = w.end().0.checked_sub(1) else {
@@ -190,16 +309,70 @@ pub(crate) fn recording() -> impl Strategy<Value = Recording> {
             let traces = traces(&w);
             let mut ticks: Vec<u64> = traces.iter().flatten().map(|(t, _)| t.0).collect();
             ticks.extend([0, last]);
-            let mut log: Vec<(Tick, String)> = entries
+            let mut sorted: Vec<(Tick, Entry)> = entries
                 .into_iter()
-                .map(|(near, gap, text)| {
-                    let tick = (near.get(&ticks) + gap).min(last);
-                    (Tick(tick), text.to_owned())
-                })
+                .map(|(near, gap, entry)| (Tick((near.get(&ticks) + gap).min(last)), entry))
                 .collect();
-            log.sort_by_key(|(tick, _)| *tick);
-            build(w.timebase(), w.signals().to_vec(), &traces, &log, w.end())
+            sorted.sort_by_key(|(tick, _)| *tick);
+            // Only fields that occur are declared, as a recorder would.
+            let mut fields = field_decls();
+            fields.retain(|decl| {
+                sorted.iter().any(|(_, entry)| match entry {
+                    Entry::Message { fields, .. } => {
+                        fields.iter().any(|(path, _)| path == decl.path.as_str())
+                    }
+                    Entry::Log(_) => false,
+                })
+            });
+            let events = Events {
+                list: sorted,
+                fields,
+            };
+            build(
+                w.timebase(),
+                w.signals().to_vec(),
+                &traces,
+                &events,
+                w.end(),
+            )
         })
+}
+
+/// A recording, and the same with one event gone, repeated, later, or with another value in a field.
+pub(crate) fn recording_with_one_event_changed() -> impl Strategy<Value = (Recording, Recording)> {
+    (recording(), any::<Index>(), 0..4u8).prop_filter_map("needs an event", |(w, pick, how)| {
+        let mut events = events(&w);
+        if events.list.is_empty() {
+            return None;
+        }
+        let i = pick.index(events.list.len());
+        match how {
+            0 => drop(events.list.remove(i)),
+            1 => events.list.insert(i, events.list[i].clone()),
+            2 => {
+                let limit = events.list.get(i + 1).map_or(w.end().0 - 1, |(t, _)| t.0);
+                events.list[i].0 = Tick((events.list[i].0.0 + 1).min(limit));
+            }
+            _ => match &mut events.list[i].1 {
+                Entry::Log(text) => text.push('!'),
+                Entry::Message { fields, .. } => match &mut fields.first_mut()?.1 {
+                    Value::Int(v) => *v += 100,
+                    Value::Enum(v) => *v = 1 - *v,
+                    Value::Real(v) => *v += 1,
+                    _ => return None,
+                },
+            },
+        }
+        let traces = traces(&w);
+        let changed = build(
+            w.timebase(),
+            w.signals().to_vec(),
+            &traces,
+            &events,
+            w.end(),
+        );
+        Some((w, changed))
+    })
 }
 
 /// A recording with a view of it: any selection of signals, all options, some of which don't fit.
@@ -269,7 +442,7 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
         })
 }
 
-/// Arbitrary recordings with 0–4 signals of every kind, without log entries.
+/// Arbitrary recordings with 0–4 signals of every kind, without events.
 fn plain_recording() -> impl Strategy<Value = Recording> {
     let signal = (
         kind(),
@@ -308,7 +481,7 @@ fn plain_recording() -> impl Strategy<Value = Recording> {
                 .map(|(t, _)| t.0)
                 .max();
             let end = last.map_or(0, |t| t + 1) + extra;
-            build(timebase, decls, &traces, &[], Tick(end))
+            build(timebase, decls, &traces, &Events::default(), Tick(end))
         })
 }
 
@@ -388,7 +561,7 @@ pub(crate) fn replace_value(w: &Recording, id: SignalId, index: usize, value: Va
         w.timebase(),
         w.signals().to_vec(),
         &traces,
-        &log(w),
+        &events(w),
         w.end(),
     )
 }

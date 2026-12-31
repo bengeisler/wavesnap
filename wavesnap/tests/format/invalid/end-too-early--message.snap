@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: end @3 must be after the last change at @3
+ --> end-too-early--message.wave:8:6
+  |
+8 | end @3
+  |      ^

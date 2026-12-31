@@ -1,0 +1,10 @@
+---
+version: 1
+time-unit: tick
+---
+field open.a int u8
+field open.a int u8
+
+@0
+  plc -> valve: open a=1
+end @1

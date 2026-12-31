@@ -30,7 +30,7 @@ use crate::value::{UNDEFINED, Value};
 /// - per trace: no value equals its predecessor; the first change is not `Undefined`
 ///   (every signal implicitly starts [`Value::Undefined`] at tick 0)
 /// - every value fits its signal's kind; only ints and reals have a tolerance
-/// - log entries are in order, all before `end`
+/// - messages and log entries are in order, all before `end`
 ///
 /// `==` compares everything, including tolerances and the order of signals and enum labels. For what
 /// a snapshot test compares, see [`diff()`](crate::diff()).
@@ -63,6 +63,44 @@ pub struct Recording {
     signals: Vec<SignalDecl>,
     traces: Vec<Trace>,
     log: Vec<LogEntry>,
+    messages: Vec<Message>,
+    /// The fields of the messages, if there are any: signals named `<message>.<field>` whose ticks are
+    /// the positions in `messages`. So they have kinds, units and tolerances, and are compared, like
+    /// other signals. A value only means something at the messages of that name.
+    fields: Option<Box<Recording>>,
+}
+
+/// A message from one participant to another, see [`Recording::messages`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Message {
+    /// When.
+    pub tick: Tick,
+    /// Who sent it.
+    pub from: Box<str>,
+    /// Who receives it.
+    pub to: Box<str>,
+    /// What it is, such as `open`.
+    pub name: Box<str>,
+    /// How many log entries come before it, as both keep one common order.
+    pub(crate) log_before: usize,
+}
+
+/// A message or a log entry, in the order in which they happened.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Event<'a> {
+    /// Its position in [`Recording::messages`].
+    Message(usize, &'a Message),
+    Log(&'a LogEntry),
+}
+
+impl Event<'_> {
+    pub(crate) fn tick(&self) -> Tick {
+        match self {
+            Event::Message(_, m) => m.tick,
+            Event::Log(e) => e.tick,
+        }
+    }
 }
 
 /// A log entry: what happened at a tick, see [`Recording::log`].
@@ -159,6 +197,71 @@ impl Recording {
         &self.log
     }
 
+    /// Messages between participants: in order, ticks never decreasing, several per tick possible.
+    /// Added with [`Recorder::message`](crate::Recorder::message) and
+    /// [`message_with`](crate::Recorder::message_with).
+    ///
+    /// ```
+    /// use wavesnap::{Recorder, Tick, Timebase, Value};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// rec.tick(3);
+    /// rec.message_with("plc", "valve", "open", &80_u8, |s, position| {
+    ///     s.field("position", *position).unit("%");
+    /// });
+    /// let recording = rec.finish();
+    ///
+    /// let open = &recording.messages()[0];
+    /// assert_eq!((open.tick, &*open.from, &*open.to, &*open.name), (Tick(3), "plc", "valve", "open"));
+    /// let (position, value) = recording.message_fields(0)[0];
+    /// assert_eq!(position.path.as_str(), "open.position");
+    /// assert_eq!(value, &Value::Int(80));
+    /// ```
+    #[must_use]
+    pub fn messages(&self) -> &[Message] {
+        &self.messages
+    }
+
+    /// Declarations of the fields of all messages, in declaration order: `<message>.<field>`.
+    #[must_use]
+    pub fn fields(&self) -> &[SignalDecl] {
+        self.fields.as_deref().map_or(&[], |f| &f.signals)
+    }
+
+    /// The fields that the message at `index` of [`messages`](Self::messages) has, with their values.
+    ///
+    /// # Panics
+    /// If there is no such message.
+    #[must_use]
+    pub fn message_fields(&self, index: usize) -> Vec<(&SignalDecl, &Value)> {
+        let name = &*self.messages[index].name;
+        let Some(fields) = &self.fields else {
+            return Vec::new();
+        };
+        (fields.signals.iter().zip(&fields.traces))
+            .filter(|(decl, _)| decl.path.segments().next() == Some(name))
+            .map(|(decl, trace)| (decl, trace.value_at(Tick(index as u64))))
+            .filter(|(_, value)| **value != UNDEFINED)
+            .collect()
+    }
+
+    pub(crate) fn events(&self) -> Vec<Event<'_>> {
+        let mut log = self.log.iter();
+        let mut events = Vec::new();
+        let mut before = 0;
+        for (i, message) in self.messages.iter().enumerate() {
+            events.extend(
+                log.by_ref()
+                    .take(message.log_before - before)
+                    .map(Event::Log),
+            );
+            before = message.log_before;
+            events.push(Event::Message(i, message));
+        }
+        events.extend(log.map(Event::Log));
+        events
+    }
+
     /// Signal declarations in declaration order. Index `i` belongs to `SignalId` with index `i`.
     #[must_use]
     pub fn signals(&self) -> &[SignalDecl] {
@@ -231,11 +334,11 @@ impl Recording {
     /// The same recording with the signals and enum labels in the order of `other`, as far as it has
     /// them. Snapshot files don't have an order, but pictures do.
     pub(crate) fn arranged_like(&self, other: &Recording) -> Recording {
-        self.arranged(&other.signals)
+        self.arranged(&other.signals, other.fields())
     }
 
     /// The same with the order of these declarations.
-    pub(crate) fn arranged(&self, like: &[SignalDecl]) -> Recording {
+    pub(crate) fn arranged(&self, like: &[SignalDecl], fields: &[SignalDecl]) -> Recording {
         let rank: HashMap<&str, usize> = (like.iter().map(|d| d.path.as_str())).zip(0..).collect();
         let mut signals: Vec<(SignalDecl, Trace)> = (self.signals.iter().cloned())
             .zip(self.traces.iter().cloned())
@@ -266,6 +369,8 @@ impl Recording {
             signals,
             traces,
             log: self.log.clone(),
+            messages: self.messages.clone(),
+            fields: (self.fields.as_ref()).map(|f| Box::new(f.arranged(fields, &[]))),
             ..*self
         };
         debug_assert_eq!(arranged.check_invariants(), Ok(()));
@@ -337,7 +442,46 @@ impl Recording {
             }
             prev_log = *tick;
         }
-        Ok(())
+        self.check_messages()
+    }
+
+    fn check_messages(&self) -> Result<(), String> {
+        let (mut prev_tick, mut prev_log) = (Tick(0), 0);
+        for (i, m) in self.messages.iter().enumerate() {
+            let what = |problem| Err(format!("message {i} `{}` at {}: {problem}", m.name, m.tick));
+            if m.tick < prev_tick || m.tick >= self.end {
+                return what("out of order or not before end");
+            }
+            let ordered = (self.log.get(..m.log_before)).is_some_and(|before| {
+                m.log_before >= prev_log
+                    && before.iter().all(|e| e.tick <= m.tick)
+                    && self.log[m.log_before..].iter().all(|e| e.tick >= m.tick)
+            });
+            if !ordered {
+                return what("not in order with the log");
+            }
+            (prev_tick, prev_log) = (m.tick, m.log_before);
+        }
+        let Some(fields) = &self.fields else {
+            return Ok(());
+        };
+        if fields.signals.is_empty() || fields.end != Tick(self.messages.len() as u64) {
+            return Err("fields don't belong to the messages".to_owned());
+        }
+        if !fields.log.is_empty() || !fields.messages.is_empty() {
+            return Err("fields with events".to_owned());
+        }
+        for (decl, trace) in fields.signals.iter().zip(&fields.traces) {
+            for (index, _) in &trace.changes {
+                let message = usize::try_from(index.0)
+                    .ok()
+                    .and_then(|i| self.messages.get(i));
+                if message.map(|m| &*m.name) != decl.path.segments().next() {
+                    return Err(format!("{}: changes at another message", decl.path));
+                }
+            }
+        }
+        fields.check_invariants()
     }
 }
 

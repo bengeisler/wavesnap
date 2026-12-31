@@ -29,7 +29,7 @@ use crate::time::Tick;
 /// let err = text.parse::<Snapshot>().unwrap_err().with_path("pump.wave");
 /// assert_eq!((err.line(), err.column()), (8, 3));
 /// assert_eq!(err.to_string(), "\
-/// error: unknown signal `pump.of`
+/// error: `pump.of` is not declared
 ///  --> pump.wave:8:3
 ///   |
 /// 8 |   pump.of=1
@@ -269,6 +269,7 @@ impl ErrorKind {
                 BuildError::Value { .. } => "value-out-of-range",
                 BuildError::EndTooEarly { .. } => "end-too-early",
                 BuildError::Log(_) => "invalid-log",
+                BuildError::Message { .. } => "invalid-message",
                 // Prevented by earlier checks: ids come from lookup, tolerances and ticks are checked
                 // first.
                 BuildError::Tolerance { .. }
@@ -292,7 +293,7 @@ impl ErrorKind {
 
     /// Every reachable tag. Keep in sync with [`Self::tag`].
     #[cfg(test)]
-    pub(crate) const TAGS: [&'static str; 33] = [
+    pub(crate) const TAGS: [&'static str; 34] = [
         "expected",
         "unexpected-eof",
         "unterminated-quote",
@@ -315,6 +316,7 @@ impl ErrorKind {
         "value-out-of-range",
         "end-too-early",
         "invalid-log",
+        "invalid-message",
         "change-before-tick",
         "empty-tick",
         "tick-not-increasing",
@@ -384,12 +386,14 @@ impl fmt::Display for ErrorKind {
             ErrorKind::InvalidParam(message) => f.write_str(message),
             ErrorKind::Build(e) => e.fmt(f),
             ErrorKind::ChangeBeforeTick => f.write_str("change before the first `@<tick>` line"),
-            ErrorKind::EmptyTick(tick) => write!(f, "tick {tick} has no changes or log entries"),
+            ErrorKind::EmptyTick(tick) => {
+                write!(f, "tick {tick} has no changes, messages or log entries")
+            }
             ErrorKind::TickNotIncreasing { prev, tick } => {
                 write!(f, "tick {tick} must be after the previous tick {prev}")
             }
-            ErrorKind::UnknownSignal(path) => write!(f, "unknown signal `{path}`"),
-            ErrorKind::DuplicateChange(path) => write!(f, "`{path}` changes twice in one tick"),
+            ErrorKind::UnknownSignal(path) => write!(f, "`{path}` is not declared"),
+            ErrorKind::DuplicateChange(path) => write!(f, "`{path}` is set twice"),
             ErrorKind::OutOfOrder { path, after } => {
                 write!(f, "`{path}` must come before `{after}`")
             }

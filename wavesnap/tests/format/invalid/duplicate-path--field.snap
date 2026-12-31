@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: signal `open.a` is already declared
+ --> duplicate-path--field.wave:6:7
+  |
+6 | field open.a int u8
+  |       ^^^^^^

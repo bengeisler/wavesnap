@@ -78,6 +78,10 @@ public interface for importers.
 **A path is a signal or a group, never both**: `a` next to `a.b` could not be shown as a row and a
 group.
 
+**The fields of messages are signals of their own**, whose ticks are the positions of the messages. So
+types, units, tolerances, `sample!` and the comparison are the same for both, and exist once. Messages and
+log entries of one tick keep one common order.
+
 ## Recording
 
 Misuse panics at the caller (`#[track_caller]`), as it is a bug in the test.
@@ -141,6 +145,9 @@ A passing test doesn't rewrite its snapshot, not even within the tolerance. Valu
 way.
 
 There is no tolerance in time (an edge some ticks later).
+
+Messages are a sequence and are compared like the lines of a text: matched by sender, receiver and name in
+their order, so that as much as possible is equal.
 
 ## Representations
 

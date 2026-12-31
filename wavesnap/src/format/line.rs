@@ -13,9 +13,11 @@ pub(super) struct HeaderLine<'a> {
     pub(super) value: Token,
 }
 
-/// `signal <path> <kind> <item> <item> …`.
+/// `signal <path> <kind> <item> <item> …`, or the same with `field`.
 #[derive(Debug)]
 pub(super) struct SignalLine<'a> {
+    /// A field of a message.
+    pub(super) is_field: bool,
     pub(super) path: &'a str,
     pub(super) path_span: Span,
     pub(super) kind: &'a str,
@@ -36,9 +38,10 @@ pub(super) enum Item<'a> {
     },
 }
 
-/// `tolerance signal <path> <decimal>`.
+/// `tolerance signal <path> <decimal>`, or the same with `field`.
 #[derive(Debug)]
 pub(super) struct ToleranceLine<'a> {
+    pub(super) is_field: bool,
     pub(super) path: &'a str,
     pub(super) path_span: Span,
     pub(super) value: Token,
@@ -57,6 +60,15 @@ pub(super) enum BodyLine<'a> {
     },
     /// `  * <text>`: a log entry, the rest of the line.
     Log(&'a str, Span),
+    /// `  <from> -> <to>: <name> <field>=<value> …`
+    Message {
+        from: &'a str,
+        to: &'a str,
+        name: &'a str,
+        /// From the first participant to the name.
+        span: Span,
+        fields: Vec<(&'a str, Span, Token)>,
+    },
     /// `end @<tick>`
     End(u64, Span),
 }
@@ -85,10 +97,13 @@ pub(super) fn header_line(line: &str) -> Result<HeaderLine<'_>, LineError> {
 
 pub(super) fn signal_line(line: &str) -> Result<SignalLine<'_>, LineError> {
     let mut c = Cursor::new(line);
-    c.expect(
-        "signal ",
-        "`signal <path> <kind>`, or a blank line ending the declarations",
-    )?;
+    let is_field = c.eat("field ");
+    if !is_field {
+        c.expect(
+            "signal ",
+            "`signal <path> <kind>`, `field <path> <kind>`, or a blank line ending the declarations",
+        )?;
+    }
     let (path, path_span) = c.take_while(is_bare);
     if path.is_empty() {
         return Err(c.expected("a signal path"));
@@ -123,6 +138,7 @@ pub(super) fn signal_line(line: &str) -> Result<SignalLine<'_>, LineError> {
         }
     }
     Ok(SignalLine {
+        is_field,
         path,
         path_span,
         kind,
@@ -133,7 +149,14 @@ pub(super) fn signal_line(line: &str) -> Result<SignalLine<'_>, LineError> {
 
 pub(super) fn tolerance_line(line: &str) -> Result<ToleranceLine<'_>, LineError> {
     let mut c = Cursor::new(line);
-    c.expect("tolerance signal ", "`tolerance signal <path> <value>`")?;
+    c.expect("tolerance ", "`tolerance signal <path> <value>`")?;
+    let is_field = c.eat("field ");
+    if !is_field {
+        c.expect(
+            "signal ",
+            "`signal <path> <value>` or `field <path> <value>`",
+        )?;
+    }
     let (path, path_span) = c.take_while(is_bare);
     if path.is_empty() {
         return Err(c.expected("a signal path"));
@@ -142,6 +165,7 @@ pub(super) fn tolerance_line(line: &str) -> Result<ToleranceLine<'_>, LineError>
     let value = c.token("a decimal number")?;
     c.expect_eol("end of line")?;
     Ok(ToleranceLine {
+        is_field,
         path,
         path_span,
         value,
@@ -160,7 +184,10 @@ pub(super) fn body_line(line: &str) -> Result<BodyLine<'_>, LineError> {
         if path.is_empty() {
             return Err(c.expected("a signal path"));
         }
-        c.expect("=", "`=` after the signal path")?;
+        if c.eat(" -> ") {
+            return message(c, path, path_span.start);
+        }
+        c.expect("=", "`=` after the signal path, or ` -> ` after the sender")?;
         BodyLine::Change {
             path,
             path_span,
@@ -171,9 +198,38 @@ pub(super) fn body_line(line: &str) -> Result<BodyLine<'_>, LineError> {
         BodyLine::End(end, span)
     } else {
         return Err(c.expected(
-            "`@<tick>`, `  <path>=<value>` (two spaces), `  * <log entry>` or `end @<tick>`",
+            "`@<tick>`, `  <path>=<value>` (two spaces), `  <from> -> <to>: <message>`, `  * <log entry>` or `end @<tick>`",
         ));
     };
     c.expect_eol("end of line (values with spaces are quoted)")?;
     Ok(parsed)
+}
+
+/// The rest of a message, after ` -> `.
+fn message<'a>(mut c: Cursor<'a>, from: &'a str, start: usize) -> Result<BodyLine<'a>, LineError> {
+    // The colon after it isn't part of the name.
+    let is_name = |c: char| is_bare(c) && c != ':';
+    let (to, _) = c.take_while(is_name);
+    c.expect(": ", "a receiver and `: `")?;
+    let (name, span) = c.take_while(is_name);
+    if name.is_empty() {
+        return Err(c.expected("the name of the message"));
+    }
+    let mut fields = Vec::new();
+    while !c.is_eol() {
+        c.expect(" ", "a space")?;
+        let (field, span) = c.take_while(is_bare);
+        if field.is_empty() {
+            return Err(c.expected("a field"));
+        }
+        c.expect("=", "`=` after the field")?;
+        fields.push((field, span, c.token("a value")?));
+    }
+    Ok(BodyLine::Message {
+        from,
+        to,
+        name,
+        span: start..span.end,
+        fields,
+    })
 }

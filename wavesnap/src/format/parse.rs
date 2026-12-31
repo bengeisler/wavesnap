@@ -36,9 +36,15 @@ pub(super) fn parse(text: &str) -> Result<Snapshot, ParseError> {
     }
     let (header, timebase) = header(&mut lines)?;
     let mut builder = RecordingBuilder::new(timebase);
-    declarations(&mut lines, &mut builder)?;
-    let (end, end_line, end_span) = body(&mut lines, &mut builder)?;
-    tolerances(&mut lines, &mut builder)?;
+    // Their ticks are the positions of the messages, see `Recording`.
+    let mut fields = RecordingBuilder::new(Timebase::ticks());
+    declarations(&mut lines, &mut builder, &mut fields)?;
+    let (end, end_line, end_span, messages) = body(&mut lines, &mut builder, &mut fields)?;
+    tolerances(&mut lines, &mut builder, &mut fields)?;
+    let fields = fields
+        .finish(Tick(messages))
+        .map_err(|e| end_line.error(end_span.clone(), ErrorKind::Build(e)))?;
+    builder.set_fields(fields);
     let recording = builder
         .finish(end)
         .map_err(|e| end_line.error(end_span, ErrorKind::Build(e)))?;
@@ -175,8 +181,12 @@ fn parse_duration(text: &str) -> Option<Duration> {
     Some(Duration::new(secs, rest))
 }
 
-/// `signal` lines up to and including the blank line.
-fn declarations(lines: &mut Lines, builder: &mut RecordingBuilder) -> Result<(), ParseError> {
+/// `signal` and `field` lines up to and including the blank line.
+fn declarations(
+    lines: &mut Lines,
+    signals: &mut RecordingBuilder,
+    fields: &mut RecordingBuilder,
+) -> Result<(), ParseError> {
     loop {
         let line = lines
             .next()
@@ -186,6 +196,11 @@ fn declarations(lines: &mut Lines, builder: &mut RecordingBuilder) -> Result<(),
         }
         let signal = signal_line(line.text).map_err(|e| line.err(e))?;
         let decl = declaration(&signal).map_err(|e| line.err(e))?;
+        let builder = if signal.is_field {
+            &mut *fields
+        } else {
+            &mut *signals
+        };
         builder.declare(decl).map_err(|e| {
             let span = match e {
                 BuildError::Kind { .. } => signal.kind_span.start..line.text.len(),
@@ -197,7 +212,11 @@ fn declarations(lines: &mut Lines, builder: &mut RecordingBuilder) -> Result<(),
 }
 
 /// What follows `end`: nothing, or a blank line and `tolerance` lines.
-fn tolerances(lines: &mut Lines, builder: &mut RecordingBuilder) -> Result<(), ParseError> {
+fn tolerances(
+    lines: &mut Lines,
+    builder: &mut RecordingBuilder,
+    fields: &mut RecordingBuilder,
+) -> Result<(), ParseError> {
     let Some(blank) = lines.next() else {
         return Ok(());
     };
@@ -210,7 +229,7 @@ fn tolerances(lines: &mut Lines, builder: &mut RecordingBuilder) -> Result<(), P
         if !line.text.starts_with("tolerance ") {
             return Err(trailing(line));
         }
-        tolerance(line.text, builder).map_err(|e| line.err(e))?;
+        tolerance(line.text, builder, fields).map_err(|e| line.err(e))?;
         last = line;
     }
     if last.number == blank.number {
@@ -220,8 +239,13 @@ fn tolerances(lines: &mut Lines, builder: &mut RecordingBuilder) -> Result<(), P
 }
 
 /// Applies a `tolerance` line.
-fn tolerance(line: &str, builder: &mut RecordingBuilder) -> Result<(), LineError> {
+fn tolerance(
+    line: &str,
+    signals: &mut RecordingBuilder,
+    fields: &mut RecordingBuilder,
+) -> Result<(), LineError> {
     let parsed = tolerance_line(line)?;
+    let builder = if parsed.is_field { fields } else { signals };
     let unknown = || {
         fail(
             &parsed.path_span,
@@ -388,16 +412,19 @@ struct OpenTick<'a> {
     line: Line<'a>,
     /// Index of the last signal changed in this tick, for the order check.
     last: Option<usize>,
-    /// Whether the tick has log entries.
-    logged: bool,
+    /// Whether the tick has messages or log entries.
+    events: bool,
 }
 
-/// Body lines up to and including `end`. Returns the end tick and where it was written.
+/// Body lines up to and including `end`. Returns the end tick, where it was written, and the number of
+/// messages.
 fn body<'a>(
     lines: &mut Lines<'a>,
     builder: &mut RecordingBuilder,
-) -> Result<(Tick, Line<'a>, Span), ParseError> {
+    fields: &mut RecordingBuilder,
+) -> Result<(Tick, Line<'a>, Span, u64), ParseError> {
     let mut open: Option<OpenTick> = None;
+    let mut messages = 0;
     let empty_tick = |open: &OpenTick| {
         open.line
             .error(open.line.whole(), ErrorKind::EmptyTick(open.tick))
@@ -408,7 +435,7 @@ fn body<'a>(
             BodyLine::Tick(t, span) => {
                 let tick = Tick(t);
                 if let Some(prev) = &open {
-                    if prev.last.is_none() && !prev.logged {
+                    if prev.last.is_none() && !prev.events {
                         return Err(empty_tick(prev));
                     }
                     if tick <= prev.tick {
@@ -426,7 +453,7 @@ fn body<'a>(
                     tick,
                     line,
                     last: None,
-                    logged: false,
+                    events: false,
                 });
             }
             BodyLine::Log(text, span) => {
@@ -436,7 +463,24 @@ fn body<'a>(
                 builder
                     .log(text)
                     .map_err(|e| line.error(span, ErrorKind::Build(e)))?;
-                current.logged = true;
+                current.events = true;
+            }
+            BodyLine::Message {
+                from,
+                to,
+                name,
+                span,
+                fields: values,
+            } => {
+                let Some(current) = open.as_mut() else {
+                    return Err(line.error(line.whole(), ErrorKind::ChangeBeforeTick));
+                };
+                builder
+                    .message(from, to, name)
+                    .map_err(|e| line.error(span, ErrorKind::Build(e)))?;
+                current.events = true;
+                message_fields(fields, Tick(messages), name, &values).map_err(|e| line.err(e))?;
+                messages += 1;
             }
             BodyLine::Change {
                 path,
@@ -446,47 +490,86 @@ fn body<'a>(
                 let Some(current) = open.as_mut() else {
                     return Err(line.error(line.whole(), ErrorKind::ChangeBeforeTick));
                 };
-                let id = builder.lookup(path).ok_or_else(|| {
-                    line.error(path_span.clone(), ErrorKind::UnknownSignal(path.into()))
-                })?;
-                if let Some(last) = current.last {
-                    if id.index() == last {
-                        let kind = ErrorKind::DuplicateChange(path.into());
-                        return Err(line.error(path_span, kind));
-                    }
-                    if id.index() < last {
-                        let after = builder
-                            .decl(SignalId::from_index(last))
-                            .map_or_else(|_| String::new(), |d| d.path.to_string());
-                        let kind = ErrorKind::OutOfOrder {
-                            path: path.into(),
-                            after,
-                        };
-                        return Err(line.error(path_span, kind));
-                    }
-                }
-                let parsed = value_for(builder, id, &value)
-                    .map_err(|kind| line.error(value.span.clone(), kind))?;
-                match builder.set(id, parsed) {
-                    Ok(SetOutcome::Changed) => current.last = Some(id.index()),
-                    Ok(SetOutcome::Unchanged | SetOutcome::Replaced) => {
-                        let kind = ErrorKind::UnchangedValue(path.into());
-                        return Err(line.error(path_span.start..value.span.end, kind));
-                    }
-                    Err(e) => return Err(line.error(value.span, ErrorKind::Build(e))),
-                }
+                change(builder, current, line, path, &path_span, &value)?;
             }
             BodyLine::End(t, span) => {
                 if let Some(prev) = &open
                     && prev.last.is_none()
-                    && !prev.logged
+                    && !prev.events
                 {
                     return Err(empty_tick(prev));
                 }
-                return Ok((Tick(t), line, span));
+                return Ok((Tick(t), line, span, messages));
             }
         }
     }
+}
+
+/// A changed value in the tick `current`.
+fn change(
+    builder: &mut RecordingBuilder,
+    current: &mut OpenTick,
+    line: Line,
+    path: &str,
+    path_span: &Span,
+    value: &Token,
+) -> Result<(), ParseError> {
+    let at_path = |kind| line.error(path_span.clone(), kind);
+    let id =
+        (builder.lookup(path)).ok_or_else(|| at_path(ErrorKind::UnknownSignal(path.into())))?;
+    if let Some(last) = current.last {
+        if id.index() == last {
+            return Err(at_path(ErrorKind::DuplicateChange(path.into())));
+        }
+        if id.index() < last {
+            let after = builder
+                .decl(SignalId::from_index(last))
+                .map_or_else(|_| String::new(), |d| d.path.to_string());
+            return Err(at_path(ErrorKind::OutOfOrder {
+                path: path.into(),
+                after,
+            }));
+        }
+    }
+    let parsed =
+        value_for(builder, id, value).map_err(|kind| line.error(value.span.clone(), kind))?;
+    match builder.set(id, parsed) {
+        Ok(SetOutcome::Changed) => current.last = Some(id.index()),
+        Ok(SetOutcome::Unchanged | SetOutcome::Replaced) => {
+            let kind = ErrorKind::UnchangedValue(path.into());
+            return Err(line.error(path_span.start..value.span.end, kind));
+        }
+        Err(e) => return Err(line.error(value.span.clone(), ErrorKind::Build(e))),
+    }
+    Ok(())
+}
+
+/// Sets the fields of the message at the position `index`.
+fn message_fields(
+    builder: &mut RecordingBuilder,
+    index: Tick,
+    name: &str,
+    values: &[(&str, Span, Token)],
+) -> Result<(), LineError> {
+    let build = |span: &Span| {
+        let span = span.clone();
+        move |e| fail(&span, ErrorKind::Build(e))
+    };
+    builder.advance(index).map_err(build(&(0..0)))?;
+    builder.clear_group(name);
+    let mut known = HashSet::new();
+    for (field, span, token) in values {
+        let path = format!("{name}.{field}");
+        let Some(id) = builder.lookup(&path) else {
+            return Err(fail(span, ErrorKind::UnknownSignal(path)));
+        };
+        if !known.insert(id) {
+            return Err(fail(span, ErrorKind::DuplicateChange(path)));
+        }
+        let value = value_for(builder, id, token).map_err(|kind| fail(&token.span, kind))?;
+        builder.set(id, value).map_err(build(&token.span))?;
+    }
+    Ok(())
 }
 
 /// The value a token denotes for the signal `id`. Range checks are left to the builder.

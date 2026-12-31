@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: change before the first `@<tick>` line
+ --> change-before-tick--message.wave:6:1
+  |
+6 |   plc -> valve: open
+  | ^^^^^^^^^^^^^^^^^^^^

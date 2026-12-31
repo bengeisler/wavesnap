@@ -68,6 +68,10 @@ pub struct Recorder {
     /// `Duration` signals without precision, recorded in nanoseconds, with their unit if given;
     /// [`finish`](Self::finish) picks what is missing.
     durations: BTreeMap<SignalId, Option<Box<str>>>,
+    /// Records the fields of messages, with their positions as ticks.
+    fields: Option<Box<Recorder>>,
+    /// When recording fields: the tick of the message, for panic messages.
+    message_at: Option<Tick>,
 }
 
 /// A typed handle to a declared signal. Cheap to copy.
@@ -295,6 +299,8 @@ impl Recorder {
             builder: RecordingBuilder::new(timebase),
             samplers: HashMap::new(),
             durations: BTreeMap::new(),
+            fields: None,
+            message_at: None,
         }
     }
 
@@ -656,6 +662,85 @@ impl Recorder {
         ok(self.builder.log(text));
     }
 
+    /// Records a message without fields at the current tick, from one participant to another, such as a
+    /// telegram or a call. [`message_with`](Self::message_with) records one with fields.
+    ///
+    /// Messages keep their order, also within a tick, and in relation to [log](Self::log) entries. A
+    /// message is one moment. If sending and receiving matter separately, record two.
+    ///
+    /// ```
+    /// use wavesnap::{Recorder, Timebase};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// rec.message("plc", "valve", "open");
+    /// rec.tick(2);
+    /// rec.message("valve", "plc", "opened");
+    /// assert_eq!(rec.finish().messages().len(), 2);
+    /// ```
+    ///
+    /// # Panics
+    /// If `from` or `to` is no valid name (they are named like signals), or `name` isn't, or contains a
+    /// dot.
+    #[track_caller]
+    pub fn message(&mut self, from: &str, to: &str, name: &str) {
+        self.message_with(from, to, name, &(), |_, ()| {});
+    }
+
+    /// Records a message with the fields that `f` samples from `value`, see
+    /// [`sample_with`](Self::sample_with). Fields are typed like signals: with the same kinds, units
+    /// and tolerances. A field has one kind for all messages of that name. Some of them may lack it: one
+    /// that isn't sampled, or is `None`.
+    ///
+    /// ```
+    /// use wavesnap::format::Snapshot;
+    /// use wavesnap::{Recorder, Timebase, sample};
+    ///
+    /// struct Open { position: u8, ramp: std::time::Duration }
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// let open = Open { position: 80, ramp: std::time::Duration::from_millis(500) };
+    /// rec.message_with("plc", "valve", "open", &open, |s, o| {
+    ///     sample!(s, o => { position: unit("%").tolerance(2), ramp: unit("ms") });
+    /// });
+    /// let text = Snapshot::new(rec.finish()).to_string();
+    /// assert!(text.ends_with("\
+    /// field open.position int u8 unit=%
+    /// field open.ramp real prec=0 unit=ms
+    ///
+    /// @0
+    ///   plc -> valve: open position=80 ramp=500
+    /// end @1
+    ///
+    /// tolerance field open.position 2
+    /// "));
+    /// ```
+    ///
+    /// # Panics
+    /// Like [`message`](Self::message), and if `f` misuses the sampler (see [`Sampler`]).
+    #[track_caller]
+    pub fn message_with<T: ?Sized>(
+        &mut self,
+        from: &str,
+        to: &str,
+        name: &str,
+        value: &T,
+        f: impl FnOnce(&mut Sampler<'_>, &T),
+    ) {
+        let index = ok(self.builder.message(from, to, name));
+        let fields = self
+            .fields
+            .get_or_insert_with(|| Box::new(Recorder::new(Timebase::ticks())));
+        fields.message_at = Some(self.builder.cursor());
+        fields.tick(index as u64);
+        fields.builder.clear_group(name);
+        fields.sample_with(name, value, f);
+    }
+
+    /// The current tick, for panic messages.
+    fn now(&self) -> Tick {
+        self.message_at.unwrap_or(self.builder.cursor())
+    }
+
     /// Finishes recording. The recording ends after the current tick: `end = cursor + 1`.
     ///
     /// ```
@@ -688,6 +773,9 @@ impl Recorder {
             let (current, _) = ok(self.builder.unit_and_tolerance_mut(id));
             *current = Some(unit);
         }
+        if let Some(fields) = self.fields.take() {
+            self.builder.set_fields(fields.finish());
+        }
         let Some(end) = self.builder.cursor().0.checked_add(1) else {
             fail("can't end a recording after tick u64::MAX")
         };
@@ -709,7 +797,7 @@ impl Recorder {
 
     #[track_caller]
     fn apply(&mut self, id: SignalId, value: Value) {
-        let cursor = self.builder.cursor();
+        let cursor = self.now();
         if let Err(e) = self.builder.set(id, value) {
             fail(format_args!("{e} at {cursor}"));
         }
@@ -727,9 +815,97 @@ impl fmt::Debug for Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::recording::Event;
 
     fn rec() -> Recorder {
         Recorder::new(Timebase::ticks())
+    }
+
+    /// The fields of each message, as in the snapshot file.
+    fn messages(w: &Recording) -> Vec<String> {
+        let text = crate::format::Snapshot::new(w.clone()).to_string();
+        let lines = text.lines().filter_map(|l| l.split_once(": "));
+        lines
+            .filter(|(who, _)| who.contains("->"))
+            .map(|(_, m)| m.to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_message_only_has_its_own_fields() {
+        let mut rec = rec();
+        let two = |rec: &mut Recorder, name: &str, a: Option<u8>, b: u8| {
+            rec.message_with("x", "y", name, &(a, b), |s, (a, b)| {
+                s.field("a", *a);
+                if *b > 0 {
+                    s.field("b", *b);
+                }
+            });
+        };
+        two(&mut rec, "m", Some(1), 1);
+        two(&mut rec, "other", Some(9), 9);
+        two(&mut rec, "m", Some(1), 0); // not sampled
+        two(&mut rec, "m", None, 1);
+        rec.message("x", "y", "m");
+        two(&mut rec, "m", Some(1), 1);
+        assert_eq!(
+            messages(&rec.finish()),
+            [
+                "m a=1 b=1",
+                "other a=9 b=9",
+                "m a=1",
+                "m b=1",
+                "m",
+                "m a=1 b=1"
+            ]
+        );
+    }
+
+    #[test]
+    fn messages_and_log_entries_keep_their_order() {
+        let mut rec = rec();
+        rec.log("first");
+        rec.message("x", "y", "a");
+        rec.message("x.1", "x.1", "b");
+        rec.log("then");
+        rec.message("x", "y", "c");
+        rec.tick(1);
+        rec.log("last");
+        let w = rec.finish();
+        let events: Vec<_> = (w.events().iter())
+            .map(|e| match e {
+                Event::Message(_, m) => &*m.name,
+                Event::Log(e) => &*e.text,
+            })
+            .collect();
+        assert_eq!(events, ["first", "a", "b", "then", "c", "last"]);
+        assert_eq!(w.fields(), []);
+    }
+
+    #[test]
+    #[should_panic(expected = "signal `m.a`: int value 300 out of range 0..=255 at @7")]
+    fn panics_name_the_tick_of_the_message() {
+        let mut rec = rec();
+        rec.message("x", "y", "other");
+        rec.tick(7);
+        rec.message_with("x", "y", "m", &(), |s, ()| {
+            s.field("a", 3_u8);
+        });
+        rec.message_with("x", "y", "m", &(), |s, ()| {
+            s.field("a", 300_u16);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid message name \"a.b\": use A-Z a-z 0-9 _")]
+    fn message_names_have_no_dots() {
+        rec().message("x", "y", "a.b");
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid receiver \"y z\": use A-Z a-z 0-9 _ and dots")]
+    fn participants_are_named_like_signals() {
+        rec().message("x.1", "y z", "a");
     }
 
     #[test]

@@ -15,8 +15,8 @@ use super::summary::summary;
 use crate::annotation::{AnnotationKind, measure, occurrences, resolve};
 use crate::diff::{Change, Diff};
 use crate::format::escape::write_escaped;
-use crate::format::write::format_duration;
-use crate::recording::Recording;
+use crate::format::write::{format_duration, write_message};
+use crate::recording::{Event, Recording};
 use crate::representation::{Curves, Output, lay_out};
 use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::{Tick, Timebase};
@@ -37,6 +37,8 @@ const MAX_TEXT_LABEL: usize = 12;
 const MAX_LEVEL_LABELS: usize = 64;
 /// Most entries of a text legend.
 const MAX_LEGEND: usize = 32;
+/// Most messages listed below a picture that doesn't draw them.
+const MAX_MESSAGES: usize = 50;
 /// Guides with more values than this are curves, not limits: their values get no labels.
 const MAX_GUIDE_LABELS: usize = 16;
 
@@ -375,7 +377,7 @@ impl<'a> Picture<'a> {
             .map(|side| side.id)
             .collect();
         let mut details = left_out(w, view.view, &shown);
-        details.extend(w.log().iter().map(|e| log_line(&labels, e.tick, &e.text)));
+        details.extend(event_lines(w, &labels));
         details.extend(legend(view.view));
         Picture {
             title: view.title.map(str::to_owned),
@@ -1183,6 +1185,30 @@ pub(super) fn kind_text(kind: &Kind) -> String {
         Kind::Real { prec } => format!("real prec={prec}"),
         other => other.keyword().to_owned(),
     }
+}
+
+/// Messages and log entries with their times. Of very many messages, only the first.
+pub(super) fn event_lines(w: &Recording, labels: &TimeLabels) -> Vec<String> {
+    let more = w.messages().len().saturating_sub(MAX_MESSAGES);
+    let mut lines: Vec<String> = (w.events().iter())
+        .filter_map(|event| match event {
+            Event::Log(e) => Some(log_line(labels, e.tick, &e.text)),
+            Event::Message(i, m) => {
+                (*i < MAX_MESSAGES).then(|| log_line(labels, m.tick, &message_text(w, *i)))
+            }
+        })
+        .collect();
+    if more > 0 {
+        lines.push(format!("and {more} more messages"));
+    }
+    lines
+}
+
+/// `plc -> valve: open position=80`, as in the snapshot file.
+pub(super) fn message_text(w: &Recording, index: usize) -> String {
+    let mut out = String::new();
+    write_message(&mut out, w, index, &w.messages()[index]).expect("writing to a String");
+    one_line(&out)
 }
 
 /// A log entry with its time: `27.6 s  raised …`, or `138 cycles  raised …` without a period.

@@ -1,7 +1,7 @@
 //! The writer: [`Snapshot`] → `.wave` text. See the [format docs](super) for the layout.
 //!
-//! Output is a pure function of the data: fixed header key order, signals sorted by path, changes
-//! merged by tick and within a tick sorted by path. Reals are written from their fixed-point
+//! Output is a pure function of the data: fixed header key order, signals and fields sorted by path,
+//! changes merged by tick and within a tick sorted by path. Reals are written from their fixed-point
 //! integer, so no float formatting is involved anywhere.
 
 use std::fmt::{self, Write};
@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use super::escape::write_escaped;
 use super::{FORMAT_VERSION, Snapshot};
-use crate::recording::Recording;
+use crate::recording::{Event, Message, Recording};
 use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::Tick;
 use crate::value::{Value, format_fixed};
@@ -40,13 +40,18 @@ pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::
     out.write_str("---\n")?;
 
     let ids = sorted_ids(w);
+    let mut fields: Vec<&SignalDecl> = w.fields().iter().collect();
+    fields.sort_by(|a, b| a.path.cmp(&b.path));
     for &id in &ids {
-        write_decl(out, w.decl(id))?;
+        write_decl(out, "signal", w.decl(id))?;
+    }
+    for decl in &fields {
+        write_decl(out, "field", decl)?;
     }
     out.write_char('\n')?;
 
-    // Merge the per-signal traces and the log into one time-ordered list; the stable sort keeps
-    // the order of signals within a tick, and the log after the changes, in its order.
+    // Merge the per-signal traces and the events into one time-ordered list; the stable sort keeps
+    // the order of signals within a tick, and the events after the changes, in their order.
     let mut lines: Vec<(Tick, BodyItem)> = ids
         .iter()
         .flat_map(|&id| {
@@ -57,8 +62,8 @@ pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::
                 .map(move |(tick, value)| (*tick, BodyItem::Change(decl, value)))
         })
         .collect();
-    lines.extend(w.log().iter().map(|e| (e.tick, BodyItem::Log(&e.text))));
-    lines.sort_by_key(|(tick, item)| (*tick, matches!(item, BodyItem::Log(_))));
+    lines.extend((w.events().into_iter()).map(|e| (e.tick(), BodyItem::Event(e))));
+    lines.sort_by_key(|(tick, item)| (*tick, matches!(item, BodyItem::Event(_))));
 
     let mut current = None;
     for (tick, item) in lines {
@@ -71,22 +76,45 @@ pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::
                 write!(out, "  {}=", decl.path)?;
                 write_value(out, decl, value)?;
             }
-            BodyItem::Log(text) => write!(out, "  * {text}")?,
+            BodyItem::Event(Event::Log(e)) => write!(out, "  * {}", e.text)?,
+            BodyItem::Event(Event::Message(i, message)) => {
+                out.write_str("  ")?;
+                write_message(out, w, i, message)?;
+            }
         }
         out.write_char('\n')?;
     }
     writeln!(out, "end {}", w.end())?;
 
     let mut first = true;
-    for decl in ids.iter().map(|&id| w.decl(id)) {
+    let signals = ids.iter().map(|&id| ("signal", w.decl(id)));
+    for (what, decl) in signals.chain(fields.into_iter().map(|decl| ("field", decl))) {
         if let (Some(decimals), 1..) = (decl.kind.decimals(), decl.tolerance) {
             if first {
                 out.write_char('\n')?;
                 first = false;
             }
             let tolerance = format_fixed(decl.tolerance, decimals);
-            writeln!(out, "tolerance signal {} {tolerance}", decl.path)?;
+            writeln!(out, "tolerance {what} {} {tolerance}", decl.path)?;
         }
+    }
+    Ok(())
+}
+
+/// `plc -> valve: open position=80 ramp=500`, with the fields sorted.
+pub(crate) fn write_message(
+    out: &mut impl Write,
+    w: &Recording,
+    index: usize,
+    message: &Message,
+) -> fmt::Result {
+    let Message { from, to, name, .. } = message;
+    write!(out, "{from} -> {to}: {name}")?;
+    let mut fields = w.message_fields(index);
+    fields.sort_by(|(a, _), (b, _)| a.path.cmp(&b.path));
+    for (decl, value) in fields {
+        write!(out, " {}=", &decl.path.as_str()[name.len() + 1..])?;
+        write_value(out, decl, value)?;
     }
     Ok(())
 }
@@ -101,7 +129,7 @@ pub(super) fn sorted_ids(w: &Recording) -> Vec<SignalId> {
 /// A line under a tick.
 enum BodyItem<'a> {
     Change(&'a SignalDecl, &'a Value),
-    Log(&'a str),
+    Event(Event<'a>),
 }
 
 /// `key: value` with the value quoted as needed.
@@ -111,9 +139,9 @@ fn write_kv(out: &mut impl Write, key: &str, value: &str) -> fmt::Result {
     out.write_char('\n')
 }
 
-/// `signal <path> <kind> [params] [unit]`.
-fn write_decl(out: &mut impl Write, decl: &SignalDecl) -> fmt::Result {
-    write!(out, "signal {} {}", decl.path, decl.kind.keyword())?;
+/// `signal <path> <kind> [params] [unit]`, or the same with `field`.
+fn write_decl(out: &mut impl Write, what: &str, decl: &SignalDecl) -> fmt::Result {
+    write!(out, "{what} {} {}", decl.path, decl.kind.keyword())?;
     match &decl.kind {
         Kind::Int { signed, bits } => write!(out, " {}{bits}", if *signed { 'i' } else { 'u' })?,
         Kind::Real { prec } => write!(out, " prec={prec}")?,
@@ -366,21 +394,23 @@ mod tests {
                 prop_assert!(!line.ends_with(' '), "trailing space: {line:?}");
             }
             for line in &lines[close + 1..blank] {
-                prop_assert!(line.starts_with("signal "), "{line:?}");
+                prop_assert!(line.starts_with("signal ") || line.starts_with("field "), "{line:?}");
             }
             // The body, then the tolerances after another blank line.
             let end = lines.iter().position(|l| l.starts_with("end @")).unwrap();
             if let Some((blank, tolerances)) = lines[end + 1..].split_first() {
                 prop_assert!(blank.is_empty() && !tolerances.is_empty());
                 for line in tolerances {
-                    prop_assert!(line.starts_with("tolerance signal "), "{line:?}");
+                    let rest = line.strip_prefix("tolerance ").unwrap_or_default();
+                    prop_assert!(rest.starts_with("signal ") || rest.starts_with("field "), "{line:?}");
                 }
             }
             for line in &lines[blank + 1..end] {
                 let tick = line.strip_prefix('@').is_some_and(|t| t.parse::<u64>().is_ok());
                 let change = line.strip_prefix("  ").is_some_and(|c| c.contains('='));
                 let log = line.strip_prefix("  * ").is_some_and(|t| !t.is_empty());
-                prop_assert!(tick || change || log, "{line:?}");
+                let message = line.split_once(": ").is_some_and(|(who, _)| who.contains(" -> "));
+                prop_assert!(tick || change || log || message, "{line:?}");
             }
         }
 

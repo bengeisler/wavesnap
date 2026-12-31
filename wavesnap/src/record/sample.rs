@@ -388,10 +388,7 @@ impl<'r> Sampler<'r> {
     fn put(&mut self, pos: usize, value: Value, location: &Location<'_>) {
         let id = self.state.slots[pos].id;
         if let Err(e) = self.rec.builder.set(id, value) {
-            fail_at(
-                location,
-                format_args!("{e} at {}", self.rec.builder.cursor()),
-            );
+            fail_at(location, format_args!("{e} at {}", self.rec.now()));
         }
     }
 

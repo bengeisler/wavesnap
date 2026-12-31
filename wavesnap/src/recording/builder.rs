@@ -38,7 +38,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use super::{LogEntry, Recording, Trace};
+use super::{LogEntry, Message, Recording, Trace};
 use crate::signal::{Kind, KindError, SignalDecl, SignalId, SignalPath, validate_label};
 use crate::time::{Tick, Timebase};
 use crate::value::{UNDEFINED, Value, ValueError};
@@ -61,6 +61,10 @@ pub(crate) struct RecordingBuilder {
     cursor: Tick,
     /// Log entries in order; ticks never decrease.
     log: Vec<LogEntry>,
+    /// Messages in order; ticks never decrease.
+    messages: Vec<Message>,
+    /// Their fields, see [`Recording`].
+    fields: Option<Recording>,
 }
 
 /// What a [`RecordingBuilder::set`] did.
@@ -109,7 +113,15 @@ pub(crate) enum BuildError {
     },
     /// A log entry that can't be written on one line as it is.
     Log(Box<str>),
+    /// A message with an invalid name or participant.
+    Message {
+        what: &'static str,
+        name: Box<str>,
+    },
 }
+
+/// What a [`BuildError::Message`] can be about.
+const MESSAGE: &str = "message name";
 
 impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -144,6 +156,11 @@ impl fmt::Display for BuildError {
                 "log entry {text:?}: must not be empty, start or end with whitespace, or contain \
                  control characters"
             ),
+            BuildError::Message { what, name } => write!(
+                f,
+                "invalid {what} {name:?}: use A-Z a-z 0-9 _{}",
+                if *what == MESSAGE { "" } else { " and dots" }
+            ),
         }
     }
 }
@@ -159,6 +176,8 @@ impl RecordingBuilder {
             groups: HashSet::new(),
             cursor: Tick(0),
             log: Vec::new(),
+            messages: Vec::new(),
+            fields: None,
         }
     }
 
@@ -176,6 +195,48 @@ impl RecordingBuilder {
             text: text.into(),
         });
         Ok(())
+    }
+
+    /// Adds a message at the cursor, after the events already there. Returns its position. Participants
+    /// are named like signals; the name of a message has no dots, as its fields are in the group of
+    /// that name.
+    pub(crate) fn message(
+        &mut self,
+        from: &str,
+        to: &str,
+        name: &str,
+    ) -> Result<usize, BuildError> {
+        let valid = |what, name: &str| match SignalPath::new(name) {
+            Ok(path) if what != MESSAGE || path.segments().count() == 1 => Ok(name.into()),
+            _ => Err(BuildError::Message {
+                what,
+                name: name.into(),
+            }),
+        };
+        self.messages.push(Message {
+            tick: self.cursor,
+            from: valid("sender", from)?,
+            to: valid("receiver", to)?,
+            name: valid(MESSAGE, name)?,
+            log_before: self.log.len(),
+        });
+        Ok(self.messages.len() - 1)
+    }
+
+    /// Before the fields of a message named `group` are set at the cursor: it doesn't have those of
+    /// the one before.
+    pub(crate) fn clear_group(&mut self, group: &str) {
+        for i in 0..self.signals.len() {
+            if self.signals[i].path.segments().next() == Some(group) {
+                let cleared = self.set(SignalId::from_index(i), Value::Undefined);
+                debug_assert!(cleared.is_ok(), "any signal can be undefined");
+            }
+        }
+    }
+
+    /// The fields of all messages. Their ticks are the positions of the messages.
+    pub(crate) fn set_fields(&mut self, fields: Recording) {
+        self.fields = (!fields.signals.is_empty()).then_some(fields);
     }
 
     /// The tick `set` writes at.
@@ -382,6 +443,7 @@ impl RecordingBuilder {
             .iter()
             .filter_map(|t| t.last().map(|(tick, _)| *tick))
             .chain(self.log.last().map(|entry| entry.tick))
+            .chain(self.messages.last().map(|message| message.tick))
             .max();
         if let Some(last_change) = last_change
             && end <= last_change
@@ -398,6 +460,8 @@ impl RecordingBuilder {
                 .map(|changes| Trace { changes })
                 .collect(),
             log: self.log,
+            messages: self.messages,
+            fields: self.fields.map(Box::new),
         };
         debug_assert_eq!(recording.check_invariants(), Ok(()));
         Ok(recording)
@@ -878,6 +942,7 @@ mod tests {
                 BuildError::TickBackwards { .. } => "backwards",
                 BuildError::EndTooEarly { .. } => "end",
                 BuildError::Log(_) => "log",
+                BuildError::Message { .. } => "message",
             }
         }
 

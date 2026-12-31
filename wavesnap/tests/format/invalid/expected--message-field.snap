@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: expected `=` after the field
+ --> expected--message-field.wave:7:25
+  |
+7 |   plc -> valve: open now
+  |                         ^

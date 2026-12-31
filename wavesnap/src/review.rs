@@ -70,6 +70,13 @@ pub fn write(view: &View, old: Option<&Recording>, new: &Recording) -> String {
         }
         out.line(&fields);
     }
+    for decl in new.fields() {
+        let mut fields = vec!["field", decl.path.as_str()];
+        if let Kind::Enum { variants } = &decl.kind {
+            fields.extend(variants.iter().map(|v| &**v));
+        }
+        out.line(&fields);
+    }
     out.line(&match view.output() {
         Output::Text => ["output", "text"],
         Output::Drawing => ["output", "drawing"],
@@ -178,7 +185,13 @@ pub fn read(text: &str, old: Option<&Recording>, new: &Recording) -> Option<Revi
     }
     let mut view = View::default();
     let mut replay = Replay::default();
-    let mut signals: Vec<SignalDecl> = Vec::new();
+    // Only their order counts, and that of their labels.
+    let (mut signals, mut message_fields) = (Vec::new(), Vec::new());
+    let decl = |path: &str, labels: &[&str]| {
+        let variants = labels.iter().map(|&l| l.into()).collect();
+        let path = SignalPath::new(path).ok()?;
+        Some(SignalDecl::new(path, Kind::Enum { variants }))
+    };
     for line in lines {
         let fields: Vec<String> = line.split('\t').map(unescape).collect::<Option<_>>()?;
         let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
@@ -190,10 +203,9 @@ pub fn read(text: &str, old: Option<&Recording>, new: &Recording) -> Option<Revi
                     .into_iter()
                     .find(|r| radix_name(*r) == radix)?;
                 view = view.radix(path, radix);
-                let variants = labels.iter().map(|&l| l.into()).collect();
-                let path = SignalPath::new(path).ok()?;
-                signals.push(SignalDecl::new(path, Kind::Enum { variants }));
+                signals.push(decl(path, labels)?);
             }
+            ["field", path, ref labels @ ..] => message_fields.push(decl(path, labels)?),
             ["output", "text"] => replay.output = Some(Output::Text),
             ["output", "drawing"] => replay.output = Some(Output::Drawing),
             ["recording", hash] => replay.recordings.push((hash.parse().ok()?, Vec::new())),
@@ -217,8 +229,8 @@ pub fn read(text: &str, old: Option<&Recording>, new: &Recording) -> Option<Revi
     }
     Some(Review {
         view: view.replaying(replay),
-        old: old.map(|w| w.arranged(&signals)),
-        new: new.arranged(&signals),
+        old: old.map(|w| w.arranged(&signals, &message_fields)),
+        new: new.arranged(&signals, &message_fields),
     })
 }
 

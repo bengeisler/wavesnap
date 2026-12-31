@@ -1,8 +1,8 @@
 ---
 source: wavesnap/tests/format.rs
 ---
-error: expected `tolerance signal <path> <value>`
- --> expected--tolerance.wave:9:1
+error: expected `signal <path> <value>` or `field <path> <value>`
+ --> expected--tolerance.wave:9:11
   |
 9 | tolerance r 0.50
-  | ^
+  |           ^

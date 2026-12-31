@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::recording::{LogEntry, Recording, Trace};
+use crate::align::{Pair, align};
+use crate::recording::{LogEntry, Message, Recording, Trace};
 use crate::signal::{Kind, SignalDecl, SignalId, SignalPath};
 use crate::time::{Tick, Timebase};
 use crate::value::{UNDEFINED, Value};
@@ -24,8 +25,10 @@ use crate::value::{UNDEFINED, Value};
 /// | a signal's unit | [`Change::Changed`] with [`unit`](Change::Changed::unit) |
 /// | a signal only in one recording | [`Change::Added`], [`Change::Removed`] |
 /// | `end` | [`Diff::end`] |
+/// | messages, their ticks and the values of their fields | [`Diff::messages`] |
+/// | kinds and units of fields | [`Diff::fields`] |
 /// | log entries | [`Diff::log_removed`], [`Diff::log_added`] |
-/// | timebase, order of log entries within a tick | [`Diff::notes`] |
+/// | timebase, order of messages and log entries within a tick | [`Diff::notes`] |
 ///
 /// The order of signals, the labels an enum could have, and tolerances are not compared, and
 /// neither is anything about the [`View`](crate::View).
@@ -34,6 +37,9 @@ use crate::value::{UNDEFINED, Value};
 /// and [`Diff::end`] reports it. When a kind changes, values are still compared where that
 /// means something: ints numerically, reals by exact value across precisions, enums by label.
 /// Values of different categories (a bool and a text) are never equal, but `x` always equals `x`.
+///
+/// Messages are compared like the lines of a text: those with the same participants and name are
+/// matched in their order, so that as much as possible is equal.
 ///
 /// The diff holds no values; renderers read them from the two recordings. Computing it merges
 /// change points and never walks ticks, so huge tick numbers cost nothing.
@@ -94,9 +100,7 @@ pub fn diff(old: &Recording, new: &Recording) -> Diff {
             }),
             Some(&old_id) => {
                 let od = old.decl(old_id);
-                let kind =
-                    (!same_kind(&od.kind, &nd.kind)).then(|| (od.kind.clone(), nd.kind.clone()));
-                let unit = (od.unit != nd.unit).then(|| (od.unit.clone(), nd.unit.clone()));
+                let (kind, unit) = declaration(od, nd);
                 let spans = spans(old.trace(old_id), od, new.trace(new_id), nd, limit);
                 if kind.is_some() || unit.is_some() || !spans.is_empty() {
                     signals.push(SignalDiff {
@@ -124,13 +128,131 @@ pub fn diff(old: &Recording, new: &Recording) -> Diff {
             notes.push(Note::LogOrder);
         }
     }
+    let messages = messages(old, new);
+    let order =
+        |w: &Recording| -> Vec<usize> { w.messages().iter().map(|m| m.log_before).collect() };
+    let same_log = old.log() == new.log();
+    if same_log && messages.is_empty() && order(old) != order(new) {
+        notes.push(Note::EventOrder);
+    }
     Diff {
         signals,
+        messages,
+        fields: declared(old.fields(), new.fields()),
         end: (old.end() != new.end()).then_some((old.end(), new.end())),
         log_removed,
         log_added,
         notes,
     }
+}
+
+/// How the declarations of fields differ. Their values belong to the messages.
+fn declared(old: &[SignalDecl], new: &[SignalDecl]) -> Vec<SignalDiff> {
+    let find = |decls: &[SignalDecl], path: &SignalPath| decls.iter().position(|d| d.path == *path);
+    let only = |decls: &[SignalDecl], others: &[SignalDecl], change: &Change| -> Vec<SignalDiff> {
+        (decls.iter().filter(|d| find(others, &d.path).is_none()))
+            .map(|d| SignalDiff {
+                path: d.path.clone(),
+                change: change.clone(),
+            })
+            .collect()
+    };
+    let mut fields = only(old, new, &Change::Removed);
+    fields.extend(only(new, old, &Change::Added));
+    for nd in new {
+        let Some(od) = find(old, &nd.path).map(|i| &old[i]) else {
+            continue;
+        };
+        let (kind, unit) = declaration(od, nd);
+        if kind.is_some() || unit.is_some() {
+            let spans = Vec::new();
+            fields.push(SignalDiff {
+                path: nd.path.clone(),
+                change: Change::Changed { kind, unit, spans },
+            });
+        }
+    }
+    fields
+}
+
+/// `(old, new)` of kind and unit, where they differ.
+#[allow(clippy::type_complexity, reason = "as in `Change`")]
+fn declaration(
+    od: &SignalDecl,
+    nd: &SignalDecl,
+) -> (
+    Option<(Kind, Kind)>,
+    Option<(Option<Box<str>>, Option<Box<str>>)>,
+) {
+    let kind = (!same_kind(&od.kind, &nd.kind)).then(|| (od.kind.clone(), nd.kind.clone()));
+    let unit = (od.unit != nd.unit).then(|| (od.unit.clone(), nd.unit.clone()));
+    (kind, unit)
+}
+
+/// The messages that differ.
+fn messages(old: &Recording, new: &Recording) -> Vec<MessageDiff> {
+    type Fields<'a> = Vec<(&'a SignalDecl, &'a Value)>;
+    let old_fields: Vec<Fields> = (0..old.messages().len())
+        .map(|i| old.message_fields(i))
+        .collect();
+    let new_fields: Vec<Fields> = (0..new.messages().len())
+        .map(|i| new.message_fields(i))
+        .collect();
+    // The names of the fields that differ, and how many don't.
+    let compare = |i: usize, j: usize| -> (Vec<Box<str>>, usize) {
+        let (a, b) = (&old_fields[i], &new_fields[j]);
+        let find =
+            |fields: &Fields, path: &SignalPath| fields.iter().position(|(d, _)| d.path == *path);
+        let mut differ = Vec::new();
+        let mut equal = 0;
+        for (nd, value) in b {
+            let same = find(a, &nd.path).is_some_and(|k| same_value(a[k].1, a[k].0, value, nd));
+            if same {
+                equal += 1;
+            } else {
+                differ.push(field_name(nd).into());
+            }
+        }
+        let gone = a.iter().filter(|(od, _)| find(b, &od.path).is_none());
+        differ.extend(gone.map(|(od, _)| field_name(od).into()));
+        (differ, equal)
+    };
+    let who = |m: &Message| (m.from.clone(), m.to.clone(), m.name.clone());
+    let (a, b) = (old.messages(), new.messages());
+    // What is equal at the start needs no matching.
+    let same = |i: usize, j: usize| {
+        a[i].tick == b[j].tick && who(&a[i]) == who(&b[j]) && compare(i, j).0.is_empty()
+    };
+    let start = (0..a.len().min(b.len()))
+        .take_while(|&i| same(i, i))
+        .count();
+    let pairs = align(a.len() - start, b.len() - start, |i, j| {
+        let (i, j) = (i + start, j + start);
+        let matches = a[i].from == b[j].from && a[i].to == b[j].to && a[i].name == b[j].name;
+        matches.then(|| compare(i, j).1 + usize::from(a[i].tick == b[j].tick))
+    });
+    pairs
+        .into_iter()
+        .filter_map(|pair| match pair {
+            Pair::Gone(i) => Some(MessageDiff::Removed(i + start)),
+            Pair::New(j) => Some(MessageDiff::Added(j + start)),
+            Pair::Both(i, j) => {
+                let (old, new) = (i + start, j + start);
+                let fields = compare(old, new).0;
+                (!fields.is_empty() || a[old].tick != b[new].tick).then_some(MessageDiff::Changed {
+                    old,
+                    new,
+                    fields,
+                })
+            }
+        })
+        .collect()
+}
+
+/// `position` of the field `open.position`.
+pub(crate) fn field_name(decl: &SignalDecl) -> &str {
+    let path = decl.path.as_str();
+    path.split_once('.').map_or(path, |(_, name)| name)
 }
 
 /// The entries of `a` that `b` lacks, counting repeats: `b` having an entry once matches it
@@ -159,6 +281,10 @@ pub struct Diff {
     /// Signals that differ, in `new`'s declaration order; removed signals at their old
     /// position. Unchanged signals are not listed.
     pub signals: Vec<SignalDiff>,
+    /// Messages that differ, in their order.
+    pub messages: Vec<MessageDiff>,
+    /// Fields of messages whose kind or unit differs, or that only one recording has.
+    pub fields: Vec<SignalDiff>,
     /// `(old end, new end)` if the ends differ.
     pub end: Option<(Tick, Tick)>,
     /// Log entries only in the old recording. Entries that only changed their order within a tick
@@ -193,6 +319,8 @@ impl Diff {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.signals.is_empty()
+            && self.messages.is_empty()
+            && self.fields.is_empty()
             && self.end.is_none()
             && self.log_removed.is_empty()
             && self.log_added.is_empty()
@@ -254,7 +382,27 @@ pub enum Change {
     },
 }
 
-/// A difference that isn't one of a signal or of a log entry.
+/// How one message differs. Positions are those in [`Recording::messages`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MessageDiff {
+    /// Only in the old recording, at this position.
+    Removed(usize),
+    /// Only in the new recording, at this position.
+    Added(usize),
+    /// In both, at another tick or with other fields.
+    #[non_exhaustive]
+    Changed {
+        /// The position in the old recording.
+        old: usize,
+        /// The position in the new recording.
+        new: usize,
+        /// The fields whose values differ, or that only one of them has.
+        fields: Vec<Box<str>>,
+    },
+}
+
+/// A difference that isn't one of a signal, a message or a log entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Note {
@@ -268,6 +416,8 @@ pub enum Note {
     },
     /// The same log entries, in another order within a tick.
     LogOrder,
+    /// The same messages and log entries, but with another order between them within a tick.
+    EventOrder,
 }
 
 fn ids_by_path(w: &Recording) -> HashMap<&str, SignalId> {
@@ -510,8 +660,14 @@ pub(crate) mod tests {
         for s in &mut signals {
             s.tolerance = 0;
         }
-        let (traces, log) = (arbitrary::traces(w), arbitrary::log(w));
-        arbitrary::build(w.timebase(), signals, &traces, &log, w.end())
+        let events = arbitrary::events(w).without_tolerance();
+        arbitrary::build(
+            w.timebase(),
+            signals,
+            &arbitrary::traces(w),
+            &events,
+            w.end(),
+        )
     }
 
     /// Value at `t` by brute force, for the reference implementation.
@@ -542,6 +698,7 @@ pub(crate) mod tests {
         let mut signals = w.signals().to_vec();
         let mut traces = arbitrary::traces(w);
         let (mut timebase, mut end) = (w.timebase(), w.end());
+        let mut events = arbitrary::events(w);
         match tweak {
             Tweak::Widen => {
                 for (decl, trace) in signals.iter_mut().zip(&mut traces) {
@@ -566,7 +723,7 @@ pub(crate) mod tests {
                 }
             }
             Tweak::Unit => {
-                for decl in &mut signals {
+                for decl in signals.iter_mut().chain(&mut events.fields) {
                     decl.unit = if decl.unit.is_some() {
                         None
                     } else {
@@ -584,10 +741,11 @@ pub(crate) mod tests {
             Tweak::LaterEnd => end = Tick(end.0 + 1),
             Tweak::ReverseOrder => {
                 signals.reverse();
+                events.fields.reverse();
                 traces.reverse();
             }
         }
-        let tweaked = arbitrary::build(timebase, signals, &traces, &arbitrary::log(w), end);
+        let tweaked = arbitrary::build(timebase, signals, &traces, &events, end);
         (tweaked != *w).then_some(tweaked)
     }
 
@@ -608,6 +766,7 @@ pub(crate) mod tests {
             }),
             arbitrary::recording_with_one_change()
                 .prop_map(|(w, id, i, v)| { (w.clone(), arbitrary::replace_value(&w, id, i, v)) }),
+            arbitrary::recording_with_one_event_changed(),
             (arbitrary::recording(), arbitrary::recording()),
         ]
     }
@@ -671,6 +830,93 @@ pub(crate) mod tests {
         assert!(!equal(i128::MIN, i128::MAX, 50), "the distance fits");
         // The tolerance of the old recording doesn't count.
         assert!(!diff(&raw(1000, 50), &raw(1001, 0)).is_empty());
+    }
+
+    /// `open` with a position at each of these ticks, answered by `ack`.
+    fn opened(positions: &[(u64, u8)]) -> Recording {
+        let mut rec = Recorder::new(Timebase::ticks());
+        for (tick, position) in positions {
+            rec.tick(*tick);
+            rec.message_with("plc", "valve", "open", position, |s, p| {
+                s.field("position", *p).tolerance(2);
+            });
+            rec.message("valve", "plc", "ack");
+        }
+        rec.tick(9);
+        rec.finish()
+    }
+
+    #[test]
+    fn messages_are_matched_in_their_order() {
+        use MessageDiff::{Added, Removed};
+        let old = opened(&[(1, 80), (3, 50), (5, 20)]);
+        assert!(diff(&old, &old).is_empty());
+        assert!(diff(&old, &opened(&[(1, 82), (3, 50), (5, 20)])).is_empty());
+        let messages = |new: &Recording| diff(&old, new).messages;
+        let changed = |old, new, fields: &[&str]| MessageDiff::Changed {
+            old,
+            new,
+            fields: fields.iter().map(|f| (*f).into()).collect(),
+        };
+        assert_eq!(
+            messages(&opened(&[(1, 83), (3, 50), (5, 20)])),
+            [changed(0, 0, &["position"])]
+        );
+        // Later, but otherwise the same.
+        assert_eq!(
+            messages(&opened(&[(1, 80), (3, 50), (6, 20)])),
+            [changed(4, 4, &[]), changed(5, 5, &[])]
+        );
+        assert_eq!(
+            messages(&opened(&[(1, 80), (5, 20)])),
+            [Removed(2), Removed(3)]
+        );
+        assert_eq!(
+            messages(&opened(&[(1, 80), (3, 50), (4, 7), (5, 20)])),
+            [Added(4), Added(5)]
+        );
+    }
+
+    #[test]
+    fn declarations_of_fields_are_compared() {
+        let record = |unit: Option<&'static str>, wide: bool| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            rec.message_with("a", "b", "m", &(), |s, ()| {
+                if wide {
+                    s.field("x", 1_u16);
+                } else if let Some(unit) = unit {
+                    s.field("x", 1_u8).unit(unit);
+                } else {
+                    s.field("x", 1_u8);
+                }
+            });
+            rec.finish()
+        };
+        let old = record(None, false);
+        for new in [record(Some("%"), false), record(None, true)] {
+            let d = diff(&old, &new);
+            assert!(d.messages.is_empty() && !d.is_empty());
+            assert_eq!(d.fields.len(), 1);
+            assert_eq!(d.fields[0].path.as_str(), "m.x");
+        }
+    }
+
+    #[test]
+    fn the_order_of_messages_and_log_entries_counts() {
+        let record = |log_first: bool| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            if log_first {
+                rec.log("x");
+            }
+            rec.message("a", "b", "m");
+            if !log_first {
+                rec.log("x");
+            }
+            rec.finish()
+        };
+        let d = diff(&record(true), &record(false));
+        assert_eq!(d.notes, [Note::EventOrder]);
+        assert!(d.messages.is_empty() && d.log_added.is_empty());
     }
 
     #[test]

@@ -1,0 +1,9 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: not in canonical form (the way wavesnap writes it)
+ --> not-canonical--change-after-message.wave:8:1
+  |
+8 |   plc -> valve: open
+  | ^^^^^^^^^^^^^^^^^^^^
+  = help: expected `  a=1`

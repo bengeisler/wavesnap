@@ -1,7 +1,7 @@
 ---
 source: wavesnap/tests/format.rs
 ---
-error: expected `signal <path> <kind>`, or a blank line ending the declarations
+error: expected `signal <path> <kind>`, `field <path> <kind>`, or a blank line ending the declarations
  --> expected--signal-line.wave:5:1
   |
 5 | sig a bool

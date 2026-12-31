@@ -39,14 +39,15 @@
 //!    ones omitted: `version`, `source`, `expression`, `time-unit`, `period`, then extra keys
 //!    ([`Header::insert_extra`]) in insertion order. The timebase belongs to the [`Recording`] and
 //!    is compared; the rest is metadata.
-//! 2. **Declarations:** one `signal <path> <kind>` line per signal, sorted by path.
+//! 2. **Declarations:** one `signal <path> <kind>` line per signal, sorted by path, then one
+//!    `field <message>.<field> <kind>` line per field of a [message](#messages), sorted as well.
 //! 3. A blank line.
 //! 4. **Body:** `@<tick>` lines with strictly increasing ticks, each followed by its changes as
-//!    `  <path>=<value>` (two spaces), sorted by path, then its [log entries](#log) as
-//!    `  * <text>`, in their order. Only ticks with changes or log entries appear.
+//!    `  <path>=<value>` (two spaces), sorted by path, then its [messages](#messages) and
+//!    [log entries](#log) in their order. Only ticks with any of them appear.
 //! 5. **End:** `end @<tick>`, the exclusive end of the recording.
 //! 6. **Tolerances**, if there are any: a blank line, and one `tolerance signal <path> <value>` line
-//!    per int or real signal that has one, sorted by path.
+//!    per int or real signal that has one, sorted by path; then the same with `field`.
 //!
 //! Everything from the declarations to the end is **data**: a test fails exactly if it would change,
 //! except for values within the tolerance. That is why signals are sorted, and the labels an enum
@@ -65,6 +66,25 @@
 //! | text | `signal <path> text` |
 //!
 //! With a unit, ` unit=<text>` follows.
+//!
+//! # Messages
+//!
+//! A message from one participant to another (see [`Recorder::message`](crate::Recorder::message)) is
+//! one line, with the values of its fields, sorted by name:
+//!
+//! ```text
+//! field open.position int u8 unit=%
+//! field open.ramp real prec=0 unit=ms
+//!
+//! @30
+//!   plc -> valve: open position=80 ramp=500
+//! @31
+//!   valve -> plc: ack
+//! end @40
+//! ```
+//!
+//! Fields are declared per name of a message, and have the kinds and values of signals. One that a
+//! message doesn't have is left out.
 //!
 //! # Log
 //!

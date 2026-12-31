@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: `open.position` is not declared
+ --> unknown-signal--field.wave:9:22
+  |
+9 |   plc -> valve: open position=80
+  |                      ^^^^^^^^

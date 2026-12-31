@@ -1,7 +1,7 @@
 ---
 source: wavesnap/tests/format.rs
 ---
-error: unknown signal `s`
+error: `s` is not declared
  --> unknown-signal--tolerance.wave:9:18
   |
 9 | tolerance signal s 0.50
