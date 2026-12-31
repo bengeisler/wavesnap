@@ -145,6 +145,10 @@ Below, one line per signal says where it differs, and numbers by how much at mos
 1500–1600 ms (by at most 0.1 °C)`. The lines are made from the data alone. So they name what the picture
 can't show: 36.0 and 35.9 look the same in a curve.
 
+A tolerance is drawn as a band around the accepted curve, so it is visible where the new one leaves it. It
+doesn't stretch the y-axis: the band is cut at the edge of the plot, the new curve never is. The terminal
+has too few dots for it.
+
 Values are compared at the same time, nothing is shifted to make it match. A list that recognized shifts
 (`20 ms earlier: et from 110 ms`) was tried. It described how the matching had been done, not what had
 happened. A delay is easy to see in the picture.

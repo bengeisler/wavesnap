@@ -845,6 +845,26 @@ impl YAxis {
         }
     }
 
+    /// The lowest and highest position that the tolerance of `new` allows where the accepted recording
+    /// has `value`; `None` if either isn't a real. May reach beyond the axis.
+    pub(super) fn tolerated(
+        &self,
+        old: &SignalDecl,
+        value: &Value,
+        new: &SignalDecl,
+    ) -> Option<(f64, f64)> {
+        let (Value::Real(_), Kind::Real { prec }) = (value, &new.kind) else {
+            return None;
+        };
+        let tolerance = Number {
+            units: i128::from(new.tolerance),
+            prec: *prec,
+        };
+        let (units, tolerance, prec) = Number::of(old, value)?.aligned(tolerance)?;
+        let place = |units| self.place(Number { units, prec });
+        Some((place(units - tolerance), place(units + tolerance)))
+    }
+
     /// `position` as a fraction from the bottom (0) to the top (1); 0.5 on a flat axis.
     pub(super) fn fraction(&self, position: f64) -> f64 {
         if self.high > self.low {

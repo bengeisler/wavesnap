@@ -62,6 +62,7 @@ const RULES: &str = "\
 .wavesnap .new{fill:none;stroke:var(--ws-new);stroke-width:1.5;stroke-linejoin:round}\
 .wavesnap .old{fill:none;stroke:var(--ws-old);stroke-width:3;stroke-opacity:.6;stroke-linejoin:round}\
 .wavesnap .differs{fill:var(--ws-diff);fill-opacity:.14}.wavesnap .mark{fill:var(--ws-diff)}\
+.wavesnap .tolerance{fill:var(--ws-old);fill-opacity:.35}.wavesnap .thin{stroke-width:1;stroke-opacity:1}\
 .wavesnap .axis{stroke:var(--ws-muted);stroke-width:1}\
 .wavesnap .guide{stroke:var(--ws-muted);stroke-width:1;stroke-dasharray:3 3;opacity:.7}\
 .wavesnap .guide-line{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-dasharray:4 3}\
@@ -103,6 +104,8 @@ struct PlotSpec<'a> {
     caption: Option<&'static str>,
     /// Shaded stretches (differences).
     spans: &'a [Range<Tick>],
+    /// The accepted and the new side, if values may differ by a tolerance.
+    tolerance: Option<(Side<'a>, Side<'a>)>,
 }
 
 pub(super) fn recording(w: &Recording, view: &View) -> String {
@@ -128,15 +131,19 @@ fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
             curves: vec![(*side, style)],
             caption,
             spans: &[],
+            tolerance: None,
         });
     }
     if let Some((old, new, spans)) = track.changed {
         if old.category() == new.category() {
+            let shared = axes.next().expect("shared axis");
+            let tolerance = new.decl().tolerance > 0 && !shared.is_flat();
             specs.push(PlotSpec {
-                axis: axes.next().expect("shared axis"),
+                axis: shared,
                 curves: vec![(old, Style::Old), (new, Style::New)],
                 caption: None,
                 spans,
+                tolerance: tolerance.then_some((old, new)),
             });
         } else {
             for (side, style, caption) in [(old, Style::Old, "accepted"), (new, Style::New, "new")]
@@ -146,6 +153,7 @@ fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
                     curves: vec![(side, style)],
                     caption: Some(caption),
                     spans,
+                    tolerance: None,
                 });
             }
         }
@@ -160,23 +168,21 @@ fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
     specs
 }
 
-/// Height of a plot's drawing area.
+/// Height of a plot's drawing area. Guides and tolerances get more, as distances matter there.
 #[allow(clippy::cast_precision_loss, reason = "a few levels")]
-fn plot_height(axis: &YAxis) -> f64 {
+fn plot_height(spec: &PlotSpec) -> f64 {
+    let axis = &spec.axis;
     match axis.level_count() {
         None if axis.is_flat() => LEVEL_GAP,
-        None if axis.has_guides() => 2.0 * NUMBER_HEIGHT,
+        None if axis.has_guides() || spec.tolerance.is_some() => 2.0 * NUMBER_HEIGHT,
         None => NUMBER_HEIGHT,
         Some(n) => ((n.max(2) - 1) as f64 * LEVEL_GAP).min(MAX_DISCRETE_HEIGHT),
     }
 }
 
-/// The whole SVG document.
+/// Where the plots start, right of the track, lane and y labels.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
-fn draw(picture: &Picture, legend: bool) -> String {
-    let tracks: Vec<(&Track, Vec<PlotSpec>)> =
-        picture.tracks.iter().map(|t| (t, plots(t))).collect();
-
+fn plot_start(picture: &Picture, tracks: &[(&Track, Vec<PlotSpec>)]) -> f64 {
     let label_chars = tracks
         .iter()
         .map(|(t, _)| &t.label)
@@ -192,7 +198,16 @@ fn draw(picture: &Picture, legend: bool) -> String {
         .map(|((_, label), max)| label.chars().count().min(max))
         .max()
         .unwrap_or(0);
-    let plot_x = MARGIN + label_chars as f64 * CHAR + 16.0 + y_label_chars as f64 * CHAR + 8.0;
+    MARGIN + label_chars as f64 * CHAR + 16.0 + y_label_chars as f64 * CHAR + 8.0
+}
+
+/// The whole SVG document.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn draw(picture: &Picture, legend: bool) -> String {
+    let tracks: Vec<(&Track, Vec<PlotSpec>)> =
+        picture.tracks.iter().map(|t| (t, plots(t))).collect();
+
+    let plot_x = plot_start(picture, &tracks);
 
     let axis = Axis::new(
         picture.full.clone(),
@@ -221,7 +236,9 @@ fn draw(picture: &Picture, legend: bool) -> String {
         }
     }
     if legend {
-        write_legend(&mut body, plot_x, y);
+        let mut specs = tracks.iter().flat_map(|(_, specs)| specs);
+        let tolerance = specs.any(|s| s.tolerance.is_some());
+        write_legend(&mut body, plot_x, y, tolerance);
         y += FONT + PAD;
     }
     let frame = Frame {
@@ -391,7 +408,7 @@ fn draw_plot(
         width,
     } = *frame;
     let plot_width = column_width * columns.len() as f64;
-    let height = plot_height(&spec.axis);
+    let height = plot_height(spec);
     let top = y + PAD;
     if let Some(label) = label {
         text_cut(body, MARGIN, top + FONT * 0.8, "", label, MAX_LABEL);
@@ -434,6 +451,15 @@ fn draw_plot(
             placed.push(ty);
         }
     }
+    if let Some((old, new)) = spec.tolerance {
+        let within = |position| y_of(position).clamp(top - PAD, top + height + PAD);
+        let linear = old.look.interpolation == Interpolation::Linear;
+        let d = band(columns, column_width, plot_x, linear, |c| {
+            let (low, high) = spec.axis.tolerated(old.decl(), old.value(c)?, new.decl())?;
+            Some((within(high), within(low)))
+        });
+        let _ = write!(body, r#"<path class="tolerance" d="{d}"/>"#);
+    }
     // Accepted first, new on top.
     for (side, style) in &spec.curves {
         let y_at = |c: &Column| {
@@ -447,7 +473,10 @@ fn draw_plot(
             path(columns, column_width, plot_x, y_at)
         };
         if !d.is_empty() {
-            let _ = write!(body, r#"<path class="{}" d="{d}"/>"#, style.class());
+            // A thick line would cover the band.
+            let thin = *style == Style::Old && spec.tolerance.is_some();
+            let class = if thin { "old thin" } else { style.class() };
+            let _ = write!(body, r#"<path class="{class}" d="{d}"/>"#);
         }
     }
     let mut y = y + height + 2.0 * PAD;
@@ -532,6 +561,56 @@ fn linear_path(
             }
             let _ = write!(d, "{}{} {}", if i == 0 { 'M' } else { 'L' }, n(x), n(y));
         }
+    }
+    d
+}
+
+/// A corner of a [`band`]: x, and the y of its top and bottom edge.
+type Corner = (f64, f64, f64);
+
+/// The outline of the area between two curves, given as `(top, bottom)` per column; closed at gaps.
+/// Its edges run like [`path`], or with `linear`, like [`linear_path`].
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn band(
+    columns: &[Column],
+    column_width: f64,
+    x0: f64,
+    linear: bool,
+    at: impl Fn(&Column) -> Option<(f64, f64)>,
+) -> String {
+    // The corners of each run, and the right edge of its last column.
+    let mut runs: Vec<(Vec<Corner>, f64)> = Vec::new();
+    let mut open = false;
+    for (i, column) in columns.iter().enumerate() {
+        let left = x0 + i as f64 * column_width;
+        let Some((top, bottom)) = at(column) else {
+            open = false;
+            continue;
+        };
+        if !open {
+            runs.push((vec![(left, top, bottom)], left));
+            open = true;
+        }
+        let (corners, end) = runs.last_mut().expect("pushed when opened");
+        let (_, t, b) = *corners.last().expect("pushed with a corner");
+        if linear && starts_sample(column) {
+            corners.push((left, top, bottom));
+        } else if !linear && (t, b) != (top, bottom) {
+            corners.extend([(left, t, b), (left, top, bottom)]);
+        }
+        *end = left + column_width;
+    }
+    let mut d = String::new();
+    for (mut corners, end) in runs {
+        let (_, t, b) = *corners.last().expect("pushed with a corner");
+        corners.push((end, t, b));
+        corners.dedup();
+        let there = corners.iter().map(|(x, top, _)| (x, top));
+        let back = corners.iter().rev().map(|(x, _, bottom)| (x, bottom));
+        for (i, (x, y)) in there.chain(back).enumerate() {
+            let _ = write!(d, "{}{} {}", if i == 0 { 'M' } else { 'L' }, n(*x), n(*y));
+        }
+        d.push('Z');
     }
     d
 }
@@ -626,8 +705,8 @@ fn time_axis(
     y + FONT + 4.0
 }
 
-/// "accepted / new / differs" key above a diff.
-fn write_legend(body: &mut String, x: f64, y: f64) {
+/// "accepted / new / differs" key above a diff, with "tolerance" if one is drawn.
+fn write_legend(body: &mut String, x: f64, y: f64, tolerance: bool) {
     let base = y + FONT * 0.8;
     let mid = y + FONT * 0.45;
     let _ = write!(
@@ -648,14 +727,20 @@ fn write_legend(body: &mut String, x: f64, y: f64) {
     );
     text(body, x + 26.0, base, "muted", "new");
     let x = x + 26.0 + 4.0 * CHAR + 12.0;
-    let _ = write!(
-        body,
-        r#"<rect class="differs" x="{}" y="{}" width="20" height="{}"/>"#,
-        n(x),
-        n(y),
-        n(FONT)
-    );
-    text(body, x + 26.0, base, "muted", "differs");
+    let mut area = |x: f64, class: &str| {
+        let _ = write!(
+            body,
+            r#"<rect class="{class}" x="{}" y="{}" width="20" height="{}"/>"#,
+            n(x),
+            n(y),
+            n(FONT)
+        );
+        text(body, x + 26.0, base, "muted", class);
+    };
+    area(x, "differs");
+    if tolerance {
+        area(x + 26.0 + 8.0 * CHAR + 12.0, "tolerance");
+    }
 }
 
 /// "showing @a..@b of @0..@n" if the axis is windowed.
@@ -975,6 +1060,163 @@ mod tests {
         assert_well_formed(&svg);
         assert!(svg.contains(r#"class="differs""#));
         insta::assert_snapshot!(svg);
+    }
+
+    /// A pressure per tick, with a tolerance of 0.2.
+    fn pressure(interpolation: Interpolation, new: &[f64], prec: u8) -> String {
+        let record = |values: &[f64], prec: u8| {
+            let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(100)));
+            let p = rec.real("pressure", prec);
+            rec.unit(p, "bar");
+            rec.tolerance(p, 0.2);
+            for (t, v) in (0..).zip(values) {
+                rec.tick(t);
+                rec.set(p, *v);
+            }
+            rec.finish()
+        };
+        let (old, new) = (record(&[1.0, 1.0, 2.0], 1), record(new, prec));
+        let view = View::of(Plot::all().interpolation("pressure", interpolation));
+        let svg = diff(&old, &new, &compute_diff(&old, &new), &view);
+        assert_well_formed(&svg);
+        svg
+    }
+
+    /// The corners of the tolerance band, in ticks and bar.
+    fn band_of(svg: &str, low: f64, high: f64) -> Option<Vec<(f64, f64)>> {
+        let d = svg.split_once(r#"class="tolerance" d="M"#)?.1;
+        let d = d.split_once("Z\"").unwrap().0;
+        let grid = svg.split_once(r#"class="grid" x1=""#).unwrap().1;
+        let x0: f64 = grid.split_once('"').unwrap().0.parse().unwrap();
+        // The ends of the axis are labelled first: the lowest value, then the highest.
+        let ys: Vec<f64> = (svg.split(r#"class="grid""#).skip(1).take(2))
+            .map(|g| g.split_once("y1=\"").unwrap().1)
+            .map(|g| g.split_once('"').unwrap().0.parse().unwrap())
+            .collect();
+        let corner = |c: &str| {
+            let (x, y) = c.split_once(' ').unwrap();
+            let (x, y): (f64, f64) = (x.parse().unwrap(), y.parse().unwrap());
+            let bar = low + (y - ys[0]) / (ys[1] - ys[0]) * (high - low);
+            let ticks = (x - x0) / (PLOT_WIDTH / 3.0);
+            (
+                (ticks * 100.0).round() / 100.0,
+                (bar * 100.0).round() / 100.0,
+            )
+        };
+        Some(d.split('L').map(corner).collect())
+    }
+
+    #[test]
+    fn the_tolerance_is_a_band_around_the_accepted_curve() {
+        let step = Interpolation::Step;
+        let svg = pressure(step, &[1.0, 0.5, 2.5], 1);
+        assert_eq!(
+            band_of(&svg, 0.5, 2.5).unwrap(),
+            [(0.0, 1.2), (2.0, 1.2), (2.0, 2.2), (3.0, 2.2)]
+                .into_iter()
+                .chain([(3.0, 1.8), (2.0, 1.8), (2.0, 0.8), (0.0, 0.8)])
+                .collect::<Vec<_>>()
+        );
+        assert!(svg.contains(">tolerance</text>"));
+        // Another precision of the new recording doesn't matter.
+        let finer = pressure(step, &[1.0, 0.5, 2.5], 3);
+        assert_eq!(band_of(&finer, 0.5, 2.5), band_of(&svg, 0.5, 2.5));
+        let svg = pressure(Interpolation::Linear, &[1.0, 0.5, 2.5], 1);
+        assert_eq!(
+            band_of(&svg, 0.5, 2.5).unwrap(),
+            [(0.0, 1.2), (1.0, 1.2), (2.0, 2.2), (3.0, 2.2)]
+                .into_iter()
+                .chain([(3.0, 1.8), (2.0, 1.8), (1.0, 0.8), (0.0, 0.8)])
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_wide_tolerance_stays_in_its_plot() {
+        // The axis goes from 1.0 to 2.3; 0.8 would be below it, further than the padding.
+        let svg = pressure(Interpolation::Step, &[1.0, 1.0, 2.3], 1);
+        let band = band_of(&svg, 1.0, 2.3).unwrap();
+        let lowest = band.iter().map(|c| c.1).fold(f64::INFINITY, f64::min);
+        assert!(lowest < 1.0 && lowest > 0.8, "{band:?}");
+    }
+
+    #[test]
+    fn no_band_without_a_tolerance() {
+        let svg = {
+            let (old, new) = (pump(3, None, 16), pump(5, None, 16));
+            diff(&old, &new, &compute_diff(&old, &new), &View::default())
+        };
+        let has_band = |svg: &str| {
+            let (key, line) = (svg.contains(">tolerance<"), svg.contains("old thin"));
+            assert!(key == line && line == svg.contains("<path class=\"tolerance\""));
+            line
+        };
+        assert!(!has_band(&svg));
+        assert!(has_band(&pressure(Interpolation::Step, &[1.0, 0.5], 1)));
+
+        // Only the unit differs, and the value never changes: there is nothing to compare.
+        let constant = |unit| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let p = rec.real("p", 1);
+            rec.unit(p, unit);
+            rec.tolerance(p, 0.2);
+            rec.set(p, 1.0);
+            rec.finish()
+        };
+        let (old, new) = (constant("bar"), constant("kPa"));
+        let d = compute_diff(&old, &new);
+        assert!(!has_band(&diff(&old, &new, &d, &View::default())));
+    }
+
+    #[test]
+    fn plot_heights() {
+        let record = |level: i32, tolerance: f64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let (on, constant) = (rec.bool("on"), rec.int::<i32>("constant"));
+            let (n, limit) = (rec.int::<i32>("level"), rec.int::<i32>("limit"));
+            let p = rec.real("p", 1);
+            rec.tolerance(p, tolerance);
+            rec.set(on, true);
+            rec.set(constant, 1);
+            rec.set(limit, 3);
+            rec.set(n, 0);
+            rec.set(p, 0.0);
+            rec.tick(1);
+            rec.set(n, level);
+            rec.set(p, f64::from(level));
+            rec.finish()
+        };
+        let heights = |picture: &Picture| -> Vec<(String, f64)> {
+            let track = |t: &Track| (t.path.clone(), plot_height(&plots(t)[0]));
+            picture.tracks.iter().map(track).collect()
+        };
+        let named = |heights: &[(&str, f64)]| -> Vec<(String, f64)> {
+            heights.iter().map(|(p, h)| ((*p).to_owned(), *h)).collect()
+        };
+        let w = record(5, 0.0);
+        assert_eq!(
+            heights(&Picture::of_recording(&w, &View::default())),
+            named(&[
+                ("on", 16.0),
+                ("constant", 16.0),
+                ("level", 56.0),
+                ("limit", 16.0),
+                ("p", 56.0)
+            ])
+        );
+        let view = View::of(Plot::of(["level", "limit"]).guide("limit", "level"));
+        assert_eq!(
+            heights(&Picture::of_recording(&w, &view)),
+            named(&[("level", 112.0)])
+        );
+        for (tolerance, height) in [(0.0, 56.0), (0.5, 112.0)] {
+            let new = record(7, tolerance);
+            let d = compute_diff(&w, &new);
+            assert_eq!(
+                heights(&Picture::of_diff(&w, &new, &d, &View::default(), false)),
+                named(&[("level", 56.0), ("p", height)])
+            );
+        }
     }
 
     #[test]

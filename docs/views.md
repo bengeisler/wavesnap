@@ -266,7 +266,8 @@ et: differs 50–130 ms, 180–240 ms (by at most 50 ms)
 - For numbers, it says by how much at most. In a curve, 36.0 and 35.9 look the same.
 - A line names five stretches, then how many more there are and where the last one is.
 - Units, kinds, log entries, the end and the time per tick have their own lines: `temp: unit °C → K`.
-- With a tolerance, differences within it are left out.
+- With a tolerance, differences within it are left out. The image shows it as a band around the accepted
+  curve.
 - Signals are compared at the same time. Nothing is shifted to make it match.
 - The exact values are in the review tool, under the time cursor, and in the `.wave` files.
 
