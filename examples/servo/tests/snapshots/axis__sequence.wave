@@ -1,0 +1,37 @@
+---
+version: 1
+source: examples/servo/tests/axis.rs:163
+time-unit: cycle
+period: 1ms
+---
+signal brake_opens bool
+signal state enum
+signal step enum
+
+@0
+  brake_opens=0
+  state=NotReadyToSwitchOn
+  step=SwitchOn
+@24
+  state=SwitchOnDisabled
+@25
+  state=ReadyToSwitchOn
+@35
+  state=SwitchedOn
+@76
+  brake_opens=1
+@96
+  state=OperationEnabled
+  step=FindSwitch
+@658
+  step=LeaveSwitch
+@830
+  step=Move
+@1525
+  step=InPosition
+@1725
+  step=Stopped
+@1726
+  brake_opens=0
+  state=ReadyToSwitchOn
+end @2000

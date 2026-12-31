@@ -10,7 +10,7 @@ use servo::{Axis, Buttons, Setup, Step};
 use wavesnap::render::{TermOptions, terminal_diff};
 use wavesnap::{
     Cut, Edge, Interpolation, Plot, Radix, Recorder, Recording, Representation, Row, Section,
-    Sequence, Timebase, View, assert_snapshot, diff, sample,
+    Sequence, Table, Timebase, View, assert_snapshot, diff, sample,
 };
 
 const README: &str = include_str!("../README.md");
@@ -28,6 +28,10 @@ fn readme() {
     let (_, excerpt) = README.split_once("```text\nsignal").unwrap();
     let (excerpt, _) = excerpt.split_once("```").unwrap();
     assert!(snapshot.contains(excerpt), "{excerpt}");
+    let (_, table) = include_str!("snapshots/axis__sequence.md")
+        .split_once("| @")
+        .unwrap();
+    assert!(README.contains(table.trim_end()), "{table}");
 }
 
 fn switch_on(setup: Setup) -> Recording {
@@ -62,6 +66,36 @@ fn power_on_with_early_brake() {
     };
     let accepted = switch_on(Setup::default());
     change("power_on", &accepted, &switch_on(setup), &View::default());
+}
+
+#[test]
+fn signals() {
+    let setup = Setup {
+        obstacle: Some(120.0),
+        ..Setup::default()
+    };
+    let recording = record(setup, Step::Move, 350..500, |s, axis| {
+        s.nest_with("controller", &axis.controller, |s, controller| {
+            sample!(s, controller => {
+                step,
+                control,
+                setpoint: prec(1).unit("mm"),
+                speed: prec(0).unit("mm/s"),
+            });
+        });
+        s.nest_with("drive", &axis.drive, |s, drive| {
+            sample!(s, drive => {
+                state,
+                brake_opens,
+                torque: prec(0).unit("%"),
+                position: prec(1).unit("mm"),
+                speed: prec(0).unit("mm/s"),
+            });
+        });
+    });
+    let plot = Plot::of(["drive.state", "drive.torque", "drive.position"])
+        .guide("controller.setpoint", "drive.position");
+    assert_snapshot("signals", &recording, &View::of(plot));
 }
 
 #[test]
@@ -116,6 +150,17 @@ fn homing() {
         .interpolation("speed", Interpolation::Linear)
         .marker("zero", Edge::fall("switch"));
     assert_snapshot("homing", &recording, &View::of(plot));
+}
+
+#[test]
+fn sequence() {
+    let recording = record(Setup::default(), Step::SwitchOn, 0..2000, |s, axis| {
+        s.debug("step", axis.controller.step);
+        s.debug("state", axis.drive.state);
+        s.field("brake_opens", axis.drive.brake_opens);
+    });
+    let view = View::of(Table::of(["step", "state", "brake_opens"]));
+    assert_snapshot("sequence", &recording, &view);
 }
 
 /// A row for each step, with the position at its end.

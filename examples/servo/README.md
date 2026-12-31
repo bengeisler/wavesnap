@@ -6,14 +6,17 @@ switched on, finds its zero position, moves 200 mm up and stops. The controller 
 
 - [Record signals](#record-signals)
 - [See what changed](#see-what-changed)
+- [Choose what to show](#choose-what-to-show)
 - [Measure times](#measure-times)
 - [Allow small differences](#allow-small-differences)
 - [Show messages](#show-messages)
 - [Write a log](#write-a-log)
+- [Show a table](#show-a-table)
 - [Make your own table](#make-your-own-table)
 - [Find small differences in long recordings](#find-small-differences-in-long-recordings)
 - [Check thousands of messages](#check-thousands-of-messages)
 - [Review changes](#review-changes)
+- [Check a branch in CI](#check-a-branch-in-ci)
 
 ## Record signals
 
@@ -81,6 +84,36 @@ one in green:
 
 You can see what happened: for a moment, the load pulls the axis down by 0.26 mm, until the motor catches it.
 
+## Choose what to show
+
+Real systems have more signals than fit into one picture. Record all that matter, and choose which ones to show. This test
+records the controller and the drive, each as a group of its own:
+
+```rust
+s.nest_with("controller", &axis.controller, |s, controller| {
+    sample!(s, controller => {
+        step,
+        control,
+        setpoint: prec(1).unit("mm"),
+        speed: prec(0).unit("mm/s"),
+    });
+});
+```
+
+The names of the signals then start with the group, such as `controller.setpoint`. `Plot::of` picks three signals of the
+drive, in this order. `guide` draws the setpoint as a dashed line into the plot of the position, so you can compare them:
+
+```rust
+let plot = Plot::of(["drive.state", "drive.torque", "drive.position"])
+    .guide("controller.setpoint", "drive.position");
+```
+
+In this test, something blocks the axis at 120 mm. The setpoint moves on without it, until the drive reports an error:
+
+![](tests/snapshots/axis__signals.svg)
+
+The test still compares the signals that aren't shown. If one of them changes, the test fails and draws it as well.
+
 ## Measure times
 
 A ruler measures the time between two events. When the axis stops, the motor has to hold the load until the brake is closed,
@@ -99,7 +132,8 @@ Here the motor lets go at once instead of after 40 ms, and the axis drops by 4.6
 ![](changes/stopping.svg)
 
 If you only want to know when something happens, use a marker. This one shows where the axis leaves the reference switch,
-which is its zero position:
+which is its zero position. The speed changes steadily, so `Interpolation::Linear` draws it with sloped lines instead of
+steps:
 
 ```rust
 let plot = Plot::all()
@@ -130,7 +164,7 @@ where the green line leaves the band:
 
 wavesnap also records messages, and draws them as a sequence diagram. The controller switches the drive on step by step,
 and the drive confirms each step. `explain` writes the meaning next to a value, so nobody has to look up `0x06`. `ruler`
-measures how long the drive takes to answer:
+measures how long the drive takes to answer, and `Radix::Hex` shows the values in hexadecimal, as in the manual of a drive:
 
 ```rust
 let sequence = Sequence::of(["plc", "drive"])
@@ -153,7 +187,7 @@ Some things happen at one moment and aren't a signal: the program reports an err
 acknowledges an alarm. If your code already writes a log, you can record its lines. The test then fails if a line is
 missing, comes later or says something else.
 
-In this test, something blocks the axis. The motor pushes with all it has until the drive reports an error and closes the
+In this test, the axis is blocked again. The motor pushes with all it has until the drive reports an error and closes the
 brake. The test logs the error code:
 
 ```rust
@@ -164,10 +198,36 @@ The numbered line shows when that was, across all signals:
 
 ![](tests/snapshots/axis__blocked.svg)
 
+## Show a table
+
+For a sequence of steps, a table is often easier to read than curves. `Table` starts a new row whenever one of its signals
+changes:
+
+```rust
+let view = View::of(Table::of(["step", "state", "brake_opens"]));
+```
+
+The first two columns say when the row starts and how long it lasts, and `■` is the end of the recording:
+
+| @ \[ms\] | for \[ms\] | step | state | brake_opens |
+|---|---|---|---|---|
+| 0 | 24 | SwitchOn | NotReadyToSwitchOn | 0 |
+| 24 | 1 | SwitchOn | SwitchOnDisabled | 0 |
+| 25 | 10 | SwitchOn | ReadyToSwitchOn | 0 |
+| 35 | 41 | SwitchOn | SwitchedOn | 0 |
+| 76 | 20 | SwitchOn | SwitchedOn | 1 |
+| 96 | 562 | FindSwitch | OperationEnabled | 1 |
+| 658 | 172 | LeaveSwitch | OperationEnabled | 1 |
+| 830 | 695 | Move | OperationEnabled | 1 |
+| 1525 | 200 | InPosition | OperationEnabled | 1 |
+| 1725 | 1 | Stopped | OperationEnabled | 1 |
+| 1726 | 274 | Stopped | ReadyToSwitchOn | 0 |
+| 2000 | ■ |  |  |  |
+
 ## Make your own table
 
-Curves aren't always the best picture. You can write your own in a few lines, and wavesnap takes care of the values and the
-differences. This table has a row for each step of the controller, with how long it took and where the axis was at its end:
+If you need other rows or columns, you can write your own table in a few lines. wavesnap takes care of the values and the
+differences. This one has a row for each step of the controller, with how long it took and where the axis was at its end:
 
 ```rust
 impl Representation for Steps {
@@ -235,3 +295,24 @@ with `main`. This also tells you if they have allowed larger tolerances or remov
 ```sh
 cargo wavesnap review --base main
 ```
+
+## Check a branch in CI
+
+Tests only help as long as nobody weakens them. Say someone lowers the gain, and widens the tolerance of the following error
+from ±0.15 to ±0.5 mm. All tests pass, but the axis is now further behind than you once allowed. With `--strict`, the
+command fails if a branch checks less than `main`:
+
+```sh
+cargo wavesnap report --base origin/main --strict
+```
+
+It says what has been weakened, and what you would have missed:
+
+```text
+checked less than before:
+  tests/snapshots/axis__moving.wave
+    tolerance of following_error: ±0.150 → ±0.500 mm, which hides a difference of 0.351 mm
+```
+
+It also writes the web page, which CI can attach to the pull request. The README of `cargo-wavesnap` has
+[workflows for GitHub and Bitbucket](../../cargo-wavesnap/README.md#in-a-pull-request).
