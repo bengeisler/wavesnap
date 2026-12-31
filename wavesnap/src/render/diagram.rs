@@ -1223,6 +1223,13 @@ mod tests {
         assert!(fails);
     }
 
+    #[test]
+    fn images_have_a_mark() {
+        let svg =
+            crate::render::document(&valve(500, 90, "closed"), &View::of(Sequence::all())).text;
+        assert!(svg.contains(">data "), "{svg}");
+    }
+
     /// The dotted line of a log entry goes from the first to the last participant, except for the text.
     #[test]
     fn log_entries_go_across_all_participants() {

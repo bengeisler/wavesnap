@@ -2054,6 +2054,20 @@ mod tests {
         assert_eq!(symlog(&[30.0, 1000.0], 0), ["10", "1000"]);
         assert_eq!(symlog(&[-300.0, -20.0], 1), ["-1000.0", "-10.0"]);
         assert_eq!(symlog(&[0.2, 5.0], 1), ["0.0", "10.0"]);
+        // The accepted one may be more precise.
+        let record = |prec: u8, value: f64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let p = rec.real("p", prec);
+            rec.set(p, value);
+            rec.finish()
+        };
+        let (old, new) = (record(3, 0.171), record(1, 1.3));
+        let view = View::default();
+        let shown = Shown::new(&view, &new, Some(&old));
+        let sides = [&old, &new].map(|w| Side::new(w, SignalId::from_index(0), &shown));
+        let axis = YAxis::with_limits(&sides, &[], true);
+        assert_eq!(axis.ticks[0].1, "0.0");
+        assert_eq!(axis.ticks[1].1, "1.5");
         // At the end of what a value can be, it isn't rounded.
         let mut rec = Recorder::new(Timebase::ticks());
         let n = rec.int::<i128>("n");

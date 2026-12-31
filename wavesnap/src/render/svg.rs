@@ -1733,6 +1733,59 @@ mod tests {
         );
     }
 
+    /// Each line of the title moves all else down.
+    #[test]
+    fn titles_have_room() {
+        let w = pump(3, None, 16);
+        let grid = |title: &str| {
+            let svg = recording(&w, &View::default().title(title));
+            let (_, rest) = svg.split_once(" y1=\"").unwrap();
+            rest.split_once('"').unwrap().0.parse::<f64>().unwrap()
+        };
+        let line = FONT + PAD;
+        assert!((grid(&"word ".repeat(60)) - grid("A") - line).abs() < 0.1);
+        let svg = recording(&w, &View::default().title("Pump"));
+        assert!(
+            svg.contains(&format!("y=\"{}\">Pump<", n(MARGIN + FONT))),
+            "{svg}"
+        );
+    }
+
+    /// Only images that need them have the styles of numbers and letters.
+    #[test]
+    fn numbers_have_their_styles() {
+        let record = |fault: bool, log: bool| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let on = rec.bool("on");
+            for t in 0..2000_u64 {
+                rec.tick(t);
+                rec.set(on, t.is_multiple_of(2) != (fault && t == 900));
+            }
+            if log {
+                rec.log("x");
+            }
+            rec.finish()
+        };
+        let styled = |old: &Recording, new: &Recording| {
+            let svg = diff(old, new, &compute_diff(old, new), &View::default());
+            (
+                svg.contains(".wavesnap .number{"),
+                svg.contains("class=\"number"),
+            )
+        };
+        let plain = record(false, false);
+        assert_eq!(
+            styled(&plain, &record(true, false)),
+            (true, true),
+            "a letter"
+        );
+        assert_eq!(
+            styled(&record(false, true), &record(false, true)),
+            (true, true)
+        );
+        assert_eq!(styled(&plain, &plain), (false, false));
+    }
+
     /// What shares half a pixel keeps its ends and its extremes, in their order.
     #[test]
     fn long_curves_have_few_points() {

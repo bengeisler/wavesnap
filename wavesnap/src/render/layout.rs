@@ -387,6 +387,15 @@ mod tests {
         let events: Vec<u64> = (0..101).map(|i| i * 10).collect();
         let axis = overview(1010, &events);
         assert_eq!((columns(&axis), axis.is_windowed()), (505, false));
+        // With a gap of 3 columns for each of 24 folds, that is more than a quarter: 120 of 384.
+        let events: Vec<u64> = (0..24).map(|i| i * 16).collect();
+        assert_eq!(columns(&overview(384, &events)), 384);
+        // It needn't start at 0.
+        let axis = Axis::overview(Tick(9000)..Tick(9384), &[], Tick(0), 3, 1000);
+        assert_eq!(axis.shown(), Tick(9000)..Tick(9384));
+        // Folds that just fit: 2 ticks and a gap, twenty times.
+        let events: Vec<u64> = (0..20).map(|i| i * 50).collect();
+        assert_eq!(columns(&overview(1000, &events)), 100);
         // Too much in any case.
         let events: Vec<u64> = (0..5000).collect();
         let axis = overview(5000, &events);

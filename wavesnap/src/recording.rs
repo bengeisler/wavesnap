@@ -654,6 +654,7 @@ mod tests {
             (5, 8),
             (9, 10),
             (6, 99),
+            (10, 12),
         ] {
             let part = w.part(n.id(), &(Tick(from)..Tick(to)));
             assert_eq!(part.end(), Tick(to.min(10)));

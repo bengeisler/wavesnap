@@ -360,14 +360,22 @@ mod tests {
             near(places[1].0, (width - GAP) / 2.0 + GAP),
             "{places:?} {width}"
         );
-        assert!(places[2].1 > places[0].1 + 96.0 + GAP);
+        // Below the time axis, and each row below the times of the one before.
+        let lowest = |part: &str| -> f64 {
+            let all = part.split(" y=\"").skip(1);
+            let all = all.map(|y| y.split_once('"').unwrap().0.parse().unwrap());
+            all.fold(0.0, f64::max)
+        };
+        assert!(
+            near(places[2].1 - places[0].1, lowest(parts[0]) + GAP),
+            "{places:?}"
+        );
+        let (picture, _) = svg.split_once("<g transform").unwrap();
+        assert!(near(places[0].1, lowest(picture) + GAP), "{places:?}");
         // All of it is in the image.
         let (_, height) = svg.split_once(" height=\"").unwrap();
         let height: f64 = height.split_once('"').unwrap().0.parse().unwrap();
-        let lowest = parts[3].split(" y=\"").skip(1);
-        let lowest = lowest.map(|y| y.split_once('"').unwrap().0.parse().unwrap());
-        let lowest = lowest.fold(0.0, f64::max);
-        assert!(places[3].1 + lowest < height, "{lowest}");
+        assert!(places[3].1 + lowest(parts[3]) < height);
         // The last one has a line instead.
         for (name, line) in [("a", false), ("d", false), ("e", true)] {
             assert_eq!(
@@ -395,10 +403,8 @@ mod tests {
             (x - from, number(&gray, "width"), top - y)
         };
         let (x, width, above) = marked(1500..1501, 50.0);
-        assert!(
-            (x - width / 2.0).abs() < 0.2 && above > log::RADIUS,
-            "{x} {width} {above}"
-        );
+        assert!((x - width / 2.0).abs() < 0.2, "{x} {width}");
+        assert!((above - log::RADIUS - 2.0).abs() < 0.2, "{above}");
         let (x, width, above) = marked(1500..2100, 0.2);
         assert!(
             (x - log::RADIUS).abs() < 0.2 && width > 100.0 && above > log::RADIUS,
@@ -468,6 +474,13 @@ mod tests {
                 );
             }
         }
+        for letter in ["A", "B"] {
+            assert_eq!(
+                svg.matches(&format!(">{letter}</text>")).count(),
+                2,
+                "{letter}"
+            );
+        }
         // Each letter is above the plot of its signal.
         let circles: Vec<f64> = (svg.split("<circle").skip(1).take(2))
             .map(|c| number(c, "cy"))
@@ -511,6 +524,33 @@ mod tests {
         // At the same time, from top to bottom. The last one has no room.
         assert_eq!(named, [("A", "b"), ("B", "d"), ("C", "e"), ("D", "c")]);
         assert!(svg.contains(">a: differs tick 2500<"));
+    }
+
+    /// Captions stand on the left of the values.
+    #[test]
+    fn captions_have_room() {
+        let (mut old, mut new) = (
+            Recorder::new(Timebase::ticks()),
+            Recorder::new(Timebase::ticks()),
+        );
+        let (p, q) = (old.int::<u8>("p"), new.bool("p"));
+        old.set(p, 1);
+        new.set(q, true);
+        let (old, new) = (old.finish(), new.finish());
+        let look = crate::view::Look::default();
+        let id = SignalId::from_index(0);
+        let side = |w| Side { w, id, look };
+        let spans = [Tick(0)..Tick(1)];
+        let left = |old, new| {
+            let track = Track::between("p", old, new, &spans);
+            let specs = plots(&track);
+            ((frame_of(&specs, &[], 500.0).plot_x - MARGIN) / CHAR).round()
+        };
+        assert!((left(side(&old), side(&old)) - 7.0).abs() < 0.1);
+        assert!(
+            (left(side(&old), side(&new)) - 16.0).abs() < 0.1,
+            "`accepted `"
+        );
     }
 
     /// Kinds that can't share a plot have one each, with a caption.
