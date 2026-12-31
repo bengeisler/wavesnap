@@ -189,11 +189,11 @@ impl Axis {
 
 /// Appends a tick range, merging it with a preceding adjacent one.
 fn push_ticks(pieces: &mut Vec<Piece>, range: Range<Tick>) {
-    if let Some(Piece::Ticks(last)) = pieces.last_mut() {
-        if last.end == range.start {
-            last.end = range.end;
-            return;
-        }
+    if let Some(Piece::Ticks(last)) = pieces.last_mut()
+        && last.end == range.start
+    {
+        last.end = range.end;
+        return;
     }
     pieces.push(Piece::Ticks(range));
 }

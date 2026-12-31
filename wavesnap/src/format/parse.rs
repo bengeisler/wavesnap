@@ -479,10 +479,11 @@ fn body<'a>(
                 }
             }
             BodyLine::End(t, span) => {
-                if let Some(prev) = &open {
-                    if prev.last.is_none() && !prev.logged {
-                        return Err(empty_tick(prev));
-                    }
+                if let Some(prev) = &open
+                    && prev.last.is_none()
+                    && !prev.logged
+                {
+                    return Err(empty_tick(prev));
                 }
                 return Ok((Tick(t), line, span));
             }

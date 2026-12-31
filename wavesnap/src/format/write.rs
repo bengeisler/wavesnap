@@ -152,7 +152,7 @@ fn write_value(out: &mut impl Write, decl: &SignalDecl, value: &Value) -> fmt::R
 pub(crate) fn format_duration(d: Duration) -> String {
     let ns = d.as_nanos();
     for (unit, scale) in [("s", 1_000_000_000), ("ms", 1_000_000), ("us", 1_000)] {
-        if ns % scale == 0 {
+        if ns.is_multiple_of(scale) {
             return format!("{}{unit}", ns / scale);
         }
     }

@@ -136,10 +136,10 @@ impl Recorder {
         value: &T,
         f: impl FnOnce(&mut Sampler<'_>, &T),
     ) {
-        if !prefix.is_empty() {
-            if let Err(e) = SignalPath::new(prefix) {
-                super::fail(format_args!("invalid sample prefix {prefix:?}: {e}"));
-            }
+        if !prefix.is_empty()
+            && let Err(e) = SignalPath::new(prefix)
+        {
+            super::fail(format_args!("invalid sample prefix {prefix:?}: {e}"));
         }
         let state = self
             .samplers

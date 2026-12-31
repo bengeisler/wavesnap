@@ -383,10 +383,10 @@ impl RecordingBuilder {
             .filter_map(|t| t.last().map(|(tick, _)| *tick))
             .chain(self.log.last().map(|entry| entry.tick))
             .max();
-        if let Some(last_change) = last_change {
-            if end <= last_change {
-                return Err(BuildError::EndTooEarly { end, last_change });
-            }
+        if let Some(last_change) = last_change
+            && end <= last_change
+        {
+            return Err(BuildError::EndTooEarly { end, last_change });
         }
         let recording = Recording {
             timebase: self.timebase,

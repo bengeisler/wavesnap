@@ -59,7 +59,7 @@ The design, and why it is as it is: [`docs/design.md`](docs/design.md).
 
 ## Minimum supported Rust version
 
-1.85 for `wavesnap`, 1.88 for `cargo-wavesnap`.
+1.88.
 
 ## License
 
