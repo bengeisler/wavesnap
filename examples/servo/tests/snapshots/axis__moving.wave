@@ -1,24 +1,21 @@
 ---
 version: 1
-source: examples/servo/tests/axis.rs:166
+source: examples/servo/tests/axis.rs:176
 time-unit: cycle
 period: 1ms
 ---
 signal following_error real prec=3 unit=mm
 signal position real prec=1 unit=mm
-signal setpoint real prec=1 unit=mm
 
 @0
   following_error=0.017
   position=0.0
-  setpoint=0.0
 @1
   following_error=0.010
 @2
   following_error=0.012
 @3
   following_error=0.016
-  setpoint=0.1
 @4
   following_error=0.021
 @5
@@ -30,7 +27,6 @@ signal setpoint real prec=1 unit=mm
   following_error=0.040
 @8
   following_error=0.047
-  setpoint=0.2
 @9
   following_error=0.054
 @10
@@ -38,7 +34,6 @@ signal setpoint real prec=1 unit=mm
   position=0.2
 @11
   following_error=0.068
-  setpoint=0.3
 @12
   following_error=0.075
 @13
@@ -46,7 +41,6 @@ signal setpoint real prec=1 unit=mm
 @14
   following_error=0.089
   position=0.3
-  setpoint=0.4
 @15
   following_error=0.096
 @16
@@ -54,2348 +48,1705 @@ signal setpoint real prec=1 unit=mm
 @17
   following_error=0.109
   position=0.4
-  setpoint=0.5
 @18
   following_error=0.115
 @19
   following_error=0.121
   position=0.5
-  setpoint=0.6
 @20
   following_error=0.127
 @21
   following_error=0.133
-  setpoint=0.7
 @22
   following_error=0.138
   position=0.6
 @23
   following_error=0.144
-  setpoint=0.8
 @24
   following_error=0.149
   position=0.7
-  setpoint=0.9
 @25
   following_error=0.154
   position=0.8
 @26
   following_error=0.159
-  setpoint=1.0
 @27
   following_error=0.164
   position=0.9
 @28
   following_error=0.168
-  setpoint=1.1
 @29
   following_error=0.173
   position=1.0
-  setpoint=1.2
 @30
   following_error=0.178
   position=1.1
 @31
   following_error=0.182
-  setpoint=1.3
 @32
   following_error=0.186
   position=1.2
-  setpoint=1.4
 @33
   following_error=0.191
   position=1.3
-  setpoint=1.5
 @34
   following_error=0.195
 @35
   following_error=0.199
   position=1.4
-  setpoint=1.6
 @36
   following_error=0.203
   position=1.5
-  setpoint=1.7
 @37
   following_error=0.207
   position=1.6
-  setpoint=1.8
 @38
   following_error=0.211
   position=1.7
-  setpoint=1.9
 @39
   following_error=0.215
-  setpoint=2.0
 @40
   following_error=0.219
   position=1.8
-  setpoint=2.1
 @41
   following_error=0.222
   position=1.9
 @42
   following_error=0.226
   position=2.0
-  setpoint=2.2
 @43
   following_error=0.230
   position=2.1
-  setpoint=2.3
 @44
   following_error=0.234
   position=2.2
-  setpoint=2.4
 @45
   following_error=0.237
   position=2.3
-  setpoint=2.5
 @46
   following_error=0.241
   position=2.4
-  setpoint=2.6
 @47
   following_error=0.245
   position=2.5
-  setpoint=2.7
 @48
   following_error=0.248
   position=2.6
-  setpoint=2.8
 @49
   following_error=0.252
   position=2.7
-  setpoint=3.0
 @50
   following_error=0.255
   position=2.8
-  setpoint=3.1
 @51
   following_error=0.259
   position=2.9
-  setpoint=3.2
 @52
   following_error=0.262
   position=3.0
-  setpoint=3.3
 @53
   following_error=0.266
   position=3.1
-  setpoint=3.4
 @54
   following_error=0.269
   position=3.2
-  setpoint=3.5
 @55
   following_error=0.273
   position=3.4
-  setpoint=3.6
 @56
   following_error=0.276
   position=3.5
-  setpoint=3.8
 @57
   following_error=0.280
   position=3.6
-  setpoint=3.9
 @58
   following_error=0.283
   position=3.7
-  setpoint=4.0
 @59
   following_error=0.287
   position=3.8
-  setpoint=4.1
 @60
   following_error=0.290
   position=4.0
-  setpoint=4.3
 @61
   following_error=0.293
   position=4.1
-  setpoint=4.4
 @62
   following_error=0.297
   position=4.2
-  setpoint=4.5
 @63
   following_error=0.300
   position=4.4
-  setpoint=4.7
 @64
   following_error=0.304
   position=4.5
-  setpoint=4.8
 @65
   following_error=0.307
   position=4.6
-  setpoint=5.0
 @66
   following_error=0.310
   position=4.8
-  setpoint=5.1
 @67
   following_error=0.314
   position=4.9
-  setpoint=5.2
 @68
   following_error=0.317
   position=5.1
-  setpoint=5.4
 @69
   following_error=0.321
   position=5.2
-  setpoint=5.5
 @70
   following_error=0.324
   position=5.4
-  setpoint=5.7
 @71
   following_error=0.327
   position=5.5
-  setpoint=5.8
 @72
   following_error=0.331
   position=5.7
-  setpoint=6.0
 @73
   following_error=0.334
   position=5.8
-  setpoint=6.1
 @74
   following_error=0.337
   position=6.0
-  setpoint=6.3
 @75
   following_error=0.341
   position=6.1
-  setpoint=6.5
 @76
   following_error=0.344
   position=6.3
-  setpoint=6.6
 @77
   following_error=0.348
   position=6.4
-  setpoint=6.8
 @78
   following_error=0.351
   position=6.6
-  setpoint=7.0
 @79
   following_error=0.354
   position=6.8
-  setpoint=7.1
 @80
   following_error=0.358
   position=6.9
-  setpoint=7.3
 @81
   following_error=0.361
   position=7.1
-  setpoint=7.5
 @82
   following_error=0.364
   position=7.3
-  setpoint=7.6
 @83
   following_error=0.368
   position=7.4
-  setpoint=7.8
 @84
   following_error=0.371
   position=7.6
-  setpoint=8.0
 @85
   following_error=0.374
   position=7.8
-  setpoint=8.2
 @86
   following_error=0.378
   position=8.0
-  setpoint=8.4
 @87
   following_error=0.381
   position=8.2
-  setpoint=8.5
 @88
   following_error=0.384
   position=8.3
-  setpoint=8.7
 @89
   following_error=0.388
   position=8.5
-  setpoint=8.9
 @90
   following_error=0.391
   position=8.7
-  setpoint=9.1
 @91
   following_error=0.394
   position=8.9
-  setpoint=9.3
 @92
   following_error=0.398
   position=9.1
-  setpoint=9.5
 @93
   following_error=0.401
   position=9.3
-  setpoint=9.7
 @94
   following_error=0.404
   position=9.5
-  setpoint=9.9
 @95
   following_error=0.408
   position=9.7
-  setpoint=10.1
 @96
   following_error=0.411
   position=9.9
-  setpoint=10.3
 @97
   following_error=0.414
   position=10.1
-  setpoint=10.5
 @98
   following_error=0.418
   position=10.3
-  setpoint=10.7
 @99
   following_error=0.421
   position=10.5
-  setpoint=10.9
 @100
   following_error=0.424
   position=10.7
-  setpoint=11.1
 @101
   following_error=0.428
   position=10.9
-  setpoint=11.3
 @102
   following_error=0.431
   position=11.1
-  setpoint=11.5
 @103
   following_error=0.434
   position=11.3
-  setpoint=11.8
 @104
   following_error=0.438
   position=11.5
-  setpoint=12.0
 @105
   following_error=0.441
   position=11.7
-  setpoint=12.2
 @106
   following_error=0.444
   position=12.0
-  setpoint=12.4
 @107
   following_error=0.448
   position=12.2
-  setpoint=12.6
 @108
   following_error=0.451
   position=12.4
-  setpoint=12.9
 @109
   following_error=0.454
   position=12.6
-  setpoint=13.1
 @110
   following_error=0.458
   position=12.9
-  setpoint=13.3
 @111
   following_error=0.461
   position=13.1
-  setpoint=13.6
 @112
   following_error=0.464
   position=13.3
-  setpoint=13.8
 @113
   following_error=0.468
   position=13.6
-  setpoint=14.0
 @114
   following_error=0.471
   position=13.8
-  setpoint=14.3
 @115
   following_error=0.474
   position=14.0
-  setpoint=14.5
 @116
   following_error=0.478
   position=14.3
-  setpoint=14.7
 @117
   following_error=0.481
   position=14.5
-  setpoint=15.0
 @118
   following_error=0.484
   position=14.7
-  setpoint=15.2
 @119
   following_error=0.488
   position=15.0
-  setpoint=15.5
 @120
   following_error=0.491
   position=15.2
-  setpoint=15.7
 @121
   following_error=0.494
   position=15.5
-  setpoint=16.0
 @122
   following_error=0.498
   position=15.7
-  setpoint=16.2
 @123
   following_error=0.501
   position=16.0
-  setpoint=16.5
 @124
   following_error=0.504
   position=16.2
-  setpoint=16.8
 @125
   following_error=0.508
   position=16.5
-  setpoint=17.0
 @126
   following_error=0.511
   position=16.8
-  setpoint=17.3
 @127
   following_error=0.514
   position=17.0
-  setpoint=17.5
 @128
   following_error=0.518
   position=17.3
-  setpoint=17.8
 @129
   following_error=0.521
   position=17.5
-  setpoint=18.1
 @130
   following_error=0.524
   position=17.8
-  setpoint=18.3
 @131
   following_error=0.528
   position=18.1
-  setpoint=18.6
 @132
   following_error=0.531
   position=18.4
-  setpoint=18.9
 @133
   following_error=0.534
   position=18.6
-  setpoint=19.2
 @134
   following_error=0.538
   position=18.9
-  setpoint=19.4
 @135
   following_error=0.541
   position=19.2
-  setpoint=19.7
 @136
   following_error=0.544
   position=19.5
-  setpoint=20.0
 @137
   following_error=0.548
   position=19.7
-  setpoint=20.3
 @138
   following_error=0.551
   position=20.0
-  setpoint=20.6
 @139
   following_error=0.554
   position=20.3
-  setpoint=20.9
 @140
   following_error=0.558
   position=20.6
-  setpoint=21.2
 @141
   following_error=0.561
   position=20.9
-  setpoint=21.4
 @142
   following_error=0.564
   position=21.2
-  setpoint=21.7
 @143
   following_error=0.568
   position=21.5
-  setpoint=22.0
 @144
   following_error=0.571
   position=21.8
-  setpoint=22.3
 @145
   following_error=0.574
   position=22.1
-  setpoint=22.6
 @146
   following_error=0.578
   position=22.4
-  setpoint=22.9
 @147
   following_error=0.581
   position=22.7
-  setpoint=23.2
 @148
   following_error=0.584
   position=23.0
-  setpoint=23.5
 @149
   following_error=0.588
   position=23.3
-  setpoint=23.9
 @150
   following_error=0.591
   position=23.6
-  setpoint=24.2
 @151
   following_error=0.594
   position=23.9
-  setpoint=24.5
 @152
   following_error=0.598
   position=24.2
-  setpoint=24.8
 @153
   following_error=0.601
   position=24.5
-  setpoint=25.1
 @154
   following_error=0.604
   position=24.8
-  setpoint=25.4
 @155
   following_error=0.608
   position=25.1
-  setpoint=25.7
 @156
   following_error=0.611
   position=25.4
-  setpoint=26.1
 @157
   following_error=0.614
   position=25.8
-  setpoint=26.4
 @158
   following_error=0.618
   position=26.1
-  setpoint=26.7
 @159
   following_error=0.621
   position=26.4
-  setpoint=27.0
 @160
   following_error=0.624
   position=26.7
-  setpoint=27.4
 @161
   following_error=0.628
   position=27.1
-  setpoint=27.7
 @162
   following_error=0.631
   position=27.4
-  setpoint=28.0
 @163
   following_error=0.634
   position=27.7
-  setpoint=28.4
 @164
   following_error=0.638
   position=28.1
-  setpoint=28.7
 @165
   following_error=0.641
   position=28.4
-  setpoint=29.1
 @166
   following_error=0.644
   position=28.7
-  setpoint=29.4
 @167
   following_error=0.648
   position=29.1
-  setpoint=29.7
 @168
   following_error=0.651
   position=29.4
-  setpoint=30.1
 @169
   following_error=0.654
   position=29.8
-  setpoint=30.4
 @170
   following_error=0.658
   position=30.1
-  setpoint=30.8
 @171
   following_error=0.661
   position=30.5
-  setpoint=31.1
 @172
   following_error=0.664
   position=30.8
-  setpoint=31.5
 @173
   following_error=0.668
   position=31.2
-  setpoint=31.8
 @174
   following_error=0.671
   position=31.5
-  setpoint=32.2
 @175
   following_error=0.674
   position=31.9
-  setpoint=32.6
 @176
   following_error=0.678
   position=32.2
-  setpoint=32.9
 @177
   following_error=0.681
   position=32.6
-  setpoint=33.3
 @178
   following_error=0.684
   position=33.0
-  setpoint=33.7
 @179
   following_error=0.688
   position=33.3
-  setpoint=34.0
 @180
   following_error=0.691
   position=33.7
-  setpoint=34.4
 @181
   following_error=0.694
   position=34.1
-  setpoint=34.8
 @182
   following_error=0.698
   position=34.4
-  setpoint=35.1
 @183
   following_error=0.701
   position=34.8
-  setpoint=35.5
 @184
   following_error=0.704
   position=35.2
-  setpoint=35.9
 @185
   following_error=0.708
   position=35.6
-  setpoint=36.3
 @186
   following_error=0.711
   position=35.9
-  setpoint=36.7
 @187
   following_error=0.714
   position=36.3
-  setpoint=37.0
 @188
   following_error=0.718
   position=36.7
-  setpoint=37.4
 @189
   following_error=0.721
   position=37.1
-  setpoint=37.8
 @190
   following_error=0.724
   position=37.5
-  setpoint=38.2
 @191
   following_error=0.728
   position=37.9
-  setpoint=38.6
 @192
   following_error=0.731
   position=38.3
-  setpoint=39.0
 @193
   following_error=0.734
   position=38.6
-  setpoint=39.4
 @194
   following_error=0.738
   position=39.0
-  setpoint=39.8
 @195
   following_error=0.741
   position=39.4
-  setpoint=40.2
 @196
   following_error=0.744
   position=39.8
-  setpoint=40.6
 @197
   following_error=0.746
   position=40.2
-  setpoint=41.0
 @198
   position=40.6
-  setpoint=41.4
 @199
   following_error=0.744
   position=41.0
-  setpoint=41.8
 @200
   following_error=0.742
   position=41.4
-  setpoint=42.2
 @201
   following_error=0.739
   position=41.8
-  setpoint=42.6
 @202
   following_error=0.736
   position=42.2
-  setpoint=43.0
 @203
   following_error=0.733
   position=42.7
-  setpoint=43.4
 @204
   following_error=0.729
   position=43.1
-  setpoint=43.8
 @205
   following_error=0.726
   position=43.5
-  setpoint=44.2
 @206
   following_error=0.722
   position=43.9
-  setpoint=44.6
 @207
   following_error=0.719
   position=44.3
-  setpoint=45.0
 @208
   following_error=0.715
   position=44.7
-  setpoint=45.4
 @209
   following_error=0.712
   position=45.1
-  setpoint=45.8
 @210
   following_error=0.709
   position=45.5
-  setpoint=46.2
 @211
   following_error=0.706
   position=45.9
-  setpoint=46.6
 @212
   following_error=0.703
   position=46.3
-  setpoint=47.0
 @213
   following_error=0.700
   position=46.7
-  setpoint=47.4
 @214
   following_error=0.698
   position=47.1
-  setpoint=47.8
 @215
   following_error=0.695
   position=47.5
-  setpoint=48.2
 @216
   following_error=0.693
   position=47.9
-  setpoint=48.6
 @217
   following_error=0.691
   position=48.3
-  setpoint=49.0
 @218
   following_error=0.689
   position=48.7
-  setpoint=49.4
 @219
   following_error=0.687
   position=49.1
-  setpoint=49.8
 @220
   following_error=0.686
   position=49.5
-  setpoint=50.2
 @221
   following_error=0.684
   position=49.9
-  setpoint=50.6
 @222
   following_error=0.683
   position=50.3
-  setpoint=51.0
 @223
   following_error=0.682
   position=50.7
-  setpoint=51.4
 @224
   following_error=0.680
   position=51.1
-  setpoint=51.8
 @225
   following_error=0.679
   position=51.5
-  setpoint=52.2
 @226
   following_error=0.678
   position=51.9
-  setpoint=52.6
 @227
   following_error=0.677
   position=52.3
-  setpoint=53.0
 @228
   position=52.7
-  setpoint=53.4
 @229
   following_error=0.676
   position=53.1
-  setpoint=53.8
 @230
   following_error=0.675
   position=53.5
-  setpoint=54.2
 @231
   following_error=0.674
   position=53.9
-  setpoint=54.6
 @232
   position=54.3
-  setpoint=55.0
 @233
   following_error=0.673
   position=54.7
-  setpoint=55.4
 @234
   position=55.1
-  setpoint=55.8
 @235
   following_error=0.672
   position=55.5
-  setpoint=56.2
 @236
   position=55.9
-  setpoint=56.6
 @237
   following_error=0.671
   position=56.3
-  setpoint=57.0
 @238
   position=56.7
-  setpoint=57.4
 @239
   position=57.1
-  setpoint=57.8
 @240
   following_error=0.670
   position=57.5
-  setpoint=58.2
 @241
   position=57.9
-  setpoint=58.6
 @242
   position=58.3
-  setpoint=59.0
 @243
   following_error=0.669
   position=58.7
-  setpoint=59.4
 @244
   position=59.1
-  setpoint=59.8
 @245
   position=59.5
-  setpoint=60.2
 @246
   position=59.9
-  setpoint=60.6
 @247
   position=60.3
-  setpoint=61.0
 @248
   following_error=0.668
   position=60.7
-  setpoint=61.4
 @249
   position=61.1
-  setpoint=61.8
 @250
   position=61.5
-  setpoint=62.2
 @251
   position=61.9
-  setpoint=62.6
 @252
   position=62.3
-  setpoint=63.0
 @253
   position=62.7
-  setpoint=63.4
 @254
   position=63.1
-  setpoint=63.8
 @255
   position=63.5
-  setpoint=64.2
 @256
   position=63.9
-  setpoint=64.6
 @257
   position=64.3
-  setpoint=65.0
 @258
   following_error=0.667
   position=64.7
-  setpoint=65.4
 @259
   position=65.1
-  setpoint=65.8
 @260
   position=65.5
-  setpoint=66.2
 @261
   position=65.9
-  setpoint=66.6
 @262
   position=66.3
-  setpoint=67.0
 @263
   position=66.7
-  setpoint=67.4
 @264
   position=67.1
-  setpoint=67.8
 @265
   position=67.5
-  setpoint=68.2
 @266
   position=67.9
-  setpoint=68.6
 @267
   position=68.3
-  setpoint=69.0
 @268
   position=68.7
-  setpoint=69.4
 @269
   position=69.1
-  setpoint=69.8
 @270
   position=69.5
-  setpoint=70.2
 @271
   position=69.9
-  setpoint=70.6
 @272
   position=70.3
-  setpoint=71.0
 @273
   position=70.7
-  setpoint=71.4
 @274
   position=71.1
-  setpoint=71.8
 @275
   position=71.5
-  setpoint=72.2
 @276
   position=71.9
-  setpoint=72.6
 @277
   position=72.3
-  setpoint=73.0
 @278
   position=72.7
-  setpoint=73.4
 @279
   position=73.1
-  setpoint=73.8
 @280
   position=73.5
-  setpoint=74.2
 @281
   position=73.9
-  setpoint=74.6
 @282
   position=74.3
-  setpoint=75.0
 @283
   position=74.7
-  setpoint=75.4
 @284
   position=75.1
-  setpoint=75.8
 @285
   position=75.5
-  setpoint=76.2
 @286
   position=75.9
-  setpoint=76.6
 @287
   position=76.3
-  setpoint=77.0
 @288
   position=76.7
-  setpoint=77.4
 @289
   position=77.1
-  setpoint=77.8
 @290
   position=77.5
-  setpoint=78.2
 @291
   position=77.9
-  setpoint=78.6
 @292
   position=78.3
-  setpoint=79.0
 @293
   position=78.7
-  setpoint=79.4
 @294
   position=79.1
-  setpoint=79.8
 @295
   position=79.5
-  setpoint=80.2
 @296
   position=79.9
-  setpoint=80.6
 @297
   position=80.3
-  setpoint=81.0
 @298
   position=80.7
-  setpoint=81.4
 @299
   position=81.1
-  setpoint=81.8
 @300
   position=81.5
-  setpoint=82.2
 @301
   position=81.9
-  setpoint=82.6
 @302
   position=82.3
-  setpoint=83.0
 @303
   position=82.7
-  setpoint=83.4
 @304
   position=83.1
-  setpoint=83.8
 @305
   position=83.5
-  setpoint=84.2
 @306
   position=83.9
-  setpoint=84.6
 @307
   position=84.3
-  setpoint=85.0
 @308
   position=84.7
-  setpoint=85.4
 @309
   position=85.1
-  setpoint=85.8
 @310
   position=85.5
-  setpoint=86.2
 @311
   position=85.9
-  setpoint=86.6
 @312
   position=86.3
-  setpoint=87.0
 @313
   position=86.7
-  setpoint=87.4
 @314
   position=87.1
-  setpoint=87.8
 @315
   position=87.5
-  setpoint=88.2
 @316
   position=87.9
-  setpoint=88.6
 @317
   position=88.3
-  setpoint=89.0
 @318
   position=88.7
-  setpoint=89.4
 @319
   position=89.1
-  setpoint=89.8
 @320
   position=89.5
-  setpoint=90.2
 @321
   position=89.9
-  setpoint=90.6
 @322
   position=90.3
-  setpoint=91.0
 @323
   position=90.7
-  setpoint=91.4
 @324
   position=91.1
-  setpoint=91.8
 @325
   position=91.5
-  setpoint=92.2
 @326
   position=91.9
-  setpoint=92.6
 @327
   position=92.3
-  setpoint=93.0
 @328
   position=92.7
-  setpoint=93.4
 @329
   position=93.1
-  setpoint=93.8
 @330
   position=93.5
-  setpoint=94.2
 @331
   position=93.9
-  setpoint=94.6
 @332
   position=94.3
-  setpoint=95.0
 @333
   position=94.7
-  setpoint=95.4
 @334
   position=95.1
-  setpoint=95.8
 @335
   position=95.5
-  setpoint=96.2
 @336
   position=95.9
-  setpoint=96.6
 @337
   position=96.3
-  setpoint=97.0
 @338
   position=96.7
-  setpoint=97.4
 @339
   position=97.1
-  setpoint=97.8
 @340
   position=97.5
-  setpoint=98.2
 @341
   position=97.9
-  setpoint=98.6
 @342
   position=98.3
-  setpoint=99.0
 @343
   position=98.7
-  setpoint=99.4
 @344
   position=99.1
-  setpoint=99.8
 @345
   position=99.5
-  setpoint=100.2
 @346
   position=99.9
-  setpoint=100.6
 @347
   position=100.3
-  setpoint=101.0
 @348
   position=100.7
-  setpoint=101.4
 @349
   position=101.1
-  setpoint=101.8
 @350
   position=101.5
-  setpoint=102.2
 @351
   position=101.9
-  setpoint=102.6
 @352
   position=102.3
-  setpoint=103.0
 @353
   position=102.7
-  setpoint=103.4
 @354
   position=103.1
-  setpoint=103.8
 @355
   position=103.5
-  setpoint=104.2
 @356
   position=103.9
-  setpoint=104.6
 @357
   position=104.3
-  setpoint=105.0
 @358
   position=104.7
-  setpoint=105.4
 @359
   position=105.1
-  setpoint=105.8
 @360
   position=105.5
-  setpoint=106.2
 @361
   position=105.9
-  setpoint=106.6
 @362
   position=106.3
-  setpoint=107.0
 @363
   position=106.7
-  setpoint=107.4
 @364
   position=107.1
-  setpoint=107.8
 @365
   position=107.5
-  setpoint=108.2
 @366
   position=107.9
-  setpoint=108.6
 @367
   position=108.3
-  setpoint=109.0
 @368
   position=108.7
-  setpoint=109.4
 @369
   position=109.1
-  setpoint=109.8
 @370
   position=109.5
-  setpoint=110.2
 @371
   position=109.9
-  setpoint=110.6
 @372
   position=110.3
-  setpoint=111.0
 @373
   position=110.7
-  setpoint=111.4
 @374
   position=111.1
-  setpoint=111.8
 @375
   position=111.5
-  setpoint=112.2
 @376
   position=111.9
-  setpoint=112.6
 @377
   position=112.3
-  setpoint=113.0
 @378
   position=112.7
-  setpoint=113.4
 @379
   position=113.1
-  setpoint=113.8
 @380
   position=113.5
-  setpoint=114.2
 @381
   position=113.9
-  setpoint=114.6
 @382
   position=114.3
-  setpoint=115.0
 @383
   position=114.7
-  setpoint=115.4
 @384
   position=115.1
-  setpoint=115.8
 @385
   position=115.5
-  setpoint=116.2
 @386
   position=115.9
-  setpoint=116.6
 @387
   position=116.3
-  setpoint=117.0
 @388
   position=116.7
-  setpoint=117.4
 @389
   position=117.1
-  setpoint=117.8
 @390
   position=117.5
-  setpoint=118.2
 @391
   position=117.9
-  setpoint=118.6
 @392
   position=118.3
-  setpoint=119.0
 @393
   position=118.7
-  setpoint=119.4
 @394
   position=119.1
-  setpoint=119.8
 @395
   position=119.5
-  setpoint=120.2
 @396
   position=119.9
-  setpoint=120.6
 @397
   position=120.3
-  setpoint=121.0
 @398
   position=120.7
-  setpoint=121.4
 @399
   position=121.1
-  setpoint=121.8
 @400
   position=121.5
-  setpoint=122.2
 @401
   position=121.9
-  setpoint=122.6
 @402
   position=122.3
-  setpoint=123.0
 @403
   position=122.7
-  setpoint=123.4
 @404
   position=123.1
-  setpoint=123.8
 @405
   position=123.5
-  setpoint=124.2
 @406
   position=123.9
-  setpoint=124.6
 @407
   position=124.3
-  setpoint=125.0
 @408
   position=124.7
-  setpoint=125.4
 @409
   position=125.1
-  setpoint=125.8
 @410
   position=125.5
-  setpoint=126.2
 @411
   position=125.9
-  setpoint=126.6
 @412
   position=126.3
-  setpoint=127.0
 @413
   position=126.7
-  setpoint=127.4
 @414
   position=127.1
-  setpoint=127.8
 @415
   position=127.5
-  setpoint=128.2
 @416
   position=127.9
-  setpoint=128.6
 @417
   position=128.3
-  setpoint=129.0
 @418
   position=128.7
-  setpoint=129.4
 @419
   position=129.1
-  setpoint=129.8
 @420
   position=129.5
-  setpoint=130.2
 @421
   position=129.9
-  setpoint=130.6
 @422
   position=130.3
-  setpoint=131.0
 @423
   position=130.7
-  setpoint=131.4
 @424
   position=131.1
-  setpoint=131.8
 @425
   position=131.5
-  setpoint=132.2
 @426
   position=131.9
-  setpoint=132.6
 @427
   position=132.3
-  setpoint=133.0
 @428
   position=132.7
-  setpoint=133.4
 @429
   position=133.1
-  setpoint=133.8
 @430
   position=133.5
-  setpoint=134.2
 @431
   position=133.9
-  setpoint=134.6
 @432
   position=134.3
-  setpoint=135.0
 @433
   position=134.7
-  setpoint=135.4
 @434
   position=135.1
-  setpoint=135.8
 @435
   position=135.5
-  setpoint=136.2
 @436
   position=135.9
-  setpoint=136.6
 @437
   position=136.3
-  setpoint=137.0
 @438
   position=136.7
-  setpoint=137.4
 @439
   position=137.1
-  setpoint=137.8
 @440
   position=137.5
-  setpoint=138.2
 @441
   position=137.9
-  setpoint=138.6
 @442
   position=138.3
-  setpoint=139.0
 @443
   position=138.7
-  setpoint=139.4
 @444
   position=139.1
-  setpoint=139.8
 @445
   position=139.5
-  setpoint=140.2
 @446
   position=139.9
-  setpoint=140.6
 @447
   position=140.3
-  setpoint=141.0
 @448
   position=140.7
-  setpoint=141.4
 @449
   position=141.1
-  setpoint=141.8
 @450
   position=141.5
-  setpoint=142.2
 @451
   position=141.9
-  setpoint=142.6
 @452
   position=142.3
-  setpoint=143.0
 @453
   position=142.7
-  setpoint=143.4
 @454
   position=143.1
-  setpoint=143.8
 @455
   position=143.5
-  setpoint=144.2
 @456
   position=143.9
-  setpoint=144.6
 @457
   position=144.3
-  setpoint=145.0
 @458
   position=144.7
-  setpoint=145.4
 @459
   position=145.1
-  setpoint=145.8
 @460
   position=145.5
-  setpoint=146.2
 @461
   position=145.9
-  setpoint=146.6
 @462
   position=146.3
-  setpoint=147.0
 @463
   position=146.7
-  setpoint=147.4
 @464
   position=147.1
-  setpoint=147.8
 @465
   position=147.5
-  setpoint=148.2
 @466
   position=147.9
-  setpoint=148.6
 @467
   position=148.3
-  setpoint=149.0
 @468
   position=148.7
-  setpoint=149.4
 @469
   position=149.1
-  setpoint=149.8
 @470
   position=149.5
-  setpoint=150.2
 @471
   position=149.9
-  setpoint=150.6
 @472
   position=150.3
-  setpoint=151.0
 @473
   position=150.7
-  setpoint=151.4
 @474
   position=151.1
-  setpoint=151.8
 @475
   position=151.5
-  setpoint=152.2
 @476
   position=151.9
-  setpoint=152.6
 @477
   position=152.3
-  setpoint=153.0
 @478
   position=152.7
-  setpoint=153.4
 @479
   position=153.1
-  setpoint=153.8
 @480
   position=153.5
-  setpoint=154.2
 @481
   position=153.9
-  setpoint=154.6
 @482
   position=154.3
-  setpoint=155.0
 @483
   position=154.7
-  setpoint=155.4
 @484
   position=155.1
-  setpoint=155.8
 @485
   position=155.5
-  setpoint=156.2
 @486
   position=155.9
-  setpoint=156.6
 @487
   position=156.3
-  setpoint=157.0
 @488
   position=156.7
-  setpoint=157.4
 @489
   position=157.1
-  setpoint=157.8
 @490
   position=157.5
-  setpoint=158.2
 @491
   position=157.9
-  setpoint=158.6
 @492
   position=158.3
-  setpoint=159.0
 @493
   position=158.7
-  setpoint=159.4
 @494
   position=159.1
-  setpoint=159.8
 @495
   position=159.5
-  setpoint=160.2
 @496
   position=159.9
-  setpoint=160.6
 @497
   following_error=0.665
   position=160.3
-  setpoint=161.0
 @498
   following_error=0.661
   position=160.7
-  setpoint=161.4
 @499
   following_error=0.657
   position=161.1
-  setpoint=161.8
 @500
   following_error=0.651
   position=161.5
-  setpoint=162.2
 @501
   following_error=0.645
   position=161.9
-  setpoint=162.5
 @502
   following_error=0.639
   position=162.3
-  setpoint=162.9
 @503
   following_error=0.632
   position=162.7
-  setpoint=163.3
 @504
   following_error=0.625
   position=163.1
-  setpoint=163.7
 @505
   following_error=0.618
   position=163.5
-  setpoint=164.1
 @506
   following_error=0.611
   position=163.8
-  setpoint=164.4
 @507
   following_error=0.604
   position=164.2
-  setpoint=164.8
 @508
   following_error=0.598
   position=164.6
-  setpoint=165.2
 @509
   following_error=0.591
   position=165.0
-  setpoint=165.6
 @510
   following_error=0.585
   position=165.4
-  setpoint=165.9
 @511
   following_error=0.578
   position=165.7
-  setpoint=166.3
 @512
   following_error=0.572
   position=166.1
-  setpoint=166.7
 @513
   following_error=0.566
   position=166.5
-  setpoint=167.0
 @514
   following_error=0.560
   position=166.8
-  setpoint=167.4
 @515
   following_error=0.555
   position=167.2
-  setpoint=167.8
 @516
   following_error=0.549
   position=167.6
-  setpoint=168.1
 @517
   following_error=0.544
   position=167.9
-  setpoint=168.5
 @518
   following_error=0.538
   position=168.3
-  setpoint=168.8
 @519
   following_error=0.533
   position=168.7
-  setpoint=169.2
 @520
   following_error=0.528
   position=169.0
-  setpoint=169.5
 @521
   following_error=0.523
   position=169.4
-  setpoint=169.9
 @522
   following_error=0.519
   position=169.7
-  setpoint=170.2
 @523
   following_error=0.514
   position=170.1
-  setpoint=170.6
 @524
   following_error=0.510
   position=170.4
-  setpoint=170.9
 @525
   following_error=0.505
   position=170.8
-  setpoint=171.3
 @526
   following_error=0.501
   position=171.1
-  setpoint=171.6
 @527
   following_error=0.497
   position=171.4
-  setpoint=171.9
 @528
   following_error=0.492
   position=171.8
-  setpoint=172.3
 @529
   following_error=0.488
   position=172.1
-  setpoint=172.6
 @530
   following_error=0.484
   position=172.4
-  setpoint=172.9
 @531
   following_error=0.480
   position=172.8
-  setpoint=173.3
 @532
   following_error=0.476
   position=173.1
-  setpoint=173.6
 @533
   following_error=0.472
   position=173.4
-  setpoint=173.9
 @534
   following_error=0.468
   position=173.8
-  setpoint=174.2
 @535
   following_error=0.465
   position=174.1
-  setpoint=174.5
 @536
   following_error=0.461
   position=174.4
-  setpoint=174.9
 @537
   following_error=0.457
   position=174.7
-  setpoint=175.2
 @538
   following_error=0.453
   position=175.0
-  setpoint=175.5
 @539
   following_error=0.450
   position=175.4
-  setpoint=175.8
 @540
   following_error=0.446
   position=175.7
-  setpoint=176.1
 @541
   following_error=0.442
   position=176.0
-  setpoint=176.4
 @542
   following_error=0.439
   position=176.3
-  setpoint=176.7
 @543
   following_error=0.435
   position=176.6
-  setpoint=177.0
 @544
   following_error=0.432
   position=176.9
-  setpoint=177.3
 @545
   following_error=0.428
   position=177.2
-  setpoint=177.6
 @546
   following_error=0.425
   position=177.5
-  setpoint=177.9
 @547
   following_error=0.421
   position=177.8
-  setpoint=178.2
 @548
   following_error=0.418
   position=178.1
-  setpoint=178.5
 @549
   following_error=0.414
   position=178.4
-  setpoint=178.8
 @550
   following_error=0.411
   position=178.7
-  setpoint=179.1
 @551
   following_error=0.407
   position=179.0
-  setpoint=179.4
 @552
   following_error=0.404
   position=179.3
-  setpoint=179.7
 @553
   following_error=0.400
   position=179.6
-  setpoint=180.0
 @554
   following_error=0.397
   position=179.9
-  setpoint=180.2
 @555
   following_error=0.393
   position=180.1
-  setpoint=180.5
 @556
   following_error=0.390
   position=180.4
-  setpoint=180.8
 @557
   following_error=0.387
   position=180.7
-  setpoint=181.1
 @558
   following_error=0.383
   position=181.0
-  setpoint=181.4
 @559
   following_error=0.380
   position=181.3
-  setpoint=181.6
 @560
   following_error=0.376
   position=181.5
-  setpoint=181.9
 @561
   following_error=0.373
   position=181.8
-  setpoint=182.2
 @562
   following_error=0.370
   position=182.1
-  setpoint=182.4
 @563
   following_error=0.366
   position=182.3
-  setpoint=182.7
 @564
   following_error=0.363
   position=182.6
-  setpoint=183.0
 @565
   following_error=0.359
   position=182.9
-  setpoint=183.2
 @566
   following_error=0.356
   position=183.1
-  setpoint=183.5
 @567
   following_error=0.353
   position=183.4
-  setpoint=183.7
 @568
   following_error=0.349
   position=183.6
-  setpoint=184.0
 @569
   following_error=0.346
   position=183.9
-  setpoint=184.2
 @570
   following_error=0.343
   position=184.1
-  setpoint=184.5
 @571
   following_error=0.339
   position=184.4
-  setpoint=184.7
 @572
   following_error=0.336
   position=184.6
-  setpoint=185.0
 @573
   following_error=0.333
   position=184.9
-  setpoint=185.2
 @574
   following_error=0.329
   position=185.1
-  setpoint=185.5
 @575
   following_error=0.326
   position=185.4
-  setpoint=185.7
 @576
   following_error=0.323
   position=185.6
-  setpoint=185.9
 @577
   following_error=0.319
   position=185.9
-  setpoint=186.2
 @578
   following_error=0.316
   position=186.1
-  setpoint=186.4
 @579
   following_error=0.313
   position=186.3
-  setpoint=186.6
 @580
   following_error=0.309
   position=186.6
-  setpoint=186.9
 @581
   following_error=0.306
   position=186.8
-  setpoint=187.1
 @582
   following_error=0.302
   position=187.0
-  setpoint=187.3
 @583
   following_error=0.299
   position=187.3
-  setpoint=187.6
 @584
   following_error=0.296
   position=187.5
-  setpoint=187.8
 @585
   following_error=0.292
   position=187.7
-  setpoint=188.0
 @586
   following_error=0.289
   position=187.9
-  setpoint=188.2
 @587
   following_error=0.286
   position=188.2
-  setpoint=188.4
 @588
   following_error=0.282
   position=188.4
-  setpoint=188.6
 @589
   following_error=0.279
   position=188.6
-  setpoint=188.9
 @590
   following_error=0.276
   position=188.8
-  setpoint=189.1
 @591
   following_error=0.272
   position=189.0
-  setpoint=189.3
 @592
   following_error=0.269
   position=189.2
-  setpoint=189.5
 @593
   following_error=0.266
   position=189.4
-  setpoint=189.7
 @594
   following_error=0.262
   position=189.6
-  setpoint=189.9
 @595
   following_error=0.259
   position=189.8
-  setpoint=190.1
 @596
   following_error=0.256
   position=190.0
-  setpoint=190.3
 @597
   following_error=0.252
   position=190.2
-  setpoint=190.5
 @598
   following_error=0.249
   position=190.4
-  setpoint=190.7
 @599
   following_error=0.246
   position=190.6
-  setpoint=190.9
 @600
   following_error=0.242
   position=190.8
-  setpoint=191.1
 @601
   following_error=0.239
   position=191.0
-  setpoint=191.2
 @602
   following_error=0.236
   position=191.2
-  setpoint=191.4
 @603
   following_error=0.232
   position=191.4
-  setpoint=191.6
 @604
   following_error=0.229
   position=191.6
-  setpoint=191.8
 @605
   following_error=0.226
   position=191.8
-  setpoint=192.0
 @606
   following_error=0.222
   position=191.9
-  setpoint=192.2
 @607
   following_error=0.219
   position=192.1
-  setpoint=192.3
 @608
   following_error=0.216
   position=192.3
-  setpoint=192.5
 @609
   following_error=0.212
   position=192.5
-  setpoint=192.7
 @610
   following_error=0.209
   position=192.6
-  setpoint=192.9
 @611
   following_error=0.206
   position=192.8
-  setpoint=193.0
 @612
   following_error=0.202
   position=193.0
-  setpoint=193.2
 @613
   following_error=0.199
   position=193.2
-  setpoint=193.3
 @614
   following_error=0.196
   position=193.3
-  setpoint=193.5
 @615
   following_error=0.192
   position=193.5
-  setpoint=193.7
 @616
   following_error=0.189
   position=193.6
-  setpoint=193.8
 @617
   following_error=0.186
   position=193.8
-  setpoint=194.0
 @618
   following_error=0.182
   position=194.0
-  setpoint=194.1
 @619
   following_error=0.179
   position=194.1
-  setpoint=194.3
 @620
   following_error=0.176
   position=194.3
-  setpoint=194.4
 @621
   following_error=0.172
   position=194.4
-  setpoint=194.6
 @622
   following_error=0.169
   position=194.6
-  setpoint=194.7
 @623
   following_error=0.166
   position=194.7
-  setpoint=194.9
 @624
   following_error=0.162
   position=194.9
-  setpoint=195.0
 @625
   following_error=0.159
   position=195.0
-  setpoint=195.2
 @626
   following_error=0.156
   position=195.1
-  setpoint=195.3
 @627
   following_error=0.152
   position=195.3
-  setpoint=195.4
 @628
   following_error=0.149
   position=195.4
-  setpoint=195.6
 @629
   following_error=0.146
   position=195.6
-  setpoint=195.7
 @630
   following_error=0.142
   position=195.7
-  setpoint=195.8
 @631
   following_error=0.139
   position=195.8
-  setpoint=196.0
 @632
   following_error=0.136
   position=196.0
-  setpoint=196.1
 @633
   following_error=0.132
   position=196.1
-  setpoint=196.2
 @634
   following_error=0.129
   position=196.2
-  setpoint=196.3
 @635
   following_error=0.126
   position=196.3
-  setpoint=196.5
 @636
   following_error=0.122
   position=196.5
-  setpoint=196.6
 @637
   following_error=0.119
   position=196.6
-  setpoint=196.7
 @638
   following_error=0.116
   position=196.7
-  setpoint=196.8
 @639
   following_error=0.112
   position=196.8
-  setpoint=196.9
 @640
   following_error=0.109
   position=196.9
-  setpoint=197.0
 @641
   following_error=0.106
   position=197.0
-  setpoint=197.1
 @642
   following_error=0.102
   position=197.1
-  setpoint=197.2
 @643
   following_error=0.099
   position=197.2
-  setpoint=197.3
 @644
   following_error=0.096
   position=197.4
-  setpoint=197.4
 @645
   following_error=0.092
   position=197.5
-  setpoint=197.5
 @646
   following_error=0.089
   position=197.6
-  setpoint=197.6
 @647
   following_error=0.086
   position=197.7
-  setpoint=197.7
 @648
   following_error=0.082
   position=197.8
-  setpoint=197.8
 @649
   following_error=0.079
-  setpoint=197.9
 @650
   following_error=0.076
   position=197.9
-  setpoint=198.0
 @651
   following_error=0.072
   position=198.0
-  setpoint=198.1
 @652
   following_error=0.069
   position=198.1
-  setpoint=198.2
 @653
   following_error=0.066
   position=198.2
-  setpoint=198.3
 @654
   following_error=0.062
   position=198.3
-  setpoint=198.4
 @655
   following_error=0.059
   position=198.4
 @656
   following_error=0.056
   position=198.5
-  setpoint=198.5
 @657
   following_error=0.052
-  setpoint=198.6
 @658
   following_error=0.049
   position=198.6
-  setpoint=198.7
 @659
   following_error=0.046
   position=198.7
 @660
   following_error=0.042
   position=198.8
-  setpoint=198.8
 @661
   following_error=0.039
-  setpoint=198.9
 @662
   following_error=0.036
   position=198.9
 @663
   following_error=0.032
   position=199.0
-  setpoint=199.0
 @664
   following_error=0.029
-  setpoint=199.1
 @665
   following_error=0.026
   position=199.1
 @666
   following_error=0.022
   position=199.2
-  setpoint=199.2
 @667
   following_error=0.019
 @668
   following_error=0.016
   position=199.3
-  setpoint=199.3
 @669
   following_error=0.012
 @670
   following_error=0.009
   position=199.4
-  setpoint=199.4
 @671
   following_error=0.006
 @672
   following_error=0.002
   position=199.5
-  setpoint=199.5
 @673
   following_error=-0.001
 @674
   following_error=-0.004
   position=199.6
-  setpoint=199.6
 @675
   following_error=-0.008
 @676
   following_error=-0.011
   position=199.7
-  setpoint=199.7
 @677
   following_error=-0.014
 @678
@@ -2403,7 +1754,6 @@ signal setpoint real prec=1 unit=mm
 @679
   following_error=-0.021
   position=199.8
-  setpoint=199.8
 @680
   following_error=-0.024
 @681
@@ -2413,7 +1763,6 @@ signal setpoint real prec=1 unit=mm
   position=199.9
 @683
   following_error=-0.034
-  setpoint=199.9
 @684
   following_error=-0.038
 @685
@@ -2425,7 +1774,6 @@ signal setpoint real prec=1 unit=mm
   following_error=-0.048
 @688
   following_error=-0.051
-  setpoint=200.0
 @689
   following_error=-0.054
 @690

@@ -1,38 +1,136 @@
-# Servo axis
+# wavesnap by example: a servo axis
 
-This example tests a vertical servo axis with a holding brake: a drive that is switched on, finds its zero position, moves
-200 mm up and stops. The controller and the drive are simulated in [`src`](src). The tests are in
-[`tests/axis.rs`](tests/axis.rs).
+This example goes through what wavesnap can do, with the tests of a vertical servo axis. The axis has a holding brake. It is
+switched on, finds its zero position, moves 200 mm up and stops. The controller and the drive are simulated in
+[`src`](src), and all tests are in [`tests/axis.rs`](tests/axis.rs).
 
-Each test records some signals and compares them with an accepted recording. If they differ, it fails and draws both:
-the accepted values in red, the new ones in green. The sections below show such pictures. To get them, we broke the axis
-on purpose.
+- [Record signals](#record-signals)
+- [See what changed](#see-what-changed)
+- [Measure times](#measure-times)
+- [Allow small differences](#allow-small-differences)
+- [Show messages](#show-messages)
+- [Write a log](#write-a-log)
+- [Make your own table](#make-your-own-table)
+- [Find small differences in long recordings](#find-small-differences-in-long-recordings)
+- [Check thousands of messages](#check-thousands-of-messages)
+- [Review changes](#review-changes)
 
-## Power-on
+## Record signals
 
-When the axis is switched on, the motor has to hold the load before the brake opens. This test records the first 100 ms.
-The ruler shows how long the drive takes until it is ready to move:
+A test runs the system cycle by cycle, and records the signals that matter. This one switches the axis on and records the
+first 100 ms. `sample!` reads the fields of a struct, so the code of the drive doesn't have to know wavesnap:
 
 ```rust
-let view = View::of(Plot::all().ruler(
-    "power-on",
-    Edge::becomes("state", "ReadyToSwitchOn"),
-    Edge::becomes("state", "OperationEnabled"),
-));
+fn switch_on(setup: Setup) -> Recording {
+    let mut axis = Axis::new(setup);
+    let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
+    for t in 0..100 {
+        axis.cycle(Buttons::default());
+        rec.tick(t);
+        rec.sample_with("", &axis.drive, |s, drive| {
+            sample!(s, drive => {
+                state,
+                brake_opens,
+                torque: prec(0).unit("%"),
+                position: prec(2).unit("mm"),
+            });
+        });
+    }
+    rec.finish()
+}
+
+#[test]
+fn power_on() {
+    let recording = switch_on(Setup::default());
+    assert_snapshot("power_on", &recording, &View::of(Plot::all()));
+}
 ```
+
+wavesnap draws what it has recorded. States such as those of the drive are boxes with their names, numbers and bools are
+curves:
 
 ![](tests/snapshots/axis__power_on.svg)
 
-If the brake opens too early, the load pulls the axis down by 0.26 mm before the motor catches it. The test fails and
-shows this picture:
+If the picture is right, you accept it. From then on, the test compares every new recording with this one. It is stored as a
+text file that only contains changes, so you can also read it in a pull request:
+
+```text
+signal brake_opens bool
+signal position real prec=2 unit=mm
+signal state enum
+signal torque real prec=0 unit=%
+
+@0
+  brake_opens=0
+  position=0.00
+  state=NotReadyToSwitchOn
+  torque=0
+@24
+  state=SwitchOnDisabled
+@25
+  state=ReadyToSwitchOn
+```
+
+## See what changed
+
+When the axis is switched on, the motor has to hold the load before the brake opens. Now somebody changes the drive, and the
+brake opens too early. The test fails and draws both recordings on top of each other, the accepted one in red and the new
+one in green:
 
 ![](changes/power_on.svg)
 
-## Commands
+You can see what happened: for a moment, the load pulls the axis down by 0.26 mm, until the motor catches it.
 
-The controller switches the drive on step by step, and the drive confirms each step. A sequence diagram shows who sent
-what, and when. `explain` writes the meaning next to a value, so nobody has to look up `0x06`. `ruler` measures how long
-the drive takes to answer.
+## Measure times
+
+A ruler measures the time between two events. When the axis stops, the motor has to hold the load until the brake is closed,
+so this ruler starts when the brake is told to close, and ends when the torque is gone:
+
+```rust
+let view = View::of(Plot::all().ruler(
+    "motor holds",
+    Edge::fall("brake_opens"),
+    Edge::below("torque", 1),
+));
+```
+
+Here the motor lets go at once instead of after 40 ms, and the axis drops by 4.6 mm:
+
+![](changes/stopping.svg)
+
+If you only want to know when something happens, use a marker. This one shows where the axis leaves the reference switch,
+which is its zero position:
+
+```rust
+let plot = Plot::all()
+    .interpolation("speed", Interpolation::Linear)
+    .marker("zero", Edge::fall("switch"));
+```
+
+![](tests/snapshots/axis__homing.svg)
+
+## Allow small differences
+
+Measured values are rarely the same twice, so a signal can have a tolerance. While the axis is moving, it is always a bit
+behind its setpoint. The test allows ±0.15 mm more or less, but only ±0.05 mm once the axis has arrived:
+
+```rust
+sample!(s, drive => {
+    position: prec(1).unit("mm").tolerance(1.0),
+    following_error: prec(3).unit("mm").tolerance(if is_moving { 0.15 } else { 0.05 }),
+});
+```
+
+The blue band in the picture shows what is allowed. With a lower gain, the axis falls behind too far, and the test fails
+where the green line leaves the band:
+
+![](changes/moving.svg)
+
+## Show messages
+
+wavesnap also records messages, and draws them as a sequence diagram. The controller switches the drive on step by step,
+and the drive confirms each step. `explain` writes the meaning next to a value, so nobody has to look up `0x06`. `ruler`
+measures how long the drive takes to answer:
 
 ```rust
 let sequence = Sequence::of(["plc", "drive"])
@@ -49,23 +147,18 @@ Here the drive has no voltage. It never confirms `Switch on`, so the controller 
 
 ![](changes/commands.svg)
 
-## Homing
+## Write a log
 
-After power-on, the axis doesn't know where it is. It moves down to a switch, turns around, and slowly moves up until the
-switch goes off. This is its zero position, which the marker shows below the switch:
+A test can also log what happens, and wavesnap shows the entries together with the signals. In this test, something blocks
+the axis. The motor pushes with all it has until the drive reports an error and closes the brake. The numbered line shows
+when that was:
 
-```rust
-let plot = Plot::all()
-    .interpolation("speed", Interpolation::Linear)
-    .marker("zero", Edge::fall("switch"));
-```
+![](tests/snapshots/axis__blocked.svg)
 
-![](tests/snapshots/axis__homing.svg)
+## Make your own table
 
-## Steps
-
-Sometimes a table says more than curves. This one has a row for each step of the controller, with how long it took and
-where the axis was at its end. wavesnap doesn't have such a table, but it takes only a few lines to write one:
+Curves aren't always the best picture. You can write your own in a few lines, and wavesnap takes care of the values and the
+differences. This table has a row for each step of the controller, with how long it took and where the axis was at its end:
 
 ```rust
 impl Representation for Steps {
@@ -81,7 +174,7 @@ impl Representation for Steps {
 }
 ```
 
-If the axis looks for the switch at 50 instead of 80 mm/s, this step takes longer. In the terminal, the failing test shows:
+If the axis looks for the reference switch more slowly, the test shows this in the terminal:
 
 ```text
 step         for [ms]   position [mm]
@@ -95,67 +188,40 @@ Stopped      275 → 101  200.0
 position: differs 150–1676 ms (by at most 71.2 mm)
 ```
 
-The `✗` marks a position that is off by more than the ±0.5 mm we allow. An `…` in front of a position means that it was
-still changing during the step.
+The `✗` marks a position that is off by more than the tolerance. An `…` in front of a position means that it was still
+changing during the step.
 
-## Movement
-
-While the axis is moving, it is always a bit behind its setpoint. This following error is never exactly the same after a
-change, so the test allows ±0.15 mm. Once the axis has arrived, it only allows ±0.05 mm:
-
-```rust
-s.field("setpoint", controller.setpoint).prec(1).unit("mm");
-sample!(s, drive => {
-    position: prec(1).unit("mm").tolerance(1.0),
-    following_error: prec(3).unit("mm").tolerance(if is_moving { 0.15 } else { 0.05 }),
-});
-```
-
-The blue band shows what is allowed. With a gain of 40 instead of 60/s, the axis falls too far behind:
-
-![](changes/moving.svg)
-
-## Stopping
-
-The brake needs 30 ms to close, and the motor has to hold the load for that long. In this picture, the drive switches the
-motor off at once, and the axis drops by 4.6 mm:
-
-![](changes/stopping.svg)
-
-## Blocked axis
-
-Here something blocks the axis at 120 mm. The motor pushes with all it has, the following error grows, and at 5 mm the
-drive gives up and closes the brake. The test also writes the error code of the drive to the log. The numbered line shows
-when that was:
-
-![](tests/snapshots/axis__blocked.svg)
-
-## Whole cycle
+## Find small differences in long recordings
 
 This test records everything from power-on to standstill. The brake opens too early again, but next to a movement of
 200 mm, you would hardly see that the axis sags by 0.3 mm. So wavesnap draws this part a second time, larger:
 
 ![](changes/whole_cycle.svg)
 
-## Telegrams
+## Check thousands of messages
 
 While the axis is moving, the controller sends a new setpoint every 4 ms, and the drive answers with its position. An arrow
-for each of these 400 telegrams would be too much. Instead, the curves at the top show how long ago the last telegram was.
-Here, two telegrams are lost. The first curve has a peak at that time, and the diagram below shows the telegrams around
-it:
+for each of them would fill many pages. Instead, a curve shows how long ago the last message was, and has a peak where one
+is missing. Below it, wavesnap draws only the messages around that peak. In this recording, two of 400 are lost:
 
 ![](changes/telegrams.svg)
 
-## Try it
+## Review changes
 
-Change a value in `Setup::default()` in [`src/lib.rs`](src/lib.rs) and run the tests. Then look at the differences:
+To try it, change a value in `Setup::default()` in [`src/lib.rs`](src/lib.rs) and run the tests. Then you can go through all
+differences in the terminal, and accept or reject each of them:
 
 ```sh
 cargo test -p servo
 cargo wavesnap review
 ```
 
-If someone else has changed the axis and accepted the new pictures already, compare their branch with `main`:
+`cargo wavesnap report` makes a web page of them, where you can zoom in and read values:
+
+![](review.png)
+
+If a colleague or an agent has already accepted their changes, nothing is left to review. In this case, compare their branch
+with `main`. This also tells you if they have allowed larger tolerances or removed tests:
 
 ```sh
 cargo wavesnap review --base main

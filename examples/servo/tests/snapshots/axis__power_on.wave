@@ -89,5 +89,3 @@ signal torque real prec=0 unit=%
 @99
   torque=27
 end @100
-
-tolerance signal torque 3

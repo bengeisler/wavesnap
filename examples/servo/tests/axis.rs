@@ -3,13 +3,14 @@
 mod common;
 
 use std::ops::Range;
+use std::time::Duration;
 
 use common::{change, each_cycle, record};
-use servo::{Setup, Step};
+use servo::{Axis, Buttons, Setup, Step};
 use wavesnap::render::{TermOptions, terminal_diff};
 use wavesnap::{
-    Cut, Edge, Interpolation, Plot, Radix, Recording, Representation, Row, Section, Sequence, View,
-    assert_snapshot, diff, sample,
+    Cut, Edge, Interpolation, Plot, Radix, Recorder, Recording, Representation, Row, Section,
+    Sequence, Timebase, View, assert_snapshot, diff, sample,
 };
 
 const README: &str = include_str!("../README.md");
@@ -23,34 +24,44 @@ fn readme() {
         let (code, _) = block.split_once("```").unwrap();
         assert!(tests.contains(&words(code)), "{code}");
     }
+    let snapshot = include_str!("snapshots/axis__power_on.wave");
+    let (_, excerpt) = README.split_once("```text\nsignal").unwrap();
+    let (excerpt, _) = excerpt.split_once("```").unwrap();
+    assert!(snapshot.contains(excerpt), "{excerpt}");
+}
+
+fn switch_on(setup: Setup) -> Recording {
+    let mut axis = Axis::new(setup);
+    let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
+    for t in 0..100 {
+        axis.cycle(Buttons::default());
+        rec.tick(t);
+        rec.sample_with("", &axis.drive, |s, drive| {
+            sample!(s, drive => {
+                state,
+                brake_opens,
+                torque: prec(0).unit("%"),
+                position: prec(2).unit("mm"),
+            });
+        });
+    }
+    rec.finish()
 }
 
 #[test]
 fn power_on() {
-    let run = |setup| {
-        record(setup, Step::SwitchOn, 0..100, |s, axis| {
-            let drive = &axis.drive;
-            sample!(s, drive => {
-                state,
-                brake_opens,
-                torque: prec(0).unit("%").tolerance(3.0),
-                position: prec(2).unit("mm"),
-            });
-        })
-    };
-    let view = View::of(Plot::all().ruler(
-        "power-on",
-        Edge::becomes("state", "ReadyToSwitchOn"),
-        Edge::becomes("state", "OperationEnabled"),
-    ));
-    let accepted = run(Setup::default());
-    assert_snapshot("power_on", &accepted, &view);
+    let recording = switch_on(Setup::default());
+    assert_snapshot("power_on", &recording, &View::of(Plot::all()));
+}
 
+#[test]
+fn power_on_with_early_brake() {
     let setup = Setup {
         brake_opens_after: 0,
         ..Setup::default()
     };
-    change("power_on", &accepted, &run(setup), &view);
+    let accepted = switch_on(Setup::default());
+    change("power_on", &accepted, &switch_on(setup), &View::default());
 }
 
 #[test]
@@ -152,16 +163,15 @@ fn steps() {
 fn moving() {
     let run = |setup| {
         record(setup, Step::Move, 0..800, |s, axis| {
-            let (drive, controller) = (&axis.drive, &axis.controller);
-            let is_moving = controller.step == Step::Move;
-            s.field("setpoint", controller.setpoint).prec(1).unit("mm");
+            let drive = &axis.drive;
+            let is_moving = axis.controller.step == Step::Move;
             sample!(s, drive => {
                 position: prec(1).unit("mm").tolerance(1.0),
                 following_error: prec(3).unit("mm").tolerance(if is_moving { 0.15 } else { 0.05 }),
             });
         })
     };
-    let view = View::of(Plot::all().guide("setpoint", "position"));
+    let view = View::of(Plot::all());
     let accepted = run(Setup::default());
     assert_snapshot("moving", &accepted, &view);
 
