@@ -1557,7 +1557,7 @@ pub(super) fn timebase_text(tb: Timebase) -> String {
 
 /// Labels of the time axis: tick numbers, or the time in one unit if the tick period is known.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct TimeLabels {
+pub(crate) struct TimeLabels {
     timebase: Timebase,
     /// Unit name and nanoseconds per unit, if the period is known.
     unit: Option<(&'static str, u128)>,
@@ -1568,7 +1568,7 @@ pub(super) struct TimeLabels {
 impl TimeLabels {
     /// The unit is the largest of s, ms, us and ns that `end` spans at least 10 times, so labels
     /// are short and mostly whole. Beyond 10³⁸ ns, ticks are labelled instead.
-    pub(super) fn new(timebase: Timebase, end: Tick) -> Self {
+    pub(crate) fn new(timebase: Timebase, end: Tick) -> Self {
         const UNITS: [(&str, u128); 4] = [
             ("s", 1_000_000_000),
             ("ms", 1_000_000),
@@ -1613,7 +1613,7 @@ impl TimeLabels {
     }
 
     /// A distance of `ticks`: `50 ms`, or `5 cycles` without a period.
-    pub(super) fn length(&self, ticks: u64) -> String {
+    pub(crate) fn length(&self, ticks: u64) -> String {
         if let Some((unit, _)) = self.unit {
             return format!("{} {unit}", self.label(Tick(ticks)));
         }
@@ -1643,7 +1643,7 @@ impl TimeLabels {
     }
 
     /// A point in time: `50 ms`, or `tick 5` without a period.
-    pub(super) fn point(&self, tick: Tick) -> String {
+    pub(crate) fn point(&self, tick: Tick) -> String {
         match self.unit {
             Some((unit, _)) => format!("{} {unit}", self.label(tick)),
             None => format!("{} {}", self.timebase.unit.as_str(), tick.0),

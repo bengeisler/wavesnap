@@ -1,0 +1,252 @@
+//! What a new recording checks less than the accepted one. A test can pass because of it, so nobody would
+//! notice.
+
+use crate::diff::{Change, diff};
+use crate::recording::Recording;
+use crate::render::{TimeLabels, largest_difference};
+use crate::signal::{Kind, SignalDecl, Tolerance};
+use crate::time::Tick;
+use crate::value::Value;
+
+/// A line for each larger tolerance, signal that is no longer recorded, and for a recording that ends
+/// earlier.
+///
+/// ```
+/// use wavesnap::review::checks_less;
+/// use wavesnap::{Recorder, Timebase};
+///
+/// let record = |temp: f64, tolerance: f64| {
+///     let mut rec = Recorder::new(Timebase::ticks());
+///     let t = rec.real("temp", 1);
+///     rec.unit(t, "°C");
+///     rec.tolerance(t, tolerance);
+///     rec.set(t, temp);
+///     rec.finish()
+/// };
+/// let accepted = record(80.0, 0.5);
+/// assert_eq!(checks_less(&accepted, &record(80.0, 0.5)), [""; 0]);
+/// assert_eq!(
+///     checks_less(&accepted, &record(92.5, 20.0)),
+///     ["tolerance of temp: ±0.5 → ±20.0 °C, which hides a difference of 12.5 °C"],
+/// );
+/// ```
+#[must_use]
+pub fn checks_less(old: &Recording, new: &Recording) -> Vec<String> {
+    let labels = TimeLabels::new(new.timebase(), old.end().max(new.end()));
+    let strict = new.with_tolerances(|decl| match find(old, decl) {
+        Some(before) => strictest(before, decl),
+        None => decl.tolerance.clone(),
+    });
+    let differs = diff(old, &strict);
+    let mut lines = Vec::new();
+    let fields = new.fields().iter().map(|decl| (decl, true));
+    for (decl, is_field) in new.signals().iter().map(|decl| (decl, false)).chain(fields) {
+        let Some(before) = find(old, decl) else {
+            continue;
+        };
+        let Some(tick) = looser_from(before, decl) else {
+            continue;
+        };
+        let from = match tick {
+            Tick(0) => String::new(),
+            // The ticks of fields are positions of messages.
+            _ if is_field => " later on".to_owned(),
+            _ => format!(" from {} on", labels.point(tick)),
+        };
+        let path = decl.path.as_str();
+        let (was, is) = (text(before, tick, false), text(decl, tick, true));
+        let hidden = differs
+            .signals
+            .iter()
+            .find(|s| s.path == decl.path && !is_field);
+        let hidden = hidden.and_then(|signal| match &signal.change {
+            Change::Changed { spans, .. } if !spans.is_empty() => {
+                largest_difference(old, new, path, spans)
+            }
+            _ => None,
+        });
+        let hides = hidden.map_or_else(String::new, |most| {
+            format!(", which hides a difference of {most}")
+        });
+        lines.push(format!("tolerance of {path}{from}: {was} → {is}{hides}"));
+    }
+    let gone = |decl: &&SignalDecl| find(new, decl).is_none();
+    for decl in old.signals().iter().chain(old.fields()).filter(gone) {
+        lines.push(format!("{} is no longer recorded", decl.path));
+    }
+    if new.end() < old.end() {
+        let (was, is) = (labels.length(old.end().0), labels.length(new.end().0));
+        lines.push(format!("the recording ends earlier: {was} → {is}"));
+    }
+    lines
+}
+
+/// The signal or field of the same name.
+fn find<'a>(w: &'a Recording, decl: &SignalDecl) -> Option<&'a SignalDecl> {
+    let is_it = |d: &&SignalDecl| d.path == decl.path;
+    w.signals().iter().chain(w.fields()).find(is_it)
+}
+
+/// The tolerance of `old` at `tick`, in units of the last decimal of `new`. Rounded down.
+fn units(old: &SignalDecl, new: &SignalDecl, tick: Tick) -> i64 {
+    let units = old.tolerance.at(tick);
+    let (Some(from), Some(to)) = (old.kind.decimals(), new.kind.decimals()) else {
+        return units;
+    };
+    let factor = |digits: u8| 10_i64.saturating_pow(u32::from(digits));
+    if to >= from {
+        units.saturating_mul(factor(to - from))
+    } else {
+        units / factor(from - to)
+    }
+}
+
+/// All ticks where one of them changes.
+fn ticks(old: &SignalDecl, new: &SignalDecl) -> Vec<Tick> {
+    let changes = |decl: &SignalDecl| decl.tolerance.changes().to_vec();
+    let mut ticks: Vec<Tick> = (changes(old).into_iter().chain(changes(new)))
+        .map(|(tick, _)| tick)
+        .collect();
+    ticks.sort_unstable();
+    ticks
+}
+
+/// The first tick where `new` allows more.
+fn looser_from(old: &SignalDecl, new: &SignalDecl) -> Option<Tick> {
+    let ticks = ticks(old, new).into_iter();
+    ticks
+        .into_iter()
+        .find(|&tick| new.tolerance.at(tick) > units(old, new, tick))
+}
+
+/// What both allow.
+fn strictest(old: &SignalDecl, new: &SignalDecl) -> Tolerance {
+    let mut tolerance = Tolerance::default();
+    for tick in ticks(old, new) {
+        tolerance.set_from(tick, new.tolerance.at(tick).min(units(old, new, tick)));
+    }
+    tolerance
+}
+
+/// `none`, `±0.5` or `±0.5 °C`.
+fn text(decl: &SignalDecl, tick: Tick, with_unit: bool) -> String {
+    let units = decl.tolerance.at(tick);
+    if units == 0 {
+        return "none".to_owned();
+    }
+    let value = match decl.kind {
+        Kind::Real { .. } => Value::Real(units),
+        _ => Value::Int(units.into()),
+    };
+    let unit = decl.unit.as_deref().filter(|_| with_unit);
+    let unit = unit.map_or_else(String::new, |unit| format!(" {unit}"));
+    format!("±{}{unit}", decl.format_value(&value))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::{Recorder, Timebase};
+
+    /// `x` is `value` for 10 ticks of 1 s, with these tolerances from these ticks on.
+    fn record(value: f64, prec: u8, tolerances: &[(u64, f64)]) -> Recording {
+        let mut rec = Recorder::new(Timebase::cycles(Duration::from_secs(1)));
+        let x = rec.real("x", prec);
+        for t in 0..10 {
+            rec.tick(t);
+            for (_, tolerance) in tolerances.iter().filter(|(from, _)| *from == t) {
+                rec.tolerance(x, *tolerance);
+            }
+            rec.set(x, value);
+        }
+        rec.finish()
+    }
+
+    #[test]
+    fn larger_tolerances() {
+        let less = |old: &[(u64, f64)], new: &[(u64, f64)]| {
+            checks_less(&record(1.0, 1, old), &record(1.0, 1, new))
+        };
+        assert_eq!(less(&[], &[(0, 0.5)]), ["tolerance of x: none → ±0.5"]);
+        assert_eq!(less(&[(0, 0.5)], &[(0, 0.5)]), [""; 0]);
+        assert_eq!(less(&[(0, 0.5)], &[]), [""; 0], "stricter");
+        assert_eq!(
+            less(&[(0, 0.5)], &[(0, 0.5), (4, 2.0)]),
+            ["tolerance of x from 4 s on: ±0.5 → ±2.0"]
+        );
+        // Later on it was allowed before, but not from the start.
+        assert_eq!(
+            less(&[(4, 2.0)], &[(0, 2.0)]),
+            ["tolerance of x: none → ±2.0"]
+        );
+        assert_eq!(less(&[(0, 2.0)], &[(0, 1.0), (4, 2.0)]), [""; 0]);
+    }
+
+    /// Only what the new tolerance hides counts, not what fails anyway.
+    #[test]
+    fn hidden_differences() {
+        let less = |value: f64, new: f64| {
+            checks_less(&record(1.0, 1, &[(0, 0.5)]), &record(value, 1, &[(0, new)]))
+        };
+        assert_eq!(
+            less(1.5, 2.0),
+            ["tolerance of x: ±0.5 → ±2.0"],
+            "it was allowed before"
+        );
+        assert_eq!(
+            less(1.6, 2.0),
+            ["tolerance of x: ±0.5 → ±2.0, which hides a difference of 0.6"]
+        );
+        assert_eq!(less(1.6, 0.5), [""; 0], "it fails");
+    }
+
+    #[test]
+    fn other_decimals() {
+        let less = |old: u8, new: u8, tolerance: f64| {
+            checks_less(
+                &record(1.0, old, &[(0, 0.5)]),
+                &record(1.0, new, &[(0, tolerance)]),
+            )
+        };
+        assert_eq!(less(1, 3, 0.5), [""; 0]);
+        assert_eq!(less(1, 3, 0.501), ["tolerance of x: ±0.5 → ±0.501"]);
+        assert_eq!(less(3, 1, 0.5), [""; 0]);
+        assert_eq!(less(3, 1, 0.6), ["tolerance of x: ±0.500 → ±0.6"]);
+    }
+
+    #[test]
+    fn signals_and_time() {
+        let record = |end: u64, with_level: bool, tolerance: u8| {
+            let mut rec = Recorder::new(Timebase::cycles(Duration::from_secs(1)));
+            let on = rec.bool("on");
+            rec.set(on, true);
+            if with_level {
+                let level = rec.int::<u8>("level");
+                rec.set(level, 3);
+            }
+            rec.message_with("a", "b", "set", &7_u8, |s, v| {
+                s.field("value", *v).tolerance(f64::from(tolerance));
+                if with_level {
+                    s.field("mode", 1_u8);
+                }
+            });
+            rec.tick(end - 1);
+            rec.finish()
+        };
+        let old = record(120, true, 1);
+        assert_eq!(checks_less(&old, &record(120, true, 1)), [""; 0]);
+        assert_eq!(checks_less(&old, &record(130, true, 0)), [""; 0]);
+        assert_eq!(
+            checks_less(&old, &record(40, false, 3)),
+            [
+                "tolerance of set.value: ±1 → ±3",
+                "level is no longer recorded",
+                "set.mode is no longer recorded",
+                "the recording ends earlier: 120 s → 40 s",
+            ]
+        );
+        assert_eq!(checks_less(&record(40, false, 3), &old), [""; 0]);
+    }
+}

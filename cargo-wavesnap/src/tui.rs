@@ -95,12 +95,16 @@ impl Entry {
         let text = read(&pending.new, &shown);
         let new = text.as_ref().map_err(Clone::clone);
         let loaded = new.and_then(|text| parse(text, &shown)).and_then(|new| {
-            let old = if is_new {
-                None
-            } else {
+            let old = if pending.has_old() {
                 Some(load(&pending.accepted, &pending.shown)?.recording)
+            } else {
+                None
             };
-            let source = new.header.source.clone();
+            let source = new
+                .header
+                .source
+                .clone()
+                .filter(|_| !pending.is_unchecked());
             let shown = pending.shown_as(old, new.recording);
             let old = shown.old.map(|old| {
                 let diff = wavesnap::diff(&old, &shown.new);
@@ -191,6 +195,10 @@ impl App {
         Summary {
             accepted: count(State::Accepted),
             rejected: count(State::Rejected),
+            wrong: (self.entries.iter())
+                .filter(|e| e.state == State::Rejected)
+                .map(|e| e.pending.shown.clone())
+                .collect(),
             skipped: count(State::Pending),
         }
     }
@@ -357,13 +365,14 @@ impl App {
             if entry.state != State::Pending {
                 continue;
             }
+            let [accepted, rejected] = entry.pending.decisions();
             let (result, state, done) = match key.to_ascii_lowercase() {
                 'a' => (
                     entry.pending.accept(entry.text.as_deref()),
                     State::Accepted,
-                    "accepted",
+                    accepted,
                 ),
-                'r' => (entry.pending.reject(), State::Rejected, "rejected"),
+                'r' => (entry.pending.reject(), State::Rejected, rejected),
                 _ => break,
             };
             match result {
@@ -604,7 +613,12 @@ pub(crate) fn render(app: &mut App, frame: &mut Frame) {
     render_detail(app, frame, detail);
 
     let hints = app.message.clone().unwrap_or_else(|| {
-        "? help  q quit  a/r/s accept/reject/skip  A/R all  j/k snapshot  ↑↓ signal  ←→ cursor  +/- zoom  n/N difference  o overlay  c context".into()
+        let decide = if app.entry().is_some_and(|e| e.pending.compared.is_some()) {
+            "ok/not ok/skip"
+        } else {
+            "accept/reject/skip"
+        };
+        format!("? help  q quit  a/r/s {decide}  A/R all  j/k snapshot  ↑↓ signal  ←→ cursor  +/- zoom  n/N difference  o overlay  c context")
     });
     frame.render_widget(
         Paragraph::new(hints).style(Style::new().add_modifier(Modifier::DIM)),
@@ -648,7 +662,12 @@ fn render_list(app: &App, frame: &mut Frame, area: Rect) {
                 State::Rejected => ("✗", Style::new().fg(Color::Red)),
                 State::Gone => ("-", Style::new().add_modifier(Modifier::DIM)),
             };
-            let status = if e.is_new { "new" } else { "chg" };
+            let status = match e.pending.status() {
+                _ if e.is_new => "new",
+                "unchecked" => "off",
+                "looser" => "tol",
+                _ => "chg",
+            };
             ListItem::new(Line::from(vec![
                 Span::styled(format!("{mark} "), style),
                 Span::styled(
@@ -729,9 +748,9 @@ fn render_detail(app: &mut App, frame: &mut Frame, area: Rect) {
         entry.pending.shown,
         match entry.state {
             State::Pending if entry.is_new => "new",
-            State::Pending => "changed",
-            State::Accepted => "accepted",
-            State::Rejected => "rejected",
+            State::Pending => entry.pending.status(),
+            State::Accepted => entry.pending.decisions()[0],
+            State::Rejected => entry.pending.decisions()[1],
             State::Gone => "no longer pending",
         }
     );
@@ -746,6 +765,11 @@ fn render_detail(app: &mut App, frame: &mut Frame, area: Rect) {
         }
     };
     let source = loaded.source.clone().unwrap_or_default();
+    // What is checked less than before comes first.
+    let less = entry.pending.checks_less().iter();
+    let less: Vec<Line> = less
+        .map(|line| Line::styled(line.clone(), Style::new().fg(Color::Red)))
+        .collect();
     let is_diff = loaded.old.is_some();
     let Some(drawing) = draw_selected(app, usize::from(inner.width).saturating_sub(1)) else {
         return;
@@ -762,7 +786,7 @@ fn render_detail(app: &mut App, frame: &mut Frame, area: Rect) {
         readout_area,
         notes_area,
     ] = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(u16::try_from(less.len() + 1).unwrap_or(1)),
         Constraint::Length(u16::try_from(header).unwrap_or(0)),
         Constraint::Min(1),
         Constraint::Length(u16::try_from(drawing.axis.len()).unwrap_or(2)),
@@ -771,7 +795,14 @@ fn render_detail(app: &mut App, frame: &mut Frame, area: Rect) {
     ])
     .areas(inner);
     frame.render_widget(
-        Paragraph::new(source).style(Style::new().add_modifier(Modifier::DIM)),
+        Paragraph::new(
+            less.into_iter()
+                .chain([Line::styled(
+                    source,
+                    Style::new().add_modifier(Modifier::DIM),
+                )])
+                .collect::<Vec<_>>(),
+        ),
         source_area,
     );
 
@@ -1453,7 +1484,8 @@ mod tests {
             Summary {
                 accepted: 1,
                 rejected: 1,
-                skipped: 0
+                skipped: 0,
+                wrong: vec!["s/a.wave".to_owned()],
             }
         );
         assert_eq!(find(&dir.0).unwrap(), []);

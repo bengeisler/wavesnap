@@ -45,6 +45,9 @@ use crate::view::View;
 /// | `always` | writes `.wave` | passes |
 /// | `no` (default if `CI` is set) | writes nothing | fails |
 ///
+/// `cargo wavesnap review --base main` runs the tests as well, but compares with the snapshots of another branch.
+/// Then no test fails because of a snapshot, and none of the files above is changed.
+///
 /// When a snapshot matches, pending files left over from an earlier failure are removed and
 /// the accepted snapshot stays untouched, even if the test moved to another line. Its picture is
 /// written again if it is missing or `view` has changed (unless `WAVESNAP_UPDATE=no`). `view` never
@@ -125,6 +128,12 @@ pub fn check(name: &str, recording: &Recording, view: &View) -> Outcome {
     let caller = Location::caller();
     let files = SnapshotFiles::for_caller(caller.file(), name);
     let source = source_of(caller.file(), caller.line());
+    if let Some(base) = Base::from_env() {
+        if let Some(files) = base.files(&files) {
+            check_against(&files, &source, recording, view);
+        }
+        return Outcome::Match;
+    }
     let mode = UpdateMode::from_vars(
         env::var("WAVESNAP_UPDATE").ok().as_deref(),
         env::var("CI").ok().as_deref(),
@@ -317,6 +326,49 @@ impl UpdateMode {
     }
 }
 
+/// Snapshots of another state of the project, such as that of the branch `main`: what `cargo wavesnap` compares
+/// with if it is called with `--base`. Tests never fail because of them; everything is written next to them for
+/// the tool.
+struct Base {
+    /// Where they are, in the same directories as in the project (`WAVESNAP_BASE`).
+    dir: PathBuf,
+    /// Where the project is (`WAVESNAP_BASE_ROOT`).
+    root: PathBuf,
+}
+
+impl Base {
+    fn from_env() -> Option<Self> {
+        let var = |name| env::var_os(name).filter(|value| !value.is_empty());
+        let (dir, root) = (
+            var("WAVESNAP_BASE")?.into(),
+            var("WAVESNAP_BASE_ROOT")?.into(),
+        );
+        Some(Self { dir, root })
+    }
+
+    /// The files there for a snapshot in the project. `None` for one outside of it: only a part of a
+    /// workspace is compared then.
+    fn files(&self, files: &SnapshotFiles) -> Option<SnapshotFiles> {
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        // The directory of the snapshots may not exist, but that of the test does.
+        let name = files.accepted.file_name().unwrap_or_default();
+        let dir = files
+            .accepted
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or(Path::new(""));
+        let (dir, root) = (real(dir), real(&self.root));
+        let relative = dir.strip_prefix(&root).ok()?;
+        let accepted = self.dir.join(relative).join("snapshots").join(name);
+        Some(SnapshotFiles {
+            pending: pending_of(&accepted),
+            pending_shown: files.pending_shown.clone(),
+            accepted_shown: files.accepted_shown.clone(),
+            accepted,
+        })
+    }
+}
+
 /// The files of one snapshot: absolute for I/O, as the caller spelled them for messages.
 struct SnapshotFiles {
     accepted: PathBuf,
@@ -369,6 +421,35 @@ impl SnapshotFiles {
 }
 
 impl SnapshotFiles {
+    /// The accepted recording, if there is one, with its signals in the order of `new`. The error is the
+    /// parser's report.
+    fn read_accepted(&self, new: &Recording) -> Result<Option<Recording>, String> {
+        let text = match fs::read_to_string(&self.accepted) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => fail("read", &self.accepted, &e),
+        };
+        match text.parse::<Snapshot>() {
+            Ok(old) => Ok(Some(old.recording.arranged_like(new))),
+            Err(e) => {
+                let shown = self.accepted_shown.display().to_string();
+                Err(e.with_path(shown).to_string())
+            }
+        }
+    }
+
+    /// Removes everything that only exists while a snapshot waits for review.
+    fn remove_pending(&self) {
+        remove(&self.pending);
+        remove(&self.review());
+        for extension in ["svg", "md"] {
+            remove(&self.pending_picture(extension));
+        }
+        for extension in ["svg", "html"] {
+            remove(&self.diff_picture(extension));
+        }
+    }
+
     /// The picture next to the accepted snapshot: `<name>.svg` or `<name>.md`.
     fn picture(&self, extension: &str) -> PathBuf {
         self.accepted.with_extension(extension)
@@ -377,6 +458,11 @@ impl SnapshotFiles {
     /// The picture of the pending snapshot: `<name>.svg.new` or `<name>.md.new`.
     fn pending_picture(&self, extension: &str) -> PathBuf {
         pending_of(&self.picture(extension))
+    }
+
+    /// What a test recorded for it, when comparing with a [`Base`]: `<name>.wave.checked`.
+    fn checked(&self) -> PathBuf {
+        self.accepted.with_extension("wave.checked")
     }
 
     /// How `cargo wavesnap` shows it, while pending: `<name>.review`.
@@ -452,16 +538,6 @@ fn check_files(
 ) -> Outcome {
     let mut snapshot = Snapshot::new(recording.clone());
     snapshot.header.source = Some(source.to_owned());
-    let remove_pending = || {
-        remove(&files.pending);
-        remove(&files.review());
-        for extension in ["svg", "md"] {
-            remove(&files.pending_picture(extension));
-        }
-        for extension in ["svg", "html"] {
-            remove(&files.diff_picture(extension));
-        }
-    };
     // Writes the picture of the accepted snapshot, unless it is there already. A view of another type
     // leaves the old one behind.
     let write_picture = |recording: &Recording| {
@@ -480,20 +556,11 @@ fn check_files(
         }
     };
 
-    let old = match fs::read_to_string(&files.accepted) {
-        Ok(text) => match text.parse::<Snapshot>() {
-            Ok(old) => Some(old.recording.arranged_like(recording)),
-            Err(e) => panic!(
-                "wavesnap: {}",
-                e.with_path(files.accepted_shown.display().to_string())
-            ),
-        },
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => fail("read", &files.accepted, &e),
-    };
+    let old = files.read_accepted(recording);
+    let old = old.unwrap_or_else(|report| panic!("wavesnap: {report}"));
     let diff = old.as_ref().map(|old| diff(old, recording));
     if let (Some(old), true) = (&old, diff.as_ref().is_some_and(Diff::is_empty)) {
-        remove_pending();
+        files.remove_pending();
         // A missing or outdated picture (e.g. after a renderer change) is (re)written; docs may
         // include it, so it must show the accepted snapshot as rendered today.
         if mode != UpdateMode::No {
@@ -506,29 +573,13 @@ fn check_files(
         UpdateMode::Always => {
             write(&files.accepted, &snapshot.to_string());
             write_picture(recording);
-            remove_pending();
+            files.remove_pending();
             return Outcome::Accepted {
                 path: files.accepted_shown.clone(),
             };
         }
         UpdateMode::New => {
-            // What is left from an earlier run may be of another type.
-            remove_pending();
-            write(
-                &files.review(),
-                &review::write(view, old.as_ref(), recording),
-            );
-            write(&files.pending, &snapshot.to_string());
-            let picture = render::document(recording, view);
-            write(&files.pending_picture(picture.extension), &picture.text);
-            let diff_picture = if let (Some(old), Some(diff)) = (&old, &diff) {
-                let picture = render::document_diff(old, recording, diff, view);
-                write(&files.diff_picture(picture.extension), &picture.text);
-                let extension = format!("diff.{}", picture.extension);
-                Some(files.accepted_shown.with_extension(extension))
-            } else {
-                None
-            };
+            let diff_picture = write_pending(files, &snapshot, view, old.as_ref());
             (Some(files.pending_shown.clone()), diff_picture)
         }
         UpdateMode::No => (None, None),
@@ -552,6 +603,45 @@ fn check_files(
             view: view.clone(),
             pending,
         },
+    }
+}
+
+/// Writes everything for reviewing a snapshot. Returns the picture of the differences, for messages.
+fn write_pending(
+    files: &SnapshotFiles,
+    snapshot: &Snapshot,
+    view: &View,
+    old: Option<&Recording>,
+) -> Option<PathBuf> {
+    let new = &snapshot.recording;
+    // What is left from an earlier run may be of another type.
+    files.remove_pending();
+    write(&files.review(), &review::write(view, old, new));
+    write(&files.pending, &snapshot.to_string());
+    let picture = render::document(new, view);
+    write(&files.pending_picture(picture.extension), &picture.text);
+    let old = old?;
+    let picture = render::document_diff(old, new, &diff(old, new), view);
+    write(&files.diff_picture(picture.extension), &picture.text);
+    let extension = format!("diff.{}", picture.extension);
+    Some(files.accepted_shown.with_extension(extension))
+}
+
+/// Compares with a [`Base`]: everything that differs waits for review there, and so does what is checked
+/// less, as the test passes then.
+fn check_against(files: &SnapshotFiles, source: &str, recording: &Recording, view: &View) {
+    let mut snapshot = Snapshot::new(recording.clone());
+    snapshot.header.source = Some(source.to_owned());
+    write(&files.checked(), &snapshot.to_string());
+    // The tool tells if it can't be read: an older version of wavesnap may have written it.
+    let old = files.read_accepted(recording).unwrap_or_default();
+    let is_same = |old: &Recording| {
+        diff(old, recording).is_empty() && review::checks_less(old, recording).is_empty()
+    };
+    if old.as_ref().is_some_and(is_same) {
+        files.remove_pending();
+    } else {
+        write_pending(files, &snapshot, view, old.as_ref());
     }
 }
 
@@ -641,6 +731,71 @@ mod tests {
             &View::default(),
             mode,
         )
+    }
+
+    /// Compared with another state, tests write next to its snapshots, and only what is worth a look.
+    #[test]
+    fn comparing_with_a_base() {
+        let dir = TempDir::new("base");
+        let base = Base {
+            dir: dir.0.join("base"),
+            root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+        };
+        let files = SnapshotFiles::for_caller("src/runtime.rs", "startup");
+        let outside = Base {
+            dir: dir.0.clone(),
+            root: dir.0.clone(),
+        };
+        assert!(outside.files(&files).is_none());
+        let files = base.files(&files).unwrap();
+        let accepted = dir.0.join("base/src/snapshots/runtime__startup.wave");
+        assert_eq!(files.accepted, accepted);
+        let view = View::default();
+        let check = |w: &Recording| check_against(&files, "src/runtime.rs:1", w, &view);
+        let written = || {
+            let names = fs::read_dir(accepted.parent().unwrap()).unwrap();
+            let mut names: Vec<String> = names
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .map(|name| name.replace("runtime__startup.", ""))
+                .collect();
+            names.sort();
+            names.join(" ")
+        };
+        // It is new.
+        check(&pump(3));
+        assert_eq!(written(), "review svg.new wave.checked wave.new");
+        write(&files.accepted, "wavesnap from long ago");
+        check(&pump(3));
+        assert_eq!(written(), "review svg.new wave wave.checked wave.new");
+        write(&files.accepted, &Snapshot::new(pump(3)).to_string());
+        check(&pump(3));
+        assert_eq!(written(), "wave wave.checked");
+        check(&pump(5));
+        assert_eq!(
+            written(),
+            "diff.svg review svg.new wave wave.checked wave.new"
+        );
+        let checked = fs::read_to_string(files.checked()).unwrap();
+        assert!(checked.contains("source: src/runtime.rs:1"), "{checked}");
+        assert_eq!(checked, fs::read_to_string(&files.pending).unwrap());
+        // Another tolerance alone passes, but a larger one is worth a look.
+        let level = |tolerance: f64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let level = rec.int::<u8>("level");
+            rec.tolerance(level, tolerance);
+            rec.set(level, 7);
+            rec.finish()
+        };
+        write(&files.accepted, &Snapshot::new(level(1.0)).to_string());
+        check(&level(1.0));
+        assert_eq!(written(), "wave wave.checked");
+        check(&level(2.0));
+        assert_eq!(
+            written(),
+            "diff.svg review svg.new wave wave.checked wave.new"
+        );
+        check(&level(0.0));
+        assert_eq!(written(), "wave wave.checked", "stricter is fine");
     }
 
     #[test]

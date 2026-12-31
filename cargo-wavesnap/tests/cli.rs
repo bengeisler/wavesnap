@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use wavesnap::format::Snapshot;
-use wavesnap::{Recorder, Timebase, View, assert_snapshot};
+use wavesnap::{Recorder, Sequence, Timebase, View, assert_snapshot};
 
 /// A fresh directory per test, removed on drop.
 struct TempDir(PathBuf);
@@ -166,6 +166,7 @@ fn from_failing_to_accepted() {
             .env("COLUMNS", "80")
             .env_remove("CI")
             .env_remove("WAVESNAP_UPDATE")
+            .env_remove("WAVESNAP_BASE")
             .output()
             .unwrap();
         let text = [out.stdout, out.stderr].map(|t| String::from_utf8(t).unwrap());
@@ -193,4 +194,194 @@ fn from_failing_to_accepted() {
     let (passed, text) = run(5);
     assert!(passed, "{text}");
     assert!(!run(3).0, "now the old behavior is the wrong one");
+}
+
+/// What the tests of a project do in the test below, with this binary in the role of `cargo test`.
+#[test]
+fn tests_of_a_project() {
+    let Ok(state) = std::env::var("STATE_OF_PROJECT") else {
+        return;
+    };
+    let is_before = state == "before";
+    let pump = |start: u64, tolerance: f64, level: f64| {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let on = rec.bool("pump.on");
+        let l = rec.real("level", 1);
+        rec.tolerance(l, tolerance);
+        for t in 0..6 {
+            rec.tick(t);
+            rec.set(on, t >= start);
+            rec.set(l, level);
+        }
+        rec.finish()
+    };
+    let view = View::default();
+    if state == "broken" {
+        assert_snapshot("same", &pump(1, 0.5, 2.0), &view);
+        panic!("before the others");
+    }
+    let (start, tolerance, level) = if is_before {
+        (2, 0.5, 2.0)
+    } else {
+        (3, 5.0, 4.0)
+    };
+    assert_snapshot("same", &pump(1, 0.5, 2.0), &view);
+    assert_snapshot("later", &pump(start, 0.5, 2.0), &view);
+    assert_snapshot("tolerant", &pump(1, tolerance, level), &view);
+    if is_before {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.message("plc", "valve", "open");
+        assert_snapshot("dropped", &rec.finish(), &View::of(Sequence::all()));
+        assert_snapshot("old_name", &pump(4, 0.0, 1.0), &view);
+    } else {
+        assert_snapshot("new_name", &pump(4, 0.0, 1.0), &view);
+        assert_snapshot("added", &pump(5, 0.0, 1.0), &view);
+    }
+}
+
+/// A git repository with that test, which has accepted everything on `main` and later on `feature`.
+#[cfg(unix)]
+struct Project {
+    dir: TempDir,
+    /// Where `feature` started.
+    commit: String,
+}
+
+#[cfg(unix)]
+impl Project {
+    fn new(test: &str) -> Self {
+        let dir = TempDir::new(test);
+        let root = &dir.0;
+        // The test's own path, relative to the workspace, exists here as well.
+        fs::create_dir_all(root.join("cargo-wavesnap/tests")).unwrap();
+        fs::write(root.join("cargo-wavesnap/tests/cli.rs"), "").unwrap();
+        fs::write(root.join(".gitignore"), "/target\n").unwrap();
+        let mut project = Self {
+            dir,
+            commit: String::new(),
+        };
+        // `sh test --workspace …` instead of `cargo test --workspace …` runs this file.
+        project.write_script(
+            "CARGO_MANIFEST_DIR=\"$PWD/cargo-wavesnap\" exec \"$TEST_BINARY\" --exact tests_of_a_project\n",
+        );
+        project.git(&["init", "-q", "-b", "main"]);
+        project.accept_all("before");
+        let commit = project.git(&["rev-parse", "--short", "HEAD"]);
+        commit.trim().clone_into(&mut project.commit);
+        project.git(&["checkout", "-qb", "feature"]);
+        project
+    }
+
+    fn write_script(&self, script: &str) {
+        fs::write(self.dir.0.join("test"), script).unwrap();
+    }
+
+    /// Exit code, stdout and stderr.
+    fn run(&self, command: &mut Command, state: &str) -> (i32, String, String) {
+        let output = command
+            .current_dir(&self.dir.0)
+            .env("CARGO", "/bin/sh")
+            .env("TEST_BINARY", std::env::current_exe().unwrap())
+            .env("STATE_OF_PROJECT", state)
+            .env("NO_COLOR", "1")
+            .env("COLUMNS", "60")
+            .env_remove("WAVESNAP_BASE")
+            .output()
+            .unwrap();
+        let err = String::from_utf8(output.stderr).unwrap();
+        let out = String::from_utf8(output.stdout).unwrap();
+        (output.status.code().unwrap(), out, err)
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let user = ["-c", "user.name=x", "-c", "user.email=x@example.com"];
+        let (code, out, err) = self.run(Command::new("git").args(user).args(args), "");
+        assert_eq!(code, 0, "{err}");
+        out
+    }
+
+    fn accept_all(&self, state: &str) {
+        let mut sh = Command::new("/bin/sh");
+        let sh = sh.arg("test").env("WAVESNAP_UPDATE", "always");
+        let (code, out, err) = self.run(sh, state);
+        assert_eq!(code, 0, "{out}{err}");
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", state]);
+    }
+
+    fn wavesnap(&self, args: &[&str], state: &str) -> (i32, String, String) {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-wavesnap"));
+        let command = command.arg("wavesnap").args(args);
+        self.run(command.arg("--root").arg(&self.dir.0), state)
+    }
+}
+
+/// Everything accepted on a branch shows up again, and what is checked less comes first.
+#[cfg(unix)]
+#[test]
+fn compared_with_another_branch() {
+    let project = Project::new("base");
+    let commit = &project.commit;
+    let (code, out, err) = project.wavesnap(&["pending", "--base", "main", "--strict"], "before");
+    let nothing = format!("compared with main ({commit}): 5 the same\n");
+    assert_eq!((code, out), (0, nothing), "{err}");
+
+    project.accept_all("after");
+    let (code, out, _) = project.wavesnap(&["pending"], "after");
+    assert_eq!((code, out.as_str()), (0, "no pending snapshots\n"));
+    let (code, out, err) = project.wavesnap(&["pending", "--base", "main"], "after");
+    let expected = format!(
+        "unchecked DIR/cli__dropped.wave\n\
+         looser    DIR/cli__tolerant.wave\n\
+         changed   DIR/cli__later.wave\n\
+         new       DIR/cli__added.wave\n\
+         compared with main ({commit}): 1 unchecked, 1 looser, 1 changed, 1 new, 1 renamed, 1 the same\n\
+         renamed: DIR/cli__old_name.wave -> DIR/cli__new_name.wave\n\
+         checked less than before:\n\
+         \x20 DIR/cli__dropped.wave\n\
+         \x20   no test checks this snapshot any more (was cargo-wavesnap/tests/cli.rs:LINE)\n\
+         \x20 DIR/cli__tolerant.wave\n\
+         \x20   tolerance of level: ±0.5 → ±5.0, which hides a difference of 2.0\n",
+    );
+    let (_, line) = out.split_once("cli.rs:").unwrap();
+    let (line, _) = line.split_once(')').unwrap();
+    let expected = expected
+        .replace("DIR", "cargo-wavesnap/tests/snapshots")
+        .replace("LINE", line);
+    assert_eq!((code, out), (0, expected), "{err}");
+    let (code, ..) = project.wavesnap(&["pending", "--base", "main", "--strict"], "after");
+    assert_eq!(code, 1);
+
+    let (code, out, _) = project.wavesnap(&["report", "--base", "main", "--strict"], "after");
+    assert_eq!(code, 1);
+    let end = "target/wavesnap/report.html (4 to look at)\n";
+    assert!(out.ends_with(end), "{out}");
+    let page = fs::read_to_string(project.dir.0.join("target/wavesnap/report.html")).unwrap();
+    assert!(page.contains("4 to look at, 1 the same"));
+    assert_eq!(page.matches("looked at</label>").count(), 4);
+    assert_eq!(page.matches("passes with what is checked now").count(), 1);
+    assert!(!page.contains("cargo wavesnap accept"));
+
+    // Deciding changes nothing.
+    let (code, out, _) = project.wavesnap(&["review", "--base", "main"], "after");
+    assert_eq!(code, 0);
+    assert!(out.ends_with("0 ok, 0 not ok, 4 skipped\n"), "{out}");
+    assert_eq!(project.git(&["status", "--short"]), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn comparing_when_tests_fail() {
+    let project = Project::new("failing");
+    let (_, out, _) = project.wavesnap(&["pending", "--base", "main"], "broken");
+    assert!(out.contains("4 unchecked, 1 the same"), "{out}");
+    let why = "no test came to this snapshot: it is gone, or failed before";
+    assert_eq!(out.matches(why).count(), 4, "{out}");
+    project.write_script("exit 101\n");
+    let (code, _, err) = project.wavesnap(&["pending", "--base", "main"], "after");
+    assert_eq!((code, &*err), (2, "error: the tests didn't run\n"));
+    let (code, _, err) = project.wavesnap(&["pending", "--base", "nonsense"], "after");
+    assert_eq!(code, 2);
+    let start = "error: can't find where this branch started from `nonsense`";
+    assert!(err.starts_with(start), "{err}");
 }

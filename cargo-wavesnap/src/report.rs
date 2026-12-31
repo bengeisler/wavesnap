@@ -10,26 +10,56 @@ use std::fs;
 
 use wavesnap::render::{document, document_diff};
 
+use crate::base::Comparison;
 use crate::pending::{Pending, Shown, load};
 
 /// Files with more lines than this get no line diff (the table would be too large).
 const MAX_DIFF_LINES: usize = 5000;
 
-/// The whole page.
+/// The page for a comparison with a base: at the top, what is checked less than there.
+pub(crate) fn comparison(comparison: &Comparison) -> String {
+    let mut top = format!("<p>compared with {}</p>", escape(&comparison.base));
+    if comparison.tests_failed {
+        top.push_str("<p class=\"less\">Some tests failed, so snapshots may be missing here.</p>");
+    }
+    for pending in comparison.less() {
+        for line in pending.checks_less() {
+            let _ = write!(
+                top,
+                "<p class=\"less\"><b>{}</b> {}</p>",
+                escape(&pending.shown),
+                escape(line)
+            );
+        }
+    }
+    for (old, new) in &comparison.renamed {
+        let (old, new) = (escape(old), escape(new));
+        let _ = write!(top, "<p>renamed: {old} → {new}</p>");
+    }
+    let count = comparison.pending.len();
+    let title = format!("{count} to look at, {} the same", comparison.same);
+    page(&title, &top, &comparison.pending)
+}
+
+/// The page with all pending snapshots.
 pub(crate) fn report(pending: &[Pending]) -> String {
+    let s = if pending.len() == 1 { "" } else { "s" };
+    let title = format!("{} pending snapshot{s}", pending.len());
+    page(&title, "", pending)
+}
+
+/// `top`: HTML below the title.
+fn page(title: &str, top: &str, pending: &[Pending]) -> String {
     let mut html = String::new();
     let _ = write!(
         html,
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <title>wavesnap: {} pending</title><style>{STYLE}</style></head><body>",
-        pending.len()
+         <title>wavesnap: {title}</title><style>{STYLE}</style></head><body>"
     );
     let _ = write!(
         html,
-        "<header><h1>wavesnap</h1><p>{} pending snapshot{}</p></header>",
-        pending.len(),
-        if pending.len() == 1 { "" } else { "s" }
+        "<header><h1>wavesnap</h1><p>{title}</p>{top}</header>"
     );
     if pending.is_empty() {
         html.push_str("<p class=\"empty\">Nothing to review.</p>");
@@ -57,10 +87,14 @@ pub(crate) fn report(pending: &[Pending]) -> String {
 fn entry(html: &mut String, i: usize, p: &Pending) {
     let _ = write!(
         html,
-        "<section id=\"s{i}\"><h2><span class=\"badge {status}\">{status}</span> {path}</h2>",
+        "<section id=\"s{i}\"><h2><span class=\"badge {status}\">{status}</span> {path}{seen}</h2>",
         status = p.status(),
         path = escape(&p.shown),
+        seen = if p.compared.is_some() { SEEN } else { "" },
     );
+    for line in p.checks_less() {
+        let _ = write!(html, "<p class=\"less\">{}</p>", escape(line));
+    }
     let new_name = format!("{}.new", p.shown);
     let new = match load(&p.new, &new_name) {
         Ok(new) => new,
@@ -71,12 +105,10 @@ fn entry(html: &mut String, i: usize, p: &Pending) {
             return;
         }
     };
-    if let Some(source) = &new.header.source {
+    if let Some(source) = (new.header.source.as_ref()).filter(|_| !p.is_unchecked()) {
         let _ = write!(html, "<p class=\"source\">{}</p>", escape(source));
     }
-    let old = if p.is_new() {
-        None
-    } else {
+    let old = if p.has_old() {
         match load(&p.accepted, &p.shown) {
             Ok(old) => Some(old),
             Err(e) => {
@@ -84,6 +116,8 @@ fn entry(html: &mut String, i: usize, p: &Pending) {
                 None
             }
         }
+    } else {
+        None
     };
     let texts = [
         old.as_ref()
@@ -94,7 +128,7 @@ fn entry(html: &mut String, i: usize, p: &Pending) {
     if let Some(note) = shown.note {
         let _ = write!(html, "<p class=\"source\">{note}</p>");
     }
-    picture(html, &p.shown, &shown);
+    picture(html, p, &shown);
     let [old_text, new_text] = texts.map(Option::unwrap_or_default);
     html.push_str("<details><summary>.wave file</summary>");
     line_diff(html, &old_text, &new_text);
@@ -104,43 +138,55 @@ fn entry(html: &mut String, i: usize, p: &Pending) {
 }
 
 /// The recording, or its differences, as the test shows them.
-fn picture(html: &mut String, name: &str, shown: &Shown) {
+fn picture(html: &mut String, p: &Pending, shown: &Shown) {
+    if let Some((extension, text)) = p.old_picture() {
+        return embed(html, &p.shown, extension, &text);
+    }
     let picture = match &shown.old {
         Some(old) => {
             let diff = wavesnap::diff(old, &shown.new);
             if diff.is_empty() {
-                html.push_str("<p>No differences to the accepted snapshot.</p>");
+                let _ = write!(html, "<p>{}</p>", p.no_differences());
             }
             document_diff(old, &shown.new, &diff, &shown.view)
         }
         None => document(&shown.new, &shown.view),
     };
-    let _ = match picture.extension {
+    embed(html, &p.shown, picture.extension, &picture.text);
+}
+
+/// A picture as part of the page.
+fn embed(html: &mut String, name: &str, extension: &str, text: &str) {
+    let _ = match extension {
         "svg" => write!(
             html,
             "<div class=\"zoom\"><button data-zoom=\"1\" class=\"on\">1×</button>\
              <button data-zoom=\"2\">2×</button><button data-zoom=\"4\">4×</button></div>\
              <div class=\"image\"><img alt=\"recording of {}\" src=\"data:image/svg+xml;base64,{}\"></div>",
             escape(name),
-            base64(picture.text.as_bytes())
+            base64(text.as_bytes())
         ),
         // A frame of its own keeps the styles apart.
         "html" => {
-            let lines = picture.text.matches("<tr").count() + picture.text.matches("<p").count();
+            let lines = text.matches("<tr").count() + text.matches("<p").count();
             write!(
                 html,
                 "<iframe sandbox title=\"differences of {}\" style=\"height:{}px\" srcdoc=\"{}\"></iframe>",
                 escape(name),
                 (40 + 28 * lines).min(800),
-                escape(&picture.text)
+                escape(text)
             )
         }
-        _ => write!(html, "<pre>{}</pre>", escape(&picture.text)),
+        _ => write!(html, "<pre>{}</pre>", escape(text)),
     };
 }
 
 /// The accept and reject commands, with copy buttons.
 fn commands(html: &mut String, p: &Pending) {
+    // Nothing is pending in a comparison.
+    if p.compared.is_some() {
+        return;
+    }
     html.push_str("<div class=\"commands\">");
     for action in ["accept", "reject"] {
         let command = format!("cargo wavesnap {action} {}", p.shown);
@@ -261,6 +307,9 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// To keep track in a long report.
+const SEEN: &str = "<label><input type=\"checkbox\"> looked at</label>";
+
 const STYLE: &str = "\
 :root{--bg:#fff;--fg:#1f2328;--muted:#656d76;--line:#d8dee4;--panel:#f6f8fa;--new:#1a7f37;--changed:#9a6700;--add:#dafbe1;--del:#ffebe9}\
 @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#8d96a0;--line:#30363d;--panel:#161b22;--new:#3fb950;--changed:#d29922;--add:#12261e;--del:#25171c}}\
@@ -269,7 +318,8 @@ header,main,nav,.empty{max-width:1200px;margin:0 auto;padding:0 24px}header{padd
 header p,.source{color:var(--muted);margin:4px 0}nav ul{list-style:none;padding:0}nav a{color:inherit;text-decoration:none;font-family:ui-monospace,monospace}\
 iframe{display:block;width:100%;border:1px solid var(--line);border-radius:6px;margin:8px 0;resize:vertical}section{border:1px solid var(--line);border-radius:8px;padding:16px;margin:24px 0}h2{font:600 15px ui-monospace,monospace;margin:0 0 4px}\
 .badge{display:inline-block;font:600 11px system-ui;padding:1px 6px;border-radius:10px;color:var(--bg);vertical-align:middle}\
-.badge.new{background:var(--new)}.badge.changed{background:var(--changed)}\
+.badge.new{background:var(--new)}.badge.changed{background:var(--changed)}.badge.unchecked,.badge.looser{background:#cf222e}\
+.less{border-left:4px solid #cf222e;background:var(--del);color:var(--fg);padding:4px 10px;margin:6px 0}label{float:right;font:13px system-ui;color:var(--muted)}\
 .image{overflow-x:auto;border:1px solid var(--line);border-radius:6px;margin:8px 0}.image img{display:block;width:100%}\
 .zoom button,.copy{font:12px system-ui;background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:2px 8px;cursor:pointer}\
 .zoom button.on{border-color:var(--fg)}details{margin:8px 0}summary{cursor:pointer;color:var(--muted)}\

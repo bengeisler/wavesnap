@@ -54,12 +54,56 @@ pub(crate) struct Pending {
     pub(crate) accepted: PathBuf,
     /// `accepted` relative to the root, with `/` separators, for messages and filters.
     pub(crate) shown: String,
+    /// With `--base`. Then nothing on disk is changed by a decision.
+    pub(crate) compared: Option<Compared>,
+}
+
+/// What came out of comparing with another state of the project, see [`base`](crate::base).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Compared {
+    /// What is checked less than there.
+    pub(crate) less: Vec<String>,
+    /// Nothing else is different.
+    pub(crate) is_same: bool,
+    /// No test uses it any more: there is no new one.
+    pub(crate) is_unchecked: bool,
 }
 
 impl Pending {
     /// Whether there is no accepted snapshot yet.
     pub(crate) fn is_new(&self) -> bool {
         !self.accepted.exists()
+    }
+
+    /// Whether there is an accepted one to compare it with.
+    pub(crate) fn has_old(&self) -> bool {
+        !self.is_new() && !self.is_unchecked()
+    }
+
+    /// Compared with a base: no test uses it any more. What is shown is the old one.
+    pub(crate) fn is_unchecked(&self) -> bool {
+        self.compared.as_ref().is_some_and(|c| c.is_unchecked)
+    }
+
+    /// The picture that belongs to an unchecked one, with its extension: the test that knew how to show it is gone.
+    pub(crate) fn old_picture(&self) -> Option<(&'static str, String)> {
+        let read = |e| Some((e, fs::read_to_string(self.accepted.with_extension(e)).ok()?));
+        let mut pictures = ["svg", "md"].into_iter().filter_map(read);
+        pictures.find(|(_, text)| self.is_unchecked() && is_document(text))
+    }
+
+    /// Lines about what is checked less than in the base.
+    pub(crate) fn checks_less(&self) -> &[String] {
+        self.compared.as_ref().map_or(&[], |c| &c.less)
+    }
+
+    /// What it is called to accept and to reject it.
+    pub(crate) fn decisions(&self) -> [&'static str; 2] {
+        if self.compared.is_some() {
+            ["ok", "not ok"]
+        } else {
+            ["accepted", "rejected"]
+        }
     }
 
     /// The pictures the accepted snapshot may have: `<name>.svg` or `<name>.md`.
@@ -113,6 +157,9 @@ impl Pending {
     ///
     /// The `.wave.new` file is moved last: whatever fails before leaves the snapshot pending.
     pub(crate) fn accept(&self, seen: Option<&str>) -> Result<(), Problem> {
+        if self.compared.is_some() {
+            return Ok(());
+        }
         let text = fs::read_to_string(&self.new)?;
         if seen.is_some_and(|seen| seen != text) {
             return Err(Problem::Changed);
@@ -139,6 +186,9 @@ impl Pending {
 
     /// Deletes the pending snapshot and its pictures, the `.wave.new` file last.
     pub(crate) fn reject(&self) -> Result<(), Problem> {
+        if self.compared.is_some() {
+            return Ok(());
+        }
         let pending = self.pending_pictures().map(|(new, _)| new);
         let review = [self.review()];
         for file in self.diff_pictures().iter().chain(&pending).chain(&review) {
@@ -157,18 +207,25 @@ impl Pending {
     pub(crate) fn describe(&self, opts: &TermOptions) -> Result<String, String> {
         let new = load(&self.new, &self.shown_new())?;
         let mut out = format!("{} ({})\n", self.shown, self.status());
-        if let Some(source) = &new.header.source {
+        // For an unchecked one, the line below says where it was.
+        if let Some(source) = (new.header.source.as_ref()).filter(|_| !self.is_unchecked()) {
             writeln!(out, "source:  {source}").expect("writing to a String");
         }
-        for picture in self.diff_pictures().iter().filter(|p| p.exists()) {
+        for line in self.checks_less() {
+            writeln!(out, "less:    {line}").expect("writing to a String");
+        }
+        let pictures = self.diff_pictures();
+        // Those of a comparison are in `target`.
+        let is_here = |picture: &&PathBuf| self.compared.is_none() && picture.exists();
+        for picture in pictures.iter().filter(is_here) {
             let shown =
                 Path::new(&self.shown).with_file_name(picture.file_name().unwrap_or_default());
             writeln!(out, "picture: {}", shown.display()).expect("writing to a String");
         }
-        let old = if self.is_new() {
-            None
-        } else {
+        let old = if self.has_old() {
             Some(load(&self.accepted, &self.shown)?.recording)
+        } else {
+            None
         };
         let shown = self.shown_as(old, new.recording);
         if let Some(note) = shown.note {
@@ -180,7 +237,8 @@ impl Pending {
             Some(old) => {
                 let diff = wavesnap::diff(old, &shown.new);
                 if diff.is_empty() {
-                    out.push_str("no differences to the accepted snapshot\n");
+                    out.push_str(self.no_differences());
+                    out.push('\n');
                 } else {
                     out.push_str(&terminal_diff(old, &shown.new, &diff, &shown.view, opts));
                 }
@@ -189,9 +247,23 @@ impl Pending {
         Ok(out)
     }
 
-    /// `new` or `changed`.
+    /// Said of one that passes.
+    pub(crate) fn no_differences(&self) -> &'static str {
+        if self.checks_less().is_empty() {
+            "no differences to the accepted snapshot"
+        } else {
+            "passes with what is checked now"
+        }
+    }
+
+    /// `new` or `changed`; compared with a base also `unchecked`, or `looser` if only that is different.
     pub(crate) fn status(&self) -> &'static str {
-        if self.is_new() { "new" } else { "changed" }
+        match &self.compared {
+            Some(c) if c.is_unchecked => "unchecked",
+            Some(c) if c.is_same => "looser",
+            _ if self.is_new() => "new",
+            _ => "changed",
+        }
     }
 }
 
@@ -232,6 +304,11 @@ pub(crate) fn parse(text: &str, shown: &str) -> Result<Snapshot, String> {
 
 /// All pending snapshots under `root`, sorted by path. Skips `target` and hidden directories.
 pub(crate) fn find(root: &Path) -> io::Result<Vec<Pending>> {
+    find_files(root, ".wave.new")
+}
+
+/// The same for files with another ending, which is that of the new snapshot.
+pub(crate) fn find_files(root: &Path, ending: &str) -> io::Result<Vec<Pending>> {
     let mut found = Vec::new();
     let mut dirs = vec![root.to_owned()];
     while let Some(dir) = dirs.pop() {
@@ -244,7 +321,7 @@ pub(crate) fn find(root: &Path) -> io::Result<Vec<Pending>> {
                 if name != "target" && !name.starts_with('.') {
                     dirs.push(path);
                 }
-            } else if let Some(accepted) = name.strip_suffix(".wave.new") {
+            } else if let Some(accepted) = name.strip_suffix(ending) {
                 let accepted = path.with_file_name(format!("{accepted}.wave"));
                 let shown = accepted
                     .strip_prefix(root)
@@ -257,6 +334,7 @@ pub(crate) fn find(root: &Path) -> io::Result<Vec<Pending>> {
                     new: path,
                     accepted,
                     shown,
+                    compared: None,
                 });
             }
         }
@@ -352,6 +430,41 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// Compared with a base, there is nothing to accept: decisions leave the files alone. The picture of an
+    /// unchecked snapshot is the one it had.
+    #[test]
+    fn decisions_in_a_comparison() {
+        let dir = TempDir::new("compared");
+        dir.write("s/a.wave", &snapshot(2));
+        dir.write("s/a.wave.new", &snapshot(3));
+        let mut pending = find(&dir.0).unwrap().remove(0);
+        assert_eq!(pending.decisions(), ["accepted", "rejected"]);
+        pending.compared = Some(Compared {
+            less: vec!["a line".to_owned()],
+            ..Compared::default()
+        });
+        assert_eq!((pending.status(), pending.has_old()), ("changed", true));
+        assert_eq!(pending.decisions(), ["ok", "not ok"]);
+        pending.accept(None).unwrap();
+        pending.reject().unwrap();
+        assert_eq!(fs::read_to_string(&pending.accepted).unwrap(), snapshot(2));
+        assert_eq!(fs::read_to_string(&pending.new).unwrap(), snapshot(3));
+        let text = pending.describe(&TermOptions::default()).unwrap();
+        assert!(
+            text.starts_with("s/a.wave (changed)\nless:    a line\n\n"),
+            "{text}"
+        );
+
+        let image = wavesnap::render::document(&pump(2), &View::default()).text;
+        dir.write("s/a.svg", &image);
+        assert_eq!(pending.old_picture(), None);
+        pending.compared.as_mut().unwrap().is_unchecked = true;
+        assert_eq!((pending.status(), pending.has_old()), ("unchecked", false));
+        assert_eq!(pending.old_picture(), Some(("svg", image)));
+        dir.write("s/a.svg", "<svg/>");
+        assert_eq!(pending.old_picture(), None, "someone else's image");
     }
 
     #[test]

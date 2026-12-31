@@ -27,20 +27,23 @@
 //!
 //! Exit codes: 0 success, 1 `diff` found differences, 2 error.
 
+mod base;
 mod pending;
 mod report;
 mod review;
 mod tui;
 
 use std::io::{self, IsTerminal};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 use wavesnap::View;
 use wavesnap::render::{TermOptions, terminal, terminal_diff};
 
+use crate::base::Comparison;
 use crate::pending::{Pending, Problem, find, load, matching, workspace_root};
+use crate::review::Summary;
 
 /// Invoked as `cargo wavesnap ...`: cargo passes `wavesnap` as the first argument.
 #[derive(Parser)]
@@ -63,12 +66,20 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// List pending snapshots.
-    Pending,
+    Pending {
+        #[command(flatten)]
+        against: Against,
+        /// Fail if something is checked less than in the base.
+        #[arg(long, requires = "base")]
+        strict: bool,
+    },
     /// Review pending snapshots: an interactive view on a terminal, a prompt otherwise.
     Review {
         /// Use the prompt even on a terminal.
         #[arg(long)]
         plain: bool,
+        #[command(flatten)]
+        against: Against,
     },
     /// Accept pending snapshots whose path contains FILTER (all without FILTER).
     Accept { filter: Option<String> },
@@ -82,11 +93,46 @@ enum Command {
         /// Open it in the browser.
         #[arg(long)]
         open: bool,
+        #[command(flatten)]
+        against: Against,
+        /// Fail if something is checked less than in the base.
+        #[arg(long, requires = "base")]
+        strict: bool,
     },
     /// Draw a snapshot file.
     Show { file: PathBuf },
     /// Draw the differences between two snapshot files.
     Diff { old: PathBuf, new: PathBuf },
+}
+
+/// Another state of the project to compare with.
+#[derive(Args)]
+struct Against {
+    /// Compare with the snapshots where this branch started from REV, such as `main`, whatever the branch has
+    /// accepted since. Runs the tests, but changes no files of the project.
+    #[arg(long, value_name = "REV")]
+    base: Option<String>,
+    /// Arguments for `cargo test`, such as `--all-features`. With a filter for tests, the snapshots of the others
+    /// count as unchecked.
+    #[arg(last = true, requires = "base")]
+    test_args: Vec<String>,
+}
+
+impl Against {
+    /// `None` without `--base`.
+    fn compare(&self, root: &Path) -> Result<Option<Comparison>, String> {
+        let compare = |base: &String| base::compare(root, base, &self.test_args);
+        self.base.as_ref().map(compare).transpose()
+    }
+}
+
+/// With `strict`, a failure if something is checked less.
+fn code(comparison: &Comparison, strict: bool) -> ExitCode {
+    if strict && comparison.less().next().is_some() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 fn main() -> ExitCode {
@@ -107,38 +153,21 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<ExitCode, String> {
     let root = || cli.root.clone().unwrap_or_else(workspace_root);
-    let pending_in =
-        |root: &PathBuf| find(root).map_err(|e| format!("can't search `{}`: {e}", root.display()));
     let opts = term_options();
     match cli.command {
-        Command::Pending => {
-            list(&pending_in(&root())?);
-            Ok(ExitCode::SUCCESS)
-        }
-        Command::Review { plain } => {
-            let pending = pending_in(&root())?;
-            if pending.is_empty() {
-                println!("no pending snapshots");
+        Command::Pending { against, strict } => {
+            let root = root();
+            let Some(comparison) = against.compare(&root)? else {
+                list(&pending_in(&root)?);
                 return Ok(ExitCode::SUCCESS);
-            }
-            // The TUI on a terminal; single keys with --plain; lines when piped.
-            let term = console::Term::stdout();
-            let interactive = term.is_term() && io::stdin().is_terminal();
-            let result = if interactive && !plain {
-                tui::run(pending)
-            } else if interactive {
-                review::review(&pending, &mut review::Keys(term), &mut io::stdout(), &opts)
-            } else {
-                let mut lines = review::Lines(io::stdin().lock());
-                review::review(&pending, &mut lines, &mut io::stdout(), &opts)
             };
-            let summary = result.map_err(|e| e.to_string())?;
-            println!(
-                "\n{} accepted, {} rejected, {} skipped",
-                summary.accepted, summary.rejected, summary.skipped
-            );
-            Ok(ExitCode::SUCCESS)
+            for p in &comparison.pending {
+                println!("{:<9} {}", p.status(), p.shown);
+            }
+            print!("{}", comparison.summary());
+            Ok(code(&comparison, strict))
         }
+        Command::Review { plain, against } => review_all(&root(), plain, &against, &opts),
         Command::Accept { filter } => Ok(resolve(
             &pending_in(&root())?,
             filter.as_deref(),
@@ -151,21 +180,19 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             "rejected",
             Pending::reject,
         )),
-        Command::Report { output, open } => {
+        Command::Report {
+            output,
+            open,
+            against,
+            strict,
+        } => {
             let root = root();
-            let pending = pending_in(&root)?;
             let path = output.unwrap_or_else(|| root.join("target/wavesnap/report.html"));
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)
-                    .map_err(|e| format!("can't create `{}`: {e}", dir.display()))?;
-            }
-            std::fs::write(&path, report::report(&pending))
-                .map_err(|e| format!("can't write `{}`: {e}", path.display()))?;
-            println!("wrote {} ({} pending)", path.display(), pending.len());
+            let code = write_report(&root, &path, &against, strict)?;
             if open {
                 open_in_browser(&path)?;
             }
-            Ok(ExitCode::SUCCESS)
+            Ok(code)
         }
         Command::Show { file } => {
             let shown = file.display().to_string();
@@ -194,6 +221,91 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             Ok(ExitCode::FAILURE)
         }
     }
+}
+
+/// The pending snapshots of the project in `root`.
+fn pending_in(root: &Path) -> Result<Vec<Pending>, String> {
+    find(root).map_err(|e| format!("can't search `{}`: {e}", root.display()))
+}
+
+/// `cargo wavesnap review`.
+fn review_all(
+    root: &Path,
+    plain: bool,
+    against: &Against,
+    opts: &TermOptions,
+) -> Result<ExitCode, String> {
+    let comparison = against.compare(root)?;
+    let pending = match &comparison {
+        Some(comparison) => comparison.pending.clone(),
+        None => pending_in(root)?,
+    };
+    if let Some(comparison) = &comparison {
+        print!("{}", comparison.summary());
+    }
+    if pending.is_empty() {
+        if comparison.is_none() {
+            println!("no pending snapshots");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    // The TUI on a terminal; single keys with --plain; lines when piped.
+    let term = console::Term::stdout();
+    let interactive = term.is_term() && io::stdin().is_terminal();
+    let result = if interactive && !plain {
+        tui::run(pending)
+    } else if interactive {
+        review::review(&pending, &mut review::Keys(term), &mut io::stdout(), opts)
+    } else {
+        let mut lines = review::Lines(io::stdin().lock());
+        review::review(&pending, &mut lines, &mut io::stdout(), opts)
+    };
+    let summary = result.map_err(|e| e.to_string())?;
+    let Summary {
+        accepted,
+        rejected,
+        skipped,
+        wrong,
+    } = summary;
+    if comparison.is_some() {
+        println!("\n{accepted} ok, {rejected} not ok, {skipped} skipped");
+        for snapshot in wrong {
+            println!("not ok: {snapshot}");
+        }
+    } else {
+        println!("\n{accepted} accepted, {rejected} rejected, {skipped} skipped");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `cargo wavesnap report`.
+fn write_report(
+    root: &Path,
+    path: &Path,
+    against: &Against,
+    strict: bool,
+) -> Result<ExitCode, String> {
+    let comparison = against.compare(root)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("can't create `{}`: {e}", dir.display()))?;
+    }
+    let (page, count) = if let Some(comparison) = &comparison {
+        let count = format!("{} to look at", comparison.pending.len());
+        (report::comparison(comparison), count)
+    } else {
+        let pending = pending_in(root)?;
+        (
+            report::report(&pending),
+            format!("{} pending", pending.len()),
+        )
+    };
+    std::fs::write(path, page).map_err(|e| format!("can't write `{}`: {e}", path.display()))?;
+    if let Some(comparison) = &comparison {
+        print!("{}", comparison.summary());
+    }
+    println!("wrote {} ({count})", path.display());
+    Ok(comparison.map_or(ExitCode::SUCCESS, |comparison| code(&comparison, strict)))
 }
 
 /// Accepts or rejects the pending snapshots matching `filter`. One that fails doesn't stop the
@@ -240,7 +352,7 @@ fn list(pending: &[Pending]) {
 }
 
 /// Opens `path` with the system's default application.
-fn open_in_browser(path: &std::path::Path) -> Result<(), String> {
+fn open_in_browser(path: &Path) -> Result<(), String> {
     let mut command = if cfg!(target_os = "macos") {
         std::process::Command::new("open")
     } else if cfg!(windows) {

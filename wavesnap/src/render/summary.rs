@@ -200,7 +200,7 @@ pub(super) fn within_tolerance(
 /// The largest difference between the values of the signal within `spans`, with its unit. `None` if
 /// it isn't a number everywhere, or an int without a tolerance: that may be a step or a status word,
 /// where a distance means nothing.
-fn largest_difference(
+pub(crate) fn largest_difference(
     old: &Recording,
     new: &Recording,
     path: &str,

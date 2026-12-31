@@ -302,6 +302,12 @@ tested without a terminal.
 `report` writes one HTML file without external resources, which can be attached to a CI run. It can't
 accept anything, so it shows the commands.
 
+`--base REV` compares with the snapshots of another commit: the merge base of `REV` and `HEAD`. `git show` writes
+them to `target/wavesnap/base`, and `WAVESNAP_BASE` tells the tests to compare with those, and to write everything
+there. So it isn't another way to compare, and the project isn't touched. Each test also leaves what it has
+recorded (`.wave.checked`), even if it is the same. That tells which snapshots are still checked. A matching
+snapshot isn't written again when a tolerance changes, so only this shows a larger one.
+
 ## Tests
 
 - **Model test of the builder:** random operations, valid and invalid, run against the builder and a

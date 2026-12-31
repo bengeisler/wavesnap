@@ -10,7 +10,7 @@ pub(crate) mod builder;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use crate::signal::{Kind, SignalDecl, SignalId};
+use crate::signal::{Kind, SignalDecl, SignalId, Tolerance};
 use crate::time::{Tick, Timebase};
 use crate::value::{UNDEFINED, Value};
 
@@ -342,6 +342,20 @@ impl Recording {
     /// them. Snapshot files don't have an order, but pictures do.
     pub(crate) fn arranged_like(&self, other: &Recording) -> Recording {
         self.arranged(&other.signals, other.fields())
+    }
+
+    /// The same with these tolerances of signals and fields.
+    pub(crate) fn with_tolerances(&self, tolerance: impl Fn(&SignalDecl) -> Tolerance) -> Self {
+        let mut recording = self.clone();
+        let fields = recording.fields.as_mut().map(|fields| &mut fields.signals);
+        for decl in recording
+            .signals
+            .iter_mut()
+            .chain(fields.into_iter().flatten())
+        {
+            decl.tolerance = tolerance(decl);
+        }
+        recording
     }
 
     /// Only this signal, in these ticks: it has no value before them, and the recording ends after them.

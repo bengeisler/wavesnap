@@ -51,6 +51,10 @@ cargo install cargo-wavesnap
 
 On CI (`CI` is set) nothing is written: a missing or different snapshot just fails the test.
 
+To review a branch that someone else or an agent wrote, compare it with `main`:
+`cargo wavesnap review --base main`, or `report --base main` for a page to attach to a pull request. See
+[`cargo-wavesnap`](cargo-wavesnap#reviewing-a-branch).
+
 ## Crates
 
 - [`wavesnap`](wavesnap): recording, the `.wave` format, comparison, plots, tables, sequence diagrams,

@@ -7,7 +7,11 @@
 //!
 //! One line per item, with its fields separated by tabs.
 
+mod less;
+
 use std::ops::Range;
+
+pub use less::checks_less;
 
 use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::format::Snapshot;
