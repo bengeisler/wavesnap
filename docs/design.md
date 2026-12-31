@@ -145,8 +145,8 @@ There is no tolerance in time (an edge some ticks later).
 Accepted and new are drawn over each other, and the stretches where they differ are marked. That is how
 most tools for signals do it, and it is easier to grasp than any text.
 
-Below, one line per signal says where it differs, and numbers by how much at most: `temp: differs
-1500–1600 ms (by at most 0.1 °C)`. The lines are made from the data alone. So they name what the picture
+Below, one line per signal says where it differs, and measured values by how much at most: `temp:
+differs 1500–1600 ms (by at most 0.1 °C)`. The lines are made from the data alone. So they name what the picture
 can't show: 36.0 and 35.9 look the same in a curve.
 
 A tolerance is drawn as a band around the accepted curve, so it is visible where the new one leaves it. It

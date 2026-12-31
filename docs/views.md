@@ -263,7 +263,8 @@ et: differs 50–130 ms, 180–240 ms (by at most 50 ms)
 
 - One line per signal that differs. It says where to look, also in a long recording, and names signals
   that the picture doesn't show.
-- For numbers, it says by how much at most. In a curve, 36.0 and 35.9 look the same.
+- For reals and for ints with a tolerance, it says by how much at most. In a curve, 36.0 and 35.9 look
+  the same. Other ints may be step numbers or status words, where a distance means nothing.
 - A line names five stretches, then how many more there are and where the last one is.
 - Units, kinds, log entries, the end and the time per tick have their own lines: `temp: unit °C → K`.
 - With a tolerance, differences within it are left out. The image shows it as a band around the accepted

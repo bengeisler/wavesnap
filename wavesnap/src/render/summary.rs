@@ -3,10 +3,10 @@
 
 use std::ops::Range;
 
-use super::plot::{TimeLabels, kind_text, log_line, one_line, quoted, timebase_text};
+use super::plot::{TimeLabels, kind_text, log_line, one_line, quoted, same_type, timebase_text};
 use crate::diff::{Change, Diff, Note};
 use crate::recording::Recording;
-use crate::signal::SignalId;
+use crate::signal::Kind;
 use crate::time::{Tick, Timebase};
 use crate::value::{Value, format_fixed};
 
@@ -74,8 +74,9 @@ fn places(labels: &TimeLabels, spans: &[Range<Tick>]) -> String {
     }
 }
 
-/// The largest difference between the numbers of the signal within `spans`, with its unit. `None` if
-/// it isn't a number everywhere.
+/// The largest difference between the values of the signal within `spans`, with its unit. `None` if
+/// it isn't a number everywhere, or an int without a tolerance: that may be a step or a status word,
+/// where a distance means nothing.
 fn largest_difference(
     old: &Recording,
     new: &Recording,
@@ -83,8 +84,12 @@ fn largest_difference(
     spans: &[Range<Tick>],
 ) -> Option<String> {
     let (o, n) = (old.lookup(path)?, new.lookup(path)?);
-    let decimals = |w: &Recording, id: SignalId| w.decl(id).kind.decimals();
-    let (old_prec, new_prec) = (decimals(old, o)?, decimals(new, n)?);
+    let (old_decl, new_decl) = (old.decl(o), new.decl(n));
+    let exact_int = matches!(new_decl.kind, Kind::Int { .. }) && new_decl.tolerance == 0;
+    if exact_int || !same_type(old_decl, new_decl) {
+        return None;
+    }
+    let (old_prec, new_prec) = (old_decl.kind.decimals()?, new_decl.kind.decimals()?);
     let digits = old_prec.max(new_prec);
     // Fits: i64 times at most 10⁹.
     let scaled = |value: &Value, prec: u8| match value {
@@ -113,7 +118,7 @@ fn largest_difference(
         0 => most.to_string(),
         _ => format_fixed(i64::try_from(most).ok()?, digits),
     };
-    Some(match &new.decl(n).unit {
+    Some(match &new_decl.unit {
         Some(unit) => format!("{number} {}", one_line(unit)),
         None => number,
     })
@@ -273,9 +278,28 @@ mod tests {
             lines(&int(None, Some(1)), &bool),
             ["n: kind int u64 → bool", "n: differs ticks 1–3"]
         );
+        // An int may be a step number, unless it has a tolerance.
         assert_eq!(
-            lines(&int(None, Some(0)), &int(None, Some(u64::MAX))),
+            lines(&int(None, Some(0)), &int(None, Some(5))),
+            ["n: differs ticks 1–3"]
+        );
+        let raw = record(&|rec| {
+            let n = rec.int::<u64>("n");
+            rec.tolerance(n, 1);
+            rec.set(n, u64::MAX);
+        });
+        assert_eq!(
+            lines(&int(None, Some(0)), &raw),
             ["n: differs ticks 1–3 (by at most 18446744073709551615)"]
+        );
+        // An int is never equal to a real, not even 5 to 5.0.
+        let real = record(&|rec| {
+            let n = rec.real("n", 1);
+            rec.set(n, 5.0);
+        });
+        assert_eq!(
+            lines(&int(None, Some(5)), &real),
+            ["n: kind int u64 → real prec=1", "n: differs ticks 1–3"]
         );
         let none = record(&|_| ());
         assert_eq!(lines(&none, &bool), ["n: added"]);

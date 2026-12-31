@@ -17,5 +17,5 @@ gone removed    1 ┤
                   └┬───┬───┬───┬───
 tick               0   1   2   3
 a: kind int u8 → int u16
-a: differs ticks 1–3 (by at most 293)
+a: differs ticks 1–3
 gone: removed

@@ -29,6 +29,6 @@ expression: "screen(&mut app, 110, 30)"
             │                        └┬────┬────┬────┬────┬────┬────┬────┬────
             │tick                     0    5    10   15   20   25   30   35
             │pump.level @10  accepted 0  new 0
-            │pump.level: differs ticks 11–18 (by at most 80)
+            │pump.level: differs ticks 11–18
             │pump.on: differs ticks 10–13
 ? help  q quit  a/r/s accept/reject/skip  A/R all  j/k snapshot  ↑↓ signal  ←→ cursor  +/- zoom  n/N differenc

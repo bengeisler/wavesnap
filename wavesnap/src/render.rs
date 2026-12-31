@@ -316,7 +316,7 @@ pub fn terminal(recording: &Recording, view: &View, opts: &TermOptions) -> Strin
 ///     "                         └┬───┬───┬───┬───┬───┬───",
 ///     "tick                      0   2   4   6   8   10",
 ///     "pump.on: differs ticks 3–4",
-///     "pump.level: differs ticks 4–8 (by at most 50)",
+///     "pump.level: differs ticks 4–8",
 ///     "pump.state: differs ticks 3–4",
 /// ]);
 /// ```

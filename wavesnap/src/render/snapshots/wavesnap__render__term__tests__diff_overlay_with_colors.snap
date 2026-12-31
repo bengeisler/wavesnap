@@ -25,6 +25,6 @@ pump.state                        Run ┤          [d]⡖⠒⠒⠒[/]⡖⠒⠒�
                                       └[d]┬─────────┬─────────┬───[/]
 ms (10ms/cycle)                        0         50        100
 pump.on: differs 30–50 ms
-pump.level: differs 40–120 ms (by at most 80)
+pump.level: differs 40–120 ms
 pump.pressure: differs 30–50 ms (by at most 1.50 bar)
 pump.state: differs 30–70 ms
