@@ -1870,6 +1870,7 @@ mod tests {
             rec.set(lamp, on);
             rec.message_with("a", "b", "open", &position, |s, p| {
                 s.field("position", *p).unit("%").tolerance(2);
+                s.field("code", 7_u8);
             });
             rec.finish()
         };
@@ -1931,10 +1932,15 @@ mod tests {
         assert!(folded(80).contains("⋯ 1 row") && !folded(80).contains("position"));
         let ascii =
             grid(&record(2.0, true, 83), &view).terminal(&TermOptions::default().ascii(true));
-        assert!(ascii.plots.join("\n").contains("position 80 > 83 % (~2) !"));
+        assert!(
+            ascii
+                .plots
+                .join("\n")
+                .contains("position 80 > 83 % (~2) !  code 7 ")
+        );
         let (text, differs) = texts(83);
         assert!(
-            text.contains("position 80 → 83 % (±2) ✗") && differs,
+            text.contains("position 80 → 83 % (±2) ✗  code 7 ") && differs,
             "{text}"
         );
     }
