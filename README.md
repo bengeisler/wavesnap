@@ -57,8 +57,9 @@ To review a branch that someone else or an agent wrote, compare it with `main`:
 
 ## Example
 
-[Tests of a servo axis](examples/servo), with everything that wavesnap can draw. Smaller ones are in the
-[documentation](https://docs.rs/wavesnap/latest/wavesnap/examples/): timers, a PID controller, SPI and more.
+[`examples/servo`](examples/servo) tests a servo axis from power-on to standstill, and shows what the pictures look like
+when something goes wrong. The [documentation](https://docs.rs/wavesnap/latest/wavesnap/examples/) has smaller
+examples, such as timers, a PID controller and SPI.
 
 ## Crates
 
