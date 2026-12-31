@@ -54,6 +54,7 @@ use crate::view::{Interpolation, Look, Radix, Scale, one_line};
 ///     "0         Idle   ░░░░░░░░░░ 0",
 ///     "1         Fill   ███████░░░ … 7",
 ///     "3         Drain  ███████░░░ 7",
+///     "4         ■",
 ///     "shown in part: level",
 /// ]);
 /// ```
@@ -296,7 +297,8 @@ pub struct Row {
 }
 
 impl Row {
-    /// When the section starts. The column is called `@`.
+    /// When the section starts. The column is called `@`. If there is one with times, wavesnap adds a last
+    /// row for the end of the recording.
     pub fn start(&mut self) {
         self.blocks.push(Block::Start);
     }
@@ -307,8 +309,7 @@ impl Row {
         self.blocks.push(Block::After);
     }
 
-    /// How long the section lasts. The last one goes on to the end of the recording. The column is
-    /// called `for`.
+    /// How long the section lasts. The column is called `for`.
     pub fn duration(&mut self) {
         self.blocks.push(Block::Duration);
     }

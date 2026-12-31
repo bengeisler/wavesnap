@@ -29,6 +29,10 @@ const MAX_ROWS: usize = 100;
 /// Rows shown before and after one that differs, in the terminal.
 const CONTEXT: usize = 2;
 
+/// Marks the end of the recording in a table. Next to messages, the lines of their participants end.
+const END: &str = "■";
+const ASCII_END: &str = "#";
+
 /// The heading of the time since the row before, and what it is without Unicode.
 const DELTA: &str = "Δ";
 const ASCII_DELTA: &str = "dt";
@@ -97,7 +101,7 @@ pub(super) struct Cell {
 impl Cell {
     /// Whether it says when a row starts, which is never compared.
     pub(super) fn is_start(&self) -> bool {
-        self.data == Data::Start
+        matches!(self.data, Data::Start | Data::End)
     }
 }
 
@@ -107,8 +111,12 @@ enum Data {
     Start,
     /// How long after the one before it starts.
     After,
-    /// How long it lasts; the last one goes on to the end.
+    /// How long it lasts.
     Duration,
+    /// How far the end is from the last row. See [`Ends`].
+    ToEnd,
+    /// When the end is.
+    End,
     /// The value at this tick, and whether the signal has others in the section.
     Value(SignalId, Tick, bool),
     /// Not a value of the recording.
@@ -135,6 +143,8 @@ struct SideRow<'a> {
     key: String,
     blocks: Vec<Block>,
     message: Option<SideMessage<'a>>,
+    /// Not a row of the representation, but the end of the recording.
+    is_end: bool,
 }
 
 struct SideMessage<'a> {
@@ -173,6 +183,7 @@ impl<'a> Side<'a> {
                     key,
                     blocks,
                     message,
+                    is_end: false,
                 });
             };
             // Nothing to show, such as the time before the first message.
@@ -198,6 +209,24 @@ impl<'a> Side<'a> {
                 );
             }
         }
+        // The end has the time columns of the other rows. Without any, it can't be shown.
+        let is_time = |b: &&Block| matches!(b, Block::Start | Block::After | Block::Duration);
+        let mut times: Vec<Block> = Vec::new();
+        for block in rows.iter().flat_map(|row| &row.blocks).filter(is_time) {
+            if !times.iter().any(|b| Column::of(b) == Column::of(block)) {
+                times.push(block.clone());
+            }
+        }
+        if let Some(last) = rows.last().filter(|_| !times.is_empty()) {
+            rows.push(SideRow {
+                ticks: w.end()..w.end(),
+                after: w.end().0.saturating_sub(last.ticks.start.0),
+                key: "(end)".to_owned(),
+                blocks: times,
+                message: None,
+                is_end: true,
+            });
+        }
         Side {
             w,
             view,
@@ -215,9 +244,32 @@ impl<'a> Side<'a> {
             .collect()
     }
 
+    /// The rows of the representation, without the end.
+    fn own_rows(&self) -> impl Iterator<Item = &SideRow<'a>> {
+        self.rows.iter().filter(|row| !row.is_end)
+    }
+
+    /// Whether each row has this block.
+    fn all_have(&self, is_it: fn(&Block) -> bool) -> bool {
+        self.own_rows().all(|row| row.blocks.iter().any(is_it))
+    }
+
     /// Whether each row says how long after the one before it starts.
-    fn is_timed(&self) -> bool {
-        (self.rows.iter()).all(|row| row.blocks.iter().any(|b| matches!(b, Block::After)))
+    fn has_after(&self) -> bool {
+        self.all_have(|b| matches!(b, Block::After))
+    }
+
+    fn has_durations(&self) -> bool {
+        self.all_have(|b| matches!(b, Block::Duration))
+    }
+
+    /// Whether a cell says how far the end is from the last row.
+    fn shows_distance(&self) -> bool {
+        self.rows.iter().rev().take(2).any(|row| {
+            let in_end = |b: &Block| matches!(b, Block::After) && row.is_end;
+            let in_last = |b: &Block| matches!(b, Block::Duration) && !row.is_end;
+            row.blocks.iter().any(|b| in_end(b) || in_last(b))
+        })
     }
 
     /// The columns of all rows, in the order in which they appear.
@@ -232,17 +284,54 @@ impl<'a> Side<'a> {
     /// The cells of row `i`; `None` where it has no such block.
     fn cells(&self, i: usize, columns: &[Column]) -> Vec<Option<Cell>> {
         let row = &self.rows[i];
+        if row.is_end {
+            return self.end_cells(row, columns);
+        }
         columns
             .iter()
             .map(|column| {
                 (row.blocks.iter())
                     .find(|b| Column::of(b).as_ref() == Some(column))
-                    .map(|b| self.cell(b, row, i + 1 == self.rows.len()))
+                    .map(|b| self.cell(b, row))
             })
             .collect()
     }
 
-    fn cell(&self, block: &Block, row: &SideRow, last_row: bool) -> Cell {
+    /// The cells of the end. In a text, its symbol stands in the column of durations, or else in the first
+    /// one that isn't a time.
+    fn end_cells(&self, row: &SideRow, columns: &[Column]) -> Vec<Option<Cell>> {
+        let is_time = |c: &Column| matches!(c, Column::Start | Column::After);
+        let symbol = (columns.iter().position(|c| *c == Column::Duration))
+            .or_else(|| columns.iter().position(|c| !is_time(c)))
+            .filter(|_| self.view.output() == Output::Text);
+        columns
+            .iter()
+            .enumerate()
+            .map(|(i, column)| {
+                let has = |b: &Block| Column::of(b).as_ref() == Some(column);
+                match column {
+                    Column::Start if row.blocks.iter().any(has) => {
+                        let cell = self.cell(&Block::Start, row);
+                        Some(Cell {
+                            data: Data::End,
+                            ..cell
+                        })
+                    }
+                    Column::After if row.blocks.iter().any(has) => Some(Cell {
+                        text: self.length(row.after),
+                        data: Data::ToEnd,
+                    }),
+                    _ if Some(i) == symbol => Some(Cell {
+                        text: END.to_owned(),
+                        data: Data::Other,
+                    }),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    fn cell(&self, block: &Block, row: &SideRow) -> Cell {
         let ticks = &row.ticks;
         let text = |text: String| Cell {
             text,
@@ -261,13 +350,14 @@ impl<'a> Side<'a> {
                 text: self.length(row.after),
                 data: Data::After,
             },
-            Block::Duration => {
-                let length = (!last_row).then(|| ticks.end.0 - ticks.start.0);
-                Cell {
-                    text: length.map_or("to the end".to_owned(), |l| self.length(l)),
-                    data: Data::Duration,
-                }
-            }
+            Block::Duration => Cell {
+                text: self.length(ticks.end.0 - ticks.start.0),
+                data: if ticks.end == self.w.end() {
+                    Data::ToEnd
+                } else {
+                    Data::Duration
+                },
+            },
             Block::Value(signal) => self.value(signal, ticks, false, |value, partial| {
                 if partial {
                     format!("{value} …")
@@ -341,9 +431,9 @@ impl<'a> Side<'a> {
     fn complete(&self, columns: &[Column]) -> HashSet<&'a str> {
         let mut complete: HashSet<&str> =
             (self.w.signals().iter()).map(|d| d.path.as_str()).collect();
-        for i in 0..self.rows.len() {
+        for (i, row) in self.rows.iter().enumerate().filter(|(_, row)| !row.is_end) {
             let cells = self.cells(i, columns);
-            let timed = cells.iter().flatten().any(|c| c.data == Data::Duration);
+            let timed = row.blocks.iter().any(|b| matches!(b, Block::Duration));
             let whole: HashSet<&str> = (cells.iter().flatten())
                 .filter_map(|c| match c.data {
                     Data::Value(id, _, false) => Some(self.w.decl(id).path.as_str()),
@@ -434,6 +524,8 @@ pub(super) struct Line {
     pub(super) mark: Mark,
     pub(super) cells: Vec<Shown>,
     pub(super) arrow: Option<Arrow>,
+    /// The end of the recording.
+    pub(super) is_end: bool,
 }
 
 impl Line {
@@ -441,6 +533,41 @@ impl Line {
         self.mark != Mark::Same
             || self.cells.iter().any(|c| matches!(c, Shown::Differs(..)))
             || self.arrow.as_ref().is_some_and(Arrow::differs)
+    }
+}
+
+/// How the ends of two recordings compare. They are alike if they are at the same time, as many tests run
+/// for a fixed number of ticks, or as long after the last row. The latter only counts if the rows show all
+/// times, so that it is marked why the end is at another one.
+#[derive(Debug, Clone, Copy)]
+struct Ends {
+    alike: bool,
+    /// Whether the cells with the distance are marked if they aren't, or else the time.
+    mark_distance: bool,
+    /// Whether what isn't alike has a cell at all.
+    shown: bool,
+}
+
+impl Ends {
+    fn of(a: &Side, b: &Side) -> Self {
+        let distance = |side: &Side| side.rows.last().map(|row| row.after);
+        let same_distance = distance(a) == distance(b);
+        let timed = (a.has_after() && b.has_after()) || (a.has_durations() && b.has_durations());
+        let mark_distance = !same_distance && a.shows_distance() && b.shows_distance();
+        let has_time = |side: &Side| {
+            let end = side.rows.last().filter(|row| row.is_end);
+            end.is_some_and(|row| row.blocks.iter().any(|b| matches!(b, Block::Start)))
+        };
+        let alike = a.w.end() == b.w.end() || (timed && same_distance);
+        Ends {
+            alike,
+            mark_distance,
+            // Without any rows, there is none for the end either.
+            shown: [a, b]
+                .iter()
+                .all(|side| side.rows.last().is_some_and(|row| row.is_end))
+                && (alike || mark_distance || (has_time(a) && has_time(b))),
+        }
     }
 }
 
@@ -546,7 +673,7 @@ fn visible<'a>(
     // Neither does a message with an arrow. That it is only late shows in the time after the one before,
     // of this one or an earlier one.
     let (in_a, in_b) = (a.messages(), b.messages());
-    let timed = a.is_timed() && b.is_timed() && differs;
+    let timed = a.has_after() && b.has_after() && differs;
     let messages = (diff.messages.iter().enumerate())
         .filter(|(_, m)| match m {
             MessageDiff::Removed(i) => in_a.contains(i),
@@ -558,7 +685,11 @@ fn visible<'a>(
         })
         .map(|(k, _)| k)
         .collect();
-    Visible { signals, messages }
+    Visible {
+        signals,
+        messages,
+        end: false,
+    }
 }
 
 impl Grid {
@@ -570,6 +701,7 @@ impl Grid {
         let lines = (0..side.rows.len())
             .map(|i| Line {
                 mark: Mark::Same,
+                is_end: side.rows[i].is_end,
                 arrow: (side.rows[i].message.as_ref())
                     .and_then(|m| arrow(None, Some((&side, m)), &who, &names)),
                 cells: (side.cells(i, &columns).into_iter())
@@ -631,21 +763,17 @@ impl Grid {
         let (old_cells, new_cells) = (cells(&a), cells(&b));
         let names = Names::new(view, vec![old, new]);
         let who = participants(&[&b, &a]);
-        // How many fields of two messages are the same.
-        let equal_fields = |i: usize, j: usize| -> usize {
-            let (Some(x), Some(y)) = (&a.rows[i].message, &b.rows[j].message) else {
-                return 0;
-            };
-            let same = |(od, ov): &(&SignalDecl, &Value)| {
-                (y.fields.iter()).any(|(nd, nv)| nd.path == od.path && same_value(ov, od, nv, nd))
-            };
-            x.fields.iter().filter(|field| same(field)).count()
+        let compare = Compare {
+            old,
+            new,
+            ends: Ends::of(&a, &b),
         };
-        let same = |x: &Option<Cell>, y: &Option<Cell>| same_cell(old, new, x.as_ref(), y.as_ref());
+        let same = |x: &Option<Cell>, y: &Option<Cell>| compare.same(x.as_ref(), y.as_ref());
         let pairs = align(a.rows.len(), b.rows.len(), |i, j| {
             (a.rows[i].key == b.rows[j].key).then(|| {
                 let equal = old_cells[i].iter().zip(&new_cells[j]);
-                equal.filter(|(x, y)| same(x, y)).count() + equal_fields(i, j)
+                // What a message says counts more than when it was sent.
+                equal.filter(|(x, y)| same(x, y)).count() + 2 * equal_fields(&a.rows[i], &b.rows[j])
             })
         });
         let old_message = |i: usize| a.rows[i].message.as_ref().map(|m| (&a, m));
@@ -653,6 +781,7 @@ impl Grid {
         let one_sided = |mark, cells: &[Option<Cell>], arrow| Line {
             mark,
             arrow,
+            is_end: false,
             cells: (cells.iter().cloned())
                 .map(|c| c.map_or(Shown::Nothing, Shown::Same))
                 .collect(),
@@ -674,6 +803,7 @@ impl Grid {
                 }
                 Pair::Both(i, j) => Line {
                     mark: Mark::Same,
+                    is_end: b.rows[j].is_end,
                     arrow: arrow(old_message(i), new_message(j), &who, &names),
                     cells: (old_cells[i].iter().zip(&new_cells[j]))
                         .map(|(x, y)| match y {
@@ -686,7 +816,10 @@ impl Grid {
             })
             .collect();
         let differs = lines.iter().any(Line::differs);
-        let visible = visible(&a, &b, &columns, diff, differs);
+        let visible = Visible {
+            end: compare.ends.shown,
+            ..visible(&a, &b, &columns, diff, differs)
+        };
         let mut notes = summary(old, new, diff, &visible);
         notes.extend(legend(view));
         let headings = (columns.iter())
@@ -832,33 +965,6 @@ impl Grid {
 
     /// For the terminal. In a table of differences, only rows near one that differs.
     pub(super) fn terminal(&self, opts: &TermOptions) -> Drawing {
-        let paint = |text: &str, code: &str| {
-            if opts.color {
-                format!("\x1b[{code}m{text}\x1b[0m")
-            } else {
-                text.to_owned()
-            }
-        };
-        let arrow = if opts.ascii { "->" } else { "→" };
-        // The width a cell takes, and what is written, which may have colors.
-        let written = |cell: &Shown, mark: Mark| -> (usize, String) {
-            let width = |s: &str| s.chars().count();
-            match (cell, mark) {
-                (Shown::Nothing, _) => (0, String::new()),
-                (Shown::Same(cell), mark) => {
-                    let text = match mark {
-                        Mark::Same => cell.text.clone(),
-                        Mark::Gone => paint(&cell.text, OLD),
-                        Mark::New => paint(&cell.text, NEW),
-                    };
-                    (width(&cell.text), text)
-                }
-                (Shown::Differs(old, new), _) => (
-                    width(old) + width(new) + width(arrow) + 2,
-                    format!("{} {arrow} {}", paint(old, OLD), paint(new, NEW)),
-                ),
-            }
-        };
         let shown = self.shown_lines(opts.context);
         let mut rows: Vec<Vec<(usize, String)>> = vec![
             (self.headings.iter())
@@ -868,7 +974,10 @@ impl Grid {
         ];
         rows.extend(shown.iter().map(|&i| {
             let line = &self.lines[i];
-            line.cells.iter().map(|c| written(c, line.mark)).collect()
+            line.cells
+                .iter()
+                .map(|c| written(c, line.mark, opts))
+                .collect()
         }));
         let widths: Vec<usize> = (0..self.headings.len())
             .map(|c| rows.iter().map(|row| row[c].0).max().unwrap_or(0))
@@ -908,7 +1017,11 @@ impl Grid {
             let line = &self.lines[i];
             let mut start = format(sign(line.mark), &row);
             let arrow = line.arrow.as_ref();
-            let drawn = arrow.map_or_else(Vec::new, |a| layout.lines(a, line.mark, opts));
+            let drawn = match arrow {
+                Some(arrow) => layout.lines(arrow, line.mark, opts),
+                None if line.is_end => layout.end(opts),
+                None => Vec::new(),
+            };
             if drawn.is_empty() {
                 plots.push(start.trim_end().to_owned());
             }
@@ -940,10 +1053,43 @@ impl Grid {
             let to = (i + CONTEXT + 1).min(self.lines.len());
             self.lines[from..to].iter().any(Line::differs)
         };
-        (0..self.lines.len())
+        let mut shown: Vec<usize> = (0..self.lines.len())
             .filter(|&i| all || !self.is_diff || near(i))
             .take(if all { usize::MAX } else { MAX_ROWS })
-            .collect()
+            .collect();
+        // Always how far it goes.
+        let end = self.lines.iter().position(|line| line.is_end);
+        shown.extend(end.filter(|end| !shown.contains(end)));
+        shown
+    }
+}
+
+/// The width a cell takes in the terminal, and what is written, which may have colors.
+fn written(cell: &Shown, mark: Mark, opts: &TermOptions) -> (usize, String) {
+    let paint = |text: &str, code: &str| {
+        if opts.color {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_owned()
+        }
+    };
+    let arrow = if opts.ascii { "->" } else { "→" };
+    let width = |s: &str| s.chars().count();
+    match (cell, mark) {
+        (Shown::Nothing, _) => (0, String::new()),
+        (Shown::Same(cell), _) if cell.text == END && opts.ascii => (1, ASCII_END.to_owned()),
+        (Shown::Same(cell), mark) => {
+            let text = match mark {
+                Mark::Same => cell.text.clone(),
+                Mark::Gone => paint(&cell.text, OLD),
+                Mark::New => paint(&cell.text, NEW),
+            };
+            (width(&cell.text), text)
+        }
+        (Shown::Differs(old, new), _) => (
+            width(old) + width(new) + width(arrow) + 2,
+            format!("{} {arrow} {}", paint(old, OLD), paint(new, NEW)),
+        ),
     }
 }
 
@@ -974,24 +1120,47 @@ ins{color:var(--ws-fresh);background:color-mix(in srgb,var(--ws-fresh) 12%,trans
 tr.gone del,tr.fresh ins{padding:0;background:none;font-weight:400;text-decoration:none}\
 .muted ins{margin-left:12px}";
 
-/// Whether two cells of matched rows show the same. Values may differ by the tolerance.
-fn same_cell(old: &Recording, new: &Recording, x: Option<&Cell>, y: Option<&Cell>) -> bool {
-    let (x, y) = match (x, y) {
-        (None, None) => return true,
-        (Some(x), Some(y)) => (x, y),
-        _ => return false,
-    };
-    match (&x.data, &y.data) {
-        (Data::Start, Data::Start) => true,
-        (Data::Value(old_id, from, old_more), Data::Value(new_id, to, new_more)) => {
-            let (od, nd) = (old.decl(*old_id), new.decl(*new_id));
-            let (a, b) = (old.value_at(*old_id, *from), new.value_at(*new_id, *to));
-            // With a tolerance, further values may be noise.
-            let more = old_more == new_more || nd.tolerance > 0;
-            more && same_type(od, nd) && same_value(a, od, b, nd)
+/// Compares the cells of matched rows.
+struct Compare<'a> {
+    old: &'a Recording,
+    new: &'a Recording,
+    ends: Ends,
+}
+
+impl Compare<'_> {
+    /// Whether two cells show the same. Values may differ by the tolerance.
+    fn same(&self, x: Option<&Cell>, y: Option<&Cell>) -> bool {
+        let (x, y) = match (x, y) {
+            (None, None) => return true,
+            (Some(x), Some(y)) => (x, y),
+            _ => return false,
+        };
+        match (&x.data, &y.data) {
+            (Data::Start, Data::Start) => true,
+            (Data::ToEnd, Data::ToEnd) => self.ends.alike || !self.ends.mark_distance,
+            (Data::End, Data::End) => self.ends.alike || self.ends.mark_distance,
+            (Data::Value(old_id, from, old_more), Data::Value(new_id, to, new_more)) => {
+                let (od, nd) = (self.old.decl(*old_id), self.new.decl(*new_id));
+                let a = self.old.value_at(*old_id, *from);
+                let b = self.new.value_at(*new_id, *to);
+                // With a tolerance, further values may be noise.
+                let more = old_more == new_more || nd.tolerance > 0;
+                more && same_type(od, nd) && same_value(a, od, b, nd)
+            }
+            _ => x == y,
         }
-        _ => x == y,
     }
+}
+
+/// How many fields of the messages of two rows are the same.
+fn equal_fields(x: &SideRow, y: &SideRow) -> usize {
+    let (Some(x), Some(y)) = (&x.message, &y.message) else {
+        return 0;
+    };
+    let same = |(od, ov): &(&SignalDecl, &Value)| {
+        (y.fields.iter()).any(|(nd, nv)| nd.path == od.path && same_value(ov, od, nv, nd))
+    };
+    x.fields.iter().filter(|field| same(field)).count()
 }
 
 /// Text that Markdown shows as it is, on one line.
@@ -1083,12 +1252,127 @@ mod tests {
                 "300     800 → 1000  Fill   1      0",
                 "1300    1000        Heat   0      1",
                 "2300    400         Drain  0      0 → 1",
-                "2700    to the end  Idle   0      0",
+                "2700    500         Idle   0      0",
+                "3200    ■",
                 // Not in the table, so it is named here.
                 "level: differs 1100–1300 ms (by at most 4.0 l)",
             ]
         );
         insta::assert_snapshot!("tank_diff.html", grid.html());
+    }
+
+    /// The end differs if it is at another time and at another distance from the last row.
+    #[test]
+    fn the_end_is_a_row_of_its_own() {
+        let table = View::of(Table::of(["step"]));
+        let lines = |a, b| {
+            let mut lines = terminal(&grid(&two_steps(4, 6), &two_steps(a, b), &table));
+            lines.remove(0);
+            lines
+        };
+        assert_eq!(lines(4, 6), ["⋯ 2 rows", "10        ■"]);
+        // A test that runs for a fixed time: the last step only is shorter because A is longer.
+        assert_eq!(
+            lines(5, 5),
+            [
+                "0         4 → 5       A",
+                "5         5           B",
+                "10        ■"
+            ]
+        );
+        // All of it is later.
+        assert_eq!(
+            lines(5, 6),
+            [
+                "0         4 → 5       A",
+                "5         6           B",
+                "11        ■"
+            ]
+        );
+        // The end alone is another one.
+        assert_eq!(
+            lines(4, 8),
+            [
+                "0         4           A",
+                "4         6 → 8       B",
+                "12        ■"
+            ]
+        );
+    }
+
+    /// Steps `A` and `B` with their lengths in ticks.
+    fn two_steps(a: u64, b: u64) -> Recording {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let step = rec.enumeration("step", ["A", "B"]);
+        rec.set(step, "A");
+        rec.tick(a);
+        rec.set(step, "B");
+        rec.tick(a + b - 1);
+        rec.finish()
+    }
+
+    /// If the rows don't show all times, a different end is marked itself, or has a line below.
+    #[test]
+    fn the_end_is_never_hidden() {
+        /// The first row has these cells as well.
+        #[derive(Debug)]
+        struct Times(fn(&mut Row));
+        impl Representation for Times {
+            fn sections(&self, recording: &Recording) -> Vec<Cut> {
+                recording.cuts_at_changes(["step"])
+            }
+            fn draw(&self, section: &Section, row: &mut Row) {
+                if section.start() == Tick(0) {
+                    self.0(row);
+                }
+                row.value("step");
+            }
+        }
+        let lines = |new: &Recording, view: &View| {
+            let mut lines = terminal(&grid(&two_steps(4, 6), new, view));
+            lines.remove(0);
+            lines
+        };
+        let (longer, later) = (two_steps(4, 8), two_steps(5, 6));
+        let only_start = View::of(Times(Row::start));
+        assert_eq!(
+            lines(&longer, &only_start),
+            ["0         A", "          B", "10 → 12   ■"]
+        );
+        assert_eq!(
+            lines(&later, &only_start),
+            [
+                "0         A",
+                "          B",
+                "10 → 11   ■",
+                "step: differs tick 4"
+            ]
+        );
+        // Only the first row says how long after the one before it starts, so nothing else says why the
+        // end is later.
+        let some = View::of(Times(|row| {
+            row.start();
+            row.after();
+        }));
+        assert_eq!(
+            lines(&later, &some)[2..],
+            ["10 → 11   6         ■", "step: differs tick 4"]
+        );
+        // The last row doesn't say how long it lasts.
+        let some = View::of(Times(|row| {
+            row.start();
+            row.duration();
+        }));
+        assert_eq!(lines(&longer, &some)[2], "10 → 12   ■");
+        // Not even when it starts: then the end has a line below.
+        let first = View::of(Times(Row::duration));
+        assert_eq!(
+            lines(&longer, &first).last().unwrap(),
+            "end: 10 ticks → 12 ticks"
+        );
+        // Without any time, there is no row for the end.
+        let notes = lines(&longer, &View::of(Times(|_| ())));
+        assert_eq!(notes.last().unwrap(), "end: 10 ticks → 12 ticks");
     }
 
     /// Without their units, 3 ticks would look like 3 ms.
@@ -1108,9 +1392,10 @@ mod tests {
         assert_eq!(
             terminal(&grid(&old, &new, &View::of(Table::of(["on"])))),
             [
-                "@     for             on",
-                "0 ms  3 ticks → 3 ms  0",
-                "3 ms  to the end      1",
+                "@      for             on",
+                "0 ms   3 ticks → 3 ms  0",
+                "3 ms   8 ms            1",
+                "11 ms  ■",
                 "timebase: tick → cycle (1ms)",
             ]
         );
@@ -1146,7 +1431,8 @@ mod tests {
                 "  0         1           A",
                 "- 1         1           B",
                 "+ 1         1           C",
-                "  2         to the end  D",
+                "  2         1           D",
+                "  3         ■",
             ]
         );
         let html = grid.html();
@@ -1158,7 +1444,7 @@ mod tests {
             "- \x1b[31m1\x1b[0m         \x1b[31m1\x1b[0m           \x1b[31mB\x1b[0m"
         );
         let ascii = grid.terminal(&TermOptions::default().ascii(true));
-        assert_eq!((ascii.lanes.len(), ascii.plots.len()), (1, 4));
+        assert_eq!((ascii.lanes.len(), ascii.plots.len()), (1, 5));
     }
 
     /// Every block of a text.
@@ -1205,6 +1491,7 @@ mod tests {
                 "@ [tick]  n    n    n               remark",
                 "0         1 …  … 3  ███░░░░░░░ … 3",
                 "4         12   12   ██████████ 12   b",
+                "6         ■",
                 "shown in part: n",
             ]
         );
@@ -1278,6 +1565,7 @@ mod tests {
                 "                    |---------->|",
                 "0                   |   three   |",
                 "                    |<----------|",
+                "6                   +           +",
                 "shown in part: step",
                 "not shown: 1 message",
             ]
@@ -1286,11 +1574,35 @@ mod tests {
         more.push((6, "c", "a", "elsewhere"));
         assert_eq!(text(&sent(&more)).last().unwrap(), "not shown: 2 messages");
         // All of them have an arrow.
-        assert_eq!(text(&sent(&messages[..3])).len(), 8);
+        assert_eq!(text(&sent(&messages[..3])).len(), 9);
         // A text lists them instead.
         let table = Grid::of_recording(&sent(&messages), &View::of(Table::of(["step"])));
         assert_eq!(table.notes[0], "1 tick  a -> b: one");
         assert_eq!(table.notes.len(), 4);
+    }
+
+    /// Of two messages with the same name, the one with the same fields stays.
+    #[test]
+    fn arrows_are_matched_by_their_fields() {
+        let sent = |positions: &[u8]| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            for (t, position) in (0..).zip(positions) {
+                rec.tick(t);
+                rec.message_with("a", "b", "open", position, |s, p| {
+                    s.field("position", *p);
+                    s.field("mode", 1_u8);
+                });
+            }
+            rec.finish()
+        };
+        let marks = |old: &[u8], new: &[u8]| -> Vec<Mark> {
+            let grid = grid(&sent(old), &sent(new), &View::of(crate::Sequence::all()));
+            let arrows = grid.lines.iter().filter(|line| !line.is_end);
+            arrows.map(|line| line.mark).collect()
+        };
+        assert_eq!(marks(&[80, 50], &[50]), [Mark::Gone, Mark::Same]);
+        assert_eq!(marks(&[80, 50], &[80]), [Mark::Same, Mark::Gone]);
+        assert_eq!(marks(&[50], &[80, 50]), [Mark::New, Mark::Same]);
     }
 
     /// A message needs no line of its own exactly if its arrow shows what differs.
@@ -1413,8 +1725,8 @@ mod tests {
         };
         let view = View::of(Table::of(["n", "x"]));
         let whole = terminal(&Grid::of_recording(&record(None), &view));
-        assert_eq!(whole.len(), 1 + MAX_ROWS + 1);
-        assert_eq!(whole.last().unwrap(), "⋯ 50 rows");
+        assert_eq!(whole.len(), 1 + MAX_ROWS + 2);
+        assert_eq!(whole[whole.len() - 2..], ["⋯ 50 rows", "150       ■"]);
         let near = terminal(&grid(&record(None), &record(Some(70)), &view));
         assert_eq!(
             near,
@@ -1427,6 +1739,7 @@ mod tests {
                 "71        1           71  0",
                 "72        1           72  0",
                 "⋯ 77 rows",
+                "150       ■",
             ]
         );
         let all = TermOptions::default().context(true);
@@ -1435,7 +1748,7 @@ mod tests {
                 .terminal(&all)
                 .plots
                 .len(),
-            150
+            151
         );
         let near = terminal(&grid(&record(None), &record(Some(3)), &view));
         assert_eq!(
@@ -1529,6 +1842,10 @@ mod tests {
             }
             if !d.is_empty() {
                 prop_assert!(marked || !grid.notes.is_empty());
+            }
+            if d.end.is_some() {
+                let named = grid.notes.iter().any(|n| n.starts_with("end: "));
+                prop_assert!(marked || named, "the end");
             }
         }
 

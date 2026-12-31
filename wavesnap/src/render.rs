@@ -10,12 +10,15 @@
 //! 0       300         Idle   0
 //! 300     800 → 1000  Fill   0
 //! 1300    400         Drain  0 → 1
+//! 1700    ■
 //! ```
 //!
 //! - As a file, it is Markdown, and its differences are an HTML page.
 //! - **Diffs:** rows are matched by their [key](crate::Cut), and cells that differ show the accepted
 //!   and the new value. When a row starts is not compared: if one takes longer, all later ones start
 //!   later. Rows that are gone have a `-` in front and are red, new ones a `+` and are green.
+//! - `■` is the end of the recording. It is the same if it is at the same time or as long after the last row
+//!   as before: many tests run for a fixed time, and if one step takes longer, the last one is shorter.
 //! - Below stand the signals that differ, unless the table shows all their values.
 //! - The terminal shows at most 100 rows, and in a diff only those near a difference. It says how many
 //!   it leaves out.
@@ -553,7 +556,8 @@ impl Document {
 /// | @ \\[tick\\] | for \\[tick\\] | pump.on |
 /// |---|---|---|
 /// | 0 | 3 | 0 |
-/// | 3 | to the end | 1 |
+/// | 3 | 1 | 1 |
+/// | 4 | ■ |  |
 /// ");
 /// ```
 #[must_use]

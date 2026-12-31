@@ -284,6 +284,15 @@ impl Layout {
         canvas.finish(false)
     }
 
+    /// Where the recording ends: so do the lines of the participants, if there are any.
+    pub(super) fn end(&self, opts: &TermOptions) -> Vec<String> {
+        if self.lanes.is_empty() {
+            return Vec::new();
+        }
+        let canvas = Canvas::new(self, if opts.ascii { '+' } else { '┴' });
+        vec![canvas.finish(opts.color)]
+    }
+
     /// The lines of a message: its label, then the arrow.
     pub(super) fn lines(&self, arrow: &Arrow, mark: Mark, opts: &TermOptions) -> Vec<String> {
         let [lane, dash, right, left, corner] = if opts.ascii {
@@ -356,7 +365,7 @@ impl Layout {
 const CSS: &str = "\
 .wavesnap .strong{font-weight:600}.wavesnap .gone{fill:var(--ws-gone)}.wavesnap .struck{text-decoration:line-through}\
 .wavesnap .fresh{fill:var(--ws-fresh)}.wavesnap .area{fill-opacity:.12}.wavesnap .lane{stroke:var(--ws-muted);stroke-width:1;stroke-opacity:.45}\
-.wavesnap .box{fill:none;stroke:var(--ws-muted);stroke-width:1}\
+.wavesnap .end{stroke:var(--ws-muted);stroke-width:2}.wavesnap .box{fill:none;stroke:var(--ws-muted);stroke-width:1}\
 .wavesnap .arrow{fill:none;stroke:var(--ws-fg);stroke-width:1}.wavesnap .head{fill:var(--ws-fg)}\
 .wavesnap .arrow.gone{stroke:var(--ws-gone);stroke-dasharray:4 3;fill:none}.wavesnap .head.gone{fill:var(--ws-gone)}\
 .wavesnap .arrow.fresh{stroke:var(--ws-fresh);fill:none}.wavesnap .head.fresh{fill:var(--ws-fresh)}";
@@ -442,9 +451,19 @@ pub(super) fn svg(grid: &Grid) -> String {
             &mut body, line, &layout, &columns, &lane_x, &mut drawn, y, width,
         );
     }
-    y += 12.0;
+    let ends = grid.lines.last().is_some_and(|line| line.is_end);
+    if !ends {
+        y += 12.0;
+    }
     for (x, from) in lane_x.iter().zip(&drawn) {
         lane(&mut body, *x, *from, y);
+        if ends {
+            let (left, right) = (n(x - 7.0), n(x + 7.0));
+            let _ = write!(body, r#"<path class="end" d="M{left} {}H{right}"/>"#, n(y));
+        }
+    }
+    if ends {
+        y += 8.0;
     }
     y += 4.0;
     for note in &grid.notes {
@@ -526,7 +545,7 @@ fn row(
 ) -> f64 {
     let x_of = |chars: usize| MARGIN + chars as f64 * CHAR;
     let labels = line.arrow.as_ref().map(|arrow| layout.label(arrow));
-    let count = labels.as_ref().map_or(1, Vec::len);
+    let count = labels.as_ref().map_or(usize::from(!line.is_end), Vec::len);
     let base = y + ABOVE + count as f64 * LINE + BELOW;
     let all = match line.mark {
         Mark::Same => None,
@@ -698,6 +717,7 @@ mod tests {
                 "                       │◄─────────────────────────────────────────│",
                 "+ 1600    500          │                  fault                   │",
                 "                       │◄─────────────────────────────────────────│",
+                "  2010    410          ┴                                          ┴",
             ]
         );
     }
@@ -723,6 +743,21 @@ mod tests {
             one.contains("a  word 0xff") && one.contains("b  word 0b11111111"),
             "{one}"
         );
+    }
+
+    /// Without a message, there is no row for the end, so it has a line.
+    #[test]
+    fn a_recording_without_messages_still_has_an_end() {
+        let ends_at = |tick| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            rec.tick(tick);
+            rec.finish()
+        };
+        let (old, new) = (ends_at(3), ends_at(5));
+        let view = View::of(Sequence::all());
+        let opts = TermOptions::default();
+        let text = crate::render::terminal_diff(&old, &new, &diff(&old, &new), &view, &opts);
+        assert_eq!(text, "end: 4 ticks → 6 ticks\n");
     }
 
     #[test]

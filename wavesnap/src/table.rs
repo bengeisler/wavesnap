@@ -27,13 +27,16 @@ use crate::view::check_names;
 /// let text = terminal(&rec.finish(), &view, &TermOptions::default());
 /// assert_eq!(text.lines().collect::<Vec<_>>(), [
 ///     "Fill and drain",
-///     "@ [ms]  for [ms]    step   valve",
-///     "0       200         Idle   0",
-///     "200     500         Fill   1",
-///     "700     to the end  Drain  0",
+///     "@ [ms]  for [ms]  step   valve",
+///     "0       200       Idle   0",
+///     "200     500       Fill   1",
+///     "700     500       Drain  0",
+///     "1200    ■",
 ///     "not shown: level",
 /// ]);
 /// ```
+///
+/// The `■` stands for the end of the recording.
 ///
 /// Naming a signal that isn't recorded panics when the table is used in a test.
 #[derive(Debug, Clone, PartialEq, Eq)]

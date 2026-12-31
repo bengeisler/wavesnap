@@ -29,6 +29,8 @@ pub(super) struct Visible<'a> {
     pub(super) signals: HashSet<&'a str>,
     /// Positions in [`Diff::messages`].
     pub(super) messages: HashSet<usize>,
+    /// The end of the recording.
+    pub(super) end: bool,
 }
 
 /// Everything in `diff(old, new)`, at least one line per differing signal. Where the values of the
@@ -88,7 +90,7 @@ pub(super) fn summary(
     if let Some(more @ 1..) = hidden().count().checked_sub(MAX_MESSAGES) {
         lines.push(format!("and {more} more messages that differ"));
     }
-    if let Some((from, to)) = diff.end {
+    if let Some((from, to)) = diff.end.filter(|_| !visible.end) {
         let (from, to) = (labels.length(from.0), labels.length(to.0));
         lines.push(format!("end: {from} → {to}"));
     }

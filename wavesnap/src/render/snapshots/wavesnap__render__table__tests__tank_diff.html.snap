@@ -12,7 +12,8 @@ expression: grid.html()
 <tr><td class="muted">300</td><td><del>800</del> <ins>1000</ins></td><td>Fill</td><td>1</td><td>0</td></tr>
 <tr><td class="muted">1300</td><td>1000</td><td>Heat</td><td>0</td><td>1</td></tr>
 <tr><td class="muted">2300</td><td>400</td><td>Drain</td><td>0</td><td><del>0</del> <ins>1</ins></td></tr>
-<tr><td class="muted">2700</td><td>to the end</td><td>Idle</td><td>0</td><td>0</td></tr>
+<tr><td class="muted">2700</td><td>500</td><td>Idle</td><td>0</td><td>0</td></tr>
+<tr><td>3200</td><td>■</td><td></td><td></td><td></td></tr>
 </table>
 <p class="muted">level: differs 1100–1300 ms (by at most 4.0 l)</p>
 </body></html>

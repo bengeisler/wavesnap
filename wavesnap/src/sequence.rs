@@ -8,7 +8,7 @@ use crate::representation::{Output, Representation, Row, Section};
 ///
 /// The arrows have equal distances, whatever the time between them. Next to them stands when a message
 /// was sent (`@`), and how long after the one before (`Δ`). In a picture of differences, only the latter is compared:
-/// if one message is late, so are all that follow.
+/// if one message is late, so are all that follow. The lines of the participants end where the recording does.
 ///
 /// Fields stand above the arrow, in as many lines as they need.
 ///
@@ -32,6 +32,7 @@ use crate::representation::{Output, Representation, Row, Section};
 ///     "                  │──────────────────────►│",
 ///     "900     600       │        opened         │",
 ///     "                  │◄──────────────────────│",
+///     "910     10        ┴                       ┴",
 /// ]);
 /// ```
 ///

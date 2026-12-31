@@ -229,7 +229,8 @@ fn messages(old: &Recording, new: &Recording) -> Vec<MessageDiff> {
     let pairs = align(a.len() - start, b.len() - start, |i, j| {
         let (i, j) = (i + start, j + start);
         let matches = a[i].from == b[j].from && a[i].to == b[j].to && a[i].name == b[j].name;
-        matches.then(|| compare(i, j).1 + usize::from(a[i].tick == b[j].tick))
+        // What a message says counts more than when it was sent.
+        matches.then(|| 2 * compare(i, j).1 + usize::from(a[i].tick == b[j].tick))
     });
     pairs
         .into_iter()

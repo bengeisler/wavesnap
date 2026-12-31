@@ -12,7 +12,8 @@ expression: "Grid::of_recording(&tank(8, false), &view).markdown()"
 | 300 | 800 | Fill | 1 | 0 |
 | 1100 | 1000 | Heat | 0 | 1 |
 | 2100 | 400 | Drain | 0 | 0 |
-| 2500 | to the end | Idle | 0 | 0 |
+| 2500 | 700 | Idle | 0 | 0 |
+| 3200 | ■ |  |  |  |
 
 not shown: level
 

@@ -164,8 +164,10 @@ the snapshot.
 
 **Rows are matched by a key**, such as the step, and then so that as many cells as possible are the same.
 When a row starts isn't compared: if one step takes longer, all later ones start later, and only the
-duration of that one step is marked. A signal whose values can all be read from the table needs no line
-below it. Every other one that differs has one, so nothing is hidden whatever the representation does.
+duration of that one step is marked. The end of the recording is a row as well. It is
+the same if it is at the same time or as long after the last row: many tests run for a fixed time, and
+then the last row only is shorter because another one is longer. A signal whose values can all be read
+from the table needs no line below it. Every other one that differs has one, so nothing is hidden whatever the representation does.
 
 **A diagram is laid out in characters**, for the terminal and for images, as all text is monospaced.
 Participants are as far apart as the longest field needs, and what is left is shared among those with
