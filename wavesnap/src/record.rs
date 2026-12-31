@@ -645,8 +645,8 @@ impl Recorder {
     }
 
     /// Logs what happened at the current tick, such as an alarm or an operator command. The
-    /// snapshot file lists it under its tick, after the changes; images list it below the
-    /// plots. A difference in the log fails the comparison like a difference in values.
+    /// snapshot file lists it under its tick, after the changes. A plot has a numbered line where it was, with
+    /// the text below, and a [`Sequence`](crate::Sequence) a row. A difference in the log fails the comparison like a difference in values.
     ///
     /// ```
     /// use wavesnap::format::Snapshot;

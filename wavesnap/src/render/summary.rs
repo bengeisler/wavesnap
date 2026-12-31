@@ -33,7 +33,7 @@ pub(super) struct Visible<'a> {
     pub(super) end: bool,
 }
 
-/// Everything in `diff(old, new)`, at least one line per differing signal. Where the values of the
+/// Everything in `diff(old, new)` except for log entries, at least one line per differing signal. Where the values of the
 /// signals in `visible` differ is left out, as the picture shows it, and so are its messages.
 pub(super) fn summary(
     old: &Recording,
@@ -93,11 +93,6 @@ pub(super) fn summary(
     if let Some((from, to)) = diff.end.filter(|_| !visible.end) {
         let (from, to) = (labels.length(from.0), labels.length(to.0));
         lines.push(format!("end: {from} → {to}"));
-    }
-    for (sign, entries) in [("-", &diff.log_removed), ("+", &diff.log_added)] {
-        for e in entries {
-            lines.push(format!("log {sign} {}", log_line(&labels, e.tick, &e.text)));
-        }
     }
     lines.extend(diff.notes.iter().map(note_text));
     lines
@@ -524,10 +519,8 @@ mod tests {
         };
         let ticks = Timebase::ticks();
         let old = record(ticks, ["a", "b"]);
-        assert_eq!(
-            lines(&old, &record(ticks, ["a", "c"])),
-            ["log - 3 ticks  b", "log + 3 ticks  c"]
-        );
+        // Log entries that differ are drawn, or listed on their own.
+        assert_eq!(lines(&old, &record(ticks, ["a", "c"])), [""; 0]);
         assert_eq!(
             lines(&old, &record(ticks, ["b", "a"])),
             ["log entries reordered"]
@@ -540,11 +533,11 @@ mod tests {
     }
 
     proptest! {
-        /// Nothing that makes a test fail is missing, and there are no lines if it passes.
+        /// Nothing that makes a test fail is missing, except for log entries, and there are no lines if it passes.
         #[test]
         fn every_difference_has_a_line((old, new) in pair()) {
             let (d, lines) = (diff(&old, &new), lines(&old, &new));
-            prop_assert_eq!(d.is_empty(), lines.is_empty());
+            prop_assert_eq!(d.is_empty(), lines.is_empty() && d.log.is_empty());
             for signal in &d.signals {
                 let start = format!("{}: ", signal.path);
                 prop_assert!(lines.iter().any(|l| l.starts_with(&start)), "{lines:?}");

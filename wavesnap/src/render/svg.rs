@@ -11,14 +11,17 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::ops::Range;
 
+use super::diagram::COLORS;
 use super::diagram::legend_svg;
 use super::layout::{Axis, Column, Piece};
+use super::log::{self, Entry};
 use super::names::Columns;
 use super::plot::{
-    LaneItem, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, has_band,
-    nice_step, spans_apart, start_of, starts_sample, truncate, visible_span,
+    LaneItem, Numbers, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of,
+    has_band, nice_step, spans_apart, start_of, starts_sample, truncate, visible_span,
 };
 use super::summary::Visible;
+use super::table::Mark;
 use crate::diff::Diff;
 use crate::recording::Recording;
 use crate::time::Tick;
@@ -34,6 +37,8 @@ const COLUMNS: usize = 640;
 const PLOT_WIDTH: f64 = 960.0;
 /// A difference that is smaller in either direction is easily missed, so a line below names it.
 const MIN_VISIBLE: f64 = 4.0;
+/// Room for the number of a log entry.
+const NUMBER: f64 = 20.0;
 /// Height of int and real plots; distance between two levels of discrete plots, and the most
 /// a discrete plot gets.
 const NUMBER_HEIGHT: f64 = 96.0;
@@ -251,13 +256,7 @@ fn draw(picture: &Picture, legend: bool) -> String {
     }
     y = legend_svg(&mut body, &abbreviations, y);
     if legend {
-        let specs = || tracks.iter().flat_map(|(_, specs)| specs);
-        let areas = [
-            ("differs", specs().any(|s| !s.fails.is_empty())),
-            ("tolerance", specs().any(|s| s.tolerance.is_some())),
-        ];
-        let areas = areas.iter().filter(|(_, drawn)| *drawn);
-        write_legend(&mut body, plot_x, y, areas.map(|(class, _)| *class));
+        write_legend(&mut body, plot_x, y, areas_drawn(&tracks, &picture.log));
         y += FONT + PAD;
     }
     let frame = Frame {
@@ -271,14 +270,23 @@ fn draw(picture: &Picture, legend: bool) -> String {
         draw_lane(&mut body, &frame, lane, y, &mut guides);
         y += LANE_HEIGHT;
     }
+    let x_of = |tick| column_of(&columns, tick).map(|i| plot_x + i as f64 * column_width);
+    let numbers = Numbers::new(&picture.log, x_of, |_| NUMBER);
+    let numbers_top = y;
+    y += numbers.rows as f64 * NUMBER;
     let guides_top = y;
+    // The background goes first, but reaches as far down as the plots do.
+    let mut plots = String::new();
     for (track, specs) in &tracks {
         for (i, spec) in specs.iter().enumerate() {
             let label = (i == 0).then_some(track.label.as_str());
-            y = draw_plot(&mut body, &frame, spec, label, y);
+            y = draw_plot(&mut plots, &frame, spec, label, y);
         }
         y += PAD;
     }
+    draw_moved(&mut body, &frame, &picture.log, guides_top, y);
+    body.push_str(&plots);
+    draw_numbers(&mut body, &picture.log, &numbers, numbers_top, y);
     guides.sort_by(f64::total_cmp);
     guides.dedup();
     for x in guides {
@@ -292,6 +300,7 @@ fn draw(picture: &Picture, legend: bool) -> String {
     }
     y = time_axis(&mut body, &axis, &columns, column_width, plot_x, y, picture);
     let labels = picture.time_labels();
+    y = write_log(&mut body, &picture.log, &labels, y, width);
     let part = (axis.is_windowed()).then(|| labels.part(&axis.shown(), &axis.full));
     let visible = Visible {
         signals: visible(&tracks, &frame, &axis.shown()),
@@ -300,7 +309,8 @@ fn draw(picture: &Picture, legend: bool) -> String {
     for note in part.into_iter().chain(picture.notes(Some(&visible))) {
         y = wrapped(&mut body, MARGIN, y, width, 4.0, &note);
     }
-    page(width, y + MARGIN, &body, "")
+    let styles = if picture.log.is_empty() { "" } else { COLORS };
+    page(width, y + MARGIN, &body, styles)
 }
 
 /// The whole document, with styles in addition to those of all images.
@@ -407,6 +417,71 @@ fn draw_lane(
                 );
             }
         }
+    }
+}
+
+/// The kinds of areas in a picture of differences, for its legend.
+fn areas_drawn(
+    tracks: &[(&Track, Vec<PlotSpec>)],
+    log: &[Entry],
+) -> impl Iterator<Item = &'static str> {
+    let specs = || tracks.iter().flat_map(|(_, specs)| specs);
+    let fails = specs().any(|s| !s.fails.is_empty()) || log.iter().any(|e| e.moved().is_some());
+    let tolerance = specs().any(|s| s.tolerance.is_some());
+    (fails.then_some("differs").into_iter()).chain(tolerance.then_some("tolerance"))
+}
+
+/// The texts of log entries with their numbers. Returns the y below them.
+fn write_log(body: &mut String, log: &[Entry], labels: &TimeLabels, mut y: f64, width: f64) -> f64 {
+    for (entry, number) in log.iter().zip(1..) {
+        let class = match entry.mark() {
+            Mark::Gone => "gone",
+            Mark::New => "fresh",
+            Mark::Same if entry.differs() => "",
+            Mark::Same => "blue",
+        };
+        log::number(body, class, MARGIN + 8.0, y + FONT + 2.0, number);
+        y = entry.svg(body, labels, MARGIN + 24.0, y, width);
+    }
+    y
+}
+
+/// The gray background from where an entry was to where it is now.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn draw_moved(body: &mut String, frame: &Frame, log: &[Entry], top: f64, bottom: f64) {
+    for (old, new) in log.iter().filter_map(Entry::moved) {
+        let ticks = [old.min(new)..old.max(new)];
+        for run in runs(frame.columns, |c| column_in(c, &ticks)) {
+            let _ = write!(
+                body,
+                r#"<rect class="differs" x="{}" y="{}" width="{}" height="{}"/>"#,
+                n(frame.plot_x + run.start as f64 * frame.column_width),
+                n(top),
+                n((run.end - run.start) as f64 * frame.column_width),
+                n(bottom - top),
+            );
+        }
+    }
+}
+
+/// The numbers of log entries, each with a line through all plots.
+#[allow(clippy::cast_precision_loss, reason = "a few rows")]
+fn draw_numbers(body: &mut String, log: &[Entry], numbers: &Numbers, top: f64, bottom: f64) {
+    for &(row, x, i, is_old) in &numbers.places {
+        let (class, line) = match (log[i].differs(), is_old) {
+            (false, _) => ("blue", "new"),
+            (true, true) => ("gone", "gone-line"),
+            (true, false) => ("fresh", "fresh-line"),
+        };
+        let y = top + (row as f64 + 0.5) * NUMBER;
+        let _ = write!(
+            body,
+            r#"<path class="{line}" d="M{} {}V{}"/>"#,
+            n(x),
+            n(y + 8.0),
+            n(bottom),
+        );
+        log::number(body, class, x, y, i + 1);
     }
 }
 
@@ -1349,6 +1424,24 @@ mod tests {
             "{part:?}"
         );
         assert_eq!(part[1..], ["on: differs 9–9.01 s, 25–25.01 s"]);
+        // Its start is drawn, but not its end.
+        let slow = |fault: bool| {
+            record(3000, &|t| {
+                let on = t % 2 == 0;
+                (
+                    0.0,
+                    if fault && (900..2990).contains(&t) {
+                        !on
+                    } else {
+                        on
+                    },
+                )
+            })
+        };
+        assert_eq!(
+            lines(&slow(false), &slow(true))[1..],
+            ["on: differs 9–29.9 s"]
+        );
         // The plot doesn't say that the end is meant.
         let shorter = record(90, &|t| (ramp(t), true));
         assert_eq!(lines(&old, &shorter), ["end: 1000 ms → 900 ms"]);
@@ -1357,12 +1450,16 @@ mod tests {
     /// The last label of the time axis stays in the image.
     #[test]
     fn labels_of_the_time_axis_fit() {
-        for end in 990..1012 {
+        // Slower and slower, so that numbers follow gaps, up to the edge.
+        for first in 0..40 {
             let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
             let n = rec.int::<u64>("n");
-            for t in (0..end).step_by(3) {
+            let (mut t, mut step) = (first, 1);
+            while t < 3000 {
                 rec.tick(t);
                 rec.set(n, t);
+                t += step;
+                step += u64::from(t % 5 == 0);
             }
             let svg = recording(&rec.finish(), &View::default());
             let width = image_width(&svg);

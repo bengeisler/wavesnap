@@ -815,7 +815,7 @@ fn render_plots(
 
 /// Notes below the readout, dimmed.
 fn render_notes(frame: &mut Frame, notes: &[String], area: Rect) {
-    let lines: Vec<Line> = notes.iter().map(|n| Line::raw(n.clone())).collect();
+    let lines: Vec<Line> = notes.iter().map(|n| styled(n, &[], None)).collect();
     frame.render_widget(
         Paragraph::new(lines).style(Style::new().add_modifier(Modifier::DIM)),
         area,

@@ -1,6 +1,6 @@
 //! Comparing two recordings: [`diff`]. The rules are documented on [`diff`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 
 use crate::align::{Pair, align};
@@ -27,7 +27,7 @@ use crate::value::{UNDEFINED, Value};
 /// | `end` | [`Diff::end`] |
 /// | messages, their ticks and the values of their fields | [`Diff::messages`] |
 /// | kinds and units of fields | [`Diff::fields`] |
-/// | log entries | [`Diff::log_removed`], [`Diff::log_added`] |
+/// | log entries | [`Diff::log`] |
 /// | timebase, order of messages and log entries within a tick | [`Diff::notes`] |
 ///
 /// The order of signals, the labels an enum could have, and tolerances are not compared, and
@@ -121,13 +121,21 @@ pub fn diff(old: &Recording, new: &Recording) -> Diff {
             new: new.timebase(),
         });
     }
-    let (mut log_removed, mut log_added) = (Vec::new(), Vec::new());
-    if old.log() != new.log() {
-        log_removed = only(old.log(), new.log());
-        log_added = only(new.log(), old.log());
-        if log_removed.is_empty() && log_added.is_empty() {
-            notes.push(Note::LogOrder);
-        }
+    let log: Vec<LogDiff> = (log_pairs(old, new).into_iter())
+        .filter_map(|pair| match pair {
+            Pair::Gone(i) => Some(LogDiff::Removed(i)),
+            Pair::New(j) => Some(LogDiff::Added(j)),
+            Pair::Both(old_at, new_at) => {
+                let moved = old.log()[old_at].tick != new.log()[new_at].tick;
+                moved.then_some(LogDiff::Moved {
+                    old: old_at,
+                    new: new_at,
+                })
+            }
+        })
+        .collect();
+    if log.is_empty() && old.log() != new.log() {
+        notes.push(Note::LogOrder);
     }
     let messages = messages(old, new);
     let order =
@@ -141,8 +149,7 @@ pub fn diff(old: &Recording, new: &Recording) -> Diff {
         messages,
         fields: declared(old.fields(), new.fields()),
         end: (old.end() != new.end()).then_some((old.end(), new.end())),
-        log_removed,
-        log_added,
+        log,
         notes,
     }
 }
@@ -274,23 +281,39 @@ pub(crate) fn field_name(decl: &SignalDecl) -> &str {
     path.split_once('.').map_or(path, |(_, name)| name)
 }
 
-/// The entries of `a` that `b` lacks, counting repeats: `b` having an entry once matches it
-/// once.
-fn only(a: &[LogEntry], b: &[LogEntry]) -> Vec<LogEntry> {
-    let mut rest: HashMap<&LogEntry, usize> = HashMap::new();
-    for entry in b {
-        *rest.entry(entry).or_default() += 1;
+/// Which log entries of two recordings belong together, in the order of their ticks: first those that are the
+/// same, then of what is left, those with the same text in their order.
+pub(crate) fn log_pairs(old: &Recording, new: &Recording) -> Vec<Pair> {
+    let (a, b) = (old.log(), new.log());
+    // Few are left, however long the logs are.
+    let mut free: HashMap<&LogEntry, VecDeque<usize>> = HashMap::new();
+    for (j, entry) in b.iter().enumerate() {
+        free.entry(entry).or_default().push_back(j);
     }
-    a.iter()
-        .filter(|entry| match rest.get_mut(entry) {
-            Some(n) if *n > 0 => {
-                *n -= 1;
-                false
-            }
-            _ => true,
-        })
-        .cloned()
-        .collect()
+    let mut pairs = Vec::new();
+    let mut gone = Vec::new();
+    for (i, entry) in a.iter().enumerate() {
+        match free.get_mut(entry).and_then(VecDeque::pop_front) {
+            Some(j) => pairs.push(Pair::Both(i, j)),
+            None => gone.push(i),
+        }
+    }
+    let mut added: Vec<usize> = free.into_values().flatten().collect();
+    added.sort_unstable();
+    let moved = align(gone.len(), added.len(), |i, j| {
+        (a[gone[i]].text == b[added[j]].text).then_some(0)
+    });
+    pairs.extend(moved.into_iter().map(|pair| match pair {
+        Pair::Both(i, j) => Pair::Both(gone[i], added[j]),
+        Pair::Gone(i) => Pair::Gone(gone[i]),
+        Pair::New(j) => Pair::New(added[j]),
+    }));
+    // What is gone comes first within a tick.
+    pairs.sort_by_key(|pair| match *pair {
+        Pair::Gone(i) => (a[i].tick, 0, i),
+        Pair::Both(_, j) | Pair::New(j) => (b[j].tick, 1, j),
+    });
+    pairs
 }
 
 /// The differences between two recordings, see [`diff`].
@@ -306,11 +329,9 @@ pub struct Diff {
     pub fields: Vec<SignalDiff>,
     /// `(old end, new end)` if the ends differ.
     pub end: Option<(Tick, Tick)>,
-    /// Log entries only in the old recording. Entries that only changed their order within a tick
-    /// are a [`Note::LogOrder`].
-    pub log_removed: Vec<LogEntry>,
-    /// Log entries only in the new recording.
-    pub log_added: Vec<LogEntry>,
+    /// Log entries that differ, in the order of their ticks. If they only changed their order within a tick, that is a
+    /// [`Note::LogOrder`].
+    pub log: Vec<LogDiff>,
     /// Other differences.
     pub notes: Vec<Note>,
 }
@@ -341,8 +362,7 @@ impl Diff {
             && self.messages.is_empty()
             && self.fields.is_empty()
             && self.end.is_none()
-            && self.log_removed.is_empty()
-            && self.log_added.is_empty()
+            && self.log.is_empty()
             && self.notes.is_empty()
     }
 }
@@ -418,6 +438,24 @@ pub enum MessageDiff {
         new: usize,
         /// The fields whose values differ, or that only one of them has.
         fields: Vec<Box<str>>,
+    },
+}
+
+/// How one log entry differs. Positions are those in [`Recording::log`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LogDiff {
+    /// Only in the old recording, at this position.
+    Removed(usize),
+    /// Only in the new recording, at this position.
+    Added(usize),
+    /// In both, at another tick.
+    #[non_exhaustive]
+    Moved {
+        /// The position in the old recording.
+        old: usize,
+        /// The position in the new recording.
+        new: usize,
     },
 }
 
@@ -819,11 +857,8 @@ pub(crate) mod tests {
         assert!(diff(&old, &old).is_empty());
         let new = logged(&[(1, "a"), (2, "b"), (4, "c"), (5, "d")]);
         let d = diff(&old, &new);
-        let entries = |v: &[LogEntry]| -> Vec<(u64, String)> {
-            v.iter().map(|e| (e.tick.0, e.text.to_string())).collect()
-        };
-        assert_eq!(entries(&d.log_removed), [(2, "b".into()), (3, "c".into())]);
-        assert_eq!(entries(&d.log_added), [(4, "c".into()), (5, "d".into())]);
+        let moved = LogDiff::Moved { old: 3, new: 2 };
+        assert_eq!(d.log, [LogDiff::Removed(2), moved, LogDiff::Added(3)]);
         assert!(d.signals.is_empty() && d.notes.is_empty() && !d.is_empty());
     }
 
@@ -842,7 +877,7 @@ pub(crate) mod tests {
             rec.finish()
         };
         let d = diff(&log(&entries), &log(&entries[1..]));
-        assert_eq!((d.log_removed.len(), d.log_added.len()), (1, 0));
+        assert_eq!(d.log.len(), 1);
     }
 
     /// Values are constant, so only the tolerance decides where they differ.
@@ -1031,7 +1066,7 @@ pub(crate) mod tests {
         };
         let d = diff(&record(true), &record(false));
         assert_eq!(d.notes, [Note::EventOrder]);
-        assert!(d.messages.is_empty() && d.log_added.is_empty());
+        assert!(d.messages.is_empty() && d.log.is_empty());
     }
 
     #[test]
@@ -1040,11 +1075,15 @@ pub(crate) mod tests {
             &logged(&[(1, "a"), (1, "b")]),
             &logged(&[(1, "b"), (1, "a")]),
         );
-        assert_eq!((d.log_removed.len(), d.log_added.len()), (0, 0));
+        assert_eq!(d.log, []);
         assert_eq!(d.notes, [Note::LogOrder]);
         assert!(!d.is_empty());
         let removed = diff(&logged(&[(1, "a")]), &logged(&[]));
-        assert_eq!((removed.log_removed.len(), removed.log_added.len()), (1, 0));
+        assert!(
+            matches!(removed.log.as_slice(), [LogDiff::Removed(_)]),
+            "{:?}",
+            removed.log
+        );
         assert!(!removed.is_empty());
         assert_eq!(removed.notes, [], "removed, not reordered");
     }

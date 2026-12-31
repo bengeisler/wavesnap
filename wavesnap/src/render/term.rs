@@ -11,10 +11,11 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use super::layout::{Axis, Column, Piece};
+use super::log::Entry;
 use super::names::Columns;
 use super::plot::{
-    Lane, LaneItem, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, nice_step,
-    spans_apart, start_of, starts_sample, truncate, visible_span,
+    Lane, LaneItem, Numbers, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of,
+    nice_step, spans_apart, start_of, starts_sample, truncate, visible_span,
 };
 use super::{Drawing, TermOptions};
 use crate::diff::Diff;
@@ -24,6 +25,9 @@ use crate::view::{Interpolation, View};
 
 /// Widest label column; longer labels are cut with `…`.
 const MAX_LABEL: usize = 32;
+
+/// The label of the numbers of log entries.
+const LOG: &str = "log";
 /// Narrowest plot area, however narrow the terminal.
 const MIN_WAVE: usize = 10;
 /// Discrete axes with up to this many levels get one row per level.
@@ -238,7 +242,9 @@ fn empty(picture: &Picture, opts: &TermOptions) -> Drawing {
         plots: Vec::new(),
         signals: Vec::new(),
         axis: Vec::new(),
-        notes: picture.notes(None),
+        notes: (log_notes(picture, opts, false).into_iter())
+            .chain(picture.notes(None))
+            .collect(),
         plot_x: 0,
         columns: Vec::new(),
         full: picture.full.clone(),
@@ -250,9 +256,11 @@ fn empty(picture: &Picture, opts: &TermOptions) -> Drawing {
 fn label_width(picture: &Picture) -> usize {
     let tracks = picture.tracks.iter().map(|t| &t.label);
     let lanes = picture.lanes.iter().map(|l| &l.label);
+    let log = (!picture.log.is_empty()).then_some(LOG.len());
     tracks
         .chain(lanes)
         .map(|l| l.chars().count())
+        .chain(log)
         .chain([picture.time_labels().caption().chars().count()])
         .max()
         .unwrap_or(0)
@@ -331,10 +339,9 @@ fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
         plots.extend(track_lines.iter().map(format));
         signals.push((track.path.clone(), start..plots.len()));
     }
-    let lanes = picture
-        .lanes
-        .iter()
-        .map(|l| format(&lane_line(&frame, l)))
+    let lanes = (picture.lanes.iter().map(|l| lane_line(&frame, l)))
+        .chain(log_lines(&frame, &picture.log))
+        .map(|line| format(&line))
         .collect();
     let axis_lines = time_axis(&frame, &axis, picture.timebase)
         .iter()
@@ -342,6 +349,7 @@ fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
         .collect();
     let notes = window_note(&axis, &picture.spans, &picture.time_labels())
         .into_iter()
+        .chain(log_notes(picture, opts, true))
         .chain(picture.notes(None))
         .collect();
     let columns = frame
@@ -365,6 +373,57 @@ fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
         full: axis.full.clone(),
         shown: axis.shown(),
     }
+}
+
+/// The numbers of log entries, where they were logged.
+fn log_lines(frame: &Frame, log: &[Entry]) -> Vec<Line> {
+    let count = frame.columns.len();
+    let digits = |i: usize| (i + 1).to_string().len();
+    #[allow(clippy::cast_precision_loss, reason = "a few hundred columns")]
+    let numbers = Numbers::new(
+        log,
+        |tick| column_of(&frame.columns, tick).map(|i| i as f64),
+        |i| (digits(i) + 1) as f64,
+    );
+    let mut rows = vec![vec![BLANK; count]; numbers.rows];
+    for (row, x, i, is_old) in numbers.places {
+        let paint = match (log[i].differs(), is_old) {
+            (false, _) => Paint::Plain,
+            (true, true) => Paint::Red,
+            (true, false) => Paint::Green,
+        };
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a column"
+        )]
+        let x = (x as usize).min(count.saturating_sub(digits(i)));
+        for (cell, ch) in rows[row][x..].iter_mut().zip((i + 1).to_string().chars()) {
+            *cell = Cell { ch, paint };
+        }
+    }
+    (rows.into_iter().enumerate())
+        .map(|(i, cells)| {
+            let label = if i == 0 { LOG } else { "" };
+            Line::new(label.to_owned(), "", String::new(), cells)
+        })
+        .collect()
+}
+
+/// What the numbers mean. Without plots, there are none.
+fn log_notes(picture: &Picture, opts: &TermOptions, with_numbers: bool) -> Vec<String> {
+    let labels = picture.time_labels();
+    let width = picture.log.len().to_string().len();
+    (picture.log.iter().zip(1..))
+        .map(|(entry, number)| {
+            let text = entry.terminal(&labels, opts);
+            if with_numbers {
+                format!("{number:>width$}  {text}")
+            } else {
+                format!("{LOG}  {text}")
+            }
+        })
+        .collect()
 }
 
 /// A marker or ruler lane: `▼` per marker, `├── 50 ms ──┤` per ruler measurement. A length that

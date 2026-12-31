@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::layout::Column;
+use super::log::{Entry, entries, that_fit};
 use super::names::Names;
 use super::summary::{Visible, summary, within_tolerance};
 use crate::annotation::{AnnotationKind, measure, occurrences, resolve};
@@ -443,9 +444,55 @@ pub(super) struct Picture<'a> {
     /// Where a window starts (minus context): the first difference.
     pub(super) focus: Tick,
     pub(super) timebase: Timebase,
-    /// Lines below the drawing: what is not shown, the log, the legend. See [`notes`](Self::notes).
+    /// Log entries, and a line about those there is no room for.
+    pub(super) log: Vec<Entry>,
+    more_log: Option<String>,
+    /// Lines below the drawing: what is not shown, messages, the legend. See [`notes`](Self::notes).
     details: Vec<String>,
     differences: Option<Differences<'a>>,
+}
+
+/// Where the numbers of log entries stand: in as many rows as needed, so that none covers another.
+pub(super) struct Numbers {
+    /// The row, the position, and the entry with whether it is the accepted time of one that moved or is
+    /// gone.
+    pub(super) places: Vec<(usize, f64, usize, bool)>,
+    pub(super) rows: usize,
+}
+
+impl Numbers {
+    /// `x_of`: where a tick is, if it is shown. `width`: what a number needs, with a gap.
+    pub(super) fn new(
+        log: &[Entry],
+        x_of: impl Fn(Tick) -> Option<f64>,
+        width: impl Fn(usize) -> f64,
+    ) -> Self {
+        let mut wanted: Vec<(f64, usize, bool)> = Vec::new();
+        for (i, entry) in log.iter().enumerate() {
+            let old = entry.old.filter(|_| entry.differs());
+            wanted.extend(old.and_then(&x_of).map(|x| (x, i, true)));
+            wanted.extend(entry.new.and_then(&x_of).map(|x| (x, i, false)));
+        }
+        wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Up to where each row is taken.
+        let mut taken: Vec<f64> = Vec::new();
+        let places = wanted.into_iter().map(|(x, i, is_old)| {
+            let row = taken
+                .iter()
+                .position(|end| *end <= x)
+                .unwrap_or(taken.len());
+            if row == taken.len() {
+                taken.push(0.0);
+            }
+            taken[row] = x + width(i);
+            (row, x, i, is_old)
+        });
+        let places = places.collect();
+        Self {
+            places,
+            rows: taken.len(),
+        }
+    }
 }
 
 /// What the lines about differences are made from.
@@ -479,8 +526,9 @@ impl<'a> Picture<'a> {
             .map(|side| side.id)
             .collect();
         let mut details = left_out(w, view.view, &shown);
-        details.extend(event_lines(w, &labels));
+        details.extend(message_lines(w, &labels));
         details.extend(legend(view.view));
+        let (log, more_log) = that_fit(entries(None, w));
         Picture {
             title: view.title.map(str::to_owned),
             short: view.names.legend(),
@@ -490,6 +538,8 @@ impl<'a> Picture<'a> {
             full: Tick(0)..w.end(),
             focus: Tick(0),
             timebase: w.timebase(),
+            log,
+            more_log,
             details,
             differences: None,
         }
@@ -539,6 +589,8 @@ impl<'a> Picture<'a> {
                 tracks.push((path.to_owned(), Track::changed(o, n, &[], view)));
             }
         }
+        // Something else differs, such as the log: the signals say what was going on.
+        let context = context || tracks.is_empty();
         let others: &[SignalId] = if context { &shown } else { &[] };
         let mut tracks = in_order(old, new, view, others, tracks);
         let rank: HashMap<&str, usize> = shown
@@ -551,9 +603,16 @@ impl<'a> Picture<'a> {
         }
         let tracks = attach_guides(new, view, tracks);
         let labels = TimeLabels::new(new.timebase(), old.end().max(new.end()));
+        let (log, more_log) = that_fit(entries(Some(old), new));
         let focus = spans
             .iter()
             .map(|s| s.start)
+            .chain(
+                log.iter()
+                    .filter(|e| e.differs())
+                    .flat_map(|e| [e.old, e.new])
+                    .flatten(),
+            )
             .min()
             .or(diff.end.map(|(a, b)| a.min(b)))
             .unwrap_or(Tick(0));
@@ -567,6 +626,8 @@ impl<'a> Picture<'a> {
             full,
             focus,
             timebase: new.timebase(),
+            log,
+            more_log,
             details: legend(view.view).collect(),
             differences: Some(Differences {
                 old,
@@ -580,9 +641,14 @@ impl<'a> Picture<'a> {
     /// The lines below the drawing. Those about differences are left out if they are `visible` in it, as
     /// are those within a tolerance; without it, all have a line.
     pub(super) fn notes(&self, visible: Option<&Visible>) -> Vec<String> {
-        let mut notes = Vec::new();
+        let mut notes: Vec<String> = self.more_log.iter().cloned().collect();
         if let Some(d) = &self.differences {
-            notes = summary(d.old, d.new, d.diff, visible.unwrap_or(&Visible::default()));
+            notes.extend(summary(
+                d.old,
+                d.new,
+                d.diff,
+                visible.unwrap_or(&Visible::default()),
+            ));
             if visible.is_none() {
                 notes.extend(d.within.iter().cloned());
             }
@@ -603,6 +669,7 @@ impl<'a> Picture<'a> {
                 values.chain(s.decl().tolerance.changes().iter().map(|(t, _)| *t))
             })
             .chain(self.spans.iter().flat_map(|s| [s.start, s.end]))
+            .chain(self.log.iter().flat_map(|e| [e.old, e.new]).flatten())
             .chain(
                 self.lanes
                     .iter()
@@ -1318,10 +1385,19 @@ pub(super) fn kind_text(kind: &Kind) -> String {
 
 /// Messages and log entries with their times. Of very many messages, only the first.
 pub(super) fn event_lines(w: &Recording, labels: &TimeLabels) -> Vec<String> {
+    lines_of(w, labels, true)
+}
+
+/// The same without log entries.
+fn message_lines(w: &Recording, labels: &TimeLabels) -> Vec<String> {
+    lines_of(w, labels, false)
+}
+
+fn lines_of(w: &Recording, labels: &TimeLabels, with_log: bool) -> Vec<String> {
     let more = w.messages().len().saturating_sub(MAX_MESSAGES);
     let mut lines: Vec<String> = (w.events().iter())
         .filter_map(|event| match event {
-            Event::Log(e) => Some(log_line(labels, e.tick, &e.text)),
+            Event::Log(e) => with_log.then(|| log_line(labels, e.tick, &e.text)),
             Event::Message(i, m) => {
                 (*i < MAX_MESSAGES).then(|| log_line(labels, m.tick, &message_text(w, *i)))
             }
@@ -1566,26 +1642,28 @@ mod tests {
             rec.finish()
         };
         let old = record("raised alarms.a");
-        assert_eq!(
-            Picture::of_recording(&old, &View::default()).details,
-            ["2.5 s  raised alarms.a"]
-        );
+        let picture = Picture::of_recording(&old, &View::default());
+        let opts = crate::render::TermOptions::default();
+        let texts = |picture: &Picture| -> Vec<String> {
+            let labels = picture.time_labels();
+            picture
+                .log
+                .iter()
+                .map(|e| e.terminal(&labels, &opts))
+                .collect()
+        };
+        assert_eq!(texts(&picture), ["2.5 s  raised alarms.a"]);
+        assert_eq!(picture.details, [""; 0]);
         let new = record("raised alarms.b");
         let d = diff(&old, &new);
+        let picture = Picture::of_diff(&old, &new, &d, &View::default(), false);
         assert_eq!(
-            Picture::of_diff(&old, &new, &d, &View::default(), false).notes(None),
-            [
-                "log - 2.5 s  raised alarms.a",
-                "log + 2.5 s  raised alarms.b"
-            ]
+            texts(&picture),
+            ["- 2.5 s  raised alarms.a", "+ 2.5 s  raised alarms.b"]
         );
-        let mut rec = Recorder::new(Timebase::ticks());
-        rec.tick(3);
-        rec.log("x");
-        assert_eq!(
-            Picture::of_recording(&rec.finish(), &View::default()).details,
-            ["3 ticks  x"]
-        );
+        // The signals say what was going on.
+        assert_eq!(picture.tracks.len(), 1);
+        assert_eq!(picture.focus, Tick(25));
     }
 
     /// `value` (1) and `limit` (5), and a view with `limit` as a guide for `target`.
@@ -1654,20 +1732,12 @@ mod tests {
                 rec.tick(t);
                 rec.message("a", "b", "m");
             }
-            rec.log("the end");
             Picture::of_recording(&rec.finish(), &View::default()).details
         };
-        assert_eq!(lines(50).len(), 51);
+        assert_eq!(lines(50).len(), 50);
         let many = lines(53);
-        assert_eq!(many.len(), 52);
-        assert_eq!(
-            many[49..],
-            [
-                "49 ticks  a -> b: m",
-                "52 ticks  the end",
-                "and 3 more messages"
-            ]
-        );
+        assert_eq!(many.len(), 51);
+        assert_eq!(many[49..], ["49 ticks  a -> b: m", "and 3 more messages"]);
     }
 
     /// Such views don't pass the check, but an accepted recording may have other kinds.

@@ -20,6 +20,9 @@ const MIN_GAP: usize = 12;
 const PAD: usize = 2;
 /// Between two fields.
 const FIELD_GAP: usize = 2;
+/// Between the ends of a dotted line and the text of a log entry in it, and the least room for that.
+const LOG_AROUND: usize = 3;
+const MIN_LOG: usize = 20;
 /// Width of the hook of a message to oneself.
 const HOOK: usize = 4;
 
@@ -142,12 +145,20 @@ fn need(arrow: &Arrow, medium: Medium) -> (usize, usize) {
 
 impl Layout {
     pub(super) fn terminal(grid: &Grid, available: usize) -> Self {
-        Self::new(&grid.lanes, grid.arrows(), available, Medium::Terminal)
+        Self::new(
+            &grid.lanes,
+            grid.arrows(),
+            grid.longest_log(),
+            available,
+            Medium::Terminal,
+        )
     }
 
+    /// `log`: how long the longest log entry is.
     fn new<'a>(
         names: &[String],
         arrows: impl Iterator<Item = &'a Arrow>,
+        log: usize,
         available: usize,
         medium: Medium,
     ) -> Self {
@@ -183,6 +194,12 @@ impl Layout {
         for (gap, want) in gaps.iter_mut().zip(&wanted) {
             *gap += (extra * (want - *gap)).checked_div(missing).unwrap_or(0);
         }
+        // A log entry goes from the first participant to the last one. It has more lines if it is longer.
+        let log = log.min(available.saturating_sub(left + 2 * LOG_AROUND).max(MIN_LOG));
+        let across = gaps.len().saturating_sub(1);
+        if log > 0 && across > 0 {
+            widen(&mut gaps[..across], log + 2 * LOG_AROUND);
+        }
         let mut x = left;
         let lanes = (gaps.iter())
             .map(|gap| {
@@ -191,11 +208,33 @@ impl Layout {
                 lane
             })
             .collect();
+        let alone = if across == 0 && log > 0 {
+            log + 2 * LOG_AROUND
+        } else {
+            0
+        };
         Layout {
             lanes,
-            width: x + 1,
+            width: (x + 1).max(alone),
             medium,
         }
+    }
+
+    /// Where a log entry starts and ends: at the first and the last participant.
+    fn across(&self) -> (usize, usize) {
+        match self.lanes.as_slice() {
+            [first, .., last] => (*first, *last),
+            _ => (0, self.width - 1),
+        }
+    }
+
+    /// A log entry in lines, and where each starts.
+    fn log_label(&self, text: &str) -> Vec<(usize, String)> {
+        let (from, to) = self.across();
+        let room = to - from + 1 - 2 * LOG_AROUND;
+        (wrap(text, room).into_iter())
+            .map(|line| (from + LOG_AROUND + (room - line.chars().count()) / 2, line))
+            .collect()
     }
 
     /// The label of an arrow in lines, and where each starts.
@@ -314,6 +353,29 @@ impl Layout {
         vec![canvas.finish(opts.color)]
     }
 
+    /// The lines of a log entry: its text in a dotted line across all participants.
+    pub(super) fn log(&self, text: &str, mark: Mark, opts: &TermOptions) -> Vec<String> {
+        let (lane, dot) = if opts.ascii {
+            ('|', ".")
+        } else {
+            ('│', "┄")
+        };
+        let (dotted, code) = match mark {
+            Mark::Same => (DIM, ""),
+            Mark::Gone => (OLD, OLD),
+            Mark::New => (NEW, NEW),
+        };
+        let (from, to) = self.across();
+        (self.log_label(text).into_iter())
+            .map(|(start, text)| {
+                let mut canvas = Canvas::new(self, lane);
+                canvas.put(from, &dot.repeat(to - from + 1), dotted);
+                canvas.put(start - 1, &format!(" {text} "), code);
+                canvas.finish(opts.color)
+            })
+            .collect()
+    }
+
     /// The lines of a message: its label, then the arrow.
     pub(super) fn lines(&self, arrow: &Arrow, mark: Mark, opts: &TermOptions) -> Vec<String> {
         let [lane, dash, right, left, corner] = if opts.ascii {
@@ -393,10 +455,18 @@ impl Layout {
     }
 }
 
-/// Added to the styles of all images.
-const CSS: &str = "\
+/// Styles of values and log entries that differ.
+pub(super) const COLORS: &str = "\
 .wavesnap .strong{font-weight:600}.wavesnap .gone{fill:var(--ws-gone)}.wavesnap .struck{text-decoration:line-through}\
-.wavesnap .fresh{fill:var(--ws-fresh)}.wavesnap .area{fill-opacity:.12}.wavesnap .fails,.wavesnap .area.fails{fill:var(--ws-muted);fill-opacity:.2}.wavesnap .lane{stroke:var(--ws-muted);stroke-width:1;stroke-opacity:.45}\
+.wavesnap .fresh{fill:var(--ws-fresh)}.wavesnap .area{fill-opacity:.12}.wavesnap .fails,.wavesnap .area.fails{fill:var(--ws-muted);fill-opacity:.2}\
+.wavesnap .blue{fill:var(--ws-new)}.wavesnap .number{fill:none;stroke:var(--ws-fg);stroke-width:1}\
+.wavesnap .number.blue{stroke:var(--ws-new)}.wavesnap .number.gone{stroke:var(--ws-gone)}.wavesnap .number.fresh{stroke:var(--ws-fresh)}";
+
+/// Styles of arrows, and of what is around them.
+const CSS: &str = "\
+.wavesnap .lane{stroke:var(--ws-muted);stroke-width:1;stroke-opacity:.45}\
+.wavesnap .log{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-dasharray:2 3}\
+.wavesnap .log.gone{stroke:var(--ws-gone);fill:none}.wavesnap .log.fresh{stroke:var(--ws-fresh);fill:none}\
 .wavesnap .end{stroke:var(--ws-muted);stroke-width:2}.wavesnap .box{fill:none;stroke:var(--ws-muted);stroke-width:1}\
 .wavesnap .arrow{fill:none;stroke:var(--ws-fg);stroke-width:1}.wavesnap .head{fill:var(--ws-fg)}\
 .wavesnap .arrow.gone{stroke:var(--ws-gone);stroke-dasharray:4 3;fill:none}.wavesnap .head.gone{fill:var(--ws-gone)}\
@@ -418,6 +488,7 @@ pub(super) fn svg(grid: &Grid) -> String {
     let layout = Layout::new(
         &grid.lanes,
         grid.arrows(),
+        grid.longest_log(),
         SVG_CHARS.saturating_sub(left),
         Medium::Svg,
     );
@@ -480,10 +551,14 @@ pub(super) fn svg(grid: &Grid) -> String {
         y += 8.0;
     }
     y += 4.0;
+    for entry in &grid.log {
+        text(&mut body, MARGIN, y + FONT + 6.0, "muted", "log");
+        y = entry.svg(&mut body, &grid.labels, MARGIN + 5.0 * CHAR, y, width);
+    }
     for note in &grid.notes {
         y = wrapped(&mut body, MARGIN, y, width, 4.0, note);
     }
-    page(width, y + MARGIN, &body, CSS)
+    page(width, y + MARGIN, &body, &format!("{COLORS}{CSS}"))
 }
 
 /// The explanations of abbreviations. Returns the y below them.
@@ -530,7 +605,7 @@ fn area(body: &mut String, class: &str, x: f64, y: f64, width: f64, height: f64)
 
 /// The background of a text of `count` characters on the baseline `y`.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
-fn wash(body: &mut String, class: &str, x: f64, y: f64, count: usize) {
+pub(super) fn wash(body: &mut String, class: &str, x: f64, y: f64, count: usize) {
     area(
         body,
         class,
@@ -579,7 +654,13 @@ fn width_of(cell: &Shown) -> usize {
 
 /// The accepted and the new value of a cell, and the tolerance.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
-fn pair(body: &mut String, x: f64, y: f64, [old, new]: [&str; 2], tolerance: Option<&str>) {
+pub(super) fn pair(
+    body: &mut String,
+    x: f64,
+    y: f64,
+    [old, new]: [&str; 2],
+    tolerance: Option<&str>,
+) {
     let count = |s: &str| s.chars().count();
     let after = |x: f64, s: &str| x + (count(s) + 1) as f64 * CHAR;
     let new_x = after(x, old);
@@ -592,9 +673,49 @@ fn pair(body: &mut String, x: f64, y: f64, [old, new]: [&str; 2], tolerance: Opt
     }
 }
 
+/// The lines of a log entry, the last one at `base`: text in a dotted line, which hides the lines of the
+/// participants behind the text.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn log_svg(
+    body: &mut String,
+    layout: &Layout,
+    lines: &[(usize, String)],
+    all: Option<&'static str>,
+    (lane_x, drawn): (&[f64], &mut [f64]),
+    left: f64,
+    base: f64,
+) {
+    let class = all.unwrap_or("");
+    let x_of = |chars: usize| left + MARGIN + chars as f64 * CHAR;
+    let (from, to) = layout.across();
+    for (i, (start, content)) in lines.iter().enumerate() {
+        let y = base - (lines.len() - 1 - i) as f64 * LINE;
+        let (x, end) = (x_of(*start), x_of(start + content.chars().count()));
+        for (a, b) in [(x_of(from) - CHAR, x - CHAR), (end + CHAR, x_of(to) + CHAR)] {
+            let _ = write!(
+                body,
+                r#"<path class="log {class}" d="M{} {}H{}"/>"#,
+                n(a),
+                n(y),
+                n(b)
+            );
+        }
+        text(body, x, y + 4.0, class, content);
+        for (lane_at, from) in lane_x.iter().zip(drawn.iter_mut()) {
+            if *lane_at > x - 3.0 && *lane_at < end + 3.0 {
+                let above = y + 4.0 - FONT;
+                if above > *from {
+                    lane(body, *lane_at, *from, above);
+                }
+                *from = y + 8.0;
+            }
+        }
+    }
+}
+
 /// The background of values that differ by more than allowed: like [`wash`], but larger.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
-fn fails(body: &mut String, x: f64, y: f64, count: usize) {
+pub(super) fn fails(body: &mut String, x: f64, y: f64, count: usize) {
     let _ = write!(
         body,
         r#"<rect class="fails" x="{}" y="{}" width="{}" height="21"/>"#,
@@ -622,7 +743,13 @@ fn row(
 ) -> f64 {
     let x_of = |chars: usize| MARGIN + chars as f64 * CHAR;
     let labels = line.arrow.as_ref().map(|arrow| layout.label(arrow));
-    let count = labels.as_ref().map_or(usize::from(!line.is_end), Vec::len);
+    let log = line.log.as_ref().map(|text| layout.log_label(text));
+    let count = match (&labels, &log) {
+        (Some(labels), _) => labels.len(),
+        // The last line is as high as the times.
+        (None, Some(lines)) => lines.len() - 1,
+        (None, None) => usize::from(!line.is_end),
+    };
     let base = y + ABOVE + count as f64 * LINE + BELOW;
     let all = match line.mark {
         Mark::Same => None,
@@ -654,10 +781,15 @@ fn row(
             }
         }
     }
+    // Where the diagram starts.
+    let left = lane_x.first().map_or(0.0, |x| x - x_of(layout.lanes[0]));
+    if let Some(lines) = log {
+        log_svg(body, layout, &lines, all, (lane_x, drawn), left, base);
+        return base;
+    }
     let (Some(arrow), Some(labels)) = (&line.arrow, labels) else {
         return base;
     };
-    let left = lane_x.first().copied().unwrap_or(0.0) - x_of(layout.lanes[0]);
     let mut baseline = y + ABOVE;
     for (start, items) in &labels {
         baseline += LINE;
@@ -886,7 +1018,7 @@ mod tests {
         };
         let names = |count: usize| vec!["ab".to_owned(); count];
         let lanes = |arrows: &[Arrow], count, available| {
-            let layout = Layout::new(&names(count), arrows.iter(), available, Medium::Terminal);
+            let layout = Layout::new(&names(count), arrows.iter(), 0, available, Medium::Terminal);
             (layout.lanes, layout.width)
         };
         assert_eq!(lanes(&[], 3, 100), (vec![1, 13, 25], 27));
@@ -903,6 +1035,7 @@ mod tests {
             &names(2),
             [arrow(1, 1, &[7, 7])].iter(),
             0,
+            0,
             Medium::Terminal,
         );
         let own = arrow(1, 1, &[7, 7]);
@@ -912,7 +1045,7 @@ mod tests {
             [(17, 1), (17, 1)]
         );
         let one = arrow(0, 0, &[3, 3]);
-        let layout = Layout::new(&names(2), [&one].into_iter(), 100, Medium::Terminal);
+        let layout = Layout::new(&names(2), [&one].into_iter(), 0, 100, Medium::Terminal);
         assert_eq!(layout.label(&one).len(), 1);
     }
 
@@ -1103,6 +1236,14 @@ mod tests {
                         .unit("mm");
                 }
             });
+            if fields % 2 == 1 {
+                rec.log(
+                    "a long log entry with many words "
+                        .repeat(1 + 2 * fields)
+                        .trim_end(),
+                );
+                rec.log("short");
+            }
             names.extend([name(*from), name(*to), message]);
             names.extend((0..*fields).map(|f| format!("quite_a_long_field_{f}")));
         }
@@ -1200,7 +1341,11 @@ mod tests {
                 prop_assert!(!shown || marked);
                 prop_assert!(shown || grid.notes.iter().any(|n| n.contains(" -> ")));
             }
-            prop_assert_eq!(d.is_empty(), !marked && grid.notes.is_empty());
+            // Every entry has a row, and what differs is marked.
+            prop_assert!(grid.log.is_empty() || !marked);
+            prop_assert!(d.log.is_empty() || marked || !grid.log.is_empty());
+            let silent = !marked && grid.notes.is_empty() && grid.log.is_empty();
+            prop_assert_eq!(d.is_empty(), silent);
             let _ = grid.svg();
             let _ = grid.terminal(&TermOptions::default().width(30));
         }

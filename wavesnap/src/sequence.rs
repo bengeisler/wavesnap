@@ -1,6 +1,6 @@
 //! [`Sequence`]: a representation with an arrow per message.
 
-use crate::recording::{Message, Recording};
+use crate::recording::{Event, Message, Recording};
 use crate::representation::{Output, Representation, Row, Section};
 
 /// A sequence diagram, for communication and handshakes: an arrow per message between its sender and
@@ -10,7 +10,8 @@ use crate::representation::{Output, Representation, Row, Section};
 /// was sent (`@`), and how long after the one before (`Δ`). In a picture of differences, only the latter is compared:
 /// if one message is late, so are all that follow. The lines of the participants end where the recording does.
 ///
-/// Fields stand above the arrow, in as many lines as they need.
+/// Fields stand above the arrow, in as many lines as they need. [Log](crate::Recorder::log) entries stand
+/// between the messages, across all participants.
 ///
 /// ```
 /// use wavesnap::render::{TermOptions, terminal};
@@ -88,15 +89,30 @@ impl Representation for Sequence {
     fn draw(&self, section: &Section, row: &mut Row) {
         let names = self.names(section.recording());
         row.participants(&names);
-        let mut shown = (section.messages())
-            .filter(|(_, m)| names.contains(&m.from) && names.contains(&m.to))
-            .peekable();
-        if shown.peek().is_some() {
-            row.start();
-            row.after();
-        }
-        for (index, _) in shown {
-            row.arrow(index);
+        let mut entries = 0..;
+        let mut empty = true;
+        for event in section.recording().events() {
+            // Counted before those of other sections are left out.
+            let position = match event {
+                Event::Message(i, _) => i,
+                Event::Log(_) => entries.next().expect("endless"),
+            };
+            if !(section.start()..section.end()).contains(&event.tick()) {
+                continue;
+            }
+            if let Event::Message(_, m) = event
+                && !(names.contains(&m.from) && names.contains(&m.to))
+            {
+                continue;
+            }
+            if std::mem::take(&mut empty) {
+                row.start();
+                row.after();
+            }
+            match event {
+                Event::Message(..) => row.arrow(position),
+                Event::Log(_) => row.log(position),
+            }
         }
     }
 

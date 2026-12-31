@@ -82,6 +82,7 @@
 
 mod diagram;
 mod layout;
+mod log;
 mod names;
 mod plot;
 pub(crate) use plot::value_text;
@@ -419,7 +420,8 @@ pub struct Drawing {
     pub title: Option<String>,
     /// What the [abbreviations](crate::View::abbreviate) stand for.
     pub legend: Vec<String>,
-    /// One line per marker or ruler, above the plots, aligned with them. The headings of a table.
+    /// One line per marker or ruler, then the numbers of log entries, above the plots and aligned with them.
+    /// The headings of a table.
     pub lanes: Vec<String>,
     /// The rows of a table, or the plot lines of all signals, with blank lines between them; with ANSI colors if
     /// [`TermOptions::color`] is set.
@@ -428,8 +430,8 @@ pub struct Drawing {
     pub signals: Vec<(String, Range<usize>)>,
     /// The time axis below the plots: marks, and tick numbers with the time unit.
     pub axis: Vec<String>,
-    /// Lines below the axis: what is not shown and the log, or in diffs, everything that differs;
-    /// then the legend.
+    /// Lines below the axis: the log, and what is not shown, or in diffs, everything that differs; then the
+    /// legend. With ANSI colors like the plots.
     pub notes: Vec<String>,
     /// The character column where plots start (after labels, tags and y labels).
     pub plot_x: usize,

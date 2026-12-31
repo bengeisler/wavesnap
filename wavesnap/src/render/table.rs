@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use super::diagram::{self, Arrow, Item, Layout, Tone};
+use super::log::Entry;
 use super::names::{Columns, Names};
 use super::plot::{
     TimeLabels, event_lines, left_out, legend, log_line, one_line, same_type, value_text,
@@ -14,7 +15,7 @@ use super::summary::{Visible, summary, within_tolerance};
 use super::svg::{DARK, LIGHT};
 use super::{Drawing, TermOptions};
 use crate::align::{Pair, align};
-use crate::diff::{Diff, MessageDiff, field_tolerance, same_value};
+use crate::diff::{Diff, LogDiff, MessageDiff, field_tolerance, same_value};
 use crate::recording::Recording;
 use crate::representation::{Block, Output};
 use crate::signal::{Kind, SignalDecl, SignalId};
@@ -63,7 +64,11 @@ impl Column {
             Block::Last(signal) => Self::Last(signal.clone()),
             Block::Bar { signal, .. } => Self::Bar(signal.clone()),
             Block::Note { name, .. } => Self::Note(name.clone()),
-            Block::Curve(_) | Block::Annotation(_) | Block::Arrow(_) | Block::Participants(_) => {
+            Block::Curve(_)
+            | Block::Annotation(_)
+            | Block::Arrow(_)
+            | Block::Log(_)
+            | Block::Participants(_) => {
                 return None;
             }
         })
@@ -153,8 +158,16 @@ struct SideRow<'a> {
     key: String,
     blocks: Vec<Block>,
     message: Option<SideMessage<'a>>,
+    /// The position of a log entry.
+    log: Option<usize>,
     /// Not a row of the representation, but the end of the recording.
     is_end: bool,
+}
+
+/// What a row of its own shows.
+enum Happened {
+    Message(usize),
+    Log(usize),
 }
 
 struct SideMessage<'a> {
@@ -169,12 +182,13 @@ impl<'a> Side<'a> {
         let mut participants = Vec::new();
         let mut rows: Vec<SideRow> = Vec::new();
         for laid in view.lay_out(w) {
-            let mut messages = Vec::new();
+            let mut events = Vec::new();
             let mut cells = Vec::new();
             for block in laid.blocks {
                 match block {
-                    Block::Arrow(i) if i < w.messages().len() => messages.push(i),
-                    Block::Arrow(_) => {}
+                    Block::Arrow(i) if i < w.messages().len() => events.push(Happened::Message(i)),
+                    Block::Log(i) if i < w.log().len() => events.push(Happened::Log(i)),
+                    Block::Arrow(_) | Block::Log(_) => {}
                     Block::Participants(names) => {
                         for name in names {
                             if !participants.contains(&name) {
@@ -185,7 +199,7 @@ impl<'a> Side<'a> {
                     block => cells.push(block),
                 }
             }
-            let mut add = |ticks: Range<Tick>, key: String, blocks, message| {
+            let mut add = |ticks: Range<Tick>, key: String, blocks, message, log| {
                 let before = rows.last().map_or(0, |row| row.ticks.start.0);
                 rows.push(SideRow {
                     after: ticks.start.0.saturating_sub(before),
@@ -193,30 +207,38 @@ impl<'a> Side<'a> {
                     key,
                     blocks,
                     message,
+                    log,
                     is_end: false,
                 });
             };
             // Nothing to show, such as the time before the first message.
-            if messages.is_empty() && !(is_drawing && cells.is_empty()) {
-                add(laid.ticks, laid.key.to_string(), cells, None);
+            if events.is_empty() && !(is_drawing && cells.is_empty()) {
+                add(laid.ticks, laid.key.to_string(), cells, None, None);
                 continue;
             }
-            for (k, index) in messages.into_iter().enumerate() {
-                let m = &w.messages()[index];
+            for (k, event) in events.into_iter().enumerate() {
                 // Only the times are repeated.
                 let blocks = (cells.iter())
                     .filter(|b| k == 0 || matches!(b, Block::Start | Block::After))
                     .cloned()
                     .collect();
-                add(
-                    m.tick..laid.ticks.end,
-                    format!("{}>{}:{}", m.from, m.to, m.name),
-                    blocks,
-                    Some(SideMessage {
-                        index,
-                        fields: w.message_fields(index),
-                    }),
-                );
+                let end = laid.ticks.end;
+                match event {
+                    Happened::Message(index) => {
+                        let m = &w.messages()[index];
+                        let key = format!("{}>{}:{}", m.from, m.to, m.name);
+                        let message = SideMessage {
+                            index,
+                            fields: w.message_fields(index),
+                        };
+                        add(m.tick..end, key, blocks, Some(message), None);
+                    }
+                    Happened::Log(index) => {
+                        let entry = &w.log()[index];
+                        let key = format!("log {}", entry.text);
+                        add(entry.tick..end, key, blocks, None, Some(index));
+                    }
+                }
             }
         }
         // The end has the time columns of the other rows. Without any, it can't be shown.
@@ -234,6 +256,7 @@ impl<'a> Side<'a> {
                 key: "(end)".to_owned(),
                 blocks: times,
                 message: None,
+                log: None,
                 is_end: true,
             });
         }
@@ -252,6 +275,16 @@ impl<'a> Side<'a> {
         (self.rows.iter())
             .filter_map(|row| Some(row.message.as_ref()?.index))
             .collect()
+    }
+
+    /// The log entries that have a row.
+    fn log(&self) -> HashSet<usize> {
+        self.rows.iter().filter_map(|row| row.log).collect()
+    }
+
+    /// The text of the log entry in row `i`.
+    fn log_text(&self, i: usize) -> Option<String> {
+        Some(one_line(&self.w.log()[self.rows[i].log?].text))
     }
 
     /// The rows of the representation, without the end.
@@ -380,9 +413,11 @@ impl<'a> Side<'a> {
                 })
             }
             Block::Note { text: note, .. } => text(note.to_string()),
-            Block::Curve(_) | Block::Annotation(_) | Block::Arrow(_) | Block::Participants(_) => {
-                text(String::new())
-            }
+            Block::Curve(_)
+            | Block::Annotation(_)
+            | Block::Arrow(_)
+            | Block::Log(_)
+            | Block::Participants(_) => text(String::new()),
         }
     }
 
@@ -528,6 +563,8 @@ pub(super) struct Line {
     pub(super) mark: Mark,
     pub(super) cells: Vec<Shown>,
     pub(super) arrow: Option<Arrow>,
+    /// A log entry.
+    pub(super) log: Option<String>,
     /// The end of the recording.
     pub(super) is_end: bool,
 }
@@ -560,6 +597,9 @@ pub(super) struct Grid {
     /// The participants of the messages.
     pub(super) lanes: Vec<String>,
     pub(super) lines: Vec<Line>,
+    /// Log entries that differ and have no row, and how times are written.
+    pub(super) log: Vec<Entry>,
+    pub(super) labels: TimeLabels,
     /// Lines below the table.
     pub(super) notes: Vec<String>,
     pub(super) is_diff: bool,
@@ -698,6 +738,20 @@ fn visible<'a>(
     }
 }
 
+/// The log entries that differ and that no row shows, as for messages in [`visible`].
+fn hidden_log(a: &Side, b: &Side, diff: &Diff, differs: bool) -> Vec<Entry> {
+    let (in_a, in_b) = (a.log(), b.log());
+    let timed = a.has_after() && b.has_after() && differs;
+    (diff.log.iter())
+        .filter(|entry| match entry {
+            LogDiff::Removed(i) => !in_a.contains(i),
+            LogDiff::Added(j) => !in_b.contains(j),
+            LogDiff::Moved { old, new } => !(in_a.contains(old) && in_b.contains(new) && timed),
+        })
+        .map(|entry| Entry::of_diff(a.w, b.w, entry))
+        .collect()
+}
+
 impl Grid {
     /// Whether two values or times next to each other differ by more than allowed.
     pub(super) fn has_failing_values(&self) -> bool {
@@ -714,6 +768,7 @@ impl Grid {
             .map(|i| Line {
                 mark: Mark::Same,
                 is_end: side.rows[i].is_end,
+                log: side.log_text(i),
                 arrow: (side.rows[i].message.as_ref())
                     .and_then(|m| arrow(None, Some((&side, m)), &who, &names)),
                 cells: (side.cells(i, &columns).into_iter())
@@ -735,7 +790,9 @@ impl Grid {
                 let s = if hidden == 1 { "" } else { "s" };
                 notes.push(format!("not shown: {hidden} message{s}"));
             }
-            notes.extend((w.log().iter()).map(|e| log_line(&side.labels, e.tick, &e.text)));
+            let shown = side.log();
+            let hidden = (w.log().iter().zip(0..)).filter(|(_, i)| !shown.contains(i));
+            notes.extend(hidden.map(|(e, _)| log_line(&side.labels, e.tick, &e.text)));
         } else {
             notes.extend(event_lines(w, &side.labels));
         }
@@ -750,6 +807,8 @@ impl Grid {
             headings,
             lanes: participants,
             lines,
+            log: Vec::new(),
+            labels: side.labels,
             notes,
             is_diff: false,
         }
@@ -786,9 +845,10 @@ impl Grid {
         });
         let old_message = |i: usize| a.rows[i].message.as_ref().map(|m| (&a, m));
         let new_message = |j: usize| b.rows[j].message.as_ref().map(|m| (&b, m));
-        let one_sided = |mark, cells: &[Option<Cell>], arrow| Line {
+        let one_sided = |mark, cells: &[Option<Cell>], arrow, log| Line {
             mark,
             arrow,
+            log,
             is_end: false,
             cells: (cells.iter().cloned())
                 .map(|c| c.map_or(Shown::Nothing, Shown::Same))
@@ -799,15 +859,16 @@ impl Grid {
             .map(|pair| match pair {
                 Pair::Gone(i) => {
                     let arrow = arrow(old_message(i), None, &who, &names);
-                    one_sided(Mark::Gone, &old_cells[i], arrow)
+                    one_sided(Mark::Gone, &old_cells[i], arrow, a.log_text(i))
                 }
                 Pair::New(j) => {
                     let arrow = arrow(None, new_message(j), &who, &names);
-                    one_sided(Mark::New, &new_cells[j], arrow)
+                    one_sided(Mark::New, &new_cells[j], arrow, b.log_text(j))
                 }
                 Pair::Both(i, j) => Line {
                     mark: Mark::Same,
                     is_end: b.rows[j].is_end,
+                    log: b.log_text(j),
                     arrow: arrow(old_message(i), new_message(j), &who, &names),
                     cells: (old_cells[i].iter().zip(&new_cells[j]))
                         .map(|(x, y)| compare.shown(x.as_ref(), y.as_ref(), view))
@@ -835,6 +896,8 @@ impl Grid {
             headings,
             lanes: participants,
             lines,
+            log: hidden_log(&a, &b, diff, differs),
+            labels: b.labels,
             notes,
             is_diff: true,
         }
@@ -847,6 +910,12 @@ impl Grid {
 
     pub(super) fn arrows(&self) -> impl Iterator<Item = &Arrow> {
         self.lines.iter().filter_map(|line| line.arrow.as_ref())
+    }
+
+    /// How long the longest log entry is.
+    pub(super) fn longest_log(&self) -> usize {
+        let texts = self.lines.iter().filter_map(|line| line.log.as_ref());
+        texts.map(|text| text.chars().count()).max().unwrap_or(0)
     }
 
     /// An image with the messages as arrows.
@@ -894,6 +963,11 @@ impl Grid {
                     .collect();
                 row(&mut out, &cells);
             }
+        }
+        let plain = TermOptions::default();
+        for entry in &self.log {
+            let text = entry.terminal(&self.labels, &plain);
+            let _ = writeln!(out, "\nlog  {}", markdown_text(&text));
         }
         for note in &self.notes {
             let _ = writeln!(out, "\n{}", markdown_text(note));
@@ -984,6 +1058,9 @@ impl Grid {
             out.push_str("</tr>\n");
         }
         out.push_str("</table>\n");
+        for entry in &self.log {
+            out.push_str(&entry.html(&self.labels));
+        }
         for note in &self.notes {
             let _ = writeln!(out, "<p class=\"muted\">{}</p>", html_text(note));
         }
@@ -1045,10 +1122,11 @@ impl Grid {
             let line = &self.lines[i];
             let mut start = format(sign(line.mark), &row);
             let arrow = line.arrow.as_ref();
-            let drawn = match arrow {
-                Some(arrow) => layout.lines(arrow, line.mark, opts),
-                None if line.is_end => layout.end(opts),
-                None => Vec::new(),
+            let drawn = match (arrow, &line.log) {
+                (Some(arrow), _) => layout.lines(arrow, line.mark, opts),
+                (None, Some(text)) => layout.log(text, line.mark, opts),
+                (None, None) if line.is_end => layout.end(opts),
+                (None, None) => Vec::new(),
             };
             if drawn.is_empty() {
                 plots.push(start.trim_end().to_owned());
@@ -1066,7 +1144,10 @@ impl Grid {
             plots,
             signals: Vec::new(),
             axis: Vec::new(),
-            notes: self.notes.clone(),
+            notes: (self.log.iter())
+                .map(|entry| format!("log  {}", entry.terminal(&self.labels, opts)))
+                .chain(self.notes.iter().cloned())
+                .collect(),
             plot_x: 0,
             columns: Vec::new(),
             full: Tick(0)..Tick(0),
@@ -1283,7 +1364,7 @@ fn markdown_text(text: &str) -> String {
     out
 }
 
-fn html_text(text: &str) -> String {
+pub(super) fn html_text(text: &str) -> String {
     super::svg::escape(&one_line(text))
 }
 
@@ -2104,7 +2185,10 @@ mod tests {
                 prop_assert!(named || (marked && grid.headings.iter().any(heading)), "{}", signal.path);
             }
             if !d.is_empty() {
-                prop_assert!(marked || !grid.notes.is_empty());
+                prop_assert!(marked || !grid.notes.is_empty() || !grid.log.is_empty());
+            }
+            if view.output() == Output::Text {
+                prop_assert_eq!(grid.log.len(), d.log.len());
             }
             if d.end.is_some() {
                 let named = grid.notes.iter().any(|n| n.starts_with("end: "));

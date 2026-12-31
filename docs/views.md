@@ -174,7 +174,7 @@ differences isn't affected.
 | `curve(signal)` | the course during the section, as a line |
 | `band(signal)` | the same as a band with the values written in it, as in a Gantt chart |
 | `arrow(message)`, `participants(names)` | a message between two participants, with its fields; who stands where |
-| `log(entry)` | a log entry |
+| `log(entry)` | a log entry, across all participants |
 | `note(text)` | a text of the representation's own; looks different from data |
 
 - A representation names what to show and where; **the core reads the value and writes it.** It may look
@@ -502,7 +502,7 @@ An earlier version made the report from the sections of the representation. A re
 could hide a change behind a bad key, and that it explained shifts badly if several things run in
 parallel. Hence the separate list.
 
-Not tried: `span`, `band`, and log entries as blocks.
+Not tried: `span` and `band`.
 
 ## What changes for the existing code
 
@@ -523,7 +523,7 @@ Each step leaves everything working:
 1. Separate data from drawing options: types, comparison, file format.
 2. The list of differences, in the output of failing tests and in the review tool.
 3. The core of the pictures: sections, rows, blocks. `Plot` moves onto it. Still missing: images with a
-   fixed scale and a mark for the data, and the blocks `span`, `band` and `log`.
+   fixed scale and a mark for the data, and the blocks `span` and `band`.
 4. `Table`.
 5. Messages with fields, and `Sequence`. Still missing: a solution for very many messages, such as cyclic
    telegrams, of which only the changes matter.

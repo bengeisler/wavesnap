@@ -141,7 +141,7 @@ mod value;
 mod view;
 
 pub use annotation::Edge;
-pub use diff::{Change, Diff, MessageDiff, Note, SignalDiff, diff};
+pub use diff::{Change, Diff, LogDiff, MessageDiff, Note, SignalDiff, diff};
 #[doc(hidden)]
 pub use record::autoref as __private;
 pub use record::{

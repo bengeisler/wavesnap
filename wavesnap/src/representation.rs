@@ -6,7 +6,7 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::annotation::{Annotation, AnnotationKind, Edge, resolve};
-use crate::recording::{Message, Recording};
+use crate::recording::{LogEntry, Message, Recording};
 use crate::render::value_text;
 use crate::signal::{Kind, SignalId};
 use crate::time::Tick;
@@ -282,6 +282,12 @@ impl<'a> Section<'a> {
         (self.recording.messages().iter().enumerate()).filter(move |(_, m)| ticks.contains(&m.tick))
     }
 
+    /// The log entries in it, with their positions in [`Recording::log`].
+    pub fn log(&self) -> impl Iterator<Item = (usize, &'a LogEntry)> {
+        let ticks = self.ticks.clone();
+        (self.recording.log().iter().enumerate()).filter(move |(_, e)| ticks.contains(&e.tick))
+    }
+
     /// The key of its [`Cut`]; empty at tick 0 without a cut there.
     #[must_use]
     pub fn key(&self) -> &str {
@@ -373,6 +379,12 @@ impl Row {
         self.blocks.push(Block::Arrow(message));
     }
 
+    /// A log entry, across all participants: the one at this position in [`Recording::log`], see
+    /// [`Section::log`]. Arrows and log entries are shown in the order in which they are added.
+    pub fn log(&mut self, entry: usize) {
+        self.blocks.push(Block::Log(entry));
+    }
+
     /// Who stands above the arrows, from left to right. Participants that aren't named here follow, in
     /// the order of their first message.
     pub fn participants<S: AsRef<str>>(&mut self, names: impl IntoIterator<Item = S>) {
@@ -457,6 +469,7 @@ pub(crate) enum Block {
     Curve(CurveBlock),
     Annotation(Annotation),
     Arrow(usize),
+    Log(usize),
     Participants(Vec<Box<str>>),
 }
 
@@ -486,6 +499,7 @@ impl Block {
                 AnnotationKind::Ruler(..) => ("ruler", Place::Curves),
             },
             Block::Arrow(_) => ("arrow", Place::Arrows),
+            Block::Log(_) => ("log entry", Place::Arrows),
             Block::Participants(_) => ("list of participants", Place::Arrows),
         }
     }
@@ -570,6 +584,8 @@ pub(crate) fn check(
             | Block::Participants(_) => {}
             Block::Arrow(i) if *i < recording.messages().len() => {}
             Block::Arrow(i) => return Err(format!("there is no message {i}")),
+            Block::Log(i) if *i < recording.log().len() => {}
+            Block::Log(i) => return Err(format!("there is no log entry {i}")),
             Block::Value(signal) | Block::Last(signal) => {
                 kind(recording, signal)?;
             }

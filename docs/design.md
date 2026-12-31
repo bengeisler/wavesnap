@@ -159,6 +159,9 @@ There is no tolerance in time (an edge some ticks later).
 Messages are a sequence and are compared like the lines of a text: matched by sender, receiver and name in
 their order, so that as much as possible is equal.
 
+Log entries are matched by their text: first those at the same tick, then the others in their order. So one
+that comes later has moved, instead of being gone and new.
+
 ## Representations
 
 `Plot` and `Table` use the same interface as everyone else's. A representation only names what to show.
@@ -192,6 +195,12 @@ lines are less than 4 pixels apart (36.0 and 35.9 look the same in a curve), if 
 if it isn't drawn at all: `temp: differs 1500–1600 ms (by at most 0.1 °C)`. Units, kinds, the log and the
 end always have one. The terminal is coarser, and its text is searched and copied, so there every signal
 that differs has a line. The lines are made from the data alone.
+
+**A log entry is a numbered line through all plots**, with its text below. It answers what the signals did when
+the alarm came. The numbers stay readable with many entries, which texts in the plot wouldn't, and there is no
+second way to draw a few of them, as one more entry would change the whole picture. In a sequence diagram,
+each entry has a row across all participants, and there the order counts. If only the log differs, all signals
+of the view are drawn.
 
 A tolerance is drawn as a band around the accepted curve, so it is visible where the new one leaves it.
 Within the band, the curves are red and green as well wherever they are apart: the colors say that values
