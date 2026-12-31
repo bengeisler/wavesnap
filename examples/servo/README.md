@@ -149,9 +149,18 @@ Here the drive has no voltage. It never confirms `Switch on`, so the controller 
 
 ## Write a log
 
-A test can also log what happens, and wavesnap shows the entries together with the signals. In this test, something blocks
-the axis. The motor pushes with all it has until the drive reports an error and closes the brake. The numbered line shows
-when that was:
+Some things happen at one moment and aren't a signal: the program reports an error, loads a recipe, or an operator
+acknowledges an alarm. If your code already writes a log, you can record its lines. The test then fails if a line is
+missing, comes later or says something else.
+
+In this test, something blocks the axis. The motor pushes with all it has until the drive reports an error and closes the
+brake. The test logs the error code:
+
+```rust
+rec.log(&format!("fault {error:#06x}"));
+```
+
+The numbered line shows when that was, across all signals:
 
 ![](tests/snapshots/axis__blocked.svg)
 
