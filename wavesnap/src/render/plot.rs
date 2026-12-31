@@ -1682,16 +1682,6 @@ impl TimeLabels {
         }
     }
 
-    /// `8 to 31 ms`, or only one if they are the same.
-    pub(super) fn lengths(&self, shortest: u64, longest: u64) -> String {
-        let to = self.length(longest);
-        if shortest == longest {
-            to
-        } else {
-            format!("{} to {to}", self.label(Tick(shortest)))
-        }
-    }
-
     /// What [`label`](Self::label) counts: `ms`, or `tick`.
     pub(super) fn unit(&self) -> &'static str {
         self.unit
@@ -2304,8 +2294,6 @@ mod tests {
         let labels = TimeLabels::new(timebase, Tick(100_000_000_000));
         assert_eq!(labels.label(Tick(7)), "7");
         assert_eq!(labels.length(7), "7 cycles");
-        assert_eq!(labels.lengths(1, 7), "1 to 7 cycles");
-        assert_eq!(labels.lengths(1, 1), "1 cycle");
     }
 
     #[test]

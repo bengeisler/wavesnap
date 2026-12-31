@@ -10,6 +10,7 @@ const MOST_CLOSE_UPS = 5;
 const STRIP = 22; // the height of a strip with states
 const NAME = 16; // the height of a row of names next to it
 const MOST_NAMES = 3; // the most rows of names
+const MOST_NAME = 24; // longer names of rulers are below their brackets
 const MOST_SQUEEZED = 60; // if more have no row, there are too many to look for one
 
 const escaped = (text) =>
@@ -21,6 +22,17 @@ const widest = (texts) => Math.max(0, ...texts.map((text) => [...text].length)) 
 function round(x) {
   const power = 10 ** Math.floor(Math.log10(x));
   return [1, 2, 5, 10].find((n) => n * power >= x * 0.999) * power;
+}
+
+/** Lines of at most `most` characters, unless a word is longer. */
+function wrapped(text, most) {
+  const lines = [""];
+  for (const word of text.split(" ")) {
+    const line = `${last(lines)} ${word}`.trim();
+    if (line.length > most && last(lines)) lines.push(word);
+    else lines[lines.length - 1] = line;
+  }
+  return lines;
 }
 
 /** Joins stretches `[from, to]` that are at most `gap` apart. */
@@ -62,8 +74,8 @@ function hang(names) {
  */
 function squeeze(name, placed, leftmost, right) {
   const width = name.to - name.from;
-  for (let row = 0; row < MOST_NAMES; row++) {
-    for (const [left, end] of [[name.from, name.to], [name.from - width, name.from]]) {
+  for (const [left, end] of [[name.from, name.to], [name.from - width, name.from]]) {
+    for (let row = 0; row < MOST_NAMES; row++) {
       const isFree = (p) =>
         (p.row !== row || end <= p.left || p.end <= left) &&
         (p.row <= row || p.from <= left - 1 || p.from >= end + 1) &&
@@ -301,7 +313,7 @@ class Plot {
     const signals = recording.tracks.map((t) => t.name + (t.unit ? ` ${t.unit}` : ""));
     const more = [
       ...recording.tracks.map((t) => t.sub ?? ""),
-      ...recording.markers.map((m) => m.label),
+      ...recording.markers.map((m) => (m.label.length > MOST_NAME ? "" : m.label)),
       ...(recording.lanes?.rows ?? []).flatMap((row) => [row.name, row.sub]),
     ];
     const values = recording.tracks.flatMap((t) =>
@@ -371,7 +383,7 @@ class Plot {
     const addMarkers = (track) =>
       markers
         .filter((marker) => marker.track === track)
-        .forEach((marker) => rows.push({ marker, name: marker.label, height: 12 + LINE * marker.runs.length }));
+        .forEach((marker) => rows.push(this.markerRow(marker)));
     addMarkers(null);
     tracks.forEach((track, i) => {
       if (lanes?.after === i) this.addLanes(rows, lanes);
@@ -403,6 +415,70 @@ class Plot {
       if (track.axes[axis].states) this.layStrips(row, isChanged);
       return row;
     });
+  }
+
+  /**
+   * The brackets of a marker with their times. In a diff, what both have is with the accepted ones, and in Split on both
+   * sides.
+   */
+  markerRow(marker) {
+    let height = 0;
+    const runs = this.sides.map((side) => {
+      this.side = side;
+      let y = 16;
+      const own = marker.runs.filter((run) => !this.isSplit || run.sign !== "+-"[side]);
+      const rows = own.map((run, i) => {
+        const stretches = run.stretches.filter((stretch) => !i || !stretch[6]);
+        if (i && run.stretches.length && !stretches.length) return null;
+        const items = stretches
+          .filter(([from, to]) => to >= this.from && from <= this.to)
+          .map(([from, to, starts, ends, time, number, isShared]) => ({
+            from: this.x(Math.max(from, this.from)),
+            to: this.x(Math.min(to, this.to)),
+            ...{ starts, ends, time, number, sign: isShared ? " " : run.sign },
+          }));
+        const times = this.timesOf(items);
+        const row = { y, sign: run.sign, isEmpty: !run.stretches.length, items, times };
+        y += LINE + NAME * Math.max(0, ...times.map((time) => (time.row === undefined ? 0 : time.row + 1)));
+        return row;
+      });
+      height = Math.max(height, y);
+      return rows.filter(Boolean);
+    });
+    this.side = 0;
+    if (marker.label.length <= MOST_NAME) return { marker, name: marker.label, runs, height: height - 4 };
+    const words = wrapped(marker.label, Math.max(MOST_NAME, Math.floor(this.plotWidth / CHAR)));
+    return { marker, name: "", runs, words, wordsAt: height, height: height + LINE * words.length - 4 };
+  }
+
+  /** Where the times are: in their brackets if these are long enough, or below. */
+  timesOf(items) {
+    const outside = [];
+    const times = [];
+    for (const item of items.filter((item) => item.time)) {
+      const text = [item.time, item.number].find((text) => widest([text]) + 16 <= item.to - item.from);
+      const middle = (item.from + item.to) / 2;
+      const { sign } = item;
+      if (!text) {
+        outside.push({ from: Math.round(middle) + 0.5, sign, item });
+        continue;
+      }
+      const width = widest([text]);
+      item.inside = { text, sign, left: middle - width / 2, end: middle + width / 2 };
+      times.push(item.inside);
+    }
+    if (outside.length > MOST_SQUEEZED) return times;
+    const place = (key) => {
+      const placed = [];
+      for (const { from, sign, item } of [...outside].reverse()) {
+        const text = item[key];
+        const place = squeeze({ from, to: from + 8 + widest([text]) }, placed, this.x(this.from), this.x(this.to) + this.gap);
+        if (place) placed.push({ text, sign, from, ...place });
+      }
+      return placed;
+    };
+    const [withUnit, without] = [place("time"), place("number")];
+    return [...times, ...(withUnit.length < without.length ? without : withUnit)];
   }
 
   /** Strips of states: the accepted one above the new one, unless a view has them in two rows or plots. */
@@ -677,31 +753,34 @@ class Plot {
 
   /** A marker is a line down to the time, a ruler goes from where something starts to where it ends. */
   drawMarker(row) {
-    const { runs, point } = row.marker;
-    const hidden = this.isSplit ? "+-"[this.side] : null;
-    runs.forEach((run, i) => {
-      if (run.sign === hidden) return;
-      const { curve, text, side } = OF_SIGN[run.sign];
-      const y = row.y + 16 + LINE * i;
-      const name = `${curve} mark ${side}`;
-      let end = this.x(this.from);
+    const { point } = row.marker;
+    row.words?.forEach((line, i) => this.text(this.x(this.from), row.y + row.wordsAt + 4 + LINE * i, line));
+    for (const { y: top, sign: own, isEmpty, items, times } of row.runs[this.side]) {
+      const y = row.y + top;
+      if (isEmpty) this.text(this.x(this.from), y + 4, "never", `${OF_SIGN[own].text} ${OF_SIGN[own].side}`);
       this.clipped(() => {
-        for (const [from, to, starts, ends] of run.stretches) {
-          const [x1, x2] = [this.x(from), this.x(to)];
-          if (point) this.line(x1, y - 6, x1, this.bottom, name);
-          else {
-            this.line(x1, y, x2, y, name);
-            if (starts) this.line(x1, y - 5, x1, y + 5, name);
-            if (ends) this.line(x2, y - 5, x2, y + 5, name);
+        for (const { from: x1, to: x2, starts, ends, sign, inside } of items) {
+          const name = `${OF_SIGN[sign].curve} mark ${OF_SIGN[sign].side}`;
+          if (point) {
+            this.line(x1, y - 6, x1, this.bottom, name);
+            continue;
           }
-          if (to >= this.from && from <= this.to) end = Math.min(this.x(this.to), Math.max(end, point ? x1 : x2));
+          const [left, right] = inside ? [inside.left - 4, inside.end + 4] : [x2, x2];
+          this.line(x1, y, left, y, name);
+          if (right < x2) this.line(right, y, x2, y, name);
+          if (starts) this.line(x1, y - 5, x1, y + 5, name);
+          if (ends) this.line(x2, y - 5, x2, y + 5, name);
         }
       });
-      const width = widest([run.length]);
-      const isLeft = end + 8 + width > this.x(this.to) + this.gap;
-      if (isLeft) this.rect(end - width - 12, y - 8, width + 8, 16, "paper");
-      this.text(isLeft ? end - 8 : end + 8, y + 4, run.length, `${text} ${side}`, isLeft ? "end" : "start");
-    });
+      for (const { text, left, end, from, row: line, sign } of times) {
+        const { curve, text: color, side } = OF_SIGN[sign];
+        const base = line === undefined ? y + 4 : y + 18 + line * NAME;
+        const isLeft = line !== undefined && left < from;
+        if (line !== undefined) this.line(from, y, from, base + 1, `${curve} mark ${side}`);
+        const x = line === undefined ? left : isLeft ? from - 5 : from + 5;
+        this.text(x, base, text, `${color} ${side}`, isLeft ? "end" : "start");
+      }
+    }
   }
 
   /** A strip has the background of what fails, a box for each state, and names in them or next to it. */

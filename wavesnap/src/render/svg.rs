@@ -282,10 +282,15 @@ fn plot_height(spec: &PlotSpec) -> f64 {
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 fn plot_start(picture: &Picture, tracks: &[(&Track, Vec<PlotSpec>)]) -> f64 {
     let lanes = picture.extras.iter().flat_map(|extras| &extras.lanes);
+    let names = picture
+        .markers
+        .iter()
+        .filter(|marker| marker.has_short_name());
     let label_chars = tracks
         .iter()
         .flat_map(|(t, _)| t.label_lines())
         .chain(lanes.flat_map(|lane| [lane.label.clone(), lane.sub.clone()]))
+        .chain(names.map(|marker| marker.label.clone()))
         .map(|l| l.chars().count().min(MAX_LABEL))
         .max()
         .unwrap_or(0)
@@ -416,11 +421,19 @@ fn styles_of(picture: &Picture, tracks: &[Plots], has_close_ups: bool) -> String
     let has_markers = !picture.markers.is_empty();
     let markers = if has_markers { STYLES } else { "" };
     if picture.is_dense() {
-        let states = if has_states { states::STYLES } else { "" };
+        let states = if has_states || has_markers {
+            states::STYLES
+        } else {
+            ""
+        };
         return format!("{markers}{}{states}", diagram::styles());
     }
     let has_colors = has_markers || !picture.log.is_empty() || has_close_ups || has_states;
-    let states = if has_states { states::STYLES } else { "" };
+    let states = if has_states || has_markers {
+        states::STYLES
+    } else {
+        ""
+    };
     format!("{markers}{}{states}", if has_colors { COLORS } else { "" })
 }
 

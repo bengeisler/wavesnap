@@ -264,11 +264,13 @@ well: one representation is easier to read than several.
   that differs is always drawn.
 - **Markers and rulers are attached to edges** instead of ticks, so they always match the recording. An
   edge that an old recording doesn't have just doesn't occur.
-- **They explain what a signal does**, so they stand below its plot, with a line from the curve, and their
-  label can be a sentence. One marker is one row, never two in a row where they would fit, so that the height
-  of an image doesn't depend on the data. For the same reason, the text always starts on the left and the
-  length stands behind it: two images laid over each other can be read. In the terminal, where nothing is laid
-  over each other, the text is on the bracket.
+- **They explain what a signal does**, so they stand below its plot, with a line from the curve. The label is on
+  the left, like the name of a signal; a whole sentence is below. One marker is one row, never two in a row where
+  they would fit.
+- **Each bracket has its own time.** There was a summary, `move 2× 800 to 2500 ms`, but it didn't say which one took
+  how long. If a bracket is too short, its time is below it, like the names of states. Of very many, there are only
+  bars. In a picture of differences, a bracket that both recordings have is there once, and the others are red and
+  green.
 - **Very many messages are curves.** An arrow each would hide the one that is missing among thousands. The time
   since the last message of a kind is a curve with a peak there, however long the recording is. It is an
   ordinary signal, made from the messages, so differences and the terminal need nothing new. What counts as

@@ -383,9 +383,12 @@ impl Plot {
     /// again first. The length is in time if the period of a tick is known. It is taken from the recording, so it
     /// is as reliable as the curves.
     ///
-    /// If both are edges of one signal, the ruler stands below its plot and explains what the signal does
-    /// meanwhile. The label can be a whole sentence: like the rest of the view, it isn't compared. A ruler between
-    /// two signals stands above all plots.
+    /// Each bracket has its time in it, or below it if it is too short. If both are edges of one signal, the ruler
+    /// stands below its plot and explains what the signal does meanwhile. A ruler between two signals stands above all
+    /// plots.
+    ///
+    /// The label is on the left, like the name of a signal. It can also be a whole sentence, which is below the brackets.
+    /// Like the rest of the view, it isn't compared.
     ///
     /// ```
     /// use wavesnap::render::{TermOptions, terminal};
@@ -401,17 +404,18 @@ impl Plot {
     /// let plot = Plot::all()
     ///     .ruler("too hot", Edge::above("temp", 70), Edge::below("temp", 70))
     ///     .ruler("below 60 again", Edge::below("temp", 60), Edge::above("temp", 60));
-    /// let text = terminal(&rec.finish(), &View::of(plot), &TermOptions::default().width(50));
+    /// let text = terminal(&rec.finish(), &View::of(plot), &TermOptions::default().width(64));
     /// assert_eq!(text.lines().collect::<Vec<_>>(), [
-    ///     "temp 90 ┤                ⣀⡤⠖⠒⠋⠓⠒⠦⣄⡀",
-    ///     "     80 ┤          ⣀●⡤⠖⠋⠉⠁        ⠉⠉⠓⠦⣄⣀●",
-    ///     "     60 ┤     ⣀●⠤⠖⠋⠁┊                   ⠉⠓⠦⠤⣄⡀",
-    ///     "     50 ┤⣀⡤⠖⠒⠋⠁┊    ┊                   ┊    ●⠓⠒⠦",
-    ///     "               ┊    ├ too hot 20 ticks ─┤    ┊",
-    ///     "         ←─────┤                             ├──→",
-    ///     "         below 60 again 2 open",
-    ///     "        └┬────┬────┬────┬────┬────┬────┬────┬────",
-    ///     "tick     0    5    10   15   20   25   30   35",
+    ///     "temp           90 ┤                ⣀⡤⠖⠒⠋⠓⠒⠦⣄⡀",
+    ///     "               80 ┤          ⣀●⡤⠖⠋⠉⠁        ⠉⠉⠓⠦⣄⣀●",
+    ///     "               60 ┤     ⣀●⠤⠖⠋⠁┊                   ⠉⠓⠦⠤⣄⡀",
+    ///     "               50 ┤⣀⡤⠖⠒⠋⠁┊    ┊                   ┊    ●⠓⠒⠦",
+    ///     "too hot                  ┊    ├──── 20 ticks ─────┤    ┊",
+    ///     "below 60 again     ←─────┤                             ├──→",
+    ///     "                      │                at least 4 ticks │",
+    ///     "                      │ at least 6 ticks",
+    ///     "                  └┬────┬────┬────┬────┬────┬────┬────┬────",
+    ///     "tick               0    5    10   15   20   25   30   35",
     /// ]);
     /// ```
     ///

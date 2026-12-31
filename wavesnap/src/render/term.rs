@@ -414,8 +414,13 @@ fn label_width(picture: &Picture) -> usize {
     let tracks = picture.tracks.iter().flat_map(Track::label_lines);
     let lanes = picture.extras.iter().flat_map(|extras| &extras.lanes);
     let log = (!picture.log.is_empty()).then_some(LOG.len());
+    let names = picture
+        .markers
+        .iter()
+        .filter(|marker| marker.has_short_name());
     tracks
         .chain(lanes.flat_map(|lane| [lane.label.clone(), lane.sub.clone()]))
+        .chain(names.map(|marker| marker.label.clone()))
         .map(|l| l.chars().count())
         .chain(log)
         .chain([picture.time_labels().caption().chars().count()])
@@ -443,8 +448,8 @@ pub(super) fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
     let (mut rows, signals) = all_tracks(picture, &y_axes, &frame, &close_ups);
     let mut above = Vec::new();
     for marker in picture.markers.iter().filter(|m| m.track.is_none()) {
-        for run in &marker.runs {
-            let (lines, ends) = markers::rows(&frame, marker, run);
+        for (i, run) in marker.runs.iter().enumerate() {
+            let (lines, ends) = markers::rows(&frame, marker, run, i == 0);
             above.extend(lines);
             rows.connect_above(&frame, marker, run, &ends);
         }

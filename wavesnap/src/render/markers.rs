@@ -19,13 +19,90 @@ pub(super) enum Tone {
     Fresh,
 }
 
+/// Names up to this length stand on the left, like those of signals. Others can be whole sentences.
+pub(super) const MAX_NAME: usize = 24;
+/// Times that don't fit into their brackets are in at most this many rows below them.
+pub(super) const MAX_ROWS: usize = 3;
+/// If more don't fit, none of them is shown.
+const MAX_OUTSIDE: usize = 60;
+
 /// Where a marker or ruler occurs in a recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Run {
     pub(super) tone: Tone,
-    pub(super) stretches: Vec<Stretch>,
-    /// How often and how long: `7× 8 to 31 ms`. Empty for a marker that occurs once.
-    pub(super) length: String,
+    pub(super) measures: Vec<Measure>,
+}
+
+/// One occurrence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Measure {
+    pub(super) stretch: Stretch,
+    /// How long it is, with the unit: `800 ms`. Empty for a marker.
+    pub(super) time: String,
+    /// The same without the unit, which is at the time axis.
+    pub(super) number: String,
+    /// Whether the other recording has the same one.
+    pub(super) is_shared: bool,
+}
+
+impl Measure {
+    fn new(stretch: Stretch, is_point: bool, labels: &TimeLabels) -> Self {
+        let (mut time, mut number) = (String::new(), String::new());
+        if !is_point {
+            let from = if stretch.is_whole() { "" } else { "at least " };
+            time = format!("{from}{}", labels.length(stretch.len()));
+            number = format!("{from}{}", labels.label(Tick(stretch.len())));
+        }
+        Self {
+            stretch,
+            time,
+            number,
+            is_shared: false,
+        }
+    }
+}
+
+/// Finds places for texts next to their lines, each `(at, width)` from left to right, between `left` and `right`:
+/// the row, and whether it is on the left of its line. No text covers another one, and no line runs through one.
+pub(super) fn places(texts: &[(f64, f64)], [left, right]: [f64; 2]) -> Vec<Option<(usize, bool)>> {
+    let mut places = vec![None; texts.len()];
+    if texts.len() > MAX_OUTSIDE {
+        return places;
+    }
+    // The line, the text, and the row.
+    let mut taken: Vec<(f64, [f64; 2], usize)> = Vec::new();
+    for (i, &(at, width)) in texts.iter().enumerate().rev() {
+        let all = [false, true]
+            .into_iter()
+            .flat_map(|is_left| (0..MAX_ROWS).map(move |row| (row, is_left)));
+        let mut all = all;
+        places[i] = all.find(|&(row, is_left)| {
+            let [from, to] = if is_left {
+                [at - width, at]
+            } else {
+                [at, at + width]
+            };
+            from >= left
+                && to <= right
+                && taken.iter().all(|&(line, [start, end], other)| {
+                    let is_in = |x: f64, from: f64, to: f64| from < x && x < to;
+                    match other.cmp(&row) {
+                        std::cmp::Ordering::Equal => to <= start || end <= from,
+                        std::cmp::Ordering::Less => !is_in(at, start, end),
+                        std::cmp::Ordering::Greater => !is_in(line, from, to),
+                    }
+                })
+        });
+        if let Some((row, is_left)) = places[i] {
+            let text = if is_left {
+                [at - width, at]
+            } else {
+                [at, at + width]
+            };
+            taken.push((at, text, row));
+        }
+    }
+    places
 }
 
 /// A marker or ruler.
@@ -38,7 +115,7 @@ pub(super) struct Marker {
     pub(super) track: Option<String>,
     /// A marker has no length, a ruler has.
     pub(super) is_point: bool,
-    /// One, or in a diff, the accepted and the new one if they aren't the same.
+    /// One, or in a diff, the accepted and the new one if they aren't the same. Each has all of its recording.
     pub(super) runs: Vec<Run>,
 }
 
@@ -73,13 +150,16 @@ impl Marker {
                 }
                 let run = |tone, stretches: Vec<Stretch>| Run {
                     tone,
-                    length: length(&stretches, to.is_none(), labels),
-                    stretches,
+                    measures: (stretches.into_iter())
+                        .map(|stretch| Measure::new(stretch, to.is_none(), labels))
+                        .collect(),
                 };
                 let gone = old.and_then(|old| stretches(old, from, to));
                 let runs = match (gone, stretches(new, from, to)) {
                     (Some(old), Some(new)) if old != new => {
-                        vec![run(Tone::Gone, old), run(Tone::Fresh, new)]
+                        let mut runs = [run(Tone::Gone, old), run(Tone::Fresh, new)];
+                        mark_shared(&mut runs);
+                        runs.into()
                     }
                     (Some(old), None) => vec![run(Tone::Gone, old)],
                     (None, Some(new)) if old.is_some() => vec![run(Tone::Fresh, new)],
@@ -96,14 +176,19 @@ impl Marker {
             .collect()
     }
 
+    /// Whether its name stands on the left.
+    pub(super) fn has_short_name(&self) -> bool {
+        self.label.chars().count() <= MAX_NAME
+    }
+
     pub(super) fn is_below(&self, track: &Track) -> bool {
         self.track.as_ref() == Some(&track.path)
     }
 
     /// Where something starts or ends.
     pub(super) fn ticks(&self) -> impl Iterator<Item = Tick> {
-        let stretches = self.runs.iter().flat_map(|run| &run.stretches);
-        stretches.flat_map(|s| {
+        let stretches = self.runs.iter().flat_map(|run| &run.measures);
+        stretches.map(|measure| &measure.stretch).flat_map(|s| {
             let ends = [(s.ticks.start, s.starts), (s.ticks.end, s.ends)];
             ends.into_iter()
                 .filter_map(|(tick, is_end)| is_end.then_some(tick))
@@ -134,30 +219,19 @@ fn stretches(w: &Recording, from: &Edge, to: Option<&Edge>) -> Option<Vec<Stretc
     })
 }
 
-/// See [`Run::length`].
-fn length(stretches: &[Stretch], is_point: bool, labels: &TimeLabels) -> String {
-    match (stretches, is_point) {
-        ([], _) => return "never".to_owned(),
-        ([_], true) => return String::new(),
-        (all, true) => return format!("{}×", all.len()),
-        ([only], _) if !only.is_whole() => {
-            return format!("at least {}", labels.length(only.len()));
+/// Marks what both have.
+fn mark_shared(runs: &mut [Run; 2]) {
+    let [old, new] = runs;
+    let mut others = new.measures.iter_mut().peekable();
+    for measure in &mut old.measures {
+        let start = measure.stretch.ticks.start;
+        while others
+            .next_if(|other| other.stretch.ticks.start < start)
+            .is_some()
+        {}
+        if let Some(other) = others.next_if(|other| other.stretch == measure.stretch) {
+            (measure.is_shared, other.is_shared) = (true, true);
         }
-        _ => {}
-    }
-    let whole = stretches.iter().filter(|s| s.is_whole()).map(Stretch::len);
-    let count = whole.clone().count();
-    let mut text = String::new();
-    if let Some((shortest, longest)) = whole.clone().min().zip(whole.max()) {
-        if count > 1 {
-            text = format!("{count}× ");
-        }
-        text.push_str(&labels.lengths(shortest, longest));
-    }
-    match stretches.len() - count {
-        0 => text,
-        open if text.is_empty() => format!("{open} open"),
-        open => format!("{text}, {open} open"),
     }
 }
 
@@ -194,25 +268,17 @@ mod tests {
         let (d, view) = (diff(&old, &new), View::of(plot));
         let picture = Picture::of_diff(&old, &new, &d, &view, false);
         let runs = |marker: &Marker| -> Vec<_> {
-            marker
-                .runs
-                .iter()
-                .map(|run| (run.tone, run.length.clone()))
-                .collect()
+            let of = |run: &Run| (run.tone, run.measures[0].time.clone());
+            marker.runs.iter().map(of).collect()
         };
-        let lengths: Vec<_> = picture.markers.iter().map(runs).collect();
-        assert_eq!(
-            lengths[0],
-            [
-                (Tone::Gone, "50 ms".to_owned()),
-                (Tone::Fresh, "60 ms".to_owned())
-            ]
-        );
+        let times: Vec<_> = picture.markers.iter().map(runs).collect();
+        let [accepted, new] = ["50 ms", "60 ms"].map(str::to_owned);
+        assert_eq!(times[0], [(Tone::Gone, accepted), (Tone::Fresh, new)]);
         // `on` is the same in both, so it isn't shown, and neither is its marker.
-        assert_eq!(lengths.len(), 2);
+        assert_eq!(times.len(), 2);
         assert_eq!(
-            lengths[1],
-            [(Tone::Gone, String::new()), (Tone::Fresh, String::new())]
+            times[1],
+            [Tone::Gone, Tone::Fresh].map(|tone| (tone, String::new()))
         );
     }
 
@@ -251,32 +317,94 @@ mod tests {
     }
 
     #[test]
-    fn how_often_and_how_long() {
+    fn times() {
         let labels = TimeLabels::new(Timebase::cycles(Duration::from_millis(10)), Tick(20));
-        let stretch = |start, end, starts, ends| Stretch {
-            ticks: Tick(start)..Tick(end),
-            starts,
-            ends,
+        let time = |starts, ends| {
+            let ticks = Tick(2)..Tick(5);
+            let stretch = Stretch {
+                ticks,
+                starts,
+                ends,
+            };
+            let measure = Measure::new(stretch, false, &labels);
+            (measure.time, measure.number)
         };
-        let whole = |start, end| stretch(start, end, true, true);
-        let of = |stretches: &[Stretch]| length(stretches, false, &labels);
-        assert_eq!(of(&[]), "never");
-        assert_eq!(of(&[whole(2, 5)]), "30 ms");
-        assert_eq!(of(&[whole(2, 5), whole(7, 10)]), "2× 30 ms");
+        assert_eq!(time(true, true), ("30 ms".to_owned(), "30".to_owned()));
+        let open = ("at least 30 ms".to_owned(), "at least 30".to_owned());
+        assert_eq!(time(false, true), open);
+        assert_eq!(time(true, false), open);
+        let marker = Measure::new(Stretch::point(Tick(3)), true, &labels);
+        assert!(marker.time.is_empty() && marker.number.is_empty());
+    }
+
+    #[test]
+    fn what_both_have_is_shared() {
+        let labels = TimeLabels::new(Timebase::ticks(), Tick(20));
+        let run = |tone, stretches: &[(u64, u64)]| Run {
+            tone,
+            measures: (stretches.iter())
+                .map(|(from, to)| Stretch {
+                    ticks: Tick(*from)..Tick(*to),
+                    starts: true,
+                    ends: true,
+                })
+                .map(|stretch| Measure::new(stretch, false, &labels))
+                .collect(),
+        };
+        let shared = |old: &[(u64, u64)], new: &[(u64, u64)]| {
+            let mut runs = [run(Tone::Gone, old), run(Tone::Fresh, new)];
+            mark_shared(&mut runs);
+            runs.map(|run| run.measures.iter().map(|m| m.is_shared).collect::<Vec<_>>())
+        };
         assert_eq!(
-            of(&[whole(2, 5), whole(7, 9), whole(12, 17)]),
-            "3× 20 to 50 ms"
-        );
-        assert_eq!(of(&[stretch(0, 5, false, true)]), "at least 50 ms");
-        assert_eq!(
-            of(&[stretch(0, 5, false, true), stretch(7, 20, true, false)]),
-            "2 open"
+            shared(&[(1, 2), (4, 6), (8, 9)], &[(1, 2), (4, 7), (8, 9)]),
+            [[true, false, true], [true, false, true]]
         );
         assert_eq!(
-            of(&[whole(2, 5), stretch(7, 20, true, false)]),
-            "30 ms, 1 open"
+            shared(&[(4, 6), (8, 9)], &[(1, 2), (5, 6), (8, 9)]),
+            [vec![false, true], vec![false, false, true]]
         );
-        let points = |count| length(&vec![Stretch::point(Tick(3)); count], true, &labels);
-        assert_eq!([0, 1, 2].map(points), ["never", "", "2×"]);
+        assert_eq!(shared(&[], &[(1, 2)]), [vec![], vec![false]]);
+    }
+
+    #[test]
+    fn places_next_to_their_lines() {
+        let all = [0.0, 100.0];
+        assert_eq!(
+            places(&[(10.0, 20.0), (40.0, 20.0)], all),
+            [Some((0, false)); 2]
+        );
+        // The one on the left is further down, so that the line of the other one is free.
+        let near = places(&[(10.0, 20.0), (20.0, 20.0)], all);
+        assert_eq!(near, [Some((1, false)), Some((0, false))]);
+        assert_eq!(places(&[(90.0, 20.0)], all), [Some((0, true))]);
+        assert_eq!(places(&[(5.0, 99.0)], all), [None]);
+        assert_eq!(
+            places(&vec![(5.0, 1.0); MAX_OUTSIDE + 1], all),
+            vec![None; MAX_OUTSIDE + 1]
+        );
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn texts_and_lines_are_free(
+            texts in proptest::collection::btree_map(0_u32..300, 1_u32..40, 0..40),
+        ) {
+            let texts: Vec<(f64, f64)> = texts.into_iter().map(|(x, w)| (x.into(), w.into())).collect();
+            let found: Vec<(f64, f64, f64, usize)> = (texts.iter().zip(places(&texts, [0.0, 310.0])))
+                .filter_map(|((at, width), place)| {
+                    let (row, is_left) = place?;
+                    Some(if is_left { (*at, at - width, *at, row) } else { (*at, *at, at + width, row) })
+                })
+                .collect();
+            for (i, a) in found.iter().enumerate() {
+                proptest::prop_assert!(a.1 >= 0.0 && a.2 <= 310.0 && a.3 < MAX_ROWS);
+                for (_, b) in found.iter().enumerate().filter(|(j, _)| *j != i) {
+                    proptest::prop_assert!(a.3 != b.3 || a.2 <= b.1 || b.2 <= a.1);
+                    // The line of b goes through all rows down to its own.
+                    proptest::prop_assert!(b.3 <= a.3 || b.0 <= a.1 || a.2 <= b.0);
+                }
+            }
+        }
     }
 }

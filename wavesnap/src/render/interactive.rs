@@ -384,9 +384,11 @@ fn band(old: Side, new: Side, axis: &YAxis) -> String {
 fn marker(marker: &Marker, tracks: &[Track]) -> String {
     let track = tracks.iter().position(|track| marker.is_below(track));
     let runs = marker.runs.iter().map(|run| {
-        let stretches = run.stretches.iter().map(|s| {
-            let (from, to) = (s.ticks.start.0, s.ticks.end.0);
-            format!("[{from},{to},{},{}]", s.starts, s.ends)
+        let stretches = run.measures.iter().map(|m| {
+            let (from, to) = (m.stretch.ticks.start.0, m.stretch.ticks.end.0);
+            let texts = format!("{},{}", string(&m.time), string(&m.number));
+            let (starts, ends) = (m.stretch.starts, m.stretch.ends);
+            format!("[{from},{to},{starts},{ends},{texts},{}]", m.is_shared)
         });
         Object::new()
             .with(
@@ -397,7 +399,6 @@ fn marker(marker: &Marker, tracks: &[Track]) -> String {
                     Tone::Fresh => "\"+\"",
                 },
             )
-            .with("length", string(&run.length))
             .with("stretches", list(stretches))
             .end()
     });
@@ -506,9 +507,9 @@ mod tests {
         assert_eq!(json["markers"][0]["track"], 0);
         assert_eq!(
             runs[0],
-            json!({"sign": "-", "length": "60 ms", "stretches": [[2, 8, true, true]]})
+            json!({"sign": "-", "stretches": [[2, 8, true, true, "60 ms", "60", false]]})
         );
-        assert_eq!(runs[1]["length"], "40 ms");
+        assert_eq!(runs[1]["stretches"][0][4], "40 ms");
     }
 
     #[test]

@@ -1,15 +1,15 @@
-//! Markers and rulers in the terminal: a row each, with the text next to or in the bracket, and lines to the
+//! Markers and rulers in the terminal: a row each, with the times in the brackets or below them, and lines to the
 //! curve through cells that are free.
 
 use super::{BLANK, Cell, Frame, Line, Paint, TermAxis};
 use crate::annotation::Stretch;
 use crate::render::log::Entry;
-use crate::render::markers::{Marker, Run, Tone};
+use crate::render::markers::{Marker, Measure, Run, Tone, places};
 use crate::render::plot::{Side, Track, start_of, ticks_of};
 use crate::render::svg::wrap;
 use crate::view::Interpolation;
 
-/// If ends are closer than this many cells, there are bars instead of brackets, and no lines.
+/// If brackets are closer than this many cells, there are bars instead of brackets, and no lines.
 const DENSE: usize = 2;
 
 /// A curve, and where its rows start.
@@ -68,9 +68,10 @@ impl<'a> Rows<'a> {
         tagged: bool,
     ) {
         for marker in markers {
-            for run in marker.runs.iter().filter(|run| tones.contains(&run.tone)) {
+            let runs = marker.runs.iter().filter(|run| tones.contains(&run.tone));
+            for (i, run) in runs.enumerate() {
                 let row = self.lines.len();
-                let (mut lines, ends) = rows(frame, marker, run);
+                let (mut lines, ends) = rows(frame, marker, run, i == 0);
                 if !tagged {
                     lines[0].tag = "";
                 }
@@ -79,7 +80,7 @@ impl<'a> Rows<'a> {
                     let curve = self.curve(marker, run.tone, &end);
                     // Nothing to point at.
                     let Some(from) = curve else { continue };
-                    self.connect(end.cell, Some(from), from + 1..row, frame, paint(run.tone));
+                    self.connect(end.cell, Some(from), from + 1..row, frame, end.paint);
                 }
             }
         }
@@ -96,7 +97,7 @@ impl<'a> Rows<'a> {
         for end in ends {
             let curve = self.curve(marker, run.tone, end);
             let to = curve.unwrap_or(self.lines.len());
-            self.connect(end.cell, curve, 0..to, frame, paint(run.tone));
+            self.connect(end.cell, curve, 0..to, frame, end.paint);
         }
     }
 
@@ -165,6 +166,7 @@ pub(super) struct End {
     stretch: Stretch,
     /// 0 for the start, 1 for the end.
     index: usize,
+    paint: Paint,
 }
 
 fn paint(tone: Tone) -> Paint {
@@ -185,119 +187,200 @@ fn tag(tone: Tone) -> &'static str {
 
 /// A stretch that is shown.
 struct Piece<'a> {
-    stretch: &'a Stretch,
+    measure: &'a Measure,
     cells: [usize; 2],
     /// Whether an end is shown. Otherwise it goes on outside.
     shown: [bool; 2],
 }
 
-/// The rows of a run, and the ends to draw lines to.
-pub(super) fn rows(frame: &Frame, marker: &Marker, run: &Run) -> (Vec<Line>, Vec<End>) {
-    let paint = paint(run.tone);
-    let text = format!("{} {}", marker.label, run.length);
-    let text = text.trim_end();
+/// The rows of a run, `with_name` or below another one that has it, and the ends to draw lines to.
+pub(super) fn rows(
+    frame: &Frame,
+    marker: &Marker,
+    run: &Run,
+    with_name: bool,
+) -> (Vec<Line>, Vec<End>) {
+    let own = paint(run.tone);
+    let paint = |measure: &Measure| {
+        if measure.is_shared {
+            Paint::Marker
+        } else {
+            own
+        }
+    };
     let mut cells = vec![BLANK; frame.cells];
-    // Text has a space on each side, so that no line touches it.
-    let mut write = |cells: &mut Vec<Cell>, at: usize, text: &str| {
-        for (cell, ch) in cells[at.min(frame.cells)..].iter_mut().zip(text.chars()) {
-            *cell = Cell { ch, paint };
-        }
-        let after = at + text.chars().count();
-        for i in at.checked_sub(1).into_iter().chain([after]) {
-            if let Some(cell) = cells.get_mut(i).filter(|cell| cell.is_free()) {
-                cell.paint = Paint::Text;
-            }
-        }
-    };
-    let line = |cells: Vec<Cell>| Line::new(String::new(), "", String::new(), cells);
-    let pieces = pieces(frame, &run.stretches);
-    let len = text.chars().count();
-    let mut below = Vec::new();
-    let mut wrapped = |write: &mut dyn FnMut(&mut Vec<Cell>, usize, &str), at: usize| {
-        let parts = wrap(text, frame.cells.max(1));
-        let longest = parts.iter().map(|part| part.chars().count()).max();
-        let at = at.min(frame.cells.saturating_sub(longest.unwrap_or(0)));
-        for part in parts {
-            let mut cells = vec![BLANK; frame.cells];
-            write(&mut cells, at, &part);
-            below.push(line(cells));
-        }
-    };
-    let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
-        // Before or after what is shown, or nowhere.
-        let after = (frame.columns.last()).is_some_and(|c| {
-            run.stretches
-                .iter()
-                .any(|s| s.ticks.start >= ticks_of(c).end)
-        });
-        let [before_it, after_it] = frame.glyphs.arrows;
-        if len + 2 > frame.cells {
-            wrapped(&mut write, 0);
-            return (below, Vec::new());
-        }
-        match (run.stretches.is_empty(), after) {
-            (true, _) => write(&mut cells, 0, text),
-            (_, true) => write(
-                &mut cells,
-                frame.cells - len - 2,
-                &format!("{text} {after_it}"),
-            ),
-            (_, false) => write(&mut cells, 0, &format!("{before_it} {text}")),
-        }
-        let mut only = line(cells);
-        only.tag = tag(run.tone);
-        return (vec![only], Vec::new());
-    };
+    let pieces = pieces(frame, &run.measures);
     let is_dense = is_dense(&pieces);
+    let mut outside = Vec::new();
     for piece in &pieces {
+        let paint = paint(piece.measure);
+        let [from, to] = piece.cells;
         let bracket = if is_dense && !marker.is_point {
-            let [from, to] = piece.cells;
             // An end is where the next one may start.
-            let len = (to - from).max(1);
-            frame.glyphs.bar.to_string().repeat(len)
+            frame.glyphs.bar.to_string().repeat((to - from).max(1))
         } else {
             bracket(frame, piece, marker.is_point)
         };
-        write(&mut cells, piece.cells[0], &bracket);
+        write(&mut cells, from, &bracket, paint);
+        let Measure { time, number, .. } = piece.measure;
+        if is_dense || time.is_empty() {
+            continue;
+        }
+        let room = (to - from).saturating_sub(1);
+        let fits = |text: &&String| text.chars().count() + 2 <= room;
+        if let Some(text) = [time, number].into_iter().find(fits) {
+            let at = from + 1 + (room - text.chars().count() - 2) / 2;
+            write(&mut cells, at, &format!(" {text} "), paint);
+        } else {
+            outside.push((usize::midpoint(from, to), piece.measure));
+        }
     }
-    let [from, to] = [first.cells[0], last.cells[1]];
-    if pieces.len() == 1 && to - from >= len + 4 {
-        let at = from + 1 + (to - from - 1 - (len + 2)) / 2;
-        write(&mut cells, at, &format!(" {text} "));
-    } else if to + 2 + len <= frame.cells {
-        write(&mut cells, to + 2, text);
-    } else if from > len {
-        write(&mut cells, from - 1 - len, text);
-    } else {
-        wrapped(&mut write, from);
+    if pieces.is_empty() {
+        elsewhere(frame, run, &mut cells);
     }
-    let mut lines = vec![line(cells)];
-    lines.append(&mut below);
-    lines[0].tag = tag(run.tone);
+    let mut first = line(cells);
+    first.tag = tag(run.tone);
+    let mut lines = vec![first];
+    lines.extend(times_below(frame, &outside, paint).into_iter().map(line));
+    if with_name && marker.has_short_name() {
+        lines[0].label.clone_from(&marker.label);
+    } else if with_name {
+        lines.extend(wrap(&marker.label, frame.cells.max(1)).iter().map(|part| {
+            let mut cells = vec![BLANK; frame.cells];
+            write(&mut cells, 0, part, own);
+            line(cells)
+        }));
+    }
     let ends = pieces.iter().filter(|_| !is_dense).flat_map(|piece| {
-        let is_end = [piece.stretch.starts, piece.stretch.ends && !marker.is_point];
+        let stretch = &piece.measure.stretch;
+        let is_end = [stretch.starts, stretch.ends && !marker.is_point];
         (0..2)
             .filter(move |&i| is_end[i] && piece.shown[i])
             .map(|index| End {
                 cell: piece.cells[index],
-                stretch: piece.stretch.clone(),
+                stretch: stretch.clone(),
                 index,
+                paint: paint(piece.measure),
             })
     });
     (lines, ends.collect())
 }
 
-fn pieces<'a>(frame: &Frame, stretches: &'a [Stretch]) -> Vec<Piece<'a>> {
+fn line(cells: Vec<Cell>) -> Line {
+    Line::new(String::new(), "", String::new(), cells)
+}
+
+/// Text has a space on each side, so that no line touches it.
+fn write(cells: &mut [Cell], at: usize, text: &str, paint: Paint) {
+    let at = at.min(cells.len());
+    for (cell, ch) in cells[at..].iter_mut().zip(text.chars()) {
+        *cell = Cell { ch, paint };
+    }
+    let after = at + text.chars().count();
+    for i in at.checked_sub(1).into_iter().chain([after]) {
+        if let Some(cell) = cells.get_mut(i).filter(|cell| cell.is_free()) {
+            cell.paint = Paint::Text;
+        }
+    }
+}
+
+/// Instead of brackets: that there are none, or that they are before or after what is shown.
+fn elsewhere(frame: &Frame, run: &Run, cells: &mut [Cell]) {
+    let paint = paint(run.tone);
+    let [before_it, after_it] = frame.glyphs.arrows;
+    let shown_end = frame.columns.last().map(|column| ticks_of(column).end);
+    let is_after = |m: &&Measure| shown_end.is_some_and(|end| m.stretch.ticks.start >= end);
+    let next = run.measures.iter().find(is_after);
+    match (next, run.measures.last()) {
+        (Some(next), _) => {
+            let text = format!("{} {after_it}", next.time);
+            let text = text.trim_start();
+            write(
+                cells,
+                cells.len().saturating_sub(text.chars().count()),
+                text,
+                paint,
+            );
+        }
+        (None, Some(last)) => {
+            write(
+                cells,
+                0,
+                format!("{before_it} {}", last.time).trim_end(),
+                paint,
+            );
+        }
+        (None, None) => write(cells, 0, "never", paint),
+    }
+}
+
+/// The rows of times that don't fit into their brackets, each at a line from the middle of its bracket.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a few hundred cells"
+)]
+fn times_below(
+    frame: &Frame,
+    times: &[(usize, &Measure)],
+    paint: impl Fn(&Measure) -> Paint,
+) -> Vec<Vec<Cell>> {
+    let of = |text: fn(&Measure) -> &str| {
+        // With the line, a space, and one after it.
+        let texts: Vec<(f64, f64)> = (times.iter())
+            .map(|(at, measure)| (*at as f64, (text(measure).chars().count() + 3) as f64))
+            .collect();
+        // On the left, the line is part of the text.
+        let found = places(&texts, [-1.0, frame.cells as f64 + 1.0]);
+        let times = times
+            .iter()
+            .zip(found)
+            .filter_map(|(&(at, measure), place)| {
+                let (row, is_left) = place?;
+                Some((at, measure, text(measure), row, is_left))
+            });
+        times.collect::<Vec<_>>()
+    };
+    let (with_unit, without) = (of(|m| &m.time), of(|m| &m.number));
+    let placed = if with_unit.len() < without.len() {
+        without
+    } else {
+        with_unit
+    };
+    let count = placed.iter().map(|(.., row, _)| row + 1).max().unwrap_or(0);
+    let mut rows = vec![vec![BLANK; frame.cells]; count];
+    for (at, measure, text, row, is_left) in placed {
+        let paint = paint(measure);
+        for cells in &mut rows[..=row] {
+            cells[at] = Cell {
+                ch: frame.glyphs.state[0],
+                paint,
+            };
+        }
+        let len = text.chars().count();
+        let start = if is_left {
+            at.saturating_sub(len + 1)
+        } else {
+            at + 2
+        };
+        write(&mut rows[row], start, text, paint);
+    }
+    rows
+}
+
+fn pieces<'a>(frame: &Frame, measures: &'a [Measure]) -> Vec<Piece<'a>> {
     let (Some(first), Some(last)) = (frame.columns.first(), frame.columns.last()) else {
         return Vec::new();
     };
     let shown = start_of(first)..ticks_of(last).end;
-    (stretches.iter())
-        .filter(|s| s.ticks.start < shown.end && s.ticks.end >= shown.start)
-        .map(|stretch| {
+    (measures.iter())
+        .filter(|m| m.stretch.ticks.start < shown.end && m.stretch.ticks.end >= shown.start)
+        .map(|measure| {
+            let stretch = &measure.stretch;
             let [start, end] = [stretch.ticks.start, stretch.ticks.end];
             Piece {
-                stretch,
+                measure,
                 cells: [
                     frame.cell_at(start).unwrap_or(0),
                     frame.cell_at(end).unwrap_or(frame.cells - 1),
@@ -317,35 +400,34 @@ fn bracket(frame: &Frame, piece: &Piece, is_point: bool) -> String {
     let [open, fill, close, single] = frame.glyphs.ruler;
     let [before_it, after_it] = frame.glyphs.arrows;
     let len = piece.cells[1] - piece.cells[0] + 1;
-    if is_point || (len == 1 && piece.stretch.is_whole()) {
+    let stretch = &piece.measure.stretch;
+    if is_point || (len == 1 && stretch.is_whole()) {
         return single.to_string();
     }
     let mut chars = vec![fill; len];
     if piece.shown[1] {
-        chars[len - 1] = if piece.stretch.ends { close } else { after_it };
+        chars[len - 1] = if stretch.ends { close } else { after_it };
     }
     if piece.shown[0] {
-        chars[0] = if piece.stretch.starts {
-            open
-        } else {
-            before_it
-        };
+        chars[0] = if stretch.starts { open } else { before_it };
     }
     chars.into_iter().collect()
 }
 
-/// Whether brackets would be hard to tell apart.
+/// Whether brackets would be hard to tell apart: they cover each other, or many are next to each other. One may
+/// start where another ends.
 fn is_dense(pieces: &[Piece]) -> bool {
-    let mut ends: Vec<_> = (pieces.iter())
-        .flat_map(|p| {
-            [
-                (p.stretch.ticks.start, p.cells[0]),
-                (p.stretch.ticks.end, p.cells[1]),
-            ]
-        })
-        .collect();
-    ends.dedup_by_key(|(tick, _)| *tick);
-    pieces.len() > 1 && ends.windows(2).any(|pair| pair[1].1 < pair[0].1 + DENSE)
+    let ends = |pair: &[Piece]| {
+        let [a, b] = [&pair[0], &pair[1]];
+        let is_same = a.measure.stretch.ticks.end == b.measure.stretch.ticks.start;
+        (!is_same).then_some((a.cells[1], b.cells[0]))
+    };
+    let pairs = pieces.windows(2).filter_map(ends);
+    let near = pairs
+        .clone()
+        .filter(|(end, start)| *start < end + DENSE)
+        .count();
+    near * 4 > pieces.len() || pairs.clone().any(|(end, start)| start <= end)
 }
 
 #[cfg(test)]
@@ -389,7 +471,7 @@ mod tests {
     }
 
     #[test]
-    fn text_goes_where_there_is_room() {
+    fn times_go_where_there_is_room() {
         let view = view([
             high("inside", 10),
             high("on the right", 28),
@@ -400,21 +482,22 @@ mod tests {
         assert_eq!(
             lines(&text),
             [
-                "level 30 ┤                ⢀⣠⠴●⠉●⠦⣄⡀",
-                "      20 ┤            ⢀⣠⠴⠚⠉  ┊ ┊  ⠉⠓⠦⣄⡀",
-                "      10 ┤        ⢀⣠●⠚⠉      ┊ ┊      ⠉⠓●⣄⡀",
-                "       0 ┤⣀⣀⣀⣀⣀⣠⠴⠚● ┊        ┊ ┊        ┊ ⠉●⠦⣄⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀",
-                "                  ┊ ├─ inside 40 ticks ─┤  ┊",
-                "                  ┊          ├─┤ on the right 4 ticks",
-                "                  ├────────────────────────┤",
-                "                  this text has to go below 50 ticks",
-                "          too high never",
-                "         └┬────┬────┬────┬────┬────┬────┬────┬────┬────┬────",
-                "tick      0    10   20   30   40   50   60   70   80   90",
+                "level        30 ┤              ⣀⡴●⠉●⢤⣀",
+                "             20 ┤          ⢀⣠⠖⠋⠁ ┊ ┊ ⠈⠙⠦⣄⡀",
+                "             10 ┤       ⣀⡤●⠉     ┊ ┊     ⠙⠲●⣀",
+                "              0 ┤⣀⣀⣀⣀⣠⠴●⠁ ┊      ┊ ┊       ┊⠈●⠦⣄⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀",
+                "inside                 ┊  ├─── 40 ticks ───┤ ┊",
+                "on the right           ┊         ├─┤         ┊",
+                "                       ┊          │ 4 ticks  ┊",
+                "                       ├───── 50 ticks ──────┤",
+                "                 this text has to go below",
+                "too high         never",
+                "                └┬───────┬────────┬───────┬────────┬────────",
+                "tick             0       20       40      60       80",
             ]
         );
         let ascii = terminal(&ramp(30), &view, &opts().ascii(true));
-        assert!(ascii.contains("|- inside 40 ticks -|"), "{ascii}");
+        assert!(ascii.contains("|--- 40 ticks ---|"), "{ascii}");
         assert!(
             ascii.contains('o') && ascii.contains(':') && ascii.is_ascii(),
             "{ascii}"
@@ -422,7 +505,7 @@ mod tests {
     }
 
     #[test]
-    fn text_can_go_to_the_left() {
+    fn names_are_on_the_left() {
         let mut rec = Recorder::new(Timebase::ticks());
         let on = rec.bool("on");
         for t in 0..50 {
@@ -436,12 +519,12 @@ mod tests {
         assert_eq!(
             lines(&text),
             [
-                "on   1 ┤                                        ●⠒⠒⠒⠒⠒●",
-                "     0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃     ⠓⠒⠒⠒",
-                "                                     on 6 ticks ├─────┤",
-                "                                                │ start",
-                "       └┬────┬────┬────┬────┬────┬────┬────┬────┬────┬────",
-                "tick    0    5    10   15   20   25   30   35   40   45",
+                "on    1 ┤                                        ●⠒⠒⠒⠒⠒●",
+                "      0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃     ⠓⠒⠒⠒",
+                "on                                               ├─ 6 ─┤",
+                "start                                            │",
+                "        └┬────┬────┬────┬────┬────┬────┬────┬────┬────┬────",
+                "tick     0    5    10   15   20   25   30   35   40   45",
             ]
         );
     }
@@ -457,24 +540,24 @@ mod tests {
         assert_eq!(
             lines(&part(10, 25)),
             [
-                "level 30 ┤",
-                "       0 ┤⣀⣀⣀⣀⣀⣀⣀⣀⣀⡤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒●⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉",
-                "                             high 40 ticks ├───────────",
-                "                                   at the top 4 ticks →",
-                "         └┬─────┬─────┬─────┬─────┬─────┬─────┬─────┬──",
-                "tick      10    12    14    16    18    20    22    24",
+                "level      30 ┤",
+                "            0 ┤⣀⣀⣀⣀⣀⣀⣀⣀⣀⡤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒●⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉",
+                "high                                            ├ 40 ticks ─",
+                "at the top                                         4 ticks →",
+                "              └┬─────┬─────┬─────┬─────┬─────┬─────┬─────┬──",
+                "tick           10    12    14    16    18    20    22    24",
                 "showing ticks 10–24 of ticks 0–99",
             ]
         );
         assert_eq!(
             lines(&part(45, 95)),
             [
-                "level 30 ┤⠒⠒⠦⠤⠤⠤⣄⣀⣀⣀⣀⡀",
-                "       0 ┤           ⠉⠉⠉⠉⠓●⠒⠒⠦⠤⠤⠤⣄⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀",
-                "          ────────────────┤ high 40 ticks",
-                "          ← at the top 4 ticks",
-                "         └┬────┬────┬────┬────┬────┬────┬────┬────┬────┬────",
-                "tick      45   50   55   60   65   70   75   80   85   90",
+                "level      30 ┤⠒⠲⠤⠤⠤⣄⣀⣀⣀⣀",
+                "            0 ┤         ⠈⠉⠉⠉⠙●⠒⠒⠦⠤⠤⢤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀",
+                "high           ── 40 ticks ──┤",
+                "at the top     ← 4 ticks",
+                "              └┬───┬────────┬────────┬────────┬────────┬────",
+                "tick           45  50       60       70       80       90",
                 "showing ticks 45–94 of ticks 0–99",
             ]
         );
@@ -497,19 +580,17 @@ mod tests {
         assert_eq!(
             lines(&text),
             [
-                "on   1 ┤⡆⣶⢰⢰⡆⡆⢰⢰⡆⡆⣶⢰ ⡆⣶⢰⢰⡆⡆⢰⢰⡆⡆⣶⢰ ⡆⣶⢰⢰⡆⡆⢰⢰⡆⡆⣶⢰ ⡆⣶⢰⢰⡆⡆⢰⢰⡆⡆⣶⢰",
-                "     0 ┤⠓⠛⠚⠚⠓⠓⠚⠚⠓⠓⠛⠚⠒⠓⠛⠚⠚⠓⠓⠚⠚⠓⠓⠛⠚⠒⠓⠛⠚⠚⠓⠓⠚⠚⠓⠓⠛⠚⠒⠓⠛⠚⠚⠓⠓⠚⠚⠓⠓⠛⠚⠒",
-                "        ▄▄▄▄ ▄▄▄ ▄▄▄ ▄▄▄▄ ▄▄▄ ▄▄▄ ▄▄▄▄ ▄▄▄ ▄▄▄ ▄▄▄▄ ▄▄▄ ▄▄▄",
-                "        on 39× 1 tick, 1 open",
-                "         │││ │││ │││ ││││ │││ │││ ││││ │││ │││ ││││ │││ │││",
-                "         start 39×",
+                "on    1 ┤⡆⣶⢰⢰⡆⡆⣶⢰⢰⡆⡆⣶⢰⡆⡆⣶⢰⢰⡆⡆⣶⢰⢰⡆⡆⢰⢰⡆⡆⣶⢰⢰⡆⡆⣶⢰⢰⡆⣶⢰⢰⡆⡆⣶⢰⢰⡆⡆⣶⢰",
+                "      0 ┤⠓⠛⠚⠚⠓⠓⠛⠚⠚⠓⠓⠛⠚⠓⠓⠛⠚⠚⠓⠓⠛⠚⠚⠓⠓⠚⠚⠓⠓⠛⠚⠚⠓⠓⠛⠚⠚⠓⠛⠚⠚⠓⠓⠛⠚⠚⠓⠓⠛⠚⠒",
+                "on       ▄▄▄▄ ▄▄▄▄ ▄▄▄ ▄▄▄▄ ▄▄▄▄ ▄▄▄ ▄▄▄▄ ▄▄▄▄ ▄▄▄ ▄▄▄▄ ▄▄▄",
+                "start     │││ ││││ │││ ││││ ││││ │││ ││││ ││││ │││ ││││ │││",
                 "",
-                "slow 1 ┤          ⢰⠒⠒⠒⠒⠒⠒⠒⠒⠒⢲          ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⢲",
-                "     0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒●         ●⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒●         ●⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
-                "        ←─────────┤         ├──────────┤         ├─────────→",
-                "        off 41 ticks, 2 open",
-                "       └┬────┬────┬────┬────┬─────┬────┬────┬────┬────┬─────",
-                "tick    0    20   40   60   80    100  120  140  160  180",
+                "slow  1 ┤          ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⡆         ⢰⠒⠒⠒⠒⠒⠒⠒⠒⠒⢲",
+                "      0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒●         ●⠒⠒⠒⠒⠒⠒⠒⠒⠒●         ●⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
+                "off      ←─────────┤         ├── 41 ───┤         ├─────────→",
+                "              │ at least 41 ticks   at least 40 ticks │",
+                "        └┬────┬────┬────┬────┬────┬────┬────┬────┬────┬─────",
+                "tick     0    20   40   60   80   100  120  140  160  180",
             ]
         );
     }
@@ -525,11 +606,11 @@ mod tests {
             [
                 "level accepted 30 ┤          ⣀⣀⡤⠴⠒⠚⠉⠙⠒⠦⢤⣀⣀",
                 "                0 ┤⣀⣀⣀⣀⣀⡤⠴⠒●⠉⠁           ⠈⠉⠙●⠦⢤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀",
-                "                           ├ high 40 ticks ─┤",
+                "high                       ├─── 40 ticks ───┤",
                 "      new      30 ┤          ⣀⣀⣤⣀⣀",
                 "                0 ┤⣀⣀⣀⣀⣀⡤⠴⠒●⠉⠁   ⠈⠉●⠒⠦⢤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀",
                 "                           ┊   ━━━━━━━━━━━━━━━━━",
-                "                           ├───────┤ high 20 ticks",
+                "high                       ├─ 20 ──┤",
                 "                  └┬───────┬───────┬───────┬───────┬────────",
                 "tick               0       20      40      60      80",
                 "level: differs ticks 31–69",
@@ -540,7 +621,7 @@ mod tests {
         let row = |tag: &str| {
             colored
                 .lines()
-                .find(|l| l.contains(tag) && l.contains("high"))
+                .find(|l| l.contains(tag) && l.contains('├'))
                 .unwrap()
         };
         assert!(row("accepted").contains("\x1b[31m├"), "{colored}");
@@ -565,13 +646,13 @@ mod tests {
         assert_eq!(
             lines(&text),
             [
-                "              ├──── delay 25 ticks ────┤",
+                "delay         ├─────── 25 ticks ───────┤",
                 "start 1 ┤     ●⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
                 "      0 ┤⠒⠒⠒⠒⠒⠃                        ┊",
                 "                                       ┊",
                 "valve 1 ┤          ●⠒⠒⠒⠒●              ┊",
                 "      0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃    ⠓⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
-                "                   ├────┤ open 5 ticks ┊",
+                "open               ├ 5 ─┤              ┊",
                 "                                       ┊",
                 "motor 1 ┤                              ●⠒⠒⠒⠒⠒⠒⠒⠒⠒",
                 "      0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃",
@@ -608,31 +689,31 @@ mod tests {
         assert_eq!(
             lines(&draw(&opts)),
             [
-                "                                    A",
-                "level accepted 900 ┤      ⣀⣀⣀⣀⣀⣀⣀⡀     ⣀⣀⣀⣀⣀⣀⣀⣀     ⢀⣀⣀⣀⣀⣀⣀⣀",
-                "                 0 ┤⣠⠤⠴⠒⠋⠉⠁      ⣇⡤⠴⠒⠚⠉⠁      ⢸⣠⠤⠖⠚⠉⠉",
-                "                    too high never",
-                "      new      900 ┤      ●⣀⣀⣀⣀⣀⣀●  ●  ⣀●⣀⣀⣀⣀⣀●     ⢀●⣀⣀⣀⣀⣀⣀",
-                "                 0 ┤⣠⠤⠴⠒⠋⠉⠁      ⣇⡤⠴⠓⠚⠉⠁┊     ⢸⣠⠤⠖⠚⠉⠉┊",
-                "                          ┊      ┊  ━   ┊     ┊      ┊",
-                "                          ┊      ┊  │ too high 3 ticks",
-                "                          ├──────┤      ├─────┤      ├─────→",
-                "                          full 2× 500 ticks, 1 open",
-                "                   └┬─────┬──────┬──────┬─────┬──────┬──────",
-                "tick                0     500    1000   1500  2000   2500",
+                "                                     A",
+                "level    accepted 900 ┤     ⢀⣀⣀⣀⣀⣀⣀⡀    ⢀⣀⣀⣀⣀⣀⣀⣀     ⣀⣀⣀⣀⣀⣀⣀",
+                "                    0 ┤⣠⠤⠖⠚⠉⠉      ⣇⡤⠴⠒⠋⠉      ⢸⡤⠤⠖⠚⠉⠁",
+                "too high               never",
+                "         new      900 ┤     ⢀●⣀⣀⣀⣀⣀● ●  ⢀●⣀⣀⣀⣀⣀●     ●⣀⣀⣀⣀⣀⣀",
+                "                    0 ┤⣠⠤⠖⠚⠉⠉┊     ⣇⡤⠼⠒⠋⠉┊     ⢸⡤⠤⠖⠚⠉⠁",
+                "                             ┊     ┊ ━   ┊     ┊     ┊",
+                "too high                     ┊     ┊ │   ┊     ┊     ┊",
+                "                             ┊     ┊ │ 3 ticks ┊     ┊",
+                "full                         ├ 500 ┤     ├ 500 ┤     ├─────→",
+                "                                     at least 500 ticks │",
+                "                      └┬─────┬─────┬─────┬─────┬─────┬──────",
+                "tick                   0     500   1000  1500  2000  2500",
                 "level: differs ticks 1200–1202",
                 "",
                 "A",
-                "level accepted 900 ┤",
-                "                 0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
-                "                    too high never",
-                "      new      900 ┤            ●⠉⠉⠉⠉⠉⠉⠉⠉●",
-                "                 0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃        ⠓⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
-                "                                ━━━━━━━━━┊",
-                "                                ├────────┤",
-                "                                too high 3 ticks",
-                "                   └┬─────┬─────┬─────┬─────┬────────",
-                "tick                1196  1198  1200  1202  1204",
+                "level    accepted 900 ┤",
+                "                    0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
+                "too high               never",
+                "         new      900 ┤            ●⠉⠉⠉⠉⠉⠉⠉⠉●",
+                "                    0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃        ⠓⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
+                "                                   ━━━━━━━━━┊",
+                "too high                           ├── 3 ───┤",
+                "                      └┬─────┬─────┬─────┬─────┬────────",
+                "tick                   1196  1198  1200  1202  1204",
             ]
         );
         let count = |opts: &TermOptions| draw(opts).matches("too high").count();

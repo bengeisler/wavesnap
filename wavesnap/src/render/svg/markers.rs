@@ -1,35 +1,39 @@
-//! Markers and rulers in an image: a line from the curve to a bracket, and below it, a box with the text.
+//! Markers and rulers in an image: a line from the curve to a bracket, which has its time in it, or below it at a
+//! line if it is too short.
 //!
-//! The text always starts at the same place, whatever the recording is like, so it can still be read if two
-//! images are laid over each other.
+//! The name stands on the left, like that of a signal. A long one is a box with text below the brackets.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use super::{CHAR, FONT, Frame, MARGIN, PAD, PlotSpec, Style, n, plot_height, text, wrap};
 use crate::annotation::Stretch;
-use crate::render::markers::{Marker, Run, Tone};
+use crate::render::markers::{Marker, Measure, Run, Tone, places};
 use crate::render::plot::{Track, column_of, start_of, ticks_of};
 use crate::time::Tick;
 use crate::view::Interpolation;
 
 /// From the plot to the bracket.
-const ABOVE: f64 = 8.0;
-/// From the accepted bracket to the new one.
-const NEXT_RUN: f64 = 9.0;
-/// From the bracket to the first line of text.
-const TEXT: f64 = 20.0;
+const ABOVE: f64 = 12.0;
+/// From a bracket, or the last text below it, to the next one.
+const NEXT_RUN: f64 = 20.0;
+/// Of a row of times below a bracket, and from the bracket to the first one.
+const ROW: f64 = 15.0;
+const TO_ROWS: f64 = 5.0;
+/// From the line of a time below a bracket to the time.
+const NEXT_TO: f64 = 5.0;
+/// Around a time in its bracket, on each side.
+const AROUND: f64 = 4.0;
+/// From the last bracket to the first line of a long name.
+const TEXT: f64 = 24.0;
 /// Between lines of text.
 const LINE: f64 = 16.0;
-/// From the last line of text to what is below.
+/// To what is below.
 const BELOW: f64 = 10.0;
 /// Around the text in its box.
 const BOX: f64 = 6.0;
-/// If ends are closer than this, there are bars instead of brackets, and no lines.
+/// If brackets are closer than this, there are bars instead, and no lines.
 const DENSE: f64 = 6.0;
-/// The least room for the lengths, in characters, so that the text breaks at the same place even if they are
-/// a bit longer.
-const LENGTHS: usize = 24;
 /// The text has at least this room, also in characters.
 const MIN_LINE: usize = 20;
 
@@ -64,45 +68,147 @@ pub(super) fn line_around(x: f64, from: f64, to: f64, taken: &[Rect]) -> String 
     d
 }
 
-/// The text of a marker.
-struct Words {
-    lines: Vec<String>,
-    /// How long it is, next to the box, with classes.
-    lengths: Vec<(&'static str, String)>,
+/// A marker with its place.
+struct Place<'a> {
+    marker: &'a Marker,
+    y: f64,
+    rows: Vec<Row<'a>>,
+    /// A name that is too long for the left, with the baseline of its first line.
+    words: Option<(f64, Vec<String>)>,
 }
 
-impl Words {
-    fn new(marker: &Marker, frame: &Frame) -> Self {
-        let is_same = marker
-            .runs
-            .windows(2)
-            .all(|pair| pair[0].length == pair[1].length);
-        let shown = if is_same { 1 } else { marker.runs.len() };
-        let lengths: Vec<(&str, String)> = (marker.runs.iter().take(shown))
-            .map(|run| {
-                let class = match run.tone {
-                    _ if is_same && marker.runs.len() > 1 => "",
-                    Tone::Same => "",
-                    Tone::Gone => "gone struck",
-                    Tone::Fresh => "fresh",
-                };
-                (class, run.length.clone())
-            })
-            .filter(|(_, length)| !length.is_empty())
+/// The brackets of a recording at a height. In a diff, those of the new one that are only there: those that both
+/// have are in the row of the accepted one.
+struct Row<'a> {
+    y: f64,
+    run: &'a Run,
+    pieces: Vec<(&'a Measure, Piece)>,
+    times: Vec<Time<'a>>,
+}
+
+/// The time of a bracket.
+struct Time<'a> {
+    /// Where the text starts.
+    x: f64,
+    text: &'a str,
+    class: &'static str,
+    /// In the bracket, or else its line and its row.
+    outside: Option<(f64, usize)>,
+}
+
+impl<'a> Row<'a> {
+    fn new(run: &'a Run, is_second: bool, frame: &Frame, y: f64) -> Self {
+        let pieces: Vec<(&Measure, Piece)> = (run.measures.iter())
+            .filter(|measure| !is_second || !measure.is_shared)
+            .filter_map(|measure| Some((measure, Piece::new(&measure.stretch, frame)?)))
             .collect();
-        let taken: usize = lengths.iter().map(|(_, length)| chars(length) + 2).sum();
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "about a hundred characters"
-        )]
-        let room = ((frame.width - MARGIN - frame.plot_x - 2.0 * BOX) / CHAR).max(0.0) as usize;
-        let room = room.saturating_sub(taken.max(LENGTHS)).max(MIN_LINE);
+        let times = if is_dense(&pieces) {
+            Vec::new()
+        } else {
+            times(&pieces, run.tone, frame)
+        };
         Self {
-            lines: wrap(&marker.label, room),
-            lengths,
+            y,
+            run,
+            pieces,
+            times,
         }
     }
+
+    /// The baseline of the last text.
+    #[allow(clippy::cast_precision_loss, reason = "a few rows")]
+    fn bottom(&self) -> f64 {
+        let rows = self.times.iter().filter_map(|time| time.outside);
+        let count = rows.map(|(_, row)| row + 1).max().unwrap_or(0);
+        self.y
+            + if count == 0 {
+                0.0
+            } else {
+                TO_ROWS + count as f64 * ROW
+            }
+    }
+
+    /// The baseline of a time.
+    #[allow(clippy::cast_precision_loss, reason = "a few rows")]
+    fn base(&self, time: &Time) -> f64 {
+        match time.outside {
+            None => self.y + 4.0,
+            Some((_, row)) => self.y + TO_ROWS + (row + 1) as f64 * ROW - 2.0,
+        }
+    }
+}
+
+/// The class of what a recording has, or both of them.
+fn class_of(measure: &Measure, tone: Tone) -> &'static str {
+    match tone {
+        _ if measure.is_shared => "",
+        Tone::Same => "",
+        Tone::Gone => "gone",
+        Tone::Fresh => "fresh",
+    }
+}
+
+/// The times of these brackets: in them if they are long enough, with the unit if there is room for it. Others are
+/// below, unless there are too many.
+fn times<'a>(pieces: &[(&'a Measure, Piece)], tone: Tone, frame: &Frame) -> Vec<Time<'a>> {
+    let mut inside = Vec::new();
+    let mut others = Vec::new();
+    for (measure, piece) in pieces
+        .iter()
+        .filter(|(measure, _)| !measure.time.is_empty())
+    {
+        let [from, to] = piece.x;
+        let middle = f64::midpoint(from, to);
+        let class = class_of(measure, tone);
+        let fitting = [&measure.time, &measure.number];
+        let fitting = fitting
+            .into_iter()
+            .find(|text| width(text) + 2.0 * AROUND + 4.0 <= to - from);
+        match fitting {
+            Some(text) => inside.push(Time {
+                x: middle - width(text) / 2.0,
+                text,
+                class,
+                outside: None,
+            }),
+            None => others.push((middle, *measure, class)),
+        }
+    }
+    let bounds = [frame.plot_x, frame.width - 2.0];
+    let of = |text: fn(&Measure) -> &str| {
+        let texts: Vec<(f64, f64)> = (others.iter())
+            .map(|(x, measure, _)| (*x, NEXT_TO + width(text(measure)) + 3.0))
+            .collect();
+        let found = places(&texts, bounds);
+        let times = (others.iter().zip(found)).filter_map(|((x, measure, class), place)| {
+            let (row, is_left) = place?;
+            let text = text(measure);
+            Some(Time {
+                x: if is_left {
+                    x - NEXT_TO - width(text)
+                } else {
+                    x + NEXT_TO
+                },
+                text,
+                class,
+                outside: Some((*x, row)),
+            })
+        });
+        times.collect::<Vec<_>>()
+    };
+    let with_unit = of(|measure| &measure.time);
+    let without = of(|measure| &measure.number);
+    inside.extend(if with_unit.len() < without.len() {
+        without
+    } else {
+        with_unit
+    });
+    inside
+}
+
+#[allow(clippy::cast_precision_loss, reason = "a few characters")]
+fn width(text: &str) -> f64 {
+    chars(text) as f64 * CHAR
 }
 
 fn chars(text: &str) -> usize {
@@ -164,7 +270,7 @@ impl Placed<'_> {
 
 /// All markers of an image with their places, which are known before those of the curves below.
 pub(in crate::render) struct Markers<'a> {
-    placed: Vec<(&'a Marker, Words, f64)>,
+    placed: Vec<Place<'a>>,
     plots: Vec<Placed<'a>>,
     pub(super) taken: Vec<Rect>,
 }
@@ -179,30 +285,48 @@ impl<'a> Markers<'a> {
     }
 
     /// Puts a marker at `y`. Returns the y below it.
-    #[allow(clippy::cast_precision_loss, reason = "a few characters")]
     pub(in crate::render) fn place(&mut self, marker: &'a Marker, frame: &Frame, y: f64) -> f64 {
-        let words = Words::new(marker, frame);
-        let base = first_line(marker, y);
-        let last = base + (words.lines.len() - 1) as f64 * LINE;
-        let x = frame.plot_x;
-        let to = x + box_width(&words);
-        self.taken.push(Rect {
-            x: (x, to),
-            y: (base - FONT - 1.0, last + BOX),
-        });
-        let lengths: usize = words
-            .lengths
-            .iter()
-            .map(|(_, length)| chars(length) + 2)
-            .sum();
-        if lengths > 0 {
-            self.taken.push(Rect {
-                x: (to, to + lengths as f64 * CHAR),
-                y: (base - FONT, base + 4.0),
-            });
+        let mut rows: Vec<Row> = Vec::new();
+        for run in &marker.runs {
+            let next = rows.last().map_or(y + ABOVE, |row| row.bottom() + NEXT_RUN);
+            let row = Row::new(run, !rows.is_empty(), frame, next);
+            // It has nothing that the accepted one doesn't have.
+            if rows.is_empty()
+                || run.measures.iter().any(|m| !m.is_shared)
+                || run.measures.is_empty()
+            {
+                rows.push(row);
+            }
         }
-        self.placed.push((marker, words, y));
-        last + BELOW
+        for row in &rows {
+            self.taken.extend(row.times.iter().map(|time| Rect {
+                x: (time.x - 1.0, time.x + width(time.text) + 1.0),
+                y: (row.base(time) - FONT, row.base(time) + 3.0),
+            }));
+        }
+        let last = rows.last().map_or(y, Row::bottom);
+        let has_room = MARGIN + width(&marker.label) + CHAR <= frame.plot_x;
+        let words = (!marker.has_short_name() || !has_room).then(|| {
+            let base = last + TEXT;
+            (base, wrap(&marker.label, room(frame)))
+        });
+        let mut below = last + BELOW;
+        if let Some((base, lines)) = &words {
+            #[allow(clippy::cast_precision_loss, reason = "a few lines")]
+            let end = base + (lines.len() - 1) as f64 * LINE;
+            self.taken.push(Rect {
+                x: (frame.plot_x, frame.plot_x + box_width(lines)),
+                y: (base - FONT - 1.0, end + BOX),
+            });
+            below = end + BELOW;
+        }
+        self.placed.push(Place {
+            marker,
+            y,
+            rows,
+            words,
+        });
+        below
     }
 
     /// A plot from `y` to `bottom`, including the text below it.
@@ -229,67 +353,103 @@ impl<'a> Markers<'a> {
     /// `bottom`: of all plots.
     #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
     pub(in crate::render) fn draw(&self, body: &mut String, frame: &Frame, bottom: f64) {
-        for (marker, words, y) in &self.placed {
-            for (run, i) in marker.runs.iter().zip(0_u8..) {
-                self.draw_run(
+        for place in &self.placed {
+            for row in &place.rows {
+                self.draw_row(body, frame, place.marker, row, bottom);
+            }
+            match &place.words {
+                None => text(
                     body,
-                    frame,
-                    marker,
-                    run,
-                    y + ABOVE + f64::from(i) * NEXT_RUN,
-                    bottom,
-                );
-            }
-            let base = first_line(marker, *y);
-            let x = frame.plot_x;
-            let _ = write!(
-                body,
-                r#"<rect class="explains" x="{}" y="{}" width="{}" height="{}" rx="3"/>"#,
-                n(x),
-                n(base - FONT - 1.0),
-                n(box_width(words)),
-                n((words.lines.len() - 1) as f64 * LINE + FONT + 1.0 + BOX),
-            );
-            for (i, line) in words.lines.iter().enumerate() {
-                text(body, x + BOX, base + i as f64 * LINE, "", line);
-            }
-            let mut x = x + box_width(words) + 10.0;
-            for (class, length) in &words.lengths {
-                text(body, x, base, class, length);
-                x += (chars(length) + 1) as f64 * CHAR + 4.0;
+                    MARGIN,
+                    place.y + ABOVE + 4.0,
+                    "muted",
+                    &place.marker.label,
+                ),
+                Some((base, lines)) => {
+                    let _ = write!(
+                        body,
+                        r#"<rect class="explains" x="{}" y="{}" width="{}" height="{}" rx="3"/>"#,
+                        n(frame.plot_x),
+                        n(base - FONT - 1.0),
+                        n(box_width(lines)),
+                        n((lines.len() - 1) as f64 * LINE + FONT + 1.0 + BOX),
+                    );
+                    for (i, line) in lines.iter().enumerate() {
+                        text(body, frame.plot_x + BOX, base + i as f64 * LINE, "", line);
+                    }
+                }
             }
         }
     }
 
-    /// The brackets of a run at `y`, with lines to its curves.
-    fn draw_run(
-        &self,
-        body: &mut String,
-        frame: &Frame,
-        marker: &Marker,
-        run: &Run,
-        y: f64,
-        bottom: f64,
-    ) {
-        let class = class(run.tone);
-        let pieces: Vec<(&Stretch, Piece)> = (run.stretches.iter())
-            .filter_map(|stretch| Some((stretch, Piece::new(stretch, frame)?)))
-            .collect();
-        if is_dense(&pieces) {
-            for (tenths, d) in bars(&pieces, y) {
-                let opacity = match tenths {
-                    10 => String::new(),
-                    _ => format!(r#" fill-opacity=".{tenths}""#),
-                };
-                let _ = write!(body, r#"<path class="bar{class}"{opacity} d="{d}"/>"#);
+    /// The brackets of a row, with lines to their curves, and their times.
+    fn draw_row(&self, body: &mut String, frame: &Frame, marker: &Marker, row: &Row, bottom: f64) {
+        let tone = row.run.tone;
+        if row.run.measures.is_empty() {
+            let class = class(tone).trim_start();
+            text(body, frame.plot_x, row.y + 4.0, class, "never");
+        }
+        if is_dense(&row.pieces) {
+            for is_shared in [true, false] {
+                let own: Vec<(&Stretch, Piece)> = (row.pieces.iter())
+                    .filter(|(measure, _)| measure.is_shared == is_shared)
+                    .map(|(measure, piece)| (&measure.stretch, *piece))
+                    .collect();
+                let class = if is_shared { "" } else { class(tone) };
+                for (tenths, d) in bars(&own, row.y) {
+                    let opacity = match tenths {
+                        10 => String::new(),
+                        _ => format!(r#" fill-opacity=".{tenths}""#),
+                    };
+                    let _ = write!(body, r#"<path class="bar{class}"{opacity} d="{d}"/>"#);
+                }
             }
             return;
         }
+        for is_shared in [true, false] {
+            self.draw_brackets(body, marker, row, is_shared, bottom);
+        }
+        for time in &row.times {
+            let base = row.base(time);
+            if let Some((x, _)) = time.outside {
+                let class = format!("to-name {}", time.class);
+                let (from, to) = (n(row.y + 1.0), n(base));
+                let _ = write!(
+                    body,
+                    r#"<path class="{}" d="M{} {from}V{to}"/>"#,
+                    class.trim_end(),
+                    n(x),
+                );
+            }
+            text(body, time.x, base, time.class, time.text);
+        }
+    }
+
+    /// Those brackets of a row that both recordings have, or only one.
+    fn draw_brackets(
+        &self,
+        body: &mut String,
+        marker: &Marker,
+        row: &Row,
+        is_shared: bool,
+        bottom: f64,
+    ) {
+        let (y, tone) = (row.y, row.run.tone);
+        let class = if is_shared { "" } else { class(tone) };
         let (mut lines, mut brackets, mut tips, mut dots) =
             (String::new(), String::new(), String::new(), String::new());
-        for (stretch, piece) in &pieces {
-            if piece.x[1] > piece.x[0] {
-                let _ = write!(brackets, "M{} {}H{}", n(piece.x[0]), n(y), n(piece.x[1]));
+        for (measure, piece) in row.pieces.iter().filter(|(m, _)| m.is_shared == is_shared) {
+            let stretch = &measure.stretch;
+            let [from, to] = piece.x;
+            // The time interrupts it.
+            let inside = row.times.iter().filter(|time| time.outside.is_none());
+            let mut start = from;
+            for time in inside.filter(|time| from < time.x && time.x < to) {
+                let _ = write!(brackets, "M{} {}H{}", n(from), n(y), n(time.x - AROUND));
+                start = time.x + width(time.text) + AROUND;
+            }
+            if to > start {
+                let _ = write!(brackets, "M{} {}H{}", n(start), n(y), n(to));
             }
             for (end, toward) in [(0, 1.0), (1, -1.0)] {
                 if end == 1 && marker.is_point {
@@ -311,7 +471,7 @@ impl<'a> Markers<'a> {
                     }
                     End::Here => {
                         let _ = write!(tips, "M{} {}V{}", n(x), n(y - 4.0), n(y + 4.0));
-                        let dot = self.dot(marker, run.tone, stretch, end);
+                        let dot = self.dot(marker, tone, stretch, end);
                         if let Some(dot) = dot {
                             let _ = write!(
                                 dots,
@@ -362,16 +522,19 @@ impl<'a> Markers<'a> {
     }
 }
 
-/// The baseline of the first line of text of a marker at `y`.
-fn first_line(marker: &Marker, y: f64) -> f64 {
-    let is_two = marker.runs.len() > 1;
-    y + ABOVE + TEXT + if is_two { NEXT_RUN } else { 0.0 }
+/// How many characters a line of a long name has.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "about a hundred characters"
+)]
+fn room(frame: &Frame) -> usize {
+    let room = ((frame.width - MARGIN - frame.plot_x - 2.0 * BOX) / CHAR).max(0.0) as usize;
+    room.max(MIN_LINE)
 }
 
-#[allow(clippy::cast_precision_loss, reason = "a few characters")]
-fn box_width(words: &Words) -> f64 {
-    let longest = words.lines.iter().map(|line| chars(line)).max();
-    longest.unwrap_or(0) as f64 * CHAR + 2.0 * BOX
+fn box_width(lines: &[String]) -> f64 {
+    lines.iter().map(|line| width(line)).fold(0.0, f64::max) + 2.0 * BOX
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -384,6 +547,7 @@ enum End {
 }
 
 /// Where a stretch is in an image.
+#[derive(Clone, Copy)]
 struct Piece {
     x: [f64; 2],
     ends: [End; 2],
@@ -418,13 +582,13 @@ impl Piece {
     }
 }
 
-/// Whether brackets would be hard to tell apart.
-fn is_dense(pieces: &[(&Stretch, Piece)]) -> bool {
-    let mut ends: Vec<(Tick, f64)> = (pieces.iter())
-        .flat_map(|(s, piece)| [(s.ticks.start, piece.x[0]), (s.ticks.end, piece.x[1])])
-        .collect();
-    ends.dedup_by_key(|(tick, _)| *tick);
-    pieces.len() > 1 && ends.windows(2).any(|pair| pair[1].1 - pair[0].1 < DENSE)
+/// Whether brackets would be hard to tell apart, as they are next to each other. One may start where another ends.
+fn is_dense(pieces: &[(&Measure, Piece)]) -> bool {
+    pieces.windows(2).any(|pair| {
+        let [(a, before), (b, after)] = [&pair[0], &pair[1]];
+        let is_same = a.stretch.ticks.end == b.stretch.ticks.start;
+        !is_same && after.x[0] - before.x[1] < DENSE
+    })
 }
 
 /// A bar for each stretch. Those next to each other keep their width, however narrow. If they can't be told
@@ -560,11 +724,17 @@ mod tests {
         let svg = image(&ramp(30), high("a long way up", 10));
         // 8 px per tick from x = 122.
         let bracket = numbers(paths(&svg, "ruler")[0]);
-        let start = texts(&svg, |t| t == "a long way up")[0].0 - BOX;
-        assert_eq!(texts(&svg, |t| t == "40 ticks").len(), 1);
-        let [from, y, to] = bracket[..] else {
+        let start = numbers(svg.split_once("<line class=\"grid\"").unwrap().1)[1];
+        let name = &texts(&svg, |t| t == "a long way up")[0];
+        assert!((name.0 - MARGIN).abs() < 0.1 && (name.1 - 4.0 - bracket[1]).abs() < 0.2);
+        // The time interrupts it in the middle.
+        let [from, y, left, right, _, to] = bracket[..] else {
             panic!("{bracket:?}")
         };
+        let time = &texts(&svg, |t| t == "40 ticks")[0];
+        assert!((time.0 - AROUND - left).abs() < 0.2 && (time.1 - 4.0 - y).abs() < 0.2);
+        assert!((right - left - width("40 ticks") - 2.0 * AROUND).abs() < 0.2);
+        assert!((f64::midpoint(left, right) - f64::midpoint(from, to)).abs() < 0.2);
         assert!((from - start - 21.0 * 8.0).abs() < 0.2, "{from} {start}");
         assert!((to - from - 40.0 * 8.0).abs() < 0.2);
         // Each line is from its dot down to the bracket.
@@ -649,7 +819,10 @@ mod tests {
         );
         assert!(!svg.contains("<circle"));
         assert_eq!(paths(&svg, "bar")[0].matches('M').count(), 100);
-        assert_eq!(texts(&svg, |t| t == "100× 1 tick").len(), 1);
+        assert!(
+            texts(&svg, |t| t.contains("tick")).len() <= 1,
+            "only at the axis"
+        );
         // Half as gray, not black.
         let svg = blinking(10_001);
         assert_eq!(
@@ -691,29 +864,74 @@ mod tests {
         let svg = image_of_diff(&ramp(30), &ramp(20), high("high", 10));
         let y = |class| numbers(paths(&svg, class)[0])[1];
         assert!((y("ruler fresh") - y("ruler gone") - NEXT_RUN).abs() < 0.2);
-        assert_eq!(
-            (
-                paths(&svg, "guide gone").len(),
-                paths(&svg, "guide fresh").len()
-            ),
-            (1, 1)
-        );
-        assert!(
-            svg.contains(r#"<text class="gone struck""#) && svg.contains(r#"<text class="fresh""#)
-        );
+        let count = |class| paths(&svg, class).len();
+        assert_eq!((count("guide gone"), count("guide fresh")), (1, 1));
+        assert!(svg.contains(r#"<text class="gone""#) && svg.contains(r#"<text class="fresh""#));
         // Below 5, both are the same, and so is one that starts later, but is as long.
         let svg = image_of_diff(
             &ramp(30),
             &ramp(20),
             Plot::of(["level"]).marker("up", Edge::above("level", 5)),
         );
+        let count = |class| paths(&svg, class).len();
+        assert_eq!((count("ruler tip"), count("ruler gone tip")), (1, 0));
+    }
+
+    /// `on` is on for so many ticks, one time after the other.
+    fn pulses(lengths: &[u64]) -> Recording {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let (on, clock) = (rec.bool("on"), rec.bool("clock"));
+        let mut ends = Vec::new();
+        for length in lengths {
+            let start = ends.last().map_or(0, |(_, end)| *end) + 10;
+            ends.push((start, start + length));
+        }
+        for t in 0..170 {
+            rec.tick(t);
+            rec.set(on, ends.iter().any(|(from, to)| (*from..*to).contains(&t)));
+            rec.set(clock, t % 2 == 0);
+        }
+        rec.finish()
+    }
+
+    fn on() -> Plot {
+        Plot::of(["on", "clock"]).ruler("on", Edge::rise("on"), Edge::fall("on"))
+    }
+
+    #[test]
+    fn what_both_have_is_drawn_once() {
+        let (old, new) = (pulses(&[20, 30, 40]), pulses(&[20, 25, 45]));
+        let svg = image_of_diff(&old, &new, on());
+        let of = |time: &str| texts(&svg, |t| t == time);
+        let y = |time: &str| of(time)[0].1;
+        assert_eq!(of("20 ticks").len(), 1, "{svg}");
+        assert_eq!(y("20 ticks"), y("30 ticks"));
+        assert_eq!(y("30 ticks"), y("40 ticks"));
+        assert!((y("25 ticks") - y("30 ticks") - NEXT_RUN).abs() < 0.1);
+        assert_eq!(y("25 ticks"), y("45 ticks"));
+        // One that is gone needs no row of the new ones.
+        let svg = image_of_diff(&pulses(&[20, 30]), &pulses(&[20]), on());
+        assert!(svg.contains(r#"<path class="ruler gone""#));
+        assert!(!svg.contains("ruler fresh") && !svg.contains(">never<"));
+    }
+
+    /// Every time is shown, in its bracket or below it, however short that is.
+    #[test]
+    fn short_ones_have_their_times_below() {
+        let lengths = [41, 3, 7, 6, 2, 26, 4];
+        let svg = image(&pulses(&lengths), on());
+        let bracket = numbers(paths(&svg, "ruler")[0])[1];
+        let place = |length: u64| {
+            let is_it = |t: &str| t == length.to_string() || t == format!("{length} ticks");
+            let found = texts(&svg, is_it);
+            assert_eq!(found.len(), 1, "{length}: {svg}");
+            found[0].1 > bracket + 5.0
+        };
         assert_eq!(
-            (
-                paths(&svg, "ruler tip").len(),
-                paths(&svg, "ruler gone tip").len()
-            ),
-            (1, 0)
+            lengths.map(place),
+            [false, true, false, false, true, false, false]
         );
+        assert_eq!(paths(&svg, "to-name").len(), 2);
     }
 
     /// A ruler between two signals is above the plots, with a line to the curve of each.
