@@ -69,6 +69,7 @@ impl Column {
             | Block::Annotation(_)
             | Block::Arrow(_)
             | Block::Log(_)
+            | Block::Explanation(..)
             | Block::Participants(_) => {
                 return None;
             }
@@ -173,6 +174,7 @@ enum Happened {
 
 struct SideMessage<'a> {
     index: usize,
+    explanations: Vec<Box<str>>,
     fields: Vec<(&'a SignalDecl, &'a Value)>,
 }
 
@@ -184,12 +186,14 @@ impl<'a> Side<'a> {
         let mut rows: Vec<SideRow> = Vec::new();
         for laid in view.lay_out(w) {
             let mut events = Vec::new();
+            let mut explanations = Vec::new();
             let mut cells = Vec::new();
             for block in laid.blocks {
                 match block {
                     Block::Arrow(i) if i < w.messages().len() => events.push(Happened::Message(i)),
                     Block::Log(i) if i < w.log().len() => events.push(Happened::Log(i)),
                     Block::Arrow(_) | Block::Log(_) => {}
+                    Block::Explanation(i, text) => explanations.push((i, text)),
                     Block::Participants(names) => {
                         for name in names {
                             if !participants.contains(&name) {
@@ -228,8 +232,10 @@ impl<'a> Side<'a> {
                     Happened::Message(index) => {
                         let m = &w.messages()[index];
                         let key = format!("{}>{}:{}", m.from, m.to, m.name);
+                        let own = explanations.iter().filter(|(i, _)| *i == index);
                         let message = SideMessage {
                             index,
+                            explanations: own.map(|(_, text)| text.clone()).collect(),
                             fields: w.message_fields(index),
                         };
                         add(m.tick..end, key, blocks, Some(message), None);
@@ -418,6 +424,7 @@ impl<'a> Side<'a> {
             | Block::Annotation(_)
             | Block::Arrow(_)
             | Block::Log(_)
+            | Block::Explanation(..)
             | Block::Participants(_) => text(String::new()),
         }
     }
@@ -665,6 +672,7 @@ fn arrow(
             from: lane(&m.from)?,
             to: lane(&m.to)?,
             items,
+            explanations: message.explanations.clone(),
         });
     };
     let find = |fields: &[(&SignalDecl, &Value)], decl: &SignalDecl| {
@@ -704,6 +712,7 @@ fn arrow(
         from: lane(&m.from)?,
         to: lane(&m.to)?,
         items,
+        explanations: message.explanations.clone(),
     })
 }
 

@@ -247,6 +247,11 @@ impl Recording {
             .collect()
     }
 
+    /// The fields of the messages as signals, whose ticks are the positions of the messages.
+    pub(crate) fn fields_recording(&self) -> Option<&Recording> {
+        self.fields.as_deref()
+    }
+
     pub(crate) fn events(&self) -> Vec<Event<'_>> {
         let mut log = self.log.iter();
         let mut events = Vec::new();

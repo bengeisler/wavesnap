@@ -4,9 +4,6 @@
 //! Control (`0x0120`). In AL Status (`0x0130`) it reads the state of the device. If the device refuses, bit 4 is
 //! set, and AL Status Code (`0x0134`) says why.
 //!
-//! Here, the inputs have the wrong size at first: `0x001E`, invalid input configuration. The master corrects
-//! it, acknowledges the error with bit 4 and goes on.
-//!
 #![cfg_attr(all(doc, not(doctest)), doc = include_str!("../snapshots/doc__ethercat.svg"))]
 //!
 //! ```
@@ -95,7 +92,11 @@
 //! control(&mut rec, 40, &mut drive, SAFE_OP);
 //! control(&mut rec, 60, &mut drive, OP);
 //!
-//! let view = View::of(Sequence::of(["master", "drive"]))
+//! let sequence = Sequence::of(["master", "drive"])
+//!     .explain("al_status.code", 0x1E, "Invalid input configuration: the size is wrong")
+//!     .explain("configure_inputs.size", 6, "The master corrects it")
+//!     .explain("al_control.value", PRE_OP | ERROR, "Bit 4 acknowledges the error");
+//! let view = View::of(sequence)
 //!     .title("From Init to Op, with a wrong configuration at first")
 //!     .radix("value", Radix::Hex)
 //!     .radix("code", Radix::Hex);

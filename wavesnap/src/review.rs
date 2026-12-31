@@ -141,6 +141,7 @@ impl Lines {
             Block::After => self.line(&["after"]),
             Block::Arrow(i) => self.line(&["arrow", &i.to_string()]),
             Block::Log(i) => self.line(&["log", &i.to_string()]),
+            Block::Explanation(i, text) => self.line(&["explain", &i.to_string(), text]),
             Block::Participants(names) => {
                 let names = names.iter().map(|n| &**n);
                 self.line(
@@ -288,6 +289,7 @@ fn block(fields: &[&str]) -> Option<Block> {
         ["after"] => Block::After,
         ["arrow", i] => Block::Arrow(i.parse().ok()?),
         ["log", i] => Block::Log(i.parse().ok()?),
+        ["explain", i, text] => Block::Explanation(i.parse().ok()?, text.into()),
         ["participants", ref names @ ..] => {
             Block::Participants(names.iter().map(|&n| n.into()).collect())
         }

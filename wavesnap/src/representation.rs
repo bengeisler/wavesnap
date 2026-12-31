@@ -379,6 +379,17 @@ impl Row {
         self.blocks.push(Block::Arrow(message));
     }
 
+    /// A text of your own below the [arrow](Self::arrow) of this message. Like the rest of the view, it isn't
+    /// compared.
+    ///
+    /// # Panics
+    /// If `text` contains a line break or other control character.
+    #[track_caller]
+    pub fn explain(&mut self, message: usize, text: &str) {
+        self.blocks
+            .push(Block::Explanation(message, one_line("explanation", text)));
+    }
+
     /// A log entry, across all participants: the one at this position in [`Recording::log`], see
     /// [`Section::log`]. Arrows and log entries are shown in the order in which they are added.
     pub fn log(&mut self, entry: usize) {
@@ -470,6 +481,7 @@ pub(crate) enum Block {
     Annotation(Annotation),
     Arrow(usize),
     Log(usize),
+    Explanation(usize, Box<str>),
     Participants(Vec<Box<str>>),
 }
 
@@ -500,6 +512,7 @@ impl Block {
             },
             Block::Arrow(_) => ("arrow", Place::Arrows),
             Block::Log(_) => ("log entry", Place::Arrows),
+            Block::Explanation(..) => ("explanation", Place::Arrows),
             Block::Participants(_) => ("list of participants", Place::Arrows),
         }
     }
@@ -582,8 +595,10 @@ pub(crate) fn check(
             | Block::Duration
             | Block::Note { .. }
             | Block::Participants(_) => {}
-            Block::Arrow(i) if *i < recording.messages().len() => {}
-            Block::Arrow(i) => return Err(format!("there is no message {i}")),
+            Block::Arrow(i) | Block::Explanation(i, _) if *i < recording.messages().len() => {}
+            Block::Arrow(i) | Block::Explanation(i, _) => {
+                return Err(format!("there is no message {i}"));
+            }
             Block::Log(i) if *i < recording.log().len() => {}
             Block::Log(i) => return Err(format!("there is no log entry {i}")),
             Block::Value(signal) | Block::Last(signal) => {

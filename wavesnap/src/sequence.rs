@@ -1,7 +1,11 @@
 //! [`Sequence`]: a representation with an arrow per message.
 
+use std::fmt;
+
+use crate::annotation::messages_with;
 use crate::recording::{Event, Message, Recording};
 use crate::representation::{Output, Representation, Row, Section};
+use crate::view::one_line;
 
 /// A sequence diagram, for communication and handshakes: an arrow per message between its sender and
 /// receiver, from top to bottom.
@@ -42,6 +46,14 @@ use crate::representation::{Output, Representation, Row, Section};
 pub struct Sequence {
     /// In order; `None`: all.
     participants: Option<Vec<Box<str>>>,
+    explanations: Vec<Explanation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Explanation {
+    field: Box<str>,
+    value: Box<str>,
+    text: Box<str>,
 }
 
 impl Sequence {
@@ -62,7 +74,49 @@ impl Sequence {
                     .map(|s| s.as_ref().into())
                     .collect(),
             ),
+            explanations: Vec::new(),
         }
+    }
+
+    /// Explains a value, below each message whose `field` has it. A field is named after its message:
+    /// `al_status.code`. The text belongs to the view, so changing it doesn't fail a test.
+    ///
+    /// ```
+    /// use wavesnap::render::{TermOptions, terminal};
+    /// use wavesnap::{Recorder, Sequence, Timebase, View};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// rec.message("plc", "drive", "start");
+    /// rec.message_with("drive", "plc", "refused", &7_u8, |s, reason| {
+    ///     s.field("reason", *reason);
+    /// });
+    ///
+    /// let sequence = Sequence::all().explain("refused.reason", 7, "The guard door is open");
+    /// let text = terminal(&rec.finish(), &View::of(sequence), &TermOptions::default());
+    /// assert_eq!(text.lines().collect::<Vec<_>>(), [
+    ///     "@ [tick]  Δ [tick]   plc                         drive",
+    ///     "0         0           │           start            │",
+    ///     "                      │───────────────────────────►│",
+    ///     "0         0           │     refused  reason 7      │",
+    ///     "                      │◄───────────────────────────│",
+    ///     "                      │  ↳ The guard door is open  │",
+    ///     "1         1           ┴                            ┴",
+    /// ]);
+    /// ```
+    ///
+    /// If no message has the field, the test panics; if none has the value, there is no text.
+    ///
+    /// # Panics
+    /// If `text` contains a line break or other control character.
+    #[must_use]
+    #[track_caller]
+    pub fn explain(mut self, field: &str, value: impl fmt::Display, text: &str) -> Self {
+        self.explanations.push(Explanation {
+            field: field.into(),
+            value: value.to_string().into(),
+            text: one_line("explanation", text),
+        });
+        self
     }
 
     fn names(&self, recording: &Recording) -> Vec<Box<str>> {
@@ -89,6 +143,14 @@ impl Representation for Sequence {
     fn draw(&self, section: &Section, row: &mut Row) {
         let names = self.names(section.recording());
         row.participants(&names);
+        let explained: Vec<(usize, &str)> = (self.explanations.iter())
+            .flat_map(|e| {
+                // Fields that aren't there are reported by `check`.
+                let messages = messages_with(section.recording(), &e.field, &e.value);
+                let messages = messages.unwrap_or_default().into_iter();
+                messages.map(|message| (message, &*e.text))
+            })
+            .collect();
         let mut entries = 0..;
         let mut empty = true;
         for event in section.recording().events() {
@@ -110,7 +172,12 @@ impl Representation for Sequence {
                 row.after();
             }
             match event {
-                Event::Message(..) => row.arrow(position),
+                Event::Message(..) => {
+                    row.arrow(position);
+                    for (_, text) in explained.iter().filter(|(i, _)| *i == position) {
+                        row.explain(position, text);
+                    }
+                }
                 Event::Log(_) => row.log(position),
             }
         }
@@ -121,6 +188,10 @@ impl Representation for Sequence {
             if !(recording.messages().iter()).any(|m| m.from == *name || m.to == *name) {
                 return Err(format!("there is no message from or to `{name}`"));
             }
+        }
+        for e in &self.explanations {
+            messages_with(recording, &e.field, &e.value)
+                .map_err(|error| format!("`{}`: {error}", e.text))?;
         }
         Ok(())
     }

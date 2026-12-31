@@ -221,6 +221,11 @@ second way to draw a few of them, as one more entry would change the whole pictu
 each entry has a row across all participants, and there the order counts. If only the log differs, all signals
 of the view are drawn.
 
+**An explanation belongs to the view, a log entry to the data.** What the system says is logged, and a test
+fails if it says something else. What a reader should know about a value is written below the messages that
+have it (`Sequence::explain`), and can be rewritten at any time. So it is chosen by a field and its value, not
+by its position.
+
 A tolerance is drawn as a band around the accepted curve, so it is visible where the new one leaves it.
 Within the band, the curves are red and green as well wherever they are apart: the colors say that values
 aren't the same, the band says whether that is allowed. For the same reason, a signal that only differs

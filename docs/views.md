@@ -175,6 +175,7 @@ differences isn't affected.
 | `band(signal)` | the same as a band with the values written in it, as in a Gantt chart |
 | `arrow(message)`, `participants(names)` | a message between two participants, with its fields; who stands where |
 | `log(entry)` | a log entry, across all participants |
+| `explain(message, text)` | a text of the view's own below an arrow |
 | `note(text)` | a text of the representation's own; looks different from data |
 
 - A representation names what to show and where; **the core reads the value and writes it.** It may look

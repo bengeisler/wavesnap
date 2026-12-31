@@ -188,6 +188,21 @@ pub(crate) fn resolve(w: &Recording, edge: &Edge) -> Result<Trigger, String> {
     Ok(Trigger { id, on })
 }
 
+/// The messages whose `field`, such as `open.position`, has this value, by their positions.
+pub(crate) fn messages_with(w: &Recording, field: &str, value: &str) -> Result<Vec<usize>, String> {
+    let none = || format!("there is no field `{field}` in a message");
+    let fields = w.fields_recording().ok_or_else(none)?;
+    fields.lookup(field).ok_or_else(none)?;
+    let On::Becomes(wanted) = resolve(fields, &Edge::becomes(field, value))?.on else {
+        return Ok(Vec::new());
+    };
+    let has_it = |i: &usize| {
+        let of_message = w.message_fields(*i);
+        (of_message.iter()).any(|(decl, value)| decl.path.as_str() == field && **value == wanted)
+    };
+    Ok((0..w.messages().len()).filter(has_it).collect())
+}
+
 /// Where `trigger` occurs in `w`.
 pub(crate) fn occurrences(w: &Recording, trigger: &Trigger) -> Vec<Tick> {
     let changes = w.trace(trigger.id).changes();

@@ -23,6 +23,9 @@ const FIELD_GAP: usize = 2;
 /// Between the ends of a dotted line and the text of a log entry in it, and the least room for that.
 const LOG_AROUND: usize = 3;
 const MIN_LOG: usize = 20;
+/// In front of an explanation in the terminal. An image has a box instead.
+const EXPLAINS: &str = "↳ ";
+const ASCII_EXPLAINS: &str = "^ ";
 /// Width of the hook of a message to oneself.
 const HOOK: usize = 4;
 
@@ -42,6 +45,8 @@ pub(super) struct Arrow {
     pub(super) to: usize,
     /// Its name, then its fields.
     pub(super) items: Vec<Item>,
+    /// Texts of the view below it.
+    pub(super) explanations: Vec<Box<str>>,
 }
 
 impl Arrow {
@@ -140,7 +145,14 @@ fn need(arrow: &Arrow, medium: Medium) -> (usize, usize) {
     } else {
         2 * PAD + 1
     };
-    (longest + around, one_line + around)
+    // Explanations have several lines if they are long.
+    let explanation = arrow
+        .explanations
+        .iter()
+        .map(|text| text.chars().count() + EXPLAINS.chars().count());
+    let explanation = explanation.max().unwrap_or(0);
+    let longest = longest.max(explanation.min(MIN_LOG));
+    (longest + around, one_line.max(explanation) + around)
 }
 
 impl Layout {
@@ -237,20 +249,46 @@ impl Layout {
             .collect()
     }
 
-    /// The label of an arrow in lines, and where each starts.
-    fn label<'a>(&self, arrow: &'a Arrow) -> Vec<(usize, Vec<&'a Item>)> {
+    /// Where the texts of an arrow start, and how much room they have.
+    fn room(&self, arrow: &Arrow) -> (usize, usize) {
         let (a, b) = (self.lanes[arrow.from], self.lanes[arrow.to]);
-        let own = arrow.from == arrow.to;
-        let (start, room) = if own {
-            let end = self
-                .lanes
-                .get(arrow.to + 1)
-                .copied()
-                .unwrap_or(self.width - 1);
+        if arrow.from == arrow.to {
+            let next = self.lanes.get(arrow.to + 1).copied();
+            let end = next.unwrap_or(self.width - 1);
             (a + HOOK, end - a - HOOK - PAD + 1)
         } else {
             (a.min(b) + 1 + PAD, a.abs_diff(b) - 2 * PAD - 1)
-        };
+        }
+    }
+
+    /// The explanations of an arrow in lines, and where each starts, including room for [`EXPLAINS`]. The
+    /// flag says where one begins.
+    fn explanations(&self, arrow: &Arrow) -> Vec<(usize, bool, String)> {
+        let (start, room) = self.room(arrow);
+        let mark = EXPLAINS.chars().count();
+        let mut lines = Vec::new();
+        for text in &arrow.explanations {
+            let wrapped = wrap(text, room.saturating_sub(mark).max(1));
+            let longest = wrapped.iter().map(|line| line.chars().count()).max();
+            let indent = if arrow.from == arrow.to {
+                0
+            } else {
+                room.saturating_sub(longest.unwrap_or(0) + mark) / 2
+            };
+            let first = (0..).map(|i| i == 0);
+            lines.extend(
+                first
+                    .zip(wrapped)
+                    .map(|(first, line)| (start + indent, first, line)),
+            );
+        }
+        lines
+    }
+
+    /// The label of an arrow in lines, and where each starts.
+    fn label<'a>(&self, arrow: &'a Arrow) -> Vec<(usize, Vec<&'a Item>)> {
+        let own = arrow.from == arrow.to;
+        let (start, room) = self.room(arrow);
         let width = |items: &[&Item]| -> usize {
             let items_width: usize = items.iter().map(|i| i.width(self.medium)).sum();
             items_width + FIELD_GAP * items.len().saturating_sub(1)
@@ -451,6 +489,16 @@ impl Layout {
             canvas.put(b + 1, &format!("{left}{}", dashes(a - b - 2)), code);
         }
         lines.push(canvas.finish(opts.color));
+        for (start, first, text) in self.explanations(arrow) {
+            let mark = match (first, opts.ascii) {
+                (false, _) => "  ",
+                (true, false) => EXPLAINS,
+                (true, true) => ASCII_EXPLAINS,
+            };
+            let mut canvas = Canvas::new(self, lane);
+            canvas.put(start, &format!("{mark}{text}"), all.unwrap_or(DIM));
+            lines.push(canvas.finish(opts.color));
+        }
         lines
     }
 }
@@ -464,6 +512,7 @@ pub(super) const COLORS: &str = "\
 
 /// Styles of arrows, and of what is around them.
 const CSS: &str = "\
+.wavesnap .explains{fill:var(--ws-new);fill-opacity:.1}\
 .wavesnap .lane{stroke:var(--ws-muted);stroke-width:1;stroke-opacity:.45}\
 .wavesnap .log{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-dasharray:2 3}\
 .wavesnap .log.gone{stroke:var(--ws-gone);fill:none}.wavesnap .log.fresh{stroke:var(--ws-fresh);fill:none}\
@@ -674,6 +723,105 @@ pub(super) fn pair(
     }
 }
 
+/// The name and the fields of a message, in lines below `baseline`.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn label_svg(
+    body: &mut String,
+    labels: &[(usize, Vec<&Item>)],
+    all: Option<&'static str>,
+    (lane_x, drawn): (&[f64], &mut [f64]),
+    left: f64,
+    mut baseline: f64,
+) {
+    let x_of = |chars: usize| left + MARGIN + chars as f64 * CHAR;
+    for (start, items) in labels {
+        baseline += LINE;
+        let mut x = x_of(*start);
+        let line_start = x;
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 {
+                x += FIELD_GAP as f64 * CHAR;
+            }
+            if all.is_none() && item.differs() {
+                let before = item.before_values();
+                let count = item.width(Medium::Svg) - before;
+                fails(body, x + before as f64 * CHAR, baseline, count);
+            }
+            for (k, (part, tone)) in item.0.iter().enumerate() {
+                if k > 0 {
+                    x += CHAR;
+                }
+                let class = match (tone, all) {
+                    (Tone::Name, Some("gone")) => "gone strong",
+                    (Tone::Name, Some(_)) | (Tone::New, None) => "fresh strong",
+                    (_, Some(class)) => class,
+                    (Tone::Name, None) => "strong",
+                    (Tone::Field | Tone::Allowed | Tone::Exceeded, None) => "muted",
+                    (Tone::Value, None) => "",
+                    (Tone::Old, None) => "gone struck",
+                };
+                if let (Tone::Old | Tone::New, None) = (tone, all) {
+                    let class = if *tone == Tone::Old { "gone" } else { "fresh" };
+                    wash(body, class, x, baseline, part.chars().count());
+                }
+                text(body, x, baseline, class, part);
+                x += part.chars().count() as f64 * CHAR;
+            }
+        }
+        // Lines that the label covers end above it.
+        for (lane_at, from) in lane_x.iter().zip(drawn.iter_mut()) {
+            if *lane_at > line_start - 3.0 && *lane_at < x + 3.0 {
+                let above = baseline - FONT;
+                if above > *from {
+                    lane(body, *lane_at, *from, above);
+                }
+                *from = baseline + 4.0;
+            }
+        }
+    }
+}
+
+/// The explanations of the arrow at `base`, in a box below it.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn explanations_svg(
+    body: &mut String,
+    lines: &[(usize, bool, String)],
+    all: Option<&'static str>,
+    (lane_x, drawn): (&[f64], &mut [f64]),
+    left: f64,
+    base: f64,
+) {
+    // The room for the mark, which is only in the terminal, is half on each side.
+    let x_of = |chars: usize| left + MARGIN + (chars + 1) as f64 * CHAR;
+    let from = lines.iter().map(|line| line.0).min().unwrap_or(0);
+    let to = lines
+        .iter()
+        .map(|line| line.0 + line.2.chars().count())
+        .max();
+    let (from, to) = (x_of(from) - 6.0, x_of(to.unwrap_or(0)) + 6.0);
+    let (top, height) = (base + 6.0, lines.len() as f64 * LINE + 4.0);
+    let _ = write!(
+        body,
+        r#"<rect class="explains" x="{}" y="{}" width="{}" height="{}" rx="3"/>"#,
+        n(from),
+        n(top),
+        n(to - from),
+        n(height),
+    );
+    for (i, (start, _, content)) in lines.iter().enumerate() {
+        let y = top + 1.0 + (i + 1) as f64 * LINE - 2.0;
+        text(body, x_of(*start), y, all.unwrap_or(""), content);
+    }
+    for (lane_at, drawn_to) in lane_x.iter().zip(drawn.iter_mut()) {
+        if from - 1.0 < *lane_at && *lane_at < to + 1.0 {
+            if top > *drawn_to {
+                lane(body, *lane_at, *drawn_to, top);
+            }
+            *drawn_to = top + height;
+        }
+    }
+}
+
 /// The lines of a log entry, the last one at `base`: text in a dotted line, which hides the lines of the
 /// participants behind the text.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
@@ -752,13 +900,26 @@ fn row(
         (None, None) => usize::from(!line.is_end),
     };
     let base = y + ABOVE + count as f64 * LINE + BELOW;
+    let explanations = (line.arrow.as_ref()).map_or_else(Vec::new, |a| layout.explanations(a));
+    let below = if explanations.is_empty() {
+        0.0
+    } else {
+        explanations.len() as f64 * LINE + 12.0
+    };
     let all = match line.mark {
         Mark::Same => None,
         Mark::Gone => Some("gone"),
         Mark::New => Some("fresh"),
     };
     if let Some(class) = all {
-        area(body, class, 4.0, y + 9.0, width - 8.0, base - y - 1.0);
+        area(
+            body,
+            class,
+            4.0,
+            y + 9.0,
+            width - 8.0,
+            base + below - y - 1.0,
+        );
         text(body, MARGIN, base + 4.0, class, line.mark.sign().trim_end());
     }
     for (cell, x) in line.cells.iter().zip(columns) {
@@ -791,52 +952,7 @@ fn row(
     let (Some(arrow), Some(labels)) = (&line.arrow, labels) else {
         return base;
     };
-    let mut baseline = y + ABOVE;
-    for (start, items) in &labels {
-        baseline += LINE;
-        let mut x = left + x_of(*start);
-        let line_start = x;
-        for (i, item) in items.iter().enumerate() {
-            if i > 0 {
-                x += FIELD_GAP as f64 * CHAR;
-            }
-            if all.is_none() && item.differs() {
-                let before = item.before_values();
-                let count = item.width(Medium::Svg) - before;
-                fails(body, x + before as f64 * CHAR, baseline, count);
-            }
-            for (k, (part, tone)) in item.0.iter().enumerate() {
-                if k > 0 {
-                    x += CHAR;
-                }
-                let class = match (tone, all) {
-                    (Tone::Name, Some("gone")) => "gone strong",
-                    (Tone::Name, Some(_)) | (Tone::New, None) => "fresh strong",
-                    (_, Some(class)) => class,
-                    (Tone::Name, None) => "strong",
-                    (Tone::Field | Tone::Allowed | Tone::Exceeded, None) => "muted",
-                    (Tone::Value, None) => "",
-                    (Tone::Old, None) => "gone struck",
-                };
-                if let (Tone::Old | Tone::New, None) = (tone, all) {
-                    let class = if *tone == Tone::Old { "gone" } else { "fresh" };
-                    wash(body, class, x, baseline, part.chars().count());
-                }
-                text(body, x, baseline, class, part);
-                x += part.chars().count() as f64 * CHAR;
-            }
-        }
-        // Lines that the label covers end above it.
-        for (lane_at, from) in lane_x.iter().zip(drawn.iter_mut()) {
-            if *lane_at > line_start - 3.0 && *lane_at < x + 3.0 {
-                let above = baseline - FONT;
-                if above > *from {
-                    lane(body, *lane_at, *from, above);
-                }
-                *from = baseline + 4.0;
-            }
-        }
-    }
+    label_svg(body, &labels, all, (lane_x, drawn), left, y + ABOVE);
     arrow_svg(
         body,
         lane_x[arrow.from],
@@ -844,7 +960,10 @@ fn row(
         base,
         all.unwrap_or(""),
     );
-    base
+    if !explanations.is_empty() {
+        explanations_svg(body, &explanations, all, (lane_x, drawn), left, base);
+    }
+    base + below
 }
 
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
@@ -1013,6 +1132,7 @@ mod tests {
     fn participants_are_as_far_apart_as_needed() {
         let item = |width: usize| Item(vec![("x".repeat(width), Tone::Value)]);
         let arrow = |from, to, widths: &[usize]| Arrow {
+            explanations: Vec::new(),
             from,
             to,
             items: widths.iter().map(|w| item(*w)).collect(),
@@ -1230,6 +1350,143 @@ mod tests {
         assert!(svg.contains(">data "), "{svg}");
     }
 
+    /// Texts of the view stand below the messages with the value.
+    #[test]
+    fn explanations_stand_below_their_arrows() {
+        let record = |reason: u8, again: bool| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            rec.message("a", "b", "start");
+            for _ in 0..=u8::from(again) {
+                rec.message_with("c", "a", "refused", &reason, |s, r| {
+                    s.field("reason", *r);
+                });
+            }
+            rec.message_with("b", "b", "wait", &true, |s, long| {
+                s.field("long", *long);
+            });
+            rec.finish()
+        };
+        let sequence = Sequence::of(["a", "b", "c"])
+            .explain(
+                "refused.reason",
+                7,
+                "The guard door has been open for a while, so nothing moves",
+            )
+            .explain("refused.reason", 8, "Another reason")
+            .explain("wait.long", 1, "For a minute");
+        let view = View::of(sequence);
+        let w = record(7, true);
+        assert_eq!(view.check(&w), Ok(()));
+        let opts = TermOptions::default().width(50);
+        let text = |ascii: bool| crate::render::terminal(&w, &view, &opts.clone().ascii(ascii));
+        assert_eq!(
+            text(false).lines().collect::<Vec<_>>(),
+            [
+                "@ [tick]  Δ [tick]   a           b                   c",
+                "0         0          │   start   │                   │",
+                "                     │──────────►│                   │",
+                "0         0          │       refused  reason 7       │",
+                "                     │◄──────────────────────────────│",
+                "                     │   ↳ The guard door has been   │",
+                "                     │     open for a while, so      │",
+                "                     │     nothing moves             │",
+                "0         0          │       refused  reason 7       │",
+                "                     │◄──────────────────────────────│",
+                "                     │   ↳ The guard door has been   │",
+                "                     │     open for a while, so      │",
+                "                     │     nothing moves             │",
+                "0         0          │           │   wait  long 1    │",
+                "                     │           │◄─┘                │",
+                "                     │           │   ↳ For a minute  │",
+                "1         1          ┴           ┴                   ┴",
+            ]
+        );
+        assert!(text(true).contains("  ^ The guard door"), "{}", text(true));
+        // Of a message that differs, the new one is explained; one that is gone keeps its text.
+        let changed = |new: &Recording| {
+            let d = diff(&w, new);
+            crate::render::terminal_diff(&w, new, &d, &view, &TermOptions::default().context(true))
+        };
+        let other = changed(&record(8, true));
+        assert_eq!(other.matches("Another reason").count(), 2, "{other}");
+        assert!(!other.contains("guard door"), "{other}");
+        assert_eq!(
+            changed(&record(7, false)).matches("The guard door").count(),
+            2
+        );
+        // Another text is no difference.
+        assert!(diff(&w, &record(7, true)).is_empty());
+    }
+
+    #[test]
+    fn explanations_need_a_field() {
+        let w = valve(500, 90, "closed");
+        let error = |field: &str, value: &str| {
+            View::of(Sequence::all().explain(field, value, "why")).check(&w)
+        };
+        assert_eq!(error("open.position", "80"), Ok(()));
+        assert_eq!(error("open.position", "81"), Ok(()), "never");
+        let none = |field: &str| Err(format!("`why`: there is no field `{field}` in a message"));
+        assert_eq!(error("open.speed", "80"), none("open.speed"));
+        assert_eq!(error("position", "80"), none("position"));
+        assert_eq!(
+            error("open.position", "wide"),
+            Err("`why`: `wide` is not a value of `open.position`, which is int".to_owned())
+        );
+        let row = |i: usize| {
+            #[derive(Debug)]
+            struct Explained(usize);
+            impl crate::Representation for Explained {
+                fn output(&self) -> crate::Output {
+                    crate::Output::Drawing
+                }
+                fn draw(&self, _: &crate::Section, row: &mut crate::Row) {
+                    row.explain(self.0, "why");
+                }
+            }
+            View::of(Explained(i)).check(&w)
+        };
+        assert_eq!(row(0), Ok(()));
+        assert_eq!(row(99), Err("there is no message 99".to_owned()));
+    }
+
+    /// The box is around the text, below the arrow, and hides the lines of participants.
+    #[test]
+    fn explanations_have_a_box() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.message("a", "b", "start");
+        rec.message_with("c", "a", "refused", &7_u8, |s, r| {
+            s.field("reason", *r);
+        });
+        rec.message("a", "b", "stop");
+        let long = "many words ".repeat(20);
+        let view = View::of(Sequence::all().explain("refused.reason", 7, long.trim_end()));
+        let svg = crate::render::document(&rec.finish(), &view).text;
+        let element = svg.split("<rect class=\"explains\"").nth(1).unwrap();
+        let [x, y, width, height] =
+            ["x", "y", "width", "height"].map(|name| attribute(element, name));
+        let lines: Vec<_> = texts(&svg)
+            .into_iter()
+            .filter(|t| t.3.contains("many"))
+            .collect();
+        assert!(lines.len() >= 2, "{svg}");
+        for (i, (left, right, baseline, _)) in (0_u8..).zip(&lines) {
+            assert!(x < *left && *right < x + width, "{left} {right}");
+            assert!((baseline - (y + LINE * f64::from(i + 1) - 1.0)).abs() < 0.2);
+        }
+        let longest = lines.iter().map(|t| t.1 - t.0).fold(0.0, f64::max);
+        assert!((width - longest - 12.0).abs() < 0.3, "{width} {longest}");
+        let count = f64::from(u8::try_from(lines.len()).unwrap());
+        assert!((height - LINE * count - 4.0).abs() < 0.2);
+        // The next message is further down than the box.
+        let place = |name: &str| texts(&svg).into_iter().find(|t| t.3 == name).unwrap().2;
+        assert!(place("refused") < y && y + height < place("stop") - FONT);
+        // It is as long as others, except for the box.
+        assert!(
+            (place("stop") - place("refused") - LINE - ABOVE - BELOW - height - 8.0).abs() < 0.3
+        );
+    }
+
     /// The dotted line of a log entry goes from the first to the last participant, except for the text.
     #[test]
     fn log_entries_go_across_all_participants() {
@@ -1317,7 +1574,14 @@ mod tests {
         }
         names.sort();
         names.dedup();
-        let mut view = View::of(Sequence::all()).title(&"A title ".repeat(30));
+        let why = "an explanation of some length ".repeat(1 + lens.len());
+        let mut sequence = Sequence::all();
+        for (i, (.., fields)) in lens.iter().enumerate().filter(|(_, l)| l.2 % 3 == 1) {
+            let value = 1000 * (fields - 1);
+            let field = format!("message_{i}.quite_a_long_field_{}", fields - 1);
+            sequence = sequence.explain(&field, value, why.trim_end());
+        }
+        let mut view = View::of(sequence).title(&"A title ".repeat(30));
         if short {
             for (i, name) in names.iter().enumerate() {
                 view = view.abbreviate(name, &format!("a{i}"));
