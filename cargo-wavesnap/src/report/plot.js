@@ -10,6 +10,7 @@ const MOST_CLOSE_UPS = 5;
 const STRIP = 22; // the height of a strip with states
 const NAME = 16; // the height of a row of names next to it
 const MOST_NAMES = 3; // the most rows of names
+const MOST_SQUEEZED = 60; // if more have no row, there are too many to look for one
 
 const escaped = (text) =>
   String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -56,10 +57,10 @@ function hang(names) {
 }
 
 /**
- * A row for a name that `hang` has none for, or that would go beyond `right`: next to its line at `from` where there is
- * room among the `placed` ones, maybe on the left.
+ * A row for a name that `hang` has none for, or that would go too far to the right: next to its line at `from` where
+ * there is room among the `placed` ones, maybe on the left.
  */
-function squeeze(name, placed, right) {
+function squeeze(name, placed, leftmost, right) {
   const width = name.to - name.from;
   for (let row = 0; row < MOST_NAMES; row++) {
     for (const [left, end] of [[name.from, name.to], [name.from - width, name.from]]) {
@@ -67,7 +68,7 @@ function squeeze(name, placed, right) {
         (p.row !== row || end <= p.left || p.end <= left) &&
         (p.row <= row || p.from <= left - 1 || p.from >= end + 1) &&
         (p.row >= row || name.from <= p.left || name.from >= p.end);
-      if (end <= right && placed.every(isFree)) return { row, left, end };
+      if (left >= leftmost && end <= right && placed.every(isFree)) return { row, left, end };
     }
   }
   return null;
@@ -224,7 +225,9 @@ class Recording {
       const isIn = ({ state }) => state.start >= from && state.end <= to;
       // As if all were as long, as they often are.
       const room = Math.max(...crowded.filter(isIn).map(({ state, room }) => (room * (to - from)) / (state.end - state.start)));
-      const count = Math.min(MOST_CLOSE_UPS, Math.ceil(room / width));
+      const count = Math.ceil(room / width);
+      // One can zoom anyway.
+      if (count > MOST_CLOSE_UPS) return [];
       const at = (i) => Math.round(from + ((to - from) * i) / count);
       return Array.from({ length: count }, (_, i) => [at(i), at(i + 1)]).filter(([from, to]) => from < to);
     });
@@ -452,10 +455,11 @@ class Plot {
     strip.names.forEach((name, i) => Object.assign(name, { row: rows[i], left: name.from, end: name.to }));
     const placed = strip.names.filter((_, i) => isPlaced(i));
     let others = strip.names.filter((_, i) => !isPlaced(i));
-    // Those that differ get their place first. Of very many, few have one.
+    if (others.length > MOST_SQUEEZED) others = [];
+    // Those that differ get their place first.
     others = [...others.filter((name) => name.box.differs), ...others.filter((name) => !name.box.differs)];
-    for (const name of others.slice(0, 200)) {
-      const place = squeeze(name, placed, right);
+    for (const name of others) {
+      const place = squeeze(name, placed, this.x(this.from), right);
       if (place) placed.push(Object.assign(name, place));
     }
     row.hidden += strip.names.length - placed.length;
