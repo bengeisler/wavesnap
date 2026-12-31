@@ -997,7 +997,7 @@ impl Grid {
         if self.is_diff {
             out.push_str("<p class=\"muted\"><del>0</del> accepted <ins>1</ins> new");
             if self.has_failing_values() {
-                out.push_str(" <span class=\"fails\">  </span> fails");
+                out.push_str(" <span class=\"fails key\"> </span> fails");
             }
             out.push_str("</p>\n");
         }
@@ -1267,8 +1267,8 @@ ins{color:var(--ws-fresh);background:color-mix(in srgb,var(--ws-fresh) 12%,trans
 .gone{color:var(--ws-gone);background:color-mix(in srgb,var(--ws-gone) 12%,transparent)}\
 .fresh{color:var(--ws-fresh);background:color-mix(in srgb,var(--ws-fresh) 12%,transparent)}\
 tr.gone del,tr.fresh ins{padding:0;background:none;font-weight:400;text-decoration:none}\
-.muted ins,.muted .fails{margin-left:12px}\
-.fails{background:color-mix(in srgb,var(--ws-muted) 20%,transparent);padding:5px 6px;margin:0 -6px;white-space:pre}";
+.muted ins{margin-left:12px}\
+.fails{background:color-mix(in srgb,var(--ws-muted) 20%,transparent);padding:5px 6px;margin:0 -6px;white-space:pre}.fails.key{padding:1px 4px;margin:0 0 0 12px}";
 
 /// Compares the cells of matched rows.
 struct Compare<'a> {

@@ -976,7 +976,7 @@ impl YAxis {
         }
         axis.ends = values.len();
         if scale == Scale::Linear {
-            for value in round_values(last, low.0, high.0) {
+            for value in round_values(last, low.0, high.0, rounded) {
                 let x = Number::of(last.decl(), &value).expect("an int or real");
                 values.push((axis.place(x), last, value));
             }
@@ -1207,7 +1207,7 @@ fn number_labels(values: &[(f64, Side, Value)]) -> Vec<(f64, String)> {
     values.iter().map(|(p, ..)| *p).zip(labels).collect()
 }
 
-/// The distance of round values between `low` and `high`: 1, 2 or 5 times a power of ten, about four times in
+/// The distance of round values between `low` and `high`: 1, 2 or 5 times a power of ten, about `parts` times in
 /// the range. Ints get integer steps, reals steps of at least one unit of their last decimal. With both
 /// ends, in units of the last value, and how many of these are one unit of the signal.
 #[allow(
@@ -1216,14 +1216,19 @@ fn number_labels(values: &[(f64, Side, Value)]) -> Vec<(f64, String)> {
     clippy::cast_sign_loss,
     reason = "the float only picks the size of a step"
 )]
-fn round_step(side: Side, low: Number, high: Number) -> Option<(i128, [i128; 2], i128)> {
+fn round_step(
+    side: Side,
+    low: Number,
+    high: Number,
+    parts: f64,
+) -> Option<(i128, [i128; 2], i128)> {
     let decl = side.decl();
     let own = decl.kind.decimals().unwrap_or(0);
     // Everything in units of the finest precision involved, so all steps are exact.
     let prec = own.max(low.prec).max(high.prec);
     let (low, high) = (low.units_at(prec)?, high.units_at(prec)?);
     let finest = 10i128.pow(u32::from(prec - own));
-    let raw = (high.abs_diff(low) as f64 / 4.0).max(finest as f64);
+    let raw = (high.abs_diff(low) as f64 / parts).max(finest as f64);
     let step = if matches!(decl.kind, Kind::Int { .. }) && side.look.radix != Radix::Dec {
         // Hex and binary: powers of two, so labels are round in that radix.
         1i128.checked_shl(raw.log2().ceil() as u32)
@@ -1236,6 +1241,10 @@ fn round_step(side: Side, low: Number, high: Number) -> Option<(i128, [i128; 2],
     Some((step.filter(|s| *s > 0)?, [low, high], finest))
 }
 
+/// About how many round values an axis has, and how many parts if that leaves too much room at its ends.
+const COARSE: f64 = 4.0;
+const FINE: f64 = 12.0;
+
 /// `units` of [`round_step`] as a value of the signal.
 fn value_of(side: Side, units: i128, finest: i128) -> Option<Value> {
     match side.decl().kind {
@@ -1244,16 +1253,21 @@ fn value_of(side: Side, units: i128, finest: i128) -> Option<Value> {
     }
 }
 
-/// Labels at round values strictly between `low` and `high`, not closer than half a step to either end.
-fn round_values(side: Side, low: Number, high: Number) -> Vec<Value> {
-    let Some((step, [low, high], finest)) = round_step(side, low, high) else {
+/// Labels at round values strictly between `low` and `high`, not closer than half a step to either end, unless
+/// `near_ends`.
+fn round_values(side: Side, low: Number, high: Number, near_ends: bool) -> Vec<Value> {
+    let Some((step, [low, high], finest)) = round_step(side, low, high, COARSE) else {
         return Vec::new();
     };
     let first = low.div_euclid(step) + i128::from(low.rem_euclid(step) > 0);
-    let half = step.unsigned_abs().div_ceil(2);
+    let least = if near_ends {
+        1
+    } else {
+        step.unsigned_abs().div_ceil(2)
+    };
     std::iter::successors(first.checked_mul(step), |x| x.checked_add(step))
         .take_while(|x| *x <= high)
-        .filter(|x| x.abs_diff(low) >= half && x.abs_diff(high) >= half)
+        .filter(|x| x.abs_diff(low) >= least && x.abs_diff(high) >= least)
         .filter_map(|x| value_of(side, x, finest))
         .collect()
 }
@@ -1264,13 +1278,20 @@ fn round_ends(side: Side, low: Number, high: Number) -> Option<[(Number, Value);
     if low.compare(high) == Ordering::Equal {
         return None;
     }
-    let (step, [low, high], finest) = round_step(side, low, high)?;
+    let around = |parts: f64| {
+        let (step, [low, high], _) = round_step(side, low, high, parts)?;
+        let below = low.div_euclid(step).checked_mul(step)?;
+        let steps = high.div_euclid(step) + i128::from(high.rem_euclid(step) > 0);
+        Some([below, steps.checked_mul(step)?])
+    };
+    let (_, [low, high], finest) = round_step(side, low, high, COARSE)?;
     let ends = match side.look.scale {
         Scale::Linear => {
-            let below = low.div_euclid(step).checked_mul(step)?;
-            let steps = high.div_euclid(step) + i128::from(high.rem_euclid(step) > 0);
-            let above = steps.checked_mul(step)?;
-            [below, above]
+            let ends @ [below, above] = around(COARSE)?;
+            // Not mostly empty, as from -50 to 100 for values from -1 to 80.
+            #[allow(clippy::cast_precision_loss, reason = "only a share")]
+            let filled = high.abs_diff(low) as f64 / above.abs_diff(below) as f64;
+            if filled < 0.6 { around(FINE)? } else { ends }
         }
         Scale::SymLog => {
             let decimals = side.decl().kind.decimals()?;
@@ -2020,6 +2041,12 @@ mod tests {
         assert_eq!(linear(&[-0.3, 1.0], 1), ["-0.5", "1.0"]);
         assert_eq!(linear(&[-7.0, -2.0], 0), ["-8", "-2"]);
         assert_eq!(linear(&[0.0, 100.0], 0), ["0", "100"], "they are round");
+        assert_eq!(
+            linear(&[-0.5, 86.5], 1),
+            ["-10.0", "90.0"],
+            "not from -50 to 100"
+        );
+        assert_eq!(linear(&[49.0, 51.0], 0), ["49", "51"]);
         assert_eq!(linear(&[5.3], 1), ["5.3"], "a single value stays");
         let symlog = |values: &[f64], prec| ends(values, prec, Scale::SymLog);
         assert_eq!(symlog(&[-50.0, 20_000.0], 0), ["-100", "100000"]);
