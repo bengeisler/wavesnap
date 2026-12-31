@@ -1065,6 +1065,14 @@ fn transform(x: f64, scale: Scale) -> f64 {
     }
 }
 
+/// The first tick of a column.
+pub(super) fn start_of(column: &Column) -> Tick {
+    match column {
+        Column::Tick { tick, .. } => *tick,
+        Column::Gap { range, .. } => range.start,
+    }
+}
+
 /// Whether a plot sample starts in `column`: the first column of a tick or of a folded stretch.
 pub(super) fn starts_sample(column: &Column) -> bool {
     matches!(

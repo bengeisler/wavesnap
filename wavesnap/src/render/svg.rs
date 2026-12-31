@@ -15,7 +15,7 @@ use super::layout::{Axis, Column, Piece};
 use super::names::Columns;
 use super::plot::{
     LaneItem, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, nice_step,
-    same_type, starts_sample, truncate, visible_span,
+    same_type, start_of, starts_sample, truncate, visible_span,
 };
 use crate::diff::Diff;
 use crate::recording::Recording;
@@ -49,12 +49,12 @@ const LANE_HEIGHT: f64 = 2.0 * FONT;
 const MIN_TIME_GAP: f64 = 48.0;
 
 /// Light and dark colors, as CSS custom properties. One hue for the data, as every plot shows one
-/// signal: color says only what is new (blue), accepted (gray), and different (red). Rows and messages
-/// aren't drawn over each other, so they have the colors of any other diff: gone (red), new (green).
+/// signal. In a picture of differences, colors mean the same everywhere: what is gone is red, what is
+/// new is green, and what both have is as usual.
 pub(super) const LIGHT: &str = "--ws-bg:#ffffff;--ws-fg:#191919;--ws-muted:#666666;--ws-grid:#e7e7e7;\
---ws-new:#2370cd;--ws-old:#8a8a8a;--ws-diff:#dc3c3d;--ws-gone:#c62f30;--ws-fresh:#0b7a1e";
+--ws-new:#2370cd;--ws-old:#8a8a8a;--ws-gone:#c62f30;--ws-fresh:#0b7a1e";
 pub(super) const DARK: &str = "--ws-bg:#191919;--ws-fg:#efefef;--ws-muted:#9c9c9c;--ws-grid:#303030;\
---ws-new:#519ced;--ws-old:#8a8a8a;--ws-diff:#eb6263;--ws-gone:#f07f80;--ws-fresh:#3fbf52";
+--ws-new:#519ced;--ws-old:#8a8a8a;--ws-gone:#f07f80;--ws-fresh:#3fbf52";
 
 /// Every selector is scoped to the root's `wavesnap` class, so an SVG inlined into a page
 /// (e.g. rustdoc) styles only itself. Colors follow `prefers-color-scheme`, or a page's
@@ -64,9 +64,11 @@ const RULES: &str = "\
 .wavesnap text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;fill:var(--ws-fg)}\
 .wavesnap .muted{fill:var(--ws-muted)}.wavesnap .grid{stroke:var(--ws-grid);stroke-width:1}\
 .wavesnap .new{fill:none;stroke:var(--ws-new);stroke-width:1}\
-.wavesnap .old{fill:none;stroke:var(--ws-old);stroke-width:3;stroke-opacity:.5}\
-.wavesnap .differs{fill:var(--ws-diff);fill-opacity:.1}.wavesnap .mark{fill:var(--ws-diff)}\
-.wavesnap .tolerance{fill:var(--ws-old);fill-opacity:.25}.wavesnap .thin{stroke-width:1;stroke-opacity:1}\
+.wavesnap .old{fill:none;stroke:var(--ws-old);stroke-width:1}\
+.wavesnap .gone-line{fill:none;stroke:var(--ws-gone);stroke-width:1;stroke-dasharray:4 3}\
+.wavesnap .fresh-line{fill:none;stroke:var(--ws-fresh);stroke-width:1}\
+.wavesnap .differs{fill:var(--ws-muted);fill-opacity:.12}\
+.wavesnap .tolerance{fill:var(--ws-new);fill-opacity:.15}\
 .wavesnap .axis{stroke:var(--ws-muted);stroke-width:1}\
 .wavesnap .guide{stroke:var(--ws-muted);stroke-width:1;stroke-dasharray:3 3;opacity:.7}\
 .wavesnap .guide-line{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-dasharray:4 3}\
@@ -82,23 +84,19 @@ fn style() -> String {
     )
 }
 
-/// How a curve is drawn.
+/// Which recording a curve is from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Style {
-    New,
+    /// There is no other.
+    Only,
     Old,
+    New,
+    /// The whole signal is gone.
+    Gone,
+    /// The whole signal is new.
+    Fresh,
     /// A guide line (see [`Plot::guide`](crate::Plot::guide)).
     Guide,
-}
-
-impl Style {
-    fn class(self) -> &'static str {
-        match self {
-            Style::New => "new",
-            Style::Old => "old",
-            Style::Guide => "guide-line",
-        }
-    }
 }
 
 /// One plot: an axis, the curves on it, and an optional caption under the track label.
@@ -126,9 +124,9 @@ fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
     let mut specs = Vec::new();
     for (side, role) in &track.sides {
         let (style, caption) = match role {
-            Role::Only | Role::Same => (Style::New, None),
-            Role::Removed => (Style::Old, Some("removed")),
-            Role::Added => (Style::New, Some("added")),
+            Role::Only | Role::Same => (Style::Only, None),
+            Role::Removed => (Style::Gone, Some("removed")),
+            Role::Added => (Style::Fresh, Some("added")),
         };
         specs.push(PlotSpec {
             axis: axes.next().expect("one axis per side"),
@@ -476,6 +474,7 @@ fn draw_plot(
         });
         let _ = write!(body, r#"<path class="tolerance" d="{d}"/>"#);
     }
+    let apart = apart(frame, spec);
     // Accepted first, new on top.
     for (side, style) in &spec.curves {
         let y_at = |c: &Column| {
@@ -483,16 +482,17 @@ fn draw_plot(
                 .and_then(|v| spec.axis.position(side.decl(), v))
                 .map(y_of)
         };
-        let d = if side.look.interpolation == Interpolation::Linear {
-            linear_path(columns, column_width, plot_x, y_at)
+        let linear = side.look.interpolation == Interpolation::Linear;
+        let curve = if linear {
+            slopes(columns, column_width, plot_x, y_at)
         } else {
-            path(columns, column_width, plot_x, y_at)
+            stairs(columns, column_width, plot_x, y_at)
         };
-        if !d.is_empty() {
-            // A thick line would cover the band.
-            let thin = *style == Style::Old && spec.tolerance.is_some();
-            let class = if thin { "old thin" } else { style.class() };
-            let _ = write!(body, r#"<path class="{class}" d="{d}"/>"#);
+        for (class, lines) in classes(spec, *style, curve, &apart) {
+            let d = path(&lines);
+            if !d.is_empty() {
+                let _ = write!(body, r#"<path class="{class}" d="{d}"/>"#);
+            }
         }
     }
     let mut y = y + height + 2.0 * PAD;
@@ -502,48 +502,139 @@ fn draw_plot(
     y
 }
 
-/// The staircase path through the columns: horizontal per column, vertical at changes, a new
-/// subpath after each gap (undefined values, after the end).
+type Point = (f64, f64);
+
+/// A corner of a [`band`]: x, and the y of its top and bottom edge.
+type Corner = (f64, f64, f64);
+
+/// Where the accepted and the new curve of a plot are apart, from left to right: where their values
+/// differ, and where only one of them goes on.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
-fn path(
-    columns: &[Column],
-    column_width: f64,
-    x0: f64,
-    y_at: impl Fn(&Column) -> Option<f64>,
-) -> String {
+fn apart(frame: &Frame, spec: &PlotSpec) -> Vec<(f64, f64)> {
+    let ends = (spec.curves.iter())
+        .filter(|(_, style)| matches!(style, Style::Old | Style::New))
+        .map(|(side, _)| side.w.end());
+    // A plot of its own doesn't show where the other one ends.
+    let common = ends.min().filter(|_| spec.caption.is_none());
+    let differs =
+        |c: &Column| column_in(c, spec.spans) || common.is_some_and(|end| start_of(c) >= end);
+    let x_of = |i: usize| frame.plot_x + i as f64 * frame.column_width;
+    let is_linear =
+        (spec.curves.iter()).any(|(s, _)| s.look.interpolation == Interpolation::Linear);
+    runs(frame.columns, differs)
+        .into_iter()
+        .map(|run| {
+            // Straight lines part at the sample before.
+            let before = frame.columns[..run.start].iter().rposition(starts_sample);
+            let start = before.filter(|_| is_linear).unwrap_or(run.start);
+            (x_of(start), x_of(run.end))
+        })
+        .collect()
+}
+
+/// How a curve is drawn: classes with the parts of it.
+fn classes(
+    spec: &PlotSpec,
+    style: Style,
+    curve: Vec<Vec<Point>>,
+    apart: &[(f64, f64)],
+) -> Vec<(&'static str, Vec<Vec<Point>>)> {
+    let class = match style {
+        Style::Only => "new",
+        Style::Gone => "gone-line",
+        Style::Fresh => "fresh-line",
+        Style::Guide => "guide-line",
+        Style::Old | Style::New => {
+            let (differs, same) = split(&curve, apart);
+            let is_old = style == Style::Old;
+            let mut parts = Vec::new();
+            // What both have is drawn once, unless they only have to be close.
+            if !is_old || spec.caption.is_some() {
+                parts.push(("new", same));
+            } else if spec.tolerance.is_some() {
+                parts.push(("old", same));
+            }
+            parts.push((if is_old { "gone-line" } else { "fresh-line" }, differs));
+            return parts;
+        }
+    };
+    vec![(class, curve)]
+}
+
+/// Splits a curve into what is within one of the `areas`, with vertical lines at their edges, and the
+/// rest.
+fn split(curve: &[Vec<Point>], areas: &[(f64, f64)]) -> (Vec<Vec<Point>>, Vec<Vec<Point>>) {
+    let is_within = |x: f64| areas.iter().any(|(from, to)| *from <= x && x <= *to);
+    let (mut within, mut outside) = (Vec::new(), Vec::new());
+    for line in curve {
+        let mut last = None;
+        for pair in line.windows(2) {
+            let ((x1, y1), (x2, y2)) = (pair[0], pair[1]);
+            let edges = areas.iter().flat_map(|(from, to)| [*from, *to]);
+            let mut xs: Vec<f64> = edges.filter(|x| x1 < *x && *x < x2).collect();
+            xs.push(x2);
+            let y_at = |x: f64| {
+                if x2 > x1 {
+                    y1 + (y2 - y1) * (x - x1) / (x2 - x1)
+                } else {
+                    y2
+                }
+            };
+            let mut from = (x1, y1);
+            for x in xs {
+                let to = (x, y_at(x));
+                let inside = is_within(f64::midpoint(from.0, x));
+                let pieces: &mut Vec<Vec<Point>> = if inside { &mut within } else { &mut outside };
+                match pieces.last_mut() {
+                    Some(piece) if last == Some(inside) => piece.push(to),
+                    _ => pieces.push(vec![from, to]),
+                }
+                last = Some(inside);
+                from = to;
+            }
+        }
+    }
+    (within, outside)
+}
+
+/// A path along the lines, without points in the middle of a straight one.
+fn path(lines: &[Vec<Point>]) -> String {
     let mut d = String::new();
-    let mut previous: Option<f64> = None;
-    for (i, column) in columns.iter().enumerate() {
-        let left = x0 + i as f64 * column_width;
-        match (y_at(column), previous) {
-            (Some(y), None) => {
-                let _ = write!(d, "M{} {}", n(left), n(y));
+    for line in lines {
+        let flat = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let mut previous: Option<Point> = None;
+        for (i, &(x, y)) in line.iter().enumerate() {
+            let on_the_way = match (previous, line.get(i + 1)) {
+                (Some((px, py)), Some(&(nx, ny))) => {
+                    (flat(py, y) && flat(y, ny)) || (flat(px, x) && flat(x, nx))
+                }
+                _ => false,
+            };
+            if on_the_way {
+                continue;
             }
-            (Some(y), Some(p)) if (y - p).abs() > 1e-9 => {
-                let _ = write!(d, "V{}", n(y));
-            }
-            _ => {}
+            let _ = match previous {
+                None => write!(d, "M{} {}", n(x), n(y)),
+                Some((_, py)) if flat(py, y) => write!(d, "H{}", n(x)),
+                Some((px, _)) if flat(px, x) => write!(d, "V{}", n(y)),
+                Some(_) => write!(d, "L{} {}", n(x), n(y)),
+            };
+            previous = Some((x, y));
         }
-        let y = y_at(column);
-        if y.is_some() {
-            let _ = write!(d, "H{}", n(left + column_width));
-        }
-        previous = y;
     }
     d
 }
 
-/// Straight lines between the samples, each at the start of its tick; the last sample before a
-/// gap (undefined values, after the end) holds to the end of its tick. Flat runs are one line.
+/// The staircase through the columns: horizontal per column, vertical at changes, a new line after each
+/// gap (undefined values, after the end).
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
-fn linear_path(
+fn stairs(
     columns: &[Column],
     column_width: f64,
     x0: f64,
     y_at: impl Fn(&Column) -> Option<f64>,
-) -> String {
-    // Runs of samples `(x, y)`, and the right edge of each run's last column.
-    let mut runs: Vec<(Vec<(f64, f64)>, f64)> = Vec::new();
+) -> Vec<Vec<Point>> {
+    let mut lines: Vec<Vec<Point>> = Vec::new();
     let mut open = false;
     for (i, column) in columns.iter().enumerate() {
         let left = x0 + i as f64 * column_width;
@@ -552,40 +643,54 @@ fn linear_path(
             continue;
         };
         if !open {
-            runs.push((Vec::new(), left));
+            lines.push(Vec::new());
             open = true;
         }
-        let (samples, end) = runs.last_mut().expect("pushed when opened");
+        let line = lines.last_mut().expect("pushed when opened");
+        line.extend([(left, y), (left + column_width, y)]);
+    }
+    lines
+}
+
+/// Straight lines between the samples, each at the start of its tick; the last sample before a
+/// gap (undefined values, after the end) holds to the end of its tick.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn slopes(
+    columns: &[Column],
+    column_width: f64,
+    x0: f64,
+    y_at: impl Fn(&Column) -> Option<f64>,
+) -> Vec<Vec<Point>> {
+    // Lines, and the right edge of each one's last column.
+    let mut lines: Vec<(Vec<Point>, f64)> = Vec::new();
+    let mut open = false;
+    for (i, column) in columns.iter().enumerate() {
+        let left = x0 + i as f64 * column_width;
+        let Some(y) = y_at(column) else {
+            open = false;
+            continue;
+        };
+        if !open {
+            lines.push((Vec::new(), left));
+            open = true;
+        }
+        let (samples, end) = lines.last_mut().expect("pushed when opened");
         if samples.is_empty() || starts_sample(column) {
             samples.push((left, y));
         }
         *end = left + column_width;
     }
-    let mut d = String::new();
-    for (mut samples, end) in runs {
-        let last = samples.last().expect("a run has a sample").1;
-        samples.push((end, last));
-        let flat_middle = |i: usize| {
-            i > 0
-                && i + 1 < samples.len()
-                && (samples[i - 1].1 - samples[i].1).abs() < 1e-9
-                && (samples[i + 1].1 - samples[i].1).abs() < 1e-9
-        };
-        for (i, &(x, y)) in samples.iter().enumerate() {
-            if flat_middle(i) {
-                continue;
-            }
-            let _ = write!(d, "{}{} {}", if i == 0 { 'M' } else { 'L' }, n(x), n(y));
-        }
-    }
-    d
+    (lines.into_iter())
+        .map(|(mut samples, end)| {
+            let last = samples.last().expect("a line has a sample").1;
+            samples.push((end, last));
+            samples
+        })
+        .collect()
 }
 
-/// A corner of a [`band`]: x, and the y of its top and bottom edge.
-type Corner = (f64, f64, f64);
-
 /// The outline of the area between two curves, given as `(top, bottom)` per column; closed at gaps.
-/// Its edges run like [`path`], or with `linear`, like [`linear_path`].
+/// Its edges run like [`stairs`], or with `linear`, like [`slopes`].
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 fn band(
     columns: &[Column],
@@ -721,41 +826,37 @@ fn time_axis(
     y + FONT + 4.0
 }
 
-/// "accepted / new / differs" key above a diff, with "tolerance" if one is drawn.
+/// What the colors mean, above a diff, with "tolerance" if one is drawn.
 fn write_legend(body: &mut String, x: f64, y: f64, tolerance: bool) {
     let base = y + FONT * 0.8;
-    let mid = y + FONT * 0.45;
-    let _ = write!(
-        body,
-        r#"<path class="old" d="M{} {m}H{}"/>"#,
-        n(x),
-        n(x + 20.0),
-        m = n(mid)
-    );
-    text(body, x + 26.0, base, "muted", "accepted");
-    let x = x + 26.0 + 9.0 * CHAR + 12.0;
-    let _ = write!(
-        body,
-        r#"<path class="new" d="M{} {m}H{}"/>"#,
-        n(x),
-        n(x + 20.0),
-        m = n(mid)
-    );
-    text(body, x + 26.0, base, "muted", "new");
-    let x = x + 26.0 + 4.0 * CHAR + 12.0;
-    let mut area = |x: f64, class: &str| {
-        let _ = write!(
-            body,
-            r#"<rect class="{class}" x="{}" y="{}" width="20" height="{}"/>"#,
-            n(x),
-            n(y),
-            n(FONT)
-        );
-        text(body, x + 26.0, base, "muted", class);
+    let mid = n(y + FONT * 0.45);
+    let mut x = x;
+    let mut entry = |sample: String, meaning: &str| {
+        body.push_str(&sample.replace("{x}", &n(x)).replace("{to}", &n(x + 20.0)));
+        text(body, x + 26.0, base, "muted", meaning);
+        #[allow(clippy::cast_precision_loss, reason = "short words")]
+        let width = (meaning.len() + 1) as f64 * CHAR;
+        x += 26.0 + width + 12.0;
     };
-    area(x, "differs");
+    for (class, meaning) in [
+        ("gone-line", "accepted"),
+        ("fresh-line", "new"),
+        ("new", "both"),
+    ] {
+        entry(
+            format!(r#"<path class="{class}" d="M{{x}} {mid}H{{to}}"/>"#),
+            meaning,
+        );
+    }
+    let area = |class| {
+        let (y, height) = (n(y), n(FONT));
+        format!(r#"<rect class="{class}" x="{{x}}" y="{y}" width="20" height="{height}"/>"#)
+    };
+    entry(area("differs"), "differs");
     if tolerance {
-        area(x + 26.0 + 8.0 * CHAR + 12.0, "tolerance");
+        // Around the accepted curve, which is gray there.
+        let line = format!(r#"<path class="old" d="M{{x}} {mid}H{{to}}"/>"#);
+        entry(area("tolerance") + &line, "tolerance");
     }
 }
 
@@ -1216,7 +1317,7 @@ mod tests {
             diff(&old, &new, &compute_diff(&old, &new), &View::default())
         };
         let has_band = |svg: &str| {
-            let (key, line) = (svg.contains(">tolerance<"), svg.contains("old thin"));
+            let (key, line) = (svg.contains(">tolerance<"), svg.contains("class=\"old\""));
             assert!(key == line && line == svg.contains("<path class=\"tolerance\""));
             line
         };
@@ -1310,11 +1411,123 @@ mod tests {
             })
             .collect();
         let ys = [Some(10.0), Some(10.0), None, Some(2.0)];
-        let d = path(&columns, 5.0, 100.0, |c| match c {
-            Column::Tick { tick, .. } => ys[usize::try_from(tick.0).unwrap()],
-            Column::Gap { .. } => None,
-        });
-        assert_eq!(d, "M100 10H105H110M115 2H120");
+        let y_at = |c: &Column| ys[usize::try_from(start_of(c).0).unwrap()];
+        let lines = stairs(&columns, 5.0, 100.0, y_at);
+        assert_eq!(path(&lines), "M100 10H110M115 2H120");
+        let ys = [Some(10.0), Some(10.0), Some(4.0), Some(2.0)];
+        let y_at = |c: &Column| ys[usize::try_from(start_of(c).0).unwrap()];
+        assert_eq!(
+            path(&stairs(&columns, 5.0, 100.0, y_at)),
+            "M100 10H110V4H115V2H120"
+        );
+        assert_eq!(
+            path(&slopes(&columns, 5.0, 100.0, y_at)),
+            "M100 10H105L110 4L115 2H120"
+        );
+    }
+
+    /// The vertical lines at the edges belong to what differs: they lead there.
+    #[test]
+    fn curves_are_split_where_they_differ() {
+        let curve = [vec![
+            (0.0, 9.0),
+            (10.0, 9.0),
+            (10.0, 1.0),
+            (30.0, 1.0),
+            (30.0, 9.0),
+            (40.0, 9.0),
+        ]];
+        let halves = |areas: &[(f64, f64)]| {
+            let (within, outside) = split(&curve, areas);
+            (path(&within), path(&outside))
+        };
+        let both = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(halves(&[]), both("", "M0 9H10V1H30V9H40"));
+        assert_eq!(
+            halves(&[(10.0, 30.0)]),
+            both("M10 9V1H30V9", "M0 9H10M30 9H40")
+        );
+        assert_eq!(
+            halves(&[(0.0, 5.0), (20.0, 40.0)]),
+            both("M0 9H5M20 1H30V9H40", "M5 9H10V1H20")
+        );
+        let slope = [vec![(0.0, 0.0), (10.0, 20.0)]];
+        let (within, outside) = split(&slope, &[(5.0, 10.0)]);
+        assert_eq!(
+            (path(&within), path(&outside)),
+            both("M5 10L10 20", "M0 0L5 10")
+        );
+    }
+
+    /// What the curves of a diff are drawn as: class and path.
+    fn curves(old: &Recording, new: &Recording, view: &View) -> Vec<(String, String)> {
+        let svg = diff(old, new, &compute_diff(old, new), view);
+        let (_, plots) = svg.split_once("class=\"grid\"").unwrap();
+        (plots.split("<path class=\"").skip(1))
+            .map(|p| {
+                let (class, rest) = p.split_once("\" d=\"").unwrap();
+                (class.to_owned(), rest.split_once('"').unwrap().0.to_owned())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn red_is_gone_green_is_new() {
+        let record = |values: &[u8], tolerance: u8| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let level = rec.int::<u8>("level");
+            rec.tolerance(level, tolerance);
+            for (t, v) in (0..).zip(values) {
+                rec.tick(t);
+                rec.set(level, *v);
+            }
+            rec.finish()
+        };
+        let view = View::default();
+        let classes = |old: &Recording, new: &Recording| -> Vec<String> {
+            curves(old, new, &view)
+                .into_iter()
+                .map(|(class, _)| class)
+                .collect()
+        };
+        let old = record(&[0, 0, 5, 5, 9], 0);
+        // Both in one blue line, apart where they differ.
+        let drawn = curves(&old, &record(&[0, 0, 5, 7, 9], 0), &view);
+        let classes_of: Vec<&str> = drawn.iter().map(|(c, _)| c.as_str()).collect();
+        assert_eq!(classes_of, ["gone-line", "new", "fresh-line"]);
+        assert_eq!(drawn[1].1.matches('M').count(), 2, "{drawn:?}");
+        // One of them goes on: there are two pieces of it.
+        let longer = [0, 0, 5, 7, 9, 9];
+        let pieces = |old: &Recording, new: &Recording| -> Vec<(String, usize)> {
+            (curves(old, new, &view).into_iter())
+                .map(|(class, d)| (class, d.matches('M').count()))
+                .collect()
+        };
+        let named =
+            |pieces: [(&str, usize); 3]| pieces.map(|(class, count)| (class.to_owned(), count));
+        assert_eq!(
+            pieces(&old, &record(&longer, 0)),
+            named([("gone-line", 1), ("new", 2), ("fresh-line", 2)])
+        );
+        assert_eq!(
+            pieces(&record(&longer, 0), &old),
+            named([("gone-line", 2), ("new", 2), ("fresh-line", 1)])
+        );
+        // Within the tolerance, the accepted one is gray.
+        assert_eq!(
+            classes(&old, &record(&[0, 0, 6, 9, 9], 1)),
+            ["tolerance", "old", "gone-line", "new", "fresh-line"]
+        );
+        let none = Recorder::new(Timebase::ticks()).finish();
+        assert_eq!(classes(&old, &none), ["gone-line"]);
+        assert_eq!(classes(&none, &old), ["fresh-line"]);
+        // Straight lines part at the sample before.
+        let linear = View::of(Plot::all().interpolation("level", Interpolation::Linear));
+        let drawn = curves(&old, &record(&[0, 0, 5, 7, 9], 0), &linear);
+        let start = |i: usize| drawn[i].1.split_once(' ').unwrap().0.to_owned();
+        assert_eq!(start(0), start(2));
+        let end = drawn[1].1.split('M').nth(1).unwrap();
+        assert!(end.contains(&start(0)[1..]), "{drawn:?}");
     }
 
     #[test]

@@ -69,7 +69,7 @@
 //!   no short pulse can vanish.
 //! - **Diffs:** only differing signals. Accepted and new plot one above the other (tags
 //!   `accepted`/`new`) on a shared y-axis, `━` under the ticks where they differ; with colors,
-//!   both in one plot (accepted dim, new red where it differs). Below: which signals
+//!   both in one plot (where they differ, accepted red and new green). Below: which signals
 //!   differ and where (`q: differs 110–130 ms`), and what else does: kinds, units, the end, log
 //!   entries.
 //! - **Log entries** of a plain view are listed below the axis, with their time.
@@ -140,7 +140,7 @@ pub struct TermOptions {
     /// Line width in columns, labels included. Plots are at least 10 columns wide, however
     /// little room the labels leave, and notes and the title are never cut.
     pub width: usize,
-    /// Use ANSI colors: accepted values dim, new values red where they differ.
+    /// Use ANSI colors: where values differ, accepted ones are red and new ones green.
     pub color: bool,
     /// Use ASCII instead of Unicode block, box and braille characters.
     pub ascii: bool,
@@ -321,7 +321,7 @@ pub fn terminal(recording: &Recording, view: &View, opts: &TermOptions) -> Strin
 ///
 /// Without colors, each differing signal shows the accepted and the new plot one above the
 /// other, with `━` under the differing ticks. With [`TermOptions::color`], both are drawn in one
-/// plot: accepted dim, new on top, red where it differs. The lines below name every difference, also
+/// plot, red (accepted) and green (new) where they differ. The lines below name every difference, also
 /// those too small to see.
 ///
 /// ```

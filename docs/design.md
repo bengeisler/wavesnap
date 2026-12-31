@@ -205,9 +205,10 @@ well: one representation is easier to read than several.
 - **Guides** draw a limit or setpoint in the plot of the measured value. They are ordinary signals
   and compared like them.
 
-In the images, every plot has one signal, so color doesn't tell signals apart. It only says what is new
-(blue), accepted (gray) and different (red). Rows and messages stand below each other, so they look like
-any other diff: `-` and red for what is gone, `+` and green for what is new. Lines are 1 px wide, as steps are about where exactly they
+In the images, every plot has one signal, so color doesn't tell signals apart. In pictures of differences,
+it means the same everywhere, as in any other diff: **red is gone, green is new**, and what both have looks
+as usual. Curves are split where they part, so only what differs is red and green. Signs, dashes and
+strikethrough say the same without colors. Lines are 1 px wide, as steps are about where exactly they
 are. An image shows up to 640 ticks before quiet stretches are folded.
 
 SVG images are committed next to the snapshots, so a pull request shows the picture. They follow the

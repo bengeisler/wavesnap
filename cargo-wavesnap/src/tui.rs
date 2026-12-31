@@ -862,18 +862,21 @@ fn readout(app: &App, drawing: &Drawing) -> Line<'static> {
         Some((old, _)) => {
             let old = value(old);
             let differs = old != new;
-            spans.push(Span::raw(format!(
-                "accepted {}  ",
-                old.unwrap_or_else(|| "—".into())
-            )));
-            let style = if differs {
-                Style::new().fg(Color::Red).add_modifier(Modifier::BOLD)
-            } else {
-                Style::new()
+            // Red is gone, green is new, as in the plots.
+            let style = |color| {
+                if differs {
+                    Style::new().fg(color).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::new()
+                }
             };
             spans.push(Span::styled(
+                format!("accepted {}  ", old.unwrap_or_else(|| "—".into())),
+                style(Color::Red),
+            ));
+            spans.push(Span::styled(
                 format!("new {}", new.unwrap_or_else(|| "—".into())),
-                style,
+                style(Color::Green),
             ));
         }
         None => spans.push(Span::raw(new.unwrap_or_default())),

@@ -14,7 +14,7 @@ use super::layout::{Axis, Column, Piece};
 use super::names::Columns;
 use super::plot::{
     Lane, LaneItem, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, nice_step,
-    starts_sample, truncate, visible_span,
+    start_of, starts_sample, truncate, visible_span,
 };
 use super::{Drawing, TermOptions};
 use crate::diff::Diff;
@@ -82,10 +82,12 @@ const ASCII: Glyphs = Glyphs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Paint {
     Plain,
-    /// Accepted values, axes.
+    /// Axes, guides, the difference bar, and accepted values that are the same.
     Dim,
-    /// New values where they differ, the difference bar.
+    /// Accepted values where they differ.
     Red,
+    /// New values where they differ.
+    Green,
 }
 
 impl Paint {
@@ -94,6 +96,7 @@ impl Paint {
             Paint::Plain => None,
             Paint::Dim => Some("2"),
             Paint::Red => Some("31"),
+            Paint::Green => Some("32"),
         }
     }
 }
@@ -140,8 +143,8 @@ struct Frame<'a> {
 fn role_style(role: Role) -> (&'static str, Paint) {
     match role {
         Role::Only | Role::Same => ("", Paint::Plain),
-        Role::Removed => ("removed", Paint::Dim),
-        Role::Added => ("added", Paint::Plain),
+        Role::Removed => ("removed", Paint::Red),
+        Role::Added => ("added", Paint::Green),
     }
 }
 
@@ -444,9 +447,19 @@ fn track_lines(frame: &Frame, track: &Track, y_axes: &[TermAxis]) -> Vec<Line> {
     }
     if let Some((old, new, spans)) = track.changed {
         let in_span = |column: &Column| column_in(column, spans);
-        let new_paint = |column: &Column| {
-            if in_span(column) {
+        // Also where only one of them goes on.
+        let common = old.w.end().min(new.w.end());
+        let apart = |column: &Column| in_span(column) || start_of(column) >= common;
+        let old_paint = |column: &Column| {
+            if apart(column) {
                 Paint::Red
+            } else {
+                Paint::Dim
+            }
+        };
+        let new_paint = |column: &Column| {
+            if apart(column) {
+                Paint::Green
             } else {
                 Paint::Plain
             }
@@ -454,10 +467,10 @@ fn track_lines(frame: &Frame, track: &Track, y_axes: &[TermAxis]) -> Vec<Line> {
         let old_axis = next_axis();
         if old.category() == new.category() {
             if frame.color && frame.overlay {
-                let rows = overlay(frame, old_axis, old, new, &track.guides, &in_span);
+                let rows = overlay(frame, old_axis, old, new, &track.guides, &apart);
                 push_rows(&mut lines, &mut take_label, "", rows);
             } else {
-                let rows = plot(frame, old_axis, old, &track.guides, &|_| Paint::Dim);
+                let rows = plot(frame, old_axis, old, &track.guides, &old_paint);
                 push_rows(&mut lines, &mut take_label, "accepted", rows);
                 let rows = plot(frame, old_axis, new, &track.guides, &new_paint);
                 push_rows(&mut lines, &mut take_label, "new", rows);
@@ -465,7 +478,7 @@ fn track_lines(frame: &Frame, track: &Track, y_axes: &[TermAxis]) -> Vec<Line> {
             push_legend(&mut lines, frame, old_axis);
         } else {
             let new_axis = next_axis();
-            let rows = plot(frame, old_axis, old, &track.guides, &|_| Paint::Dim);
+            let rows = plot(frame, old_axis, old, &track.guides, &old_paint);
             push_rows(&mut lines, &mut take_label, "accepted", rows);
             push_legend(&mut lines, frame, old_axis);
             let rows = plot(frame, new_axis, new, &track.guides, &new_paint);
@@ -479,7 +492,7 @@ fn track_lines(frame: &Frame, track: &Track, y_axes: &[TermAxis]) -> Vec<Line> {
                 if in_span(c) {
                     Cell {
                         ch: frame.glyphs.differs,
-                        paint: Paint::Red,
+                        paint: Paint::Dim,
                     }
                 } else {
                     BLANK
@@ -656,17 +669,19 @@ fn overlay(
     old: Side,
     new: Side,
     guides: &[Side],
-    in_span: &dyn Fn(&Column) -> bool,
+    apart: &dyn Fn(&Column) -> bool,
 ) -> Vec<(String, Vec<Cell>)> {
     let old_dots = canvas(frame, axis, old);
     let new_dots = canvas(frame, axis, new);
     let guide = guide_dots(frame, axis, guides);
     plot_rows(frame, axis, |row, col| {
         let (o, n) = (old_dots[row][col], new_dots[row][col]);
-        match (n, in_span(&frame.columns[col])) {
-            (0, _) => (o | guide[row][col], Paint::Dim),
-            (_, true) => (n, Paint::Red),
-            (_, false) => (n, Paint::Plain),
+        match (o, n, apart(&frame.columns[col])) {
+            (0, 0, _) => (guide[row][col], Paint::Dim),
+            (_, 0, true) => (o, Paint::Red),
+            (_, 0, false) => (o | guide[row][col], Paint::Dim),
+            (_, _, true) => (n, Paint::Green),
+            (_, _, false) => (n, Paint::Plain),
         }
     })
 }
