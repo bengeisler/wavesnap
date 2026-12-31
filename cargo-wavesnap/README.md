@@ -16,10 +16,24 @@ cargo wavesnap review
 | `cargo wavesnap review --plain` | one diff at a time with a prompt |
 | `cargo wavesnap accept [FILTER]` | accept all whose path contains `FILTER` |
 | `cargo wavesnap reject [FILTER]` | delete them instead |
-| `cargo wavesnap report [--open]` | write one HTML page with all of them |
+| `cargo wavesnap report [--open]` | write one HTML page with all of them, see [below](#the-report) |
 | `cargo wavesnap review --base main` | review what a branch has changed, even if it is accepted already; also for `pending` and `report` |
 | `cargo wavesnap show FILE` | draw a snapshot file |
 | `cargo wavesnap diff OLD NEW` | draw the differences between two files; exit code 1 if they differ |
+
+## The report
+
+One HTML file with all snapshots there are to review, arranged like a pull request. In a plot, the mouse shows the
+values at a time, and dragging measures a stretch and zooms in. What is too small to see is shown again as a close-up.
+
+| Key | View | |
+|---|---|---|
+| `1` | Overlay | the accepted and the new in one graph. With the slider or `a` `s` `d`, one of them becomes faint; `f` flips between them |
+| `2` | Unified | the accepted above the new |
+| `3` | Split | side by side |
+| `4` | Data | the differences in the `.wave` file, as in `git diff` |
+
+`l` and `h` go to the next and the previous snapshot, `v` marks one as viewed, and `?` shows all keys.
 
 ## Reviewing a branch
 

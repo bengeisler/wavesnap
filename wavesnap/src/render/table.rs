@@ -1218,6 +1218,20 @@ impl Grid {
             }
             out.push_str("</p>\n");
         }
+        out.push_str(&self.html_table());
+        for entry in &self.log {
+            out.push_str(&entry.html(&self.labels));
+        }
+        for note in &self.notes {
+            let _ = writeln!(out, "<p class=\"muted\">{}</p>", html_text(note));
+        }
+        out.push_str("</body></html>\n");
+        out
+    }
+
+    /// The table of the page.
+    pub(super) fn html_table(&self) -> String {
+        let mut out = String::new();
         // A sign in front, as in any diff: colors alone don't reach everyone.
         let signs = self.has_signs();
         out.push_str(if signs {
@@ -1280,13 +1294,6 @@ impl Grid {
             out.push_str("</tr>\n");
         }
         out.push_str("</table>\n");
-        for entry in &self.log {
-            out.push_str(&entry.html(&self.labels));
-        }
-        for note in &self.notes {
-            let _ = writeln!(out, "<p class=\"muted\">{}</p>", html_text(note));
-        }
-        out.push_str("</body></html>\n");
         out
     }
 

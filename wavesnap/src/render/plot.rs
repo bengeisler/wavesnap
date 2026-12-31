@@ -124,7 +124,7 @@ impl<'a> Side<'a> {
     }
 
     /// A value of the signal as text.
-    fn text(&self, value: &Value) -> String {
+    pub(super) fn text(&self, value: &Value) -> String {
         value_text(self.decl(), self.look.radix, value)
     }
 
@@ -557,8 +557,8 @@ impl<'a> Picture<'a> {
     ) {
         self.title = title;
         self.short = short;
-        for (.., part) in &extras.parts {
-            for entry in &part.short {
+        for part in &extras.parts {
+            for entry in &part.grid.short {
                 if !self.short.contains(entry) {
                     self.short.push(entry.clone());
                 }
@@ -1013,6 +1013,11 @@ impl YAxis {
             axis.ticks.extend(decades(axis.low, axis.high));
         }
         axis
+    }
+
+    /// The number at position 0.
+    pub(super) fn origin(&self) -> f64 {
+        self.origin.map_or(0.0, Number::to_f64)
     }
 
     /// The position of a number on a continuous axis.
@@ -1610,6 +1615,14 @@ impl TimeLabels {
         let digits = scale.ilog10() as usize;
         let frac = format!("{frac:0digits$}");
         format!("{whole}.{}", frac.trim_end_matches('0'))
+    }
+
+    /// How long a tick of the axis is in its unit, and how many decimals that takes.
+    #[allow(clippy::cast_precision_loss, reason = "for the axis of a page")]
+    pub(super) fn of_a_tick(&self) -> (f64, usize) {
+        let label = self.label(Tick(1));
+        let digits = label.split_once('.').map_or(0, |(_, digits)| digits.len());
+        (label.parse().unwrap_or(1.0), digits)
     }
 
     /// A distance of `ticks`: `50 ms`, or `5 cycles` without a period.

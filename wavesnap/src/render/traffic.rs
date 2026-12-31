@@ -120,13 +120,23 @@ pub(super) struct Lane {
     pub(super) happenings: Vec<Happening>,
 }
 
+/// A part of the sequence diagram.
+pub(super) struct Part {
+    pub(super) letter: char,
+    /// Where the letter stands on the axis of the overview.
+    pub(super) tick: Tick,
+    /// Which ticks of the recording it shows.
+    pub(super) ticks: Range<Tick>,
+    pub(super) grid: Grid,
+}
+
 /// What the overview has in addition to curves.
 pub(super) struct Extras {
     /// They stand below so many tracks.
     pub(super) after: usize,
     pub(super) lanes: Vec<Lane>,
-    /// The sequence diagrams with their letters, and where they are from.
-    pub(super) parts: Vec<(char, Tick, Grid)>,
+    /// The sequence diagrams of where something is unusual.
+    pub(super) parts: Vec<Part>,
     /// How many ticks of the recording are one of the overview.
     pub(super) step: u64,
 }
@@ -229,7 +239,7 @@ impl<'a> Traffic<'a> {
     }
 
     /// `context`: with the curves that are the same in both.
-    fn picture(&self, context: bool) -> Picture<'_> {
+    pub(super) fn picture(&self, context: bool) -> Picture<'_> {
         let (Some((old, diff)), Some(curves)) = (self.old, &self.diff) else {
             let mut picture = Picture::of_recording(&self.curves[0], &self.plot);
             self.finish(&mut picture, None, true);
@@ -399,13 +409,19 @@ impl<'a> Traffic<'a> {
         places
     }
 
-    fn parts(&self, old: Option<(&Recording, &Diff)>) -> Vec<(char, Tick, Grid)> {
+    fn parts(&self, old: Option<(&Recording, &Diff)>) -> Vec<Part> {
         let differences = old.map_or_else(Vec::new, |(old, diff)| differences(old, self.new, diff));
         (self.places(old).into_iter().zip('A'..))
             .map(|(place, letter)| {
                 let window = self.window(&place, &differences);
                 let tick = Tick(u64::midpoint(place.ticks.start, place.ticks.end) / self.step);
-                (letter, tick, Grid::part(&self.sides, &window, self.view))
+                let around = place.around();
+                Part {
+                    letter,
+                    tick,
+                    ticks: Tick(around.start)..Tick(around.end.min(self.end().0)),
+                    grid: Grid::part(&self.sides, &window, self.view),
+                }
             })
             .collect()
     }

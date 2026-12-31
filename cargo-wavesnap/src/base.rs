@@ -24,6 +24,10 @@ use crate::pending::{Compared, Pending, find_files as find, load};
 pub(crate) struct Comparison {
     /// `main (c070514)`.
     pub(crate) base: String,
+    /// The commit of the base, and what is compared with it: a commit, or `working tree` if not everything is
+    /// committed.
+    pub(crate) from: String,
+    pub(crate) to: String,
     /// What is worth a look: first what is checked less, then what changed, then what is new.
     pub(crate) pending: Vec<Pending>,
     /// Old and new name of snapshots that are only called differently.
@@ -90,7 +94,16 @@ pub(crate) fn compare(root: &Path, rev: &str, args: &[String]) -> Result<Compari
     extract(root, commit, &dir)?;
     let is_ok = test(root, &dir, args)?;
     let short = git(root, ["rev-parse", "--short", commit])?;
-    let comparison = evaluate(&dir, format!("{rev} ({})", short.trim()), !is_ok)?;
+    let mut comparison = evaluate(&dir, format!("{rev} ({})", short.trim()), !is_ok)?;
+    short.trim().clone_into(&mut comparison.from);
+    let is_committed = git(root, ["status", "--porcelain"])?.trim().is_empty();
+    comparison.to = if is_committed {
+        git(root, ["rev-parse", "--short", "HEAD"])?
+            .trim()
+            .to_owned()
+    } else {
+        "working tree".to_owned()
+    };
     let is_checked = |p: &Pending| p.status() != "unchecked";
     if !is_ok && comparison.same == 0 && !comparison.pending.iter().any(is_checked) {
         return Err("the tests didn't run".to_owned());
@@ -242,6 +255,8 @@ fn evaluate(dir: &Path, base: String, tests_failed: bool) -> Result<Comparison, 
     pending.sort_by_key(order);
     Ok(Comparison {
         base,
+        from: String::new(),
+        to: String::new(),
         pending,
         renamed,
         same,

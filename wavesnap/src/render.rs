@@ -90,6 +90,7 @@
 
 mod close_up;
 mod diagram;
+mod interactive;
 mod layout;
 mod log;
 mod markers;
@@ -662,5 +663,28 @@ pub fn document_diff(old: &Recording, new: &Recording, diff: &Diff, view: &View)
         Kind::Text => Document::new("html", Grid::of_diff(old, new, diff, view).html()),
         Kind::Diagram => Document::new("svg", Grid::of_diff(old, new, diff, view).svg()),
         Kind::Curves => Document::new("svg", svg::diff(old, new, diff, view)),
+    }
+}
+
+/// What `cargo wavesnap report` needs to draw a recording, or how `new` differs from `old`, on its page: JSON with
+/// rows of curves, their axes and texts, or a complete diagram or table.
+///
+/// It belongs to that page, so it can change with every version.
+///
+/// ```
+/// use wavesnap::render::interactive;
+/// use wavesnap::{Recorder, Timebase, View};
+///
+/// let mut rec = Recorder::new(Timebase::ticks());
+/// let on = rec.bool("pump.on");
+/// rec.set(on, true);
+/// let json = interactive(None, &rec.finish(), &View::default());
+/// assert!(json.contains(r#""name":"pump.on""#));
+/// ```
+#[must_use]
+pub fn interactive(old: Option<&Recording>, new: &Recording, view: &View) -> String {
+    match old {
+        Some(old) => interactive::diff(old, new, &crate::diff(old, new), view),
+        None => interactive::recording(new, view),
     }
 }

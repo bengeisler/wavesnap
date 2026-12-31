@@ -3,7 +3,7 @@
 use super::{BLANK, Cell, Frame, Line, Paint};
 use crate::render::TermOptions;
 use crate::render::table::Mark;
-use crate::render::traffic::{Extras, Lane};
+use crate::render::traffic::{Extras, Lane, Part};
 
 /// Rows of messages that aren't regular.
 pub(super) fn lines(frame: &Frame, lane: &Lane) -> Vec<Line> {
@@ -68,7 +68,7 @@ pub(super) fn lines(frame: &Frame, lane: &Lane) -> Vec<Line> {
 pub(super) fn letters(frame: &Frame, extras: &Extras) -> Option<Line> {
     let mut cells = vec![BLANK; frame.cells];
     let mut free = 0;
-    for (letter, tick, _) in &extras.parts {
+    for Part { letter, tick, .. } in &extras.parts {
         let Some(x) = frame.cell_at(*tick).map(|x| x.max(free)) else {
             continue;
         };
@@ -93,7 +93,7 @@ pub(super) fn parts(extras: &Extras, opts: &TermOptions) -> Vec<String> {
         ..opts.clone()
     };
     let mut lines = Vec::new();
-    for (letter, _, grid) in &extras.parts {
+    for Part { letter, grid, .. } in &extras.parts {
         let drawing = grid.terminal(&opts);
         lines.push(String::new());
         let rows = drawing.lanes.iter().chain(&drawing.plots);

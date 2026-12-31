@@ -1,0 +1,584 @@
+//! What `cargo wavesnap report` needs to draw a recording, or the differences between two, on a page where one can
+//! zoom and read values.
+//!
+//! The page doesn't know recordings. It gets rows with y-axes, positions and texts, made from the same
+//! [`Picture`] as the image and the terminal, and only decides which part of the time it shows. Diagrams and tables
+//! are complete, without the title and the legend, as the page has these for all kinds.
+
+use std::fmt::Write as _;
+use std::ops::Range;
+
+use super::diagram;
+use super::log::Entry;
+use super::markers::{Marker, Tone};
+use super::plot::{Category, Picture, Side, Track, YAxis};
+use super::summary::Visible;
+use super::table::{Grid, Mark};
+use super::traffic::{Extras, Traffic};
+use super::{Kind, plot};
+use crate::diff::Diff;
+use crate::recording::Recording;
+use crate::signal::Kind as SignalKind;
+use crate::time::Tick;
+use crate::value::Value;
+use crate::view::{Interpolation, Radix, Scale, View};
+
+pub(super) fn recording(w: &Recording, view: &View) -> String {
+    if let Some(traffic) = Traffic::of(None, w, view) {
+        return curves(&traffic.picture(true), view);
+    }
+    match Kind::of(view, &[w]) {
+        Kind::Curves => curves(&Picture::of_recording(w, view), view),
+        kind => grid(&Grid::of_recording(w, view), kind, view),
+    }
+}
+
+pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> String {
+    if let Some(traffic) = Traffic::of(Some((old, diff)), new, view) {
+        return curves(&traffic.picture(true), view);
+    }
+    match Kind::of(view, &[old, new]) {
+        Kind::Curves => curves(&Picture::of_diff(old, new, diff, view, true), view),
+        kind => grid(&Grid::of_diff(old, new, diff, view), kind, view),
+    }
+}
+
+/// A JSON object.
+struct Object(Vec<String>);
+
+impl Object {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn with(mut self, name: &str, json: impl AsRef<str>) -> Self {
+        self.0.push(format!("{}:{}", string(name), json.as_ref()));
+        self
+    }
+
+    fn end(&self) -> String {
+        format!("{{{}}}", self.0.join(","))
+    }
+}
+
+fn string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c < ' ' => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn list(items: impl IntoIterator<Item = String>) -> String {
+    let items: Vec<String> = items.into_iter().collect();
+    format!("[{}]", items.join(","))
+}
+
+fn optional(json: Option<String>) -> String {
+    json.unwrap_or_else(|| "null".to_owned())
+}
+
+/// Not a number and infinity don't exist in JSON.
+fn number(x: f64) -> String {
+    if x.is_finite() {
+        x.to_string()
+    } else {
+        "null".to_owned()
+    }
+}
+
+fn ranges<'a>(ranges: impl IntoIterator<Item = &'a Range<Tick>>) -> String {
+    list((ranges.into_iter()).map(|r| format!("[{},{}]", r.start.0, r.end.0)))
+}
+
+fn sign(mark: Mark) -> &'static str {
+    match mark {
+        Mark::Same => "\" \"",
+        Mark::Gone => "\"-\"",
+        Mark::New => "\"+\"",
+    }
+}
+
+/// What all kinds have. Terms of the legend stay on their own, as they often explain values.
+fn head(title: Option<&str>, short: &[(String, String)], view: &View, notes: &[String]) -> Object {
+    let pair = |term: &str, text: &str| list([string(term), string(text)]);
+    let short = list(short.iter().map(|(term, text)| pair(term, text)));
+    let terms = list(view.legend.iter().map(|(term, text)| pair(term, text)));
+    // The page has the legend already.
+    let legend: Vec<String> = plot::legend(view).collect();
+    let notes = notes.iter().filter(|note| !legend.contains(note));
+    Object::new()
+        .with("title", optional(title.map(string)))
+        .with("legend", list([short, terms]))
+        .with("notes", list(notes.map(|note| string(note))))
+}
+
+fn grid(grid: &Grid, kind: Kind, view: &View) -> String {
+    let log = grid.log.iter().map(|entry| {
+        let plain = super::TermOptions::default();
+        format!("log  {}", entry.terminal(&grid.labels, &plain))
+    });
+    let notes: Vec<String> = log.chain(grid.notes.iter().cloned()).collect();
+    let (name, content) = match kind {
+        Kind::Text => ("table", grid.html_table()),
+        _ => ("diagram", diagram::bare(grid)),
+    };
+    head(grid.title.as_deref(), &grid.short, view, &notes)
+        .with("kind", string(name))
+        .with("content", string(&content))
+        .end()
+}
+
+fn curves(picture: &Picture, view: &View) -> String {
+    let labels = picture.time_labels();
+    let sides = |track: &Track| match track.changed {
+        Some((old, new, _)) => [Some(old.w.end()), Some(new.w.end())],
+        None => [None, None],
+    };
+    // Without a changed signal, both may still end at different times.
+    let ends = (picture.tracks.iter().map(sides)).find(|ends| ends[0].is_some());
+    let ends = ends.unwrap_or([None, Some(picture.full.end)]);
+    let signals: Vec<&str> = picture.tracks.iter().map(|t| t.path.as_str()).collect();
+    let visible = Visible {
+        signals: signals.into_iter().collect(),
+        ..Visible::default()
+    };
+    let (tick, digits) = labels.of_a_tick();
+    // The rows of such signals say so.
+    let says_so = |note: &String| {
+        let what = note
+            .strip_suffix(": added")
+            .or(note.strip_suffix(": removed"));
+        what.is_some_and(|path| visible.signals.contains(path))
+    };
+    let mut notes = picture.notes(Some(&visible));
+    notes.retain(|note| !says_so(note));
+    head(picture.title.as_deref(), &picture.short, view, &notes)
+        .with("kind", string("curves"))
+        .with("unit", string(labels.unit()))
+        .with("tick", number(tick))
+        .with("digits", digits.to_string())
+        .with(
+            "ends",
+            list(ends.map(|end| optional(end.map(|end| end.0.to_string())))),
+        )
+        .with("full", picture.full.end.0.to_string())
+        .with("tracks", list(picture.tracks.iter().map(track)))
+        .with("log", list(picture.placed_log().iter().flat_map(entry)))
+        .with(
+            "markers",
+            list(picture.markers.iter().map(|m| marker(m, &picture.tracks))),
+        )
+        .with("lanes", optional(picture.extras.as_ref().map(lanes)))
+        .with(
+            "parts",
+            optional(picture.extras.as_ref().map(|extras| {
+                list(extras.parts.iter().map(|part| {
+                    let labels = picture.log_labels();
+                    Object::new()
+                        .with("title", string(&labels.stretch(&part.ticks)))
+                        .with("content", string(&diagram::bare(&part.grid)))
+                        .end()
+                }))
+            })),
+        )
+        .end()
+}
+
+/// An entry of the log: once if it is the same, else the accepted and the new one.
+fn entry(entry: &Entry) -> Vec<String> {
+    let at =
+        |tick: Tick, sign: &str| list([tick.0.to_string(), string(&entry.text), sign.to_owned()]);
+    if entry.differs() {
+        let old = entry.old.map(|tick| at(tick, "\"-\""));
+        old.into_iter()
+            .chain(entry.new.map(|tick| at(tick, "\"+\"")))
+            .collect()
+    } else {
+        entry
+            .new
+            .or(entry.old)
+            .map(|tick| at(tick, "\" \""))
+            .into_iter()
+            .collect()
+    }
+}
+
+fn track(track: &Track) -> String {
+    let axes = track.axes(true);
+    let name = |role: plot::Role| match role {
+        plot::Role::Removed => "old",
+        plot::Role::Added => "new",
+        plot::Role::Only | plot::Role::Same => "both",
+    };
+    let mut sides: Vec<(&str, Side)> = track.sides.iter().map(|(s, r)| (name(*r), *s)).collect();
+    let mut spans: &[Range<Tick>] = &[];
+    if let Some((old, new, differ)) = track.changed {
+        sides.extend([("old", old), ("new", new)]);
+        spans = differ;
+    }
+    let decl = sides[0].1.decl();
+    // An abbreviated name has its unit in the legend only, but here is room for it.
+    let own = decl.unit.as_deref().map(plot::quoted);
+    let label = track.label.strip_suffix(']');
+    let (name, unit) = match label.and_then(|label| label.rsplit_once(" [")) {
+        Some((name, unit)) => (name, Some(unit)),
+        None => (track.label.as_str(), own.as_deref()),
+    };
+    let mut out = Object::new()
+        .with("name", string(name))
+        .with("unit", optional(unit.map(string)))
+        .with("sub", optional(track.sub.as_deref().map(string)))
+        .with(
+            "axes",
+            list(
+                axes.iter()
+                    .zip(axes_of(&sides, axes.len()))
+                    .map(|(a, s)| axis(a, s)),
+            ),
+        )
+        .with("fails", ranges(spans));
+    let last = axes.len() - 1;
+    for (i, (name, side)) in sides.iter().enumerate() {
+        out = out.with(name, curve(*side, &axes[i.min(last)], i.min(last)));
+    }
+    if let Some((old, new, _)) = track.changed
+        && axes.len() == 1
+        && plot::has_band(old, new)
+    {
+        out = out.with("band", band(old, new, &axes[0]));
+    }
+    let guides = track
+        .guides
+        .iter()
+        .map(|side| curve(*side, &axes[last], last));
+    out.with("guides", list(guides)).end()
+}
+
+/// The side whose numbers an axis has.
+fn axes_of<'a>(sides: &[(&str, Side<'a>)], count: usize) -> Vec<Side<'a>> {
+    let sides = sides.iter().map(|(_, side)| *side);
+    if count == 1 {
+        sides.rev().take(1).collect()
+    } else {
+        sides.collect()
+    }
+}
+
+/// Decimal numbers on a linear axis have `digits`: the page can write them itself, for as few or many values as it
+/// has room for.
+fn axis(axis: &YAxis, side: Side) -> String {
+    let ticks = axis
+        .ticks
+        .iter()
+        .map(|(at, label)| list([number(*at), string(label)]));
+    let mut out = Object::new()
+        .with("low", number(axis.low))
+        .with("high", number(axis.high))
+        .with("levels", (side.category() != Category::Number).to_string())
+        .with("ticks", list(ticks))
+        .with("notes", list(axis.legend.iter().map(|line| string(line))));
+    if let Some(digits) = plain_digits(side) {
+        out = out
+            .with("digits", digits.to_string())
+            .with("origin", number(axis.origin()));
+    }
+    out.end()
+}
+
+/// The decimals of numbers that the page can write from their position.
+fn plain_digits(side: Side) -> Option<u8> {
+    // Up to here, a float has all digits.
+    const EXACT: u64 = 1 << 53;
+    let is_exact = side
+        .w
+        .trace(side.id)
+        .changes()
+        .iter()
+        .all(|(_, value)| match value {
+            Value::Int(i) => i.unsigned_abs() < u128::from(EXACT),
+            Value::Real(units) => units.unsigned_abs() < EXACT,
+            _ => true,
+        });
+    let is_plain = side.look.scale == Scale::Linear && side.look.radix == Radix::Dec;
+    match side.decl().kind {
+        SignalKind::Int { .. } | SignalKind::Real { .. } if is_exact && is_plain => {
+            side.decl().kind.decimals()
+        }
+        _ => None,
+    }
+}
+
+/// The changes of a signal: ticks, positions, and texts unless the page can write them.
+fn curve(side: Side, axis: &YAxis, index: usize) -> String {
+    let changes = side.w.trace(side.id).changes();
+    let at = |value: &Value| axis.position(side.decl(), value).map(number);
+    let mut out = Object::new()
+        .with("axis", index.to_string())
+        .with("end", side.w.end().0.to_string())
+        .with(
+            "linear",
+            (side.look.interpolation == Interpolation::Linear).to_string(),
+        )
+        .with(
+            "t",
+            list(changes.iter().map(|(tick, _)| tick.0.to_string())),
+        )
+        .with(
+            "y",
+            list(changes.iter().map(|(_, value)| optional(at(value)))),
+        );
+    if plain_digits(side).is_none() {
+        out = out.with(
+            "text",
+            list(changes.iter().map(|(_, value)| string(&side.text(value)))),
+        );
+    }
+    out.end()
+}
+
+/// What the tolerance allows around the accepted curve: from each tick on, the lowest and highest position.
+fn band(old: Side, new: Side, axis: &YAxis) -> String {
+    let ticks = old.w.trace(old.id).changes().iter().map(|(tick, _)| *tick);
+    let tolerance = new.decl().tolerance.changes().iter().map(|(tick, _)| *tick);
+    let mut ticks: Vec<Tick> = ticks.chain(tolerance).collect();
+    ticks.sort_unstable();
+    ticks.dedup();
+    list(
+        ticks
+            .into_iter()
+            .filter(|tick| *tick < old.w.end())
+            .map(|tick| {
+                let value = old.w.value_at(old.id, tick);
+                let (low, high) = match axis.tolerated(old.decl(), value, new.decl(), tick) {
+                    Some((low, high)) => (number(low), number(high)),
+                    None => ("null".to_owned(), "null".to_owned()),
+                };
+                format!("[{},{low},{high}]", tick.0)
+            }),
+    )
+}
+
+fn marker(marker: &Marker, tracks: &[Track]) -> String {
+    let track = tracks.iter().position(|track| marker.is_below(track));
+    let runs = marker.runs.iter().map(|run| {
+        let stretches = run.stretches.iter().map(|s| {
+            let (from, to) = (s.ticks.start.0, s.ticks.end.0);
+            format!("[{from},{to},{},{}]", s.starts, s.ends)
+        });
+        Object::new()
+            .with(
+                "sign",
+                match run.tone {
+                    Tone::Same => "\" \"",
+                    Tone::Gone => "\"-\"",
+                    Tone::Fresh => "\"+\"",
+                },
+            )
+            .with("length", string(&run.length))
+            .with("stretches", list(stretches))
+            .end()
+    });
+    Object::new()
+        .with("label", string(&marker.label))
+        .with("track", optional(track.map(|i| i.to_string())))
+        .with("point", marker.is_point.to_string())
+        .with("runs", list(runs))
+        .end()
+}
+
+/// What happens between cyclic messages, below the first `after` tracks.
+fn lanes(extras: &Extras) -> String {
+    let rows = extras.lanes.iter().map(|lane| {
+        let happenings = (lane.happenings.iter()).map(|h| {
+            list([
+                h.tick.0.to_string(),
+                string(&h.text),
+                sign(h.mark).to_owned(),
+            ])
+        });
+        Object::new()
+            .with("name", string(&lane.label))
+            .with("sub", string(&lane.sub))
+            .with("happenings", list(happenings))
+            .end()
+    });
+    Object::new()
+        .with("after", extras.after.to_string())
+        .with("rows", list(rows))
+        .end()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use proptest::prelude::*;
+    use serde_json::{Value as Json, json};
+
+    use crate::diff::tests::pair;
+    use crate::render::interactive;
+    use crate::{Edge, Plot, Radix, Recorder, Recording, Scale, Sequence, Table, Timebase, View};
+
+    fn parse(old: Option<&Recording>, new: &Recording, view: &View) -> Json {
+        let text = interactive(old, new, view);
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"))
+    }
+
+    /// 10 ms per cycle: `on` from `start` to 8, `level` rises by 0.5.
+    fn tank(start: u64, tolerance: f64) -> Recording {
+        let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
+        let on = rec.bool("on");
+        let level = rec.real("tank.level", 1);
+        rec.unit(level, "l");
+        rec.tolerance(level, tolerance);
+        for t in 0..10 {
+            rec.tick(t);
+            if t == start {
+                rec.log("filling");
+            }
+            rec.set(on, (start..8).contains(&t));
+            rec.set(level, if t < start { 2.0 } else { 2.5 });
+        }
+        rec.finish()
+    }
+
+    #[test]
+    fn a_changed_signal() {
+        let view = View::of(Plot::all().ruler("full", Edge::rise("on"), Edge::fall("on")))
+            .title("A \"tank\"")
+            .abbreviate("tank.level", "L")
+            .legend("0", "closed");
+        let json = parse(Some(&tank(2, 0.5)), &tank(4, 0.5), &view);
+        assert_eq!(json["title"], "A \"tank\"");
+        assert_eq!(
+            json["legend"],
+            json!([[["L", "tank.level [l]"]], [["0", "closed"]]])
+        );
+        assert_eq!(json["notes"], json!([]));
+        let time = ["unit", "tick", "digits", "ends", "full"].map(|name| json[name].clone());
+        assert_eq!(json!(time), json!(["ms", 10, 0, [10, 10], 10]));
+        let on = &json["tracks"][0];
+        assert_eq!((&on["name"], &on["unit"]), (&json!("on"), &Json::Null));
+        assert_eq!(on["fails"], json!([[2, 4]]));
+        assert_eq!(
+            on["old"],
+            json!({"axis": 0, "end": 10, "linear": false, "t": [0, 2, 8], "y": [0, 1, 0], "text": ["0", "1", "0"]})
+        );
+        assert_eq!(on["new"]["t"], json!([0, 4, 8]));
+        assert_eq!(on["axes"][0]["ticks"], json!([[0, "0"], [1, "1"]]));
+        // Within its tolerance, so nothing fails.
+        let level = &json["tracks"][1];
+        assert_eq!((&level["name"], &level["unit"]), (&json!("L"), &json!("l")));
+        assert_eq!(level["fails"], json!([]));
+        assert_eq!(level["axes"][0]["digits"], 1);
+        let origin = level["axes"][0]["origin"].as_f64().unwrap();
+        let at = |i: usize| level["band"][0][i].as_f64().unwrap() + origin;
+        assert_eq!((at(1), at(2)), (1.5, 2.5));
+        assert_eq!(level["old"]["text"], Json::Null, "the page writes numbers");
+        assert_eq!(
+            json["log"],
+            json!([[2, "filling", "-"], [4, "filling", "+"]])
+        );
+        let runs = &json["markers"][0]["runs"];
+        assert_eq!(json["markers"][0]["track"], 0);
+        assert_eq!(
+            runs[0],
+            json!({"sign": "-", "length": "60 ms", "stretches": [[2, 8, true, true]]})
+        );
+        assert_eq!(runs[1]["length"], "40 ms");
+    }
+
+    #[test]
+    fn one_recording() {
+        let json = parse(None, &tank(2, 0.0), &View::default());
+        assert_eq!(json["ends"], json!([null, 10]));
+        assert_eq!(json["tracks"][0]["both"]["t"], json!([0, 2, 8]));
+        assert_eq!(json["log"], json!([[2, "filling", " "]]));
+    }
+
+    /// Numbers that the page can't write itself come with their texts.
+    #[test]
+    fn numbers_with_texts() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let word = rec.int::<u16>("word");
+        let big = rec.int::<u64>("big");
+        let small = rec.real("small", 3);
+        rec.set(word, 255);
+        rec.set(big, u64::MAX);
+        rec.set(small, 0.001);
+        rec.tick(3);
+        rec.set(small, 100.0);
+        let view = View::of(Plot::all().scale("small", Scale::SymLog)).radix("word", Radix::Hex);
+        let json = parse(None, &rec.finish(), &view);
+        let text = |i: usize| json["tracks"][i]["both"]["text"][0].clone();
+        assert_eq!(
+            [text(0), text(1), text(2)],
+            ["0xff", "18446744073709551615", "0.001"]
+        );
+        assert_eq!(json["tracks"][0]["axes"][0]["digits"], Json::Null);
+    }
+
+    #[test]
+    fn diagrams_and_tables() {
+        let record = |ok: bool| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            rec.message("plc", "valve", "open");
+            if ok {
+                rec.message("valve", "plc", "opened");
+            }
+            rec.finish()
+        };
+        let view = View::of(Sequence::all())
+            .title("Opening")
+            .abbreviate("valve", "V1");
+        let json = parse(Some(&record(true)), &record(false), &view);
+        assert_eq!(
+            (&json["kind"], &json["title"]),
+            (&json!("diagram"), &json!("Opening"))
+        );
+        assert_eq!(json["legend"][0], json!([["V1", "valve"]]));
+        let svg = json["content"].as_str().unwrap();
+        assert!(svg.contains(">open</text>") && svg.contains("arrow gone"));
+        // The page has all this for every kind of picture.
+        for once in ["Opening", ">valve<", "accepted"] {
+            assert!(!svg.contains(once), "{once}: {svg}");
+        }
+        let json = parse(
+            Some(&tank(2, 0.0)),
+            &tank(4, 0.0),
+            &View::of(Table::of(["on"])),
+        );
+        assert_eq!(json["kind"], "table");
+        let table = json["content"].as_str().unwrap();
+        assert!(
+            table.starts_with("<table>") && table.ends_with("</table>\n"),
+            "{table}"
+        );
+        assert!(
+            json["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| { n.as_str().unwrap().starts_with("tank.level: differs") })
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn always_valid((old, new) in pair()) {
+            for view in [View::default(), View::of(Table::of(new.signals().iter().map(|s| s.path.as_str()))), View::of(Sequence::all())] {
+                parse(Some(&old), &new, &view);
+                parse(None, &new, &view);
+            }
+        }
+    }
+}

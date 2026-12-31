@@ -357,12 +357,18 @@ fn compared_with_another_branch() {
     let end = "target/wavesnap/report.html (4 to look at)\n";
     assert!(out.ends_with(end), "{out}");
     let page = fs::read_to_string(project.dir.0.join("target/wavesnap/report.html")).unwrap();
-    assert!(page.contains("4 to look at, 1 the same"));
-    assert_eq!(page.matches("looked at</label>").count(), 4);
-    let note = "shown with the old tolerance; the test passes with the new one";
-    assert_eq!(page.matches(note).count(), 1);
-    // Its file is as the test wrote it.
-    assert!(page.contains("+ tolerance signal level 5.0"));
+    let count = |text: &str| page.matches(text).count();
+    let of_status = ["D", "A", "M", "R"].map(|s| count(&format!("\"status\":\"{s}\"")));
+    assert_eq!(of_status, [1, 1, 2, 1]);
+    assert_eq!(count("shown with the old tolerance; the test passes"), 1);
+    // The tolerance is as the test wrote it.
+    assert_eq!(count(r#"["+","tolerance signal level 5.0"]"#), 1);
+    let to = project.git(&["rev-parse", "--short", "HEAD"]);
+    let range = format!(
+        "<span class=\"old\">{commit}</span>..<span class=\"new\">{}</span>",
+        to.trim()
+    );
+    assert!(page.contains(&range));
     assert!(!page.contains("cargo wavesnap accept"));
 
     // Deciding changes nothing.

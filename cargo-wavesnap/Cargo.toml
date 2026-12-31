@@ -17,6 +17,7 @@ wavesnap = { version = "0.1.0", path = "../wavesnap" }
 
 [dev-dependencies]
 insta.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

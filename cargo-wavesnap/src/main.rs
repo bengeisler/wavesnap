@@ -28,6 +28,7 @@
 //! Exit codes: 0 success, 1 `diff` found differences, 2 error.
 
 mod base;
+mod line_diff;
 mod pending;
 mod report;
 mod review;

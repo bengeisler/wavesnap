@@ -47,7 +47,7 @@ Every arrow except the `Recorder` is a pure function over public, read-only data
 | `format` | the `.wave` format: writer, parser, errors |
 | `diff` | comparison |
 | `align` | matching two sequences, such as the rows of two tables |
-| `render` | pictures: `table` for everything made of rows, `diagram` for messages next to them; for curves `layout` (time axis), `plot` and `markers` (what to draw), `term` and `svg` (how); `traffic` makes curves from very many messages; `summary` names what differs |
+| `render` | pictures: `table` for everything made of rows, `diagram` for messages next to them; for curves `layout` (time axis), `plot` and `markers` (what to draw), `term` and `svg` (how); `traffic` makes curves from very many messages; `summary` names what differs; `interactive` is all of that as data for the page of the report |
 | `runtime` | `assert_snapshot`, `check`, snapshot files |
 | `review` | the file that tells `cargo wavesnap` how a test shows its recordings |
 
@@ -300,7 +300,13 @@ The interactive view is a state machine that takes keys and a function that draw
 tested without a terminal.
 
 `report` writes one HTML file without external resources, which can be attached to a CI run. It can't
-accept anything, so it shows the commands.
+accept anything, so it has the commands to copy.
+
+The page draws the curves itself, as one can zoom in it. To show the same as the images and the terminal, it knows
+nothing about recordings: `render::interactive` gives it the rows of the same `Picture`, with y-axes, positions and the
+texts of values. Only the time is up to the page, and the labels of decimal numbers, since their range changes with the
+zoom. Diagrams and tables come as they are, with classes on what is gone and new, which is enough for all views. The page
+is plain JavaScript in `cargo-wavesnap/src/report/`, without a build step.
 
 `--base REV` compares with the snapshots of another commit: the merge base of `REV` and `HEAD`. `git show` writes
 them to `target/wavesnap/base`, and `WAVESNAP_BASE` tells the tests to compare with those, and to write everything

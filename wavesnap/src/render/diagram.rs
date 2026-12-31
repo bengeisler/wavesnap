@@ -560,6 +560,8 @@ struct Places {
     /// Where the participants start.
     left: usize,
     layout: Layout,
+    /// For a page that can hide what is gone or new: the lines of the participants go on behind it.
+    can_hide: bool,
 }
 
 impl Places {
@@ -585,6 +587,7 @@ impl Places {
             columns,
             left,
             layout,
+            can_hide: false,
         }
     }
 
@@ -625,6 +628,19 @@ pub(super) fn svg(grid: &Grid) -> String {
         y = wrapped(&mut body, MARGIN, y, width, 4.0, note);
     }
     page(width, y + MARGIN, &body, &styles(), grid.mark.as_deref())
+}
+
+/// The same with nothing but the rows, for a page that has the rest.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+pub(super) fn bare(grid: &Grid) -> String {
+    let places = Places {
+        can_hide: true,
+        ..Places::new(grid, 0, SVG_CHARS)
+    };
+    let width = 2.0 * MARGIN + places.width() as f64 * CHAR;
+    let mut body = String::new();
+    let y = rows(&mut body, grid, &places, 22.0, width);
+    page(width, y + 4.0, &body, &styles(), None)
 }
 
 pub(super) fn styles() -> String {
@@ -682,6 +698,7 @@ fn rows(body: &mut String, grid: &Grid, places: &Places, mut y: f64, width: f64)
         columns,
         left,
         layout,
+        can_hide,
     } = places;
     let x_of = |chars: usize| MARGIN + chars as f64 * CHAR;
     for (heading, x) in grid.headings.iter().zip(columns) {
@@ -703,7 +720,21 @@ fn rows(body: &mut String, grid: &Grid, places: &Places, mut y: f64, width: f64)
     // Up to where the line of each participant is drawn. It leaves out labels.
     let mut drawn = vec![y; lane_x.len()];
     for line in &grid.lines {
+        let (top, before) = (y, drawn.clone());
         y = row(body, line, layout, columns, &lane_x, &mut drawn, y, width);
+        let class = match line.mark {
+            Mark::Same => continue,
+            Mark::Gone => "gone",
+            Mark::New => "fresh",
+        };
+        let hidden = lane_x.iter().zip(before.iter().zip(&drawn));
+        for (x, _) in hidden.filter(|(_, (before, now))| *can_hide && before < now) {
+            let (x, top, y) = (n(*x), n(top), n(y));
+            let _ = write!(
+                body,
+                r#"<path class="lane without-{class}" d="M{x} {top}V{y}"/>"#
+            );
+        }
     }
     let ends = grid.lines.last().is_some_and(|line| line.is_end);
     if !ends {

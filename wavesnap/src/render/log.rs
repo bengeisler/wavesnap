@@ -24,7 +24,7 @@ pub(super) struct Entry {
     /// When it was logged in the accepted recording; the same as `new` if there is no other.
     pub(super) old: Option<Tick>,
     pub(super) new: Option<Tick>,
-    text: String,
+    pub(super) text: String,
 }
 
 impl Entry {

@@ -299,7 +299,7 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
     let parts = picture.extras.iter().flat_map(|extras| &extras.parts);
     if parts.clone().next().is_some() {
         y += LETTER_ROW;
-        let places = parts.clone().map(|(letter, tick, _)| (letter, tick));
+        let places = parts.clone().map(|part| (&part.letter, &part.tick));
         lanes::letters(&mut body, &frame, places, y - LETTER_ROW / 2.0);
     }
     let x_of = |tick| column_of(&columns, tick).map(|i| plot_x + i as f64 * column_width);
@@ -364,7 +364,7 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
         y = wrapped(&mut body, MARGIN, y, width, 4.0, &note);
     }
     y = close_up::draw(&mut body, &close_ups, &labels, y, width);
-    let grids = parts.map(|(letter, _, grid)| (*letter, grid));
+    let grids = parts.map(|part| (part.letter, &part.grid));
     (y, width) = diagram::parts(&mut body, grids, y, width);
     let styles = styles_of(picture, !close_ups.is_empty());
     page(width, y + MARGIN, &body, &styles, mark)

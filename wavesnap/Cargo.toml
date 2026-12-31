@@ -15,6 +15,7 @@ rust-version.workspace = true
 datatest-stable = "0.3.3"
 insta.workspace = true
 proptest = "1.11.0"
+serde_json.workspace = true
 
 [lints]
 workspace = true
