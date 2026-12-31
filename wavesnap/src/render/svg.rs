@@ -435,13 +435,13 @@ fn draw_plot(
     if let Some(caption) = spec.caption {
         text(body, MARGIN, top + FONT * 1.9, "muted", caption);
     }
-    for run in runs(columns, |c| column_in(c, spec.fails)) {
+    for (from, to) in areas(frame, spec, |c| column_in(c, spec.fails)) {
         let _ = write!(
             body,
             r#"<rect class="differs" x="{}" y="{}" width="{}" height="{}"/>"#,
-            n(plot_x + run.start as f64 * column_width),
+            n(from),
             n(y),
-            n((run.end - run.start) as f64 * column_width),
+            n(to - from),
             n(height + 2.0 * PAD),
         );
     }
@@ -516,22 +516,27 @@ type Corner = (f64, f64, f64);
 
 /// Where the accepted and the new curve of a plot are apart, from left to right: where their values
 /// differ, and where only one of them goes on.
-#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 fn apart(frame: &Frame, spec: &PlotSpec) -> Vec<(f64, f64)> {
     let ends = (spec.curves.iter())
         .filter(|(_, style)| matches!(style, Style::Old | Style::New))
         .map(|(side, _)| side.w.end());
     // A plot of its own doesn't show where the other one ends.
     let common = ends.min().filter(|_| spec.caption.is_none());
-    let differs =
-        |c: &Column| column_in(c, &spec.apart) || common.is_some_and(|end| start_of(c) >= end);
+    areas(frame, spec, |c| {
+        column_in(c, &spec.apart) || common.is_some_and(|end| start_of(c) >= end)
+    })
+}
+
+/// The left and right ends of the stretches where `differs`, as the curves of a plot show them: straight
+/// lines part at the sample before the first one that differs, and meet at the one after the last.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn areas(frame: &Frame, spec: &PlotSpec, differs: impl Fn(&Column) -> bool) -> Vec<(f64, f64)> {
     let x_of = |i: usize| frame.plot_x + i as f64 * frame.column_width;
     let is_linear =
         (spec.curves.iter()).any(|(s, _)| s.look.interpolation == Interpolation::Linear);
     runs(frame.columns, differs)
         .into_iter()
         .map(|run| {
-            // Straight lines part at the sample before.
             let before = frame.columns[..run.start].iter().rposition(starts_sample);
             let start = before.filter(|_| is_linear).unwrap_or(run.start);
             (x_of(start), x_of(run.end))
@@ -1237,6 +1242,41 @@ mod tests {
         let svg = diff(&old, &new, &compute_diff(&old, &new), &view);
         assert_well_formed(&svg);
         svg
+    }
+
+    /// The background is as wide as the lines are apart: from the last sample that is the same to the next.
+    #[test]
+    fn straight_lines_are_shaded_from_where_they_part() {
+        let ends = |interpolation| {
+            let record = |values: [u8; 7]| {
+                let mut rec = Recorder::new(Timebase::ticks());
+                let n = rec.int::<u8>("n");
+                for (t, v) in (0..).zip(values) {
+                    rec.tick(t);
+                    rec.set(n, v);
+                }
+                rec.finish()
+            };
+            let (old, new) = (record([0, 1, 2, 3, 4, 5, 6]), record([0, 1, 5, 3, 9, 9, 6]));
+            let view = View::of(Plot::all().interpolation("n", interpolation));
+            let svg = diff(&old, &new, &compute_diff(&old, &new), &view);
+            let (_, grid) = svg.split_once("class=\"grid\" x1=\"").unwrap();
+            let left: f64 = grid.split_once('"').unwrap().0.parse().unwrap();
+            let number = |rect: &str, name: &str| -> f64 {
+                let (_, rest) = rect.split_once(&format!(" {name}=\"")).unwrap();
+                rest.split_once('"').unwrap().0.parse().unwrap()
+            };
+            let ticks = |x: f64| (x / PLOT_WIDTH * 70.0).round() / 10.0;
+            // The first one is in the legend.
+            (svg.split("class=\"differs\"").skip(2))
+                .map(|rect| {
+                    let x = number(rect, "x") - left;
+                    (ticks(x), ticks(x + number(rect, "width")))
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ends(Interpolation::Step), [(2.0, 3.0), (4.0, 6.0)]);
+        assert_eq!(ends(Interpolation::Linear), [(1.0, 3.0), (3.0, 6.0)]);
     }
 
     /// The background says where the test fails, with and without a band.

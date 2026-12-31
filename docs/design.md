@@ -195,7 +195,8 @@ A tolerance is drawn as a band around the accepted curve, so it is visible where
 Within the band, the curves are red and green as well wherever they are apart: the colors say that values
 aren't the same, the band says whether that is allowed. For the same reason, a signal that only differs
 within its tolerance is drawn if the test fails because of another one. The
-background is gray where the test fails, in every plot. The y-axis has room for the band, and is labelled at its limits. The terminal
+background is gray where the test fails, in every plot. With straight lines, it goes from the last sample
+that matches to the next one that does, as the lines are apart there. The y-axis has room for the band, and is labelled at its limits. The terminal
 has too few dots for it.
 
 Values are compared at the same time, nothing is shifted to make it match. A list that recognized shifts
