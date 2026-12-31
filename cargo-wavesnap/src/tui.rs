@@ -15,8 +15,10 @@
 //! | `+` `-` `0` | zoom in (around the cursor), out, fit everything (or as much as possible around the cursor) |
 //! | `n` `N` | cursor to the next, previous difference |
 //! | `o` | accepted and new: one plot (overlay) or one above the other |
-//! | `c` | show the signals that don't differ too (context) |
+//! | `c` | show the signals that don't differ too, or all rows of a table (context) |
 //! | `?` | help; `q`, Esc, Ctrl-C: quit |
+//!
+//! In a table, `↑` `↓` scroll, and the keys for the time axis do nothing.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -67,6 +69,8 @@ pub(crate) enum State {
 
 /// A loaded snapshot: the new recording, and the accepted one with the diff if it exists.
 struct Loaded {
+    /// How the test shows it.
+    view: View,
     new: Recording,
     old: Option<(Recording, Diff)>,
     source: Option<String>,
@@ -92,13 +96,18 @@ impl Entry {
             let old = if is_new {
                 None
             } else {
-                let old = load(&pending.accepted, &pending.shown)?.recording;
-                let diff = wavesnap::diff(&old, &new.recording);
-                Some((old, diff))
+                Some(load(&pending.accepted, &pending.shown)?.recording)
             };
+            let source = new.header.source.clone();
+            let shown = pending.shown_as(old, new.recording);
+            let old = shown.old.map(|old| {
+                let diff = wavesnap::diff(&old, &shown.new);
+                (old, diff)
+            });
             Ok(Loaded {
-                source: new.header.source.clone(),
-                new: new.recording,
+                source: shown.note.map(str::to_owned).or(source),
+                view: shown.view,
+                new: shown.new,
                 old,
             })
         });
@@ -134,8 +143,12 @@ pub(crate) struct App {
     message: Option<String>,
     /// Updated by every [`render`]; key handling needs them before the first one too.
     shown: Range<Tick>,
-    /// Paths of the drawn signals and their plot lines.
+    /// Paths of the drawn signals and their plot lines. Tables have none.
     signals: Vec<(String, Range<usize>)>,
+    /// How many plot lines or rows there are.
+    lines: usize,
+    /// Whether a table is shown: rows instead of a time axis.
+    is_table: bool,
     /// Plot columns: the most ticks a zoomed view can show.
     capacity: u64,
     /// Visible plot lines.
@@ -158,6 +171,8 @@ impl App {
             message: None,
             shown: Tick(0)..Tick(0),
             signals: Vec::new(),
+            lines: 0,
+            is_table: false,
             capacity: u64::MAX,
             height: usize::MAX,
         };
@@ -248,6 +263,18 @@ impl App {
             self.help = false;
             return;
         }
+        if self.is_table {
+            match key {
+                Key::Up => self.scroll = self.scroll.saturating_sub(1),
+                Key::Down => self.scroll += 1,
+                Key::Char('H' | 'L' | '+' | '=' | '-' | '0' | 'n' | 'N' | 'o')
+                | Key::Left
+                | Key::Right
+                | Key::ShiftLeft
+                | Key::ShiftRight => self.message = Some("a table: ↑↓ scroll  c all rows".into()),
+                _ => {}
+            }
+        }
         match key {
             Key::Char('q') | Key::Esc => self.quit = true,
             Key::Char('?') => self.help = true,
@@ -262,14 +289,14 @@ impl App {
                 }
             }
             Key::Char(c @ ('a' | 'r' | 's' | 'A' | 'R')) => self.decide(c),
-            Key::Up => {
+            Key::Up if !self.is_table => {
                 if self.hidden_lines().is_some_and(|l| l.start < self.scroll) {
                     self.scroll = self.scroll.saturating_sub(self.scroll_step());
                 } else {
                     self.signal = self.signal.saturating_sub(1);
                 }
             }
-            Key::Down => {
+            Key::Down if !self.is_table => {
                 if self
                     .hidden_lines()
                     .is_some_and(|l| l.end > self.scroll + self.height)
@@ -279,6 +306,9 @@ impl App {
                     self.signal += 1;
                 }
             }
+            Key::Char('c') => self.context = !self.context,
+            // The rest is about the time axis and signals.
+            _ if self.is_table => {}
             Key::Left => self.move_cursor(-1),
             Key::Right => self.move_cursor(1),
             Key::Char('H') | Key::ShiftLeft => self.pan(-1),
@@ -289,8 +319,7 @@ impl App {
             Key::Char('n') => self.jump(true),
             Key::Char('N') => self.jump(false),
             Key::Char('o') => self.overlay = !self.overlay,
-            Key::Char('c') => self.context = !self.context,
-            Key::Char(_) | Key::CtrlC => {}
+            Key::Char(_) | Key::CtrlC | Key::Up | Key::Down => {}
         }
     }
 
@@ -621,8 +650,8 @@ fn draw_selected(app: &mut App, width: usize) -> Option<Drawing> {
     let draw_now = |app: &App| {
         let opts = app.options(width);
         app.loaded().map(|loaded| match &loaded.old {
-            Some((old, diff)) => draw_diff(old, &loaded.new, diff, &View::default(), &opts),
-            None => draw(&loaded.new, &View::default(), &opts),
+            Some((old, diff)) => draw_diff(old, &loaded.new, diff, &loaded.view, &opts),
+            None => draw(&loaded.new, &loaded.view, &opts),
         })
     };
     let mut drawing = draw_now(app)?;
@@ -639,6 +668,9 @@ fn draw_selected(app: &mut App, width: usize) -> Option<Drawing> {
         .unwrap_or(app.signal)
         .min(drawing.signals.len().saturating_sub(1));
     app.signals.clone_from(&drawing.signals);
+    app.lines = drawing.plots.len();
+    // Rows have no columns of time.
+    app.is_table = drawing.columns.is_empty() && drawing.signals.is_empty() && app.lines > 0;
     Some(drawing)
 }
 
@@ -755,6 +787,9 @@ fn render_plots(
             app.scroll = lines.end.saturating_sub(height).min(lines.start);
         }
     }
+    if app.is_table {
+        app.scroll = app.scroll.min(app.lines.saturating_sub(height));
+    }
     let focused = drawing.signals.get(app.signal).map(|(_, l)| l.clone());
     let lines: Vec<Line> = drawing
         .plots
@@ -767,7 +802,7 @@ fn render_plots(
             styled(line, cursor_columns, label_focus.then_some(drawing.plot_x))
         })
         .collect();
-    if drawing.signals.is_empty() {
+    if drawing.signals.is_empty() && !app.is_table {
         let text = match (is_diff, app.context) {
             (true, false) => "no signal differs, see below (c: show all signals)",
             _ => "no signals",
@@ -911,7 +946,7 @@ H  L        pan by half a view (also Shift+←/→)
 +  -  0     zoom in, out, fit everything
 n  N        next, previous differing value
 o           overlay accepted and new / one above the other
-c           show unchanged signals too
+c           show unchanged signals or rows too
 q  Esc      quit (also Ctrl-C)
 
 any key closes this help";
@@ -1005,6 +1040,80 @@ mod tests {
         dir.write("s/a.wave.new", &snapshot(14));
         dir.write("s/b.wave.new", &snapshot(5));
         dir
+    }
+
+    /// Many rows, of which two differ.
+    fn table_app(dir: &TempDir) -> App {
+        let count = |odd: u64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let (n, x) = (rec.int::<u64>("n"), rec.bool("x"));
+            for t in 0..60 {
+                rec.tick(t);
+                rec.set(n, t);
+                rec.set(x, t == odd);
+            }
+            rec.finish()
+        };
+        let (old, new) = (count(10), count(40));
+        let view = View::of(wavesnap::Table::of(["n", "x"])).title("counting");
+        dir.write("s/a.wave", &Snapshot::new(old.clone()).to_string());
+        dir.write("s/a.wave.new", &Snapshot::new(new.clone()).to_string());
+        dir.write(
+            "s/a.review",
+            &wavesnap::review::write(&view, Some(&old), &new),
+        );
+        App::new(find(&dir.0).unwrap())
+    }
+
+    #[test]
+    fn a_table_is_shown_as_in_the_test_and_scrolls() {
+        let dir = TempDir::new("tui-table");
+        let mut app = table_app(&dir);
+        let text = screen(&mut app, 70, 16);
+        for part in [
+            "counting",
+            "at       for",
+            "tick 10  1 tick",
+            "1 → 0",
+            "0 → 1",
+            "⋯ 8 rows",
+        ] {
+            assert!(text.contains(part), "{part}\n{text}");
+        }
+        assert!(!text.contains("tick 20"), "far from a difference\n{text}");
+
+        app.handle(Key::Char('c'));
+        // The number of the first row on the screen.
+        let rows = |app: &mut App| -> u64 {
+            let text = screen(app, 70, 16);
+            assert!(text.contains("at       for"), "the headings stay\n{text}");
+            let (_, row) = text.split_once("│tick ").unwrap();
+            row.split_whitespace().next().unwrap().parse().unwrap()
+        };
+        assert_eq!(rows(&mut app), 0);
+        app.handle(Key::Up);
+        assert_eq!(rows(&mut app), 0);
+        app.handle(Key::Down);
+        app.handle(Key::Down);
+        assert_eq!(rows(&mut app), 2);
+        app.handle(Key::Up);
+        assert_eq!(rows(&mut app), 1);
+        for _ in 0..100 {
+            app.handle(Key::Down);
+        }
+        let end = rows(&mut app);
+        assert!((40..59).contains(&end), "{end}");
+        app.handle(Key::Up);
+        assert_eq!(rows(&mut app), end - 1, "no scrolling beyond the end");
+
+        for key in [Key::Char('+'), Key::Left, Key::Char('n'), Key::ShiftRight] {
+            app.handle(key);
+            assert_eq!(app.range, None);
+            assert!(app.message.as_deref().unwrap().starts_with("a table"));
+        }
+        app.handle(Key::Char('a'));
+        assert_eq!(app.summary().accepted, 1);
+        assert!(!dir.0.join("s/a.review").exists());
     }
 
     #[test]

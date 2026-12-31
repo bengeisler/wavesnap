@@ -17,7 +17,7 @@ use crate::diff::{Change, Diff};
 use crate::format::escape::write_escaped;
 use crate::format::write::format_duration;
 use crate::recording::Recording;
-use crate::representation::{Curves, Output};
+use crate::representation::{Curves, Output, lay_out};
 use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::{Tick, Timebase};
 use crate::value::{Value, format_fixed};
@@ -59,11 +59,10 @@ pub(super) struct Shown<'v> {
 impl<'v> Shown<'v> {
     /// A representation without curves is shown as [`Plot::all`].
     pub(super) fn new(view: &'v View, w: &Recording) -> Self {
-        let representation = view.representation();
-        let curves = match representation.output() {
-            Output::Drawing => Curves::of(representation, w),
-            Output::Text => Curves::of(&Plot::all(), w),
-        };
+        let curves = Curves::of(match view.output() {
+            Output::Drawing => view.lay_out(w),
+            Output::Text => lay_out(&Plot::all(), w),
+        });
         Self {
             title: view.title.as_deref(),
             view,
@@ -1479,6 +1478,25 @@ mod tests {
             "no round 4 twice"
         );
         assert!(axis.has_guides());
+    }
+
+    /// Such views don't pass the check, but an accepted recording may have other kinds.
+    #[test]
+    fn only_numbers_are_guides() {
+        let tracks = |target_is_bool: bool, guide_is_bool: bool| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            for (path, is_bool) in [("target", target_is_bool), ("limit", guide_is_bool)] {
+                if is_bool {
+                    rec.bool(path);
+                } else {
+                    rec.int::<u8>(path);
+                }
+            }
+            let view = View::of(Plot::all().guide("limit", "target"));
+            Picture::of_recording(&rec.finish(), &view).tracks.len()
+        };
+        assert_eq!(tracks(false, false), 1);
+        assert_eq!((tracks(true, false), tracks(false, true)), (2, 2));
     }
 
     #[test]

@@ -48,6 +48,7 @@ Every arrow except the `Recorder` is a pure function over public, read-only data
 | `diff` | comparison |
 | `render` | pictures: `table` for text; for drawings `layout` (time axis), `plot` (what to draw), `term` and `svg` (how); `summary` names what differs |
 | `runtime` | `assert_snapshot`, `check`, snapshot files |
+| `review` | the file that tells `cargo wavesnap` how a test shows its recordings |
 
 `cargo-wavesnap` is a separate crate, so that its dependencies never reach a test build.
 

@@ -13,7 +13,7 @@ use super::svg::{DARK, LIGHT};
 use super::{Drawing, TermOptions};
 use crate::diff::{Diff, same_value};
 use crate::recording::Recording;
-use crate::representation::{Block, Laid, lay_out};
+use crate::representation::{Block, Laid};
 use crate::signal::{Kind, SignalId};
 use crate::time::Tick;
 use crate::value::Value;
@@ -106,7 +106,7 @@ impl<'a> Side<'a> {
             w,
             view,
             labels: TimeLabels::new(w.timebase(), end),
-            rows: lay_out(view.representation(), w),
+            rows: view.lay_out(w),
         }
     }
 
@@ -531,7 +531,7 @@ impl Grid {
                 ),
             }
         };
-        let shown = self.shown_lines();
+        let shown = self.shown_lines(opts.context);
         let mut rows: Vec<Vec<(usize, String)>> = vec![
             (self.headings.iter())
                 .map(|h| (h.chars().count(), h.clone()))
@@ -562,10 +562,11 @@ impl Grid {
         };
         let gap = if opts.ascii { ":" } else { "⋯" };
         let mut rows = rows.into_iter();
+        let headings = rows.next().filter(|h| !h.is_empty());
+        let lanes = (headings.iter())
+            .map(|h| format(sign(Mark::Same), h))
+            .collect();
         let mut plots = Vec::new();
-        if let Some(headings) = rows.next().filter(|h| !h.is_empty()) {
-            plots.push(format(sign(Mark::Same), &headings));
-        }
         let mut next = 0;
         let skipped = |out: &mut Vec<String>, from: usize, to: usize| {
             if to > from {
@@ -582,7 +583,7 @@ impl Grid {
         skipped(&mut plots, next, self.lines.len());
         Drawing {
             title: self.title.clone(),
-            lanes: Vec::new(),
+            lanes,
             plots,
             signals: Vec::new(),
             axis: Vec::new(),
@@ -595,15 +596,15 @@ impl Grid {
     }
 
     /// The lines the terminal shows.
-    fn shown_lines(&self) -> Vec<usize> {
+    fn shown_lines(&self, all: bool) -> Vec<usize> {
         let near = |i: usize| {
             let from = i.saturating_sub(CONTEXT);
             let to = (i + CONTEXT + 1).min(self.lines.len());
             self.lines[from..to].iter().any(Line::differs)
         };
         (0..self.lines.len())
-            .filter(|&i| !self.is_diff || near(i))
-            .take(MAX_ROWS)
+            .filter(|&i| all || !self.is_diff || near(i))
+            .take(if all { usize::MAX } else { MAX_ROWS })
             .collect()
     }
 }
@@ -831,11 +832,11 @@ mod tests {
         assert!(html.contains("<tr class=\"differs\"><td><ins>tick 1</ins></td>"));
         let colors = grid.terminal(&TermOptions::default().color(true));
         assert_eq!(
-            colors.plots[2],
+            colors.plots[1],
             "- \x1b[2mtick 1\x1b[0m  \x1b[2m1 tick\x1b[0m      \x1b[2mB\x1b[0m"
         );
         let ascii = grid.terminal(&TermOptions::default().ascii(true));
-        assert_eq!(ascii.plots.len(), 5);
+        assert_eq!((ascii.lanes.len(), ascii.plots.len()), (1, 4));
     }
 
     /// Every block of a text.
@@ -986,6 +987,14 @@ mod tests {
                 "tick 72  1 tick  72  0",
                 "⋯ 77 rows",
             ]
+        );
+        let all = TermOptions::default().context(true);
+        assert_eq!(
+            grid(&record(None), &record(Some(70)), &view)
+                .terminal(&all)
+                .plots
+                .len(),
+            150
         );
         let near = terminal(&grid(&record(None), &record(Some(3)), &view));
         assert_eq!(

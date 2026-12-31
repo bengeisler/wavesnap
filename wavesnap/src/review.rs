@@ -1,0 +1,434 @@
+//! The file by which `cargo wavesnap` knows how a test shows its recordings: `<name>.review`, next to a
+//! pending snapshot. Only the test has the [`View`]; this is what came out of it.
+//!
+//! It has the blocks of every section, not characters or pixels, so the tool can fit the picture to its
+//! window. It is thrown away after the review, so its format can change with every version. A tool of
+//! another version doesn't read it.
+//!
+//! One line per item, with its fields separated by tabs.
+
+use std::ops::Range;
+
+use crate::annotation::{Annotation, AnnotationKind, Edge};
+use crate::format::Snapshot;
+use crate::recording::Recording;
+use crate::representation::{Block, CurveBlock, Laid, Output};
+use crate::signal::{Kind, SignalDecl, SignalPath};
+use crate::time::Tick;
+use crate::view::{Interpolation, Look, Radix, Scale, View};
+
+/// The first line. Another version of the format gets another number.
+const START: &str = "wavesnap review 1";
+
+/// The rows a representation made in a test, for the recordings it made them for.
+#[derive(Debug, Default)]
+pub(crate) struct Replay {
+    output: Option<Output>,
+    /// By the hash of the recording.
+    recordings: Vec<(u64, Vec<Laid>)>,
+}
+
+impl Replay {
+    pub(crate) fn output(&self) -> Output {
+        self.output.unwrap_or(Output::Drawing)
+    }
+
+    /// Empty for any other recording.
+    pub(crate) fn rows(&self, recording: &Recording) -> Vec<Laid> {
+        let hash = hash(recording);
+        (self.recordings.iter())
+            .find(|(h, _)| *h == hash)
+            .map_or_else(Vec::new, |(_, rows)| rows.clone())
+    }
+}
+
+/// FNV-1a of the snapshot file without its header: the same for the recording in the test and the one
+/// read from the file.
+fn hash(recording: &Recording) -> u64 {
+    let text = Snapshot::new(recording.clone()).to_string();
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The content of the file for a pending snapshot `new`, and the accepted one, if there is one.
+#[must_use]
+pub fn write(view: &View, old: Option<&Recording>, new: &Recording) -> String {
+    let mut out = Lines(String::new());
+    out.line(&[START]);
+    if let Some(title) = &view.title {
+        out.line(&["title", title]);
+    }
+    for (term, text) in &view.legend {
+        out.line(&["legend", term, text]);
+    }
+    for decl in new.signals() {
+        let path = decl.path.as_str();
+        let mut fields = vec!["signal", path, radix_name(view.radix_of(path))];
+        if let Kind::Enum { variants } = &decl.kind {
+            fields.extend(variants.iter().map(|v| &**v));
+        }
+        out.line(&fields);
+    }
+    out.line(&match view.output() {
+        Output::Text => ["output", "text"],
+        Output::Drawing => ["output", "drawing"],
+    });
+    for recording in old.into_iter().chain([new]) {
+        out.line(&["recording", &hash(recording).to_string()]);
+        for row in view.lay_out(recording) {
+            let (from, to) = (row.ticks.start.0.to_string(), row.ticks.end.0.to_string());
+            out.line(&["section", &from, &to, &row.key]);
+            for block in &row.blocks {
+                out.block(block);
+            }
+        }
+    }
+    out.0
+}
+
+struct Lines(String);
+
+impl Lines {
+    fn line(&mut self, fields: &[&str]) {
+        for (i, field) in fields.iter().enumerate() {
+            if i > 0 {
+                self.0.push('\t');
+            }
+            for c in field.chars() {
+                match c {
+                    '\\' => self.0.push_str("\\\\"),
+                    '\t' => self.0.push_str("\\t"),
+                    '\n' => self.0.push_str("\\n"),
+                    '\r' => self.0.push_str("\\r"),
+                    c => self.0.push(c),
+                }
+            }
+        }
+        self.0.push('\n');
+    }
+
+    fn block(&mut self, block: &Block) {
+        match block {
+            Block::Start => self.line(&["start"]),
+            Block::Duration => self.line(&["duration"]),
+            Block::Value(signal) => self.line(&["value", signal]),
+            Block::Last(signal) => self.line(&["last", signal]),
+            Block::Bar { signal, low, high } => {
+                self.line(&["bar", signal, &low.to_string(), &high.to_string()]);
+            }
+            Block::Note { name, text } => self.line(&["note", name, text]),
+            Block::Curve(curve) => {
+                let mut fields = vec![
+                    "curve",
+                    &curve.signal,
+                    match curve.look.scale {
+                        Scale::Linear => "linear",
+                        Scale::SymLog => "symlog",
+                    },
+                    match curve.look.interpolation {
+                        Interpolation::Step => "step",
+                        Interpolation::Linear => "linear",
+                    },
+                ];
+                fields.extend(curve.guides.iter().map(|g| &**g));
+                self.line(&fields);
+            }
+            Block::Annotation(Annotation { label, kind }) => {
+                let (name, edges) = match kind {
+                    AnnotationKind::Marker(at) => ("marker", vec![at]),
+                    AnnotationKind::Ruler(from, to) => ("ruler", vec![from, to]),
+                };
+                let mut fields = vec![name, label];
+                for edge in edges {
+                    fields.extend(edge.fields());
+                }
+                self.line(&fields);
+            }
+        }
+    }
+}
+
+fn radix_name(radix: Radix) -> &'static str {
+    match radix {
+        Radix::Dec => "dec",
+        Radix::Hex => "hex",
+        Radix::Bin => "bin",
+    }
+}
+
+/// How to show a pending snapshot, from [`read`].
+#[derive(Debug)]
+pub struct Review {
+    /// The view of the test, for these two recordings only.
+    pub view: View,
+    /// The accepted recording, with signals and enum labels in the order of the test.
+    pub old: Option<Recording>,
+    /// The new one, in the same order.
+    pub new: Recording,
+}
+
+/// Reads the file of a pending snapshot `new` and the accepted one. `None` if another version of
+/// wavesnap wrote it, or if it belongs to other recordings.
+#[must_use]
+pub fn read(text: &str, old: Option<&Recording>, new: &Recording) -> Option<Review> {
+    let mut lines = text.lines();
+    if lines.next()? != START {
+        return None;
+    }
+    let mut view = View::default();
+    let mut replay = Replay::default();
+    let mut signals: Vec<SignalDecl> = Vec::new();
+    for line in lines {
+        let fields: Vec<String> = line.split('\t').map(unescape).collect::<Option<_>>()?;
+        let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
+        match fields[..] {
+            ["title", title] => view.title = Some(title.into()),
+            ["legend", term, text] => view.legend.push((term.into(), text.into())),
+            ["signal", path, radix, ref labels @ ..] => {
+                let radix = [Radix::Dec, Radix::Hex, Radix::Bin]
+                    .into_iter()
+                    .find(|r| radix_name(*r) == radix)?;
+                view = view.radix(path, radix);
+                let variants = labels.iter().map(|&l| l.into()).collect();
+                let path = SignalPath::new(path).ok()?;
+                signals.push(SignalDecl::new(path, Kind::Enum { variants }));
+            }
+            ["output", "text"] => replay.output = Some(Output::Text),
+            ["output", "drawing"] => replay.output = Some(Output::Drawing),
+            ["recording", hash] => replay.recordings.push((hash.parse().ok()?, Vec::new())),
+            ["section", from, to, key] => {
+                let ticks = Tick(from.parse().ok()?)..Tick(to.parse().ok()?);
+                let (_, rows) = replay.recordings.last_mut()?;
+                rows.push(row(ticks, key));
+            }
+            _ => {
+                let (_, rows) = replay.recordings.last_mut()?;
+                rows.last_mut()?.blocks.push(block(&fields)?);
+            }
+        }
+    }
+    let known = |w: &Recording| {
+        let hash = hash(w);
+        replay.recordings.iter().any(|(h, _)| *h == hash)
+    };
+    if replay.output.is_none() || !known(new) || !old.is_none_or(known) {
+        return None;
+    }
+    Some(Review {
+        view: view.replaying(replay),
+        old: old.map(|w| w.arranged(&signals)),
+        new: new.arranged(&signals),
+    })
+}
+
+fn row(ticks: Range<Tick>, key: &str) -> Laid {
+    Laid {
+        ticks,
+        key: key.into(),
+        blocks: Vec::new(),
+    }
+}
+
+fn block(fields: &[&str]) -> Option<Block> {
+    Some(match *fields {
+        ["start"] => Block::Start,
+        ["duration"] => Block::Duration,
+        ["value", signal] => Block::Value(signal.into()),
+        ["last", signal] => Block::Last(signal.into()),
+        ["bar", signal, low, high] => Block::Bar {
+            signal: signal.into(),
+            low: low.parse().ok()?,
+            high: high.parse().ok()?,
+        },
+        ["note", name, text] => Block::Note {
+            name: name.into(),
+            text: text.into(),
+        },
+        ["curve", signal, scale, interpolation, ref guides @ ..] => Block::Curve(CurveBlock {
+            signal: signal.into(),
+            look: Look {
+                radix: Radix::default(),
+                scale: match scale {
+                    "linear" => Scale::Linear,
+                    "symlog" => Scale::SymLog,
+                    _ => return None,
+                },
+                interpolation: match interpolation {
+                    "step" => Interpolation::Step,
+                    "linear" => Interpolation::Linear,
+                    _ => return None,
+                },
+            },
+            guides: guides.iter().map(|&g| g.into()).collect(),
+        }),
+        ["marker", label, on, path, value] => Block::Annotation(Annotation {
+            label: label.into(),
+            kind: AnnotationKind::Marker(Edge::from_fields([on, path, value])?),
+        }),
+        ["ruler", label, on, path, value, on2, path2, value2] => Block::Annotation(Annotation {
+            label: label.into(),
+            kind: AnnotationKind::Ruler(
+                Edge::from_fields([on, path, value])?,
+                Edge::from_fields([on2, path2, value2])?,
+            ),
+        }),
+        _ => return None,
+    })
+}
+
+fn unescape(field: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = field.chars();
+    while let Some(c) = chars.next() {
+        out.push(match c {
+            '\\' => match chars.next()? {
+                '\\' => '\\',
+                't' => '\t',
+                'n' => '\n',
+                'r' => '\r',
+                _ => return None,
+            },
+            c => c,
+        });
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::diff::tests::pair;
+    use crate::recording::arbitrary;
+    use crate::render::{TermOptions, document, document_diff, terminal_diff};
+    use crate::{Recorder, Representation, Row, Section, Table, Timebase, diff};
+
+    /// The recording as the tool reads it from the file.
+    fn from_file(w: &Recording) -> Recording {
+        let text = Snapshot::new(w.clone()).to_string();
+        text.parse::<Snapshot>().unwrap().recording
+    }
+
+    #[derive(Debug)]
+    struct Custom;
+
+    impl Representation for Custom {
+        fn draw(&self, _: &Section, row: &mut Row) {
+            row.start();
+            row.duration();
+            row.value("a");
+            row.last("a");
+            row.bar("a", -0.5, 1e9);
+            row.note("tab", "\\ and \\t");
+        }
+    }
+
+    fn small(value: u8) -> Recording {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let state = rec.enumeration("z", ["Run", "Idle", "tab\t\n\r\\"]);
+        let a = rec.int::<u8>("a");
+        rec.set(a, value);
+        rec.set(state, "Idle");
+        rec.finish()
+    }
+
+    #[test]
+    fn a_file_for_each_block() {
+        let view = View::of(Custom)
+            .title("it's a title")
+            .legend("a", "b")
+            .radix("a", Radix::Hex);
+        let text = write(&view, None, &small(1));
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.starts_with("recording"))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "wavesnap review 1",
+                "title\tit's a title",
+                "legend\ta\tb",
+                "signal\tz\tdec\tRun\tIdle\ttab\\t\\n\\r\\\\",
+                "signal\ta\thex",
+                "output\ttext",
+                "section\t0\t1\t",
+                "start",
+                "duration",
+                "value\ta",
+                "last\ta",
+                "bar\ta\t-0.5\t1000000000",
+                "note\ttab\t\\\\ and \\\\t",
+            ]
+        );
+        let new = small(1);
+        let review = read(&text, None, &from_file(&new)).unwrap();
+        assert_eq!(document(&review.new, &review.view), document(&new, &view));
+    }
+
+    #[test]
+    fn only_its_own_recordings() {
+        let view = View::of(Table::of(["a"]));
+        let (old, new, other) = (small(1), small(2), small(3));
+        let text = write(&view, Some(&old), &new);
+        assert!(read(&text, Some(&old), &new).is_some());
+        assert!(read(&text, Some(&old), &other).is_none());
+        assert!(read(&text, Some(&other), &new).is_none());
+        // Accepted snapshots may be gone, but not come from nowhere.
+        assert!(read(&text, None, &new).is_some());
+        assert!(read(&write(&view, None, &new), Some(&old), &new).is_none());
+    }
+
+    #[test]
+    fn what_it_does_not_know_is_not_read() {
+        let new = small(1);
+        let text = write(&View::of(Table::of(["a"])), None, &new);
+        let reads = |text: &str| read(text, None, &new).is_some();
+        assert!(reads(&text));
+        assert!(!reads(""));
+        assert!(!reads(&text.replace("review 1", "review 2")));
+        assert!(!reads(&text.replace("start\n", "begin\n")));
+        assert!(!reads(&text.replace("output\ttext\n", "")));
+        assert!(!reads(&text.replace("dec", "oct")));
+        assert!(!reads(&format!("{text}curve\ta\tcubic\tstep\n")));
+        assert!(!reads(&format!("{text}curve\ta\tlinear\tcubic\n")));
+        assert!(!reads(&format!("{text}marker\tm\tfloats\ta\t\n")));
+        assert!(!reads(&format!("{text}note\ta\t\\x\n")));
+        assert!(!reads("wavesnap review 1\nstart\n"), "not in a section");
+    }
+
+    proptest! {
+        /// The tool shows exactly what the test shows, as a picture and in the terminal.
+        #[test]
+        fn the_tool_shows_the_same(
+            (new, view) in arbitrary::recording_and_view(),
+            (old, _) in pair(),
+            table in any::<bool>(),
+        ) {
+            let view = if table {
+                View::of(Table::of(["sig0", "grp"])).title("t")
+            } else {
+                view
+            };
+            // The test arranges what it reads like its own recording.
+            let old = from_file(&old).arranged_like(&new);
+            let d = diff(&old, &new);
+            let text = write(&view, Some(&old), &new);
+            let review = read(&text, Some(&from_file(&old)), &from_file(&new)).unwrap();
+            let (theirs_old, theirs) = (review.old.unwrap(), review.new);
+            prop_assert_eq!(document(&theirs, &review.view), document(&new, &view));
+            let their_diff = diff(&theirs_old, &theirs);
+            prop_assert_eq!(
+                document_diff(&theirs_old, &theirs, &their_diff, &review.view),
+                document_diff(&old, &new, &d, &view)
+            );
+            let opts = TermOptions::default().color(true);
+            prop_assert_eq!(
+                terminal_diff(&theirs_old, &theirs, &their_diff, &review.view, &opts),
+                terminal_diff(&old, &new, &d, &view, &opts)
+            );
+        }
+    }
+}

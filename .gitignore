@@ -7,3 +7,4 @@ target/
 *.md.new
 *.diff.svg
 *.diff.html
+*.review

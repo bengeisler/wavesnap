@@ -319,14 +319,14 @@ Matching sections only affects the picture. Whether the test passes is always de
 | `ton.diff.svg` or `ton.diff.html` | while pending: the change as a picture |
 | `ton.review` | while pending: the picture of the change, for `cargo wavesnap` |
 
-**Pictures are drawn by the test**, as only the test has the representation. The review tool shows the
-finished picture from `ton.review`. This contains rows and blocks with their values, not characters
-or pixels, so the tool can fit it to the window, and zoom and read values in curves as today. It is
-thrown away after the review, so its format may change with every version.
+**Pictures are drawn by the test**, as only the test has the representation. `ton.review` has what came out
+of it: the blocks of every section, not characters or pixels. So the review tool can draw the same
+picture, fit it to its window, zoom, and read values in curves. The file is thrown away after the review,
+so its format may change with every version.
 
-The tool is installed once, the library per project, so their versions will differ. If the tool can't
-read a review file, it says so and draws the default view instead. The list of differences is always
-right, as the tool makes it from the two `.wave` files.
+It names the recordings it belongs to by their hashes. If the tool can't use it, because it was installed
+in another version or the test has run again, it says so and draws all signals as curves. The list of
+differences is always right, as the tool makes it from the two `.wave` files.
 
 `cargo wavesnap show` and `diff` work on `.wave` files alone and use the default view. Titles, markers
 and drawing options aren't in these files, so they don't show them.
@@ -486,7 +486,7 @@ An earlier version made the report from the sections of the representation. A re
 could hide a change behind a bad key, and that it explained shifts badly if several things run in
 parallel. Hence the separate list.
 
-Not tried: `span`, `band`, log entries as blocks, and `ton.review`.
+Not tried: `span`, `band`, and log entries as blocks.
 
 ## What changes for the existing code
 
@@ -510,7 +510,7 @@ Each step leaves everything working:
    fixed scale and a mark for the data, and the blocks `span`, `band` and `log`.
 4. `Table`.
 5. Messages with fields, and `Sequence`.
-6. `ton.review`, the hashes, and the counts when accepting.
+6. `ton.review` (done), and the counts when accepting.
 7. The examples, as far as they aren't there yet.
 8. Release.
 

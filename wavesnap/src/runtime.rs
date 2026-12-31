@@ -10,6 +10,7 @@ use crate::diff::{Diff, diff};
 use crate::format::Snapshot;
 use crate::recording::Recording;
 use crate::render::{self, TermOptions, terminal, terminal_diff};
+use crate::review;
 use crate::view::View;
 
 /// Compares `recording` with the accepted snapshot `name` and panics with a drawing of the
@@ -26,6 +27,7 @@ use crate::view::View;
 /// | `tests/snapshots/pump__startup.svg` or `.md` | its picture, see [`render::document`] (commit it) |
 /// | `tests/snapshots/pump__startup.wave.new`, `.svg.new` or `.md.new` | a new snapshot waiting for review |
 /// | `tests/snapshots/pump__startup.diff.svg` or `.diff.html` | the differences, while pending |
+/// | `tests/snapshots/pump__startup.review` | how to show them, for `cargo wavesnap`, while pending |
 ///
 /// Pictures let pull requests show the recording: an SVG image of a [`Plot`](crate::Plot), a
 /// Markdown file of a [`Table`](crate::Table). `cargo wavesnap accept` moves them along with the
@@ -355,6 +357,11 @@ impl SnapshotFiles {
         pending_of(&self.picture(extension))
     }
 
+    /// How `cargo wavesnap` shows it, while pending: `<name>.review`.
+    fn review(&self) -> PathBuf {
+        self.accepted.with_extension("review")
+    }
+
     /// The picture of the differences, while pending: `<name>.diff.svg` or `<name>.diff.html`.
     fn diff_picture(&self, extension: &str) -> PathBuf {
         self.accepted.with_extension(format!("diff.{extension}"))
@@ -425,6 +432,7 @@ fn check_files(
     snapshot.header.source = Some(source.to_owned());
     let remove_pending = || {
         remove(&files.pending);
+        remove(&files.review());
         for extension in ["svg", "md"] {
             remove(&files.pending_picture(extension));
         }
@@ -483,6 +491,10 @@ fn check_files(
         UpdateMode::New => {
             // What is left from an earlier run may be of another type.
             remove_pending();
+            write(
+                &files.review(),
+                &review::write(view, old.as_ref(), recording),
+            );
             write(&files.pending, &snapshot.to_string());
             let picture = render::document(recording, view);
             write(&files.pending_picture(picture.extension), &picture.text);
@@ -718,9 +730,9 @@ mod tests {
             names
         };
         run(3, &table);
-        assert_eq!(there(), ["md.new", "wave.new"]);
+        assert_eq!(there(), ["md.new", "review", "wave.new"]);
         run(3, &View::default());
-        assert_eq!(there(), ["svg.new", "wave.new"]);
+        assert_eq!(there(), ["review", "svg.new", "wave.new"]);
         check_files(
             &files,
             "startup",
@@ -732,7 +744,10 @@ mod tests {
         assert_eq!(there(), ["md", "wave"]);
 
         let outcome = run(5, &table);
-        assert_eq!(there(), ["diff.html", "md", "md.new", "wave", "wave.new"]);
+        assert_eq!(
+            there(),
+            ["diff.html", "md", "md.new", "review", "wave", "wave.new"]
+        );
         let report = outcome.report(&TermOptions::default());
         assert!(report.contains("  picture:  tests/snapshots/pump__startup.diff.html\n"));
         assert!(report.contains("3 ticks → 5 ticks"), "{report}");
@@ -742,6 +757,14 @@ mod tests {
         fs::write(files.picture("md"), "# My notes").unwrap();
         assert!(run(3, &View::default()).passed());
         assert_eq!(there(), ["md", "svg", "wave"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "wavesnap: can't remove")]
+    fn a_file_that_cannot_be_removed_is_an_error() {
+        let dir = TempDir::new("remove");
+        remove(&dir.0.join("isn't there"));
+        remove(&dir.0); // a directory
     }
 
     #[test]

@@ -77,6 +77,27 @@ impl Edge {
         Self::new(path, Condition::Becomes(value.to_string()))
     }
 
+    /// As fields of a [review file](crate::review).
+    pub(crate) fn fields(&self) -> [&str; 3] {
+        let (on, value) = match &self.on {
+            Condition::Rise => ("rise", ""),
+            Condition::Fall => ("fall", ""),
+            Condition::Change => ("change", ""),
+            Condition::Becomes(value) => ("becomes", value.as_str()),
+        };
+        [on, &self.path, value]
+    }
+
+    pub(crate) fn from_fields([on, path, value]: [&str; 3]) -> Option<Self> {
+        Some(match on {
+            "rise" => Self::rise(path),
+            "fall" => Self::fall(path),
+            "change" => Self::change(path),
+            "becomes" => Self::becomes(path, value),
+            _ => return None,
+        })
+    }
+
     fn new(path: &str, on: Condition) -> Self {
         Self {
             path: path.to_owned(),

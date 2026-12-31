@@ -46,6 +46,7 @@ cargo install cargo-wavesnap
    *.md.new
    *.diff.svg
    *.diff.html
+   *.review
    ```
 
 On CI (`CI` is set) nothing is written: a missing or different snapshot just fails the test.

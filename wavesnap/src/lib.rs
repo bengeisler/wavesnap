@@ -129,6 +129,8 @@ mod record;
 mod recording;
 pub mod render;
 mod representation;
+#[doc(hidden)]
+pub mod review;
 mod runtime;
 mod signal;
 mod table;

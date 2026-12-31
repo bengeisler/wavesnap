@@ -5,7 +5,10 @@ use std::sync::Arc;
 
 use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::recording::Recording;
-use crate::representation::{self, Output, Representation, Row, Section, kind, number, selects};
+use crate::representation::{
+    self, Laid, Output, Representation, Row, Section, kind, number, selects,
+};
+use crate::review::Replay;
 use crate::signal::Kind;
 
 /// How integers are shown. Set with [`View::radix`].
@@ -85,6 +88,8 @@ pub struct View {
     pub(crate) legend: Vec<(Box<str>, Box<str>)>,
     radix: BTreeMap<Box<str>, Radix>,
     representation: Arc<dyn Representation>,
+    /// What the representation of a test made. It is used instead.
+    replay: Option<Arc<Replay>>,
 }
 
 impl Default for View {
@@ -102,6 +107,7 @@ impl View {
             legend: Vec::new(),
             radix: BTreeMap::new(),
             representation: Arc::new(representation),
+            replay: None,
         }
     }
 
@@ -147,8 +153,21 @@ impl View {
         self.radix.get(path).copied().unwrap_or_default()
     }
 
-    pub(crate) fn representation(&self) -> &dyn Representation {
-        &*self.representation
+    pub(crate) fn replaying(mut self, replay: Replay) -> Self {
+        self.replay = Some(Arc::new(replay));
+        self
+    }
+
+    pub(crate) fn output(&self) -> Output {
+        (self.replay.as_ref()).map_or_else(|| self.representation.output(), |r| r.output())
+    }
+
+    /// The rows for `recording`.
+    pub(crate) fn lay_out(&self, recording: &Recording) -> Vec<Laid> {
+        match &self.replay {
+            Some(replay) => replay.rows(recording),
+            None => representation::lay_out(&*self.representation, recording),
+        }
     }
 
     /// Checks that everything the view names is in `recording` and fits. A view that doesn't is a
@@ -164,7 +183,7 @@ impl View {
                 ));
             }
         }
-        representation::check(self.representation(), recording)
+        representation::check(&*self.representation, recording)
     }
 }
 
@@ -398,12 +417,11 @@ mod tests {
     #[test]
     fn a_guide_keeps_its_interpolation() {
         let linear = |plot: Plot| {
-            let curves = Curves::of(&plot.interpolation("limit", Interpolation::Linear), &{
-                let mut rec = Recorder::new(Timebase::ticks());
-                rec.int::<u8>("level");
-                rec.int::<u8>("limit");
-                rec.finish()
-            });
+            let plot = plot.interpolation("limit", Interpolation::Linear);
+            let mut rec = Recorder::new(Timebase::ticks());
+            rec.int::<u8>("level");
+            rec.int::<u8>("limit");
+            let curves = Curves::of(representation::lay_out(&plot, &rec.finish()));
             curves.look("limit").interpolation == Interpolation::Linear
         };
         assert!(linear(Plot::of(["level"]).guide("limit", "level")));

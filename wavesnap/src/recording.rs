@@ -231,9 +231,12 @@ impl Recording {
     /// The same recording with the signals and enum labels in the order of `other`, as far as it has
     /// them. Snapshot files don't have an order, but pictures do.
     pub(crate) fn arranged_like(&self, other: &Recording) -> Recording {
-        let rank: HashMap<&str, usize> = (other.signals.iter().map(|d| d.path.as_str()))
-            .zip(0..)
-            .collect();
+        self.arranged(&other.signals)
+    }
+
+    /// The same with the order of these declarations.
+    pub(crate) fn arranged(&self, like: &[SignalDecl]) -> Recording {
+        let rank: HashMap<&str, usize> = (like.iter().map(|d| d.path.as_str())).zip(0..).collect();
         let mut signals: Vec<(SignalDecl, Trace)> = (self.signals.iter().cloned())
             .zip(self.traces.iter().cloned())
             .collect();
@@ -243,7 +246,7 @@ impl Recording {
                 continue;
             };
             if let (Kind::Enum { variants }, Kind::Enum { variants: like }) =
-                (&mut decl.kind, &other.signals[i].kind)
+                (&mut decl.kind, &like[i].kind)
             {
                 let mut arranged = like.clone();
                 arranged.extend(variants.iter().filter(|v| !like.contains(v)).cloned());

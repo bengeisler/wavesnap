@@ -18,8 +18,8 @@
 //! Accepting moves the pending picture (`.svg.new` or `.md.new`) along with the snapshot; accepting
 //! and rejecting both delete that of the differences (`.diff.svg` or `.diff.html`).
 //!
-//! Only the test knows how a recording is to be shown. This tool draws curves of all signals, except
-//! that the report has the tables that the test wrote.
+//! `review` and `report` show a snapshot as its test does, which a file next to it says (`.review`).
+//! `show` and `diff` only have the recordings: they draw curves of all signals.
 //!
 //! Pending snapshots are searched in the workspace root (`--root` overrides it), skipping
 //! `target` and hidden directories. Drawings fit the terminal width (`COLUMNS` overrides it)

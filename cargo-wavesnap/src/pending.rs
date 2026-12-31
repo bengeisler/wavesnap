@@ -6,9 +6,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use wavesnap::View;
 use wavesnap::format::Snapshot;
 use wavesnap::render::{TermOptions, is_document, terminal, terminal_diff};
+use wavesnap::review::{self, Review};
+use wavesnap::{Recording, View};
 
 /// Why a pending snapshot was not accepted or rejected.
 #[derive(Debug)]
@@ -81,14 +82,29 @@ impl Pending {
         ["svg", "html"].map(|e| self.accepted.with_extension(format!("diff.{e}")))
     }
 
-    /// What the test wrote for a representation that is text, as this tool doesn't have the view: the
-    /// differences as an HTML page, or a new snapshot as Markdown.
-    pub(crate) fn text_picture(&self) -> Option<TextPicture> {
-        let read = |extension| fs::read_to_string(self.accepted.with_extension(extension)).ok();
-        if self.is_new() {
-            read("md.new").map(TextPicture::Markdown)
-        } else {
-            read("diff.html").map(TextPicture::Html)
+    /// The file that says how the test shows it (`<name>.review`), while pending.
+    fn review(&self) -> PathBuf {
+        self.accepted.with_extension("review")
+    }
+
+    /// How to show the recordings: as the test does, if it left a file for this version of wavesnap,
+    /// else as curves of all signals.
+    pub(crate) fn shown_as(&self, old: Option<Recording>, new: Recording) -> Shown {
+        let file = fs::read_to_string(self.review()).ok();
+        let review = (file.as_ref()).and_then(|text| review::read(text, old.as_ref(), &new));
+        match review {
+            Some(Review { view, old, new }) => Shown {
+                view,
+                old,
+                new,
+                note: None,
+            },
+            None => Shown {
+                view: View::default(),
+                old,
+                new,
+                note: file.map(|_| NOT_AS_IN_TEST),
+            },
         }
     }
 
@@ -105,6 +121,7 @@ impl Pending {
         for picture in self.diff_pictures() {
             remove_if_exists(&picture).map_err(Problem::Io)?;
         }
+        remove_if_exists(&self.review()).map_err(Problem::Io)?;
         for (new, accepted) in self.pending_pictures() {
             if !new.exists() {
                 continue;
@@ -123,8 +140,9 @@ impl Pending {
     /// Deletes the pending snapshot and its pictures, the `.wave.new` file last.
     pub(crate) fn reject(&self) -> Result<(), Problem> {
         let pending = self.pending_pictures().map(|(new, _)| new);
-        for picture in self.diff_pictures().iter().chain(&pending) {
-            remove_if_exists(picture).map_err(Problem::Io)?;
+        let review = [self.review()];
+        for file in self.diff_pictures().iter().chain(&pending).chain(&review) {
+            remove_if_exists(file).map_err(Problem::Io)?;
         }
         Ok(fs::remove_file(&self.new)?)
     }
@@ -147,22 +165,25 @@ impl Pending {
                 Path::new(&self.shown).with_file_name(picture.file_name().unwrap_or_default());
             writeln!(out, "picture: {}", shown.display()).expect("writing to a String");
         }
-        out.push('\n');
-        if self.is_new() {
-            out.push_str(&terminal(&new.recording, &View::default(), opts));
+        let old = if self.is_new() {
+            None
         } else {
-            let old = load(&self.accepted, &self.shown)?;
-            let diff = wavesnap::diff(&old.recording, &new.recording);
-            if diff.is_empty() {
-                out.push_str("no differences to the accepted snapshot\n");
-            } else {
-                out.push_str(&terminal_diff(
-                    &old.recording,
-                    &new.recording,
-                    &diff,
-                    &View::default(),
-                    opts,
-                ));
+            Some(load(&self.accepted, &self.shown)?.recording)
+        };
+        let shown = self.shown_as(old, new.recording);
+        if let Some(note) = shown.note {
+            writeln!(out, "{note}").expect("writing to a String");
+        }
+        out.push('\n');
+        match &shown.old {
+            None => out.push_str(&terminal(&shown.new, &shown.view, opts)),
+            Some(old) => {
+                let diff = wavesnap::diff(old, &shown.new);
+                if diff.is_empty() {
+                    out.push_str("no differences to the accepted snapshot\n");
+                } else {
+                    out.push_str(&terminal_diff(old, &shown.new, &diff, &shown.view, opts));
+                }
             }
         }
         Ok(out)
@@ -174,11 +195,17 @@ impl Pending {
     }
 }
 
-/// See [`Pending::text_picture`].
-pub(crate) enum TextPicture {
-    Html(String),
-    Markdown(String),
+/// Recordings and how to show them, see [`Pending::shown_as`].
+pub(crate) struct Shown {
+    pub(crate) view: View,
+    pub(crate) old: Option<Recording>,
+    pub(crate) new: Recording,
+    /// Why it isn't shown as in the test.
+    pub(crate) note: Option<&'static str>,
 }
+
+const NOT_AS_IN_TEST: &str =
+    "shown as curves of all signals: the test used another version of wavesnap, or ran again";
 
 fn remove_if_exists(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
@@ -279,13 +306,23 @@ pub(crate) mod tests {
 
     /// A snapshot file: a pump that is on from tick `start` of 6.
     pub(crate) fn snapshot(start: u64) -> String {
+        Snapshot::new(pump(start)).to_string()
+    }
+
+    /// The review file of a test that shows these pumps as a table.
+    pub(crate) fn table_review(old: Option<u64>, new: u64) -> String {
+        let view = View::of(wavesnap::Table::of(["pump.on"]));
+        review::write(&view, old.map(pump).as_ref(), &pump(new))
+    }
+
+    fn pump(start: u64) -> Recording {
         let mut rec = Recorder::new(Timebase::ticks());
         let on = rec.bool("pump.on");
         for t in 0..6 {
             rec.tick(t);
             rec.set(on, t >= start);
         }
-        Snapshot::new(rec.finish()).to_string()
+        rec.finish()
     }
 
     /// A fresh directory per test, removed on drop.
@@ -421,6 +458,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn snapshots_are_described_as_in_the_test() {
+        let dir = TempDir::new("describe");
+        dir.write("s/a.wave", &snapshot(2));
+        dir.write("s/a.wave.new", &snapshot(3));
+        dir.write("s/a.review", &table_review(Some(2), 3));
+        let a = find(&dir.0).unwrap().remove(0);
+        let describe = || a.describe(&TermOptions::default()).unwrap();
+        assert!(describe().contains("2 ticks → 3 ticks"), "{}", describe());
+        assert!(!describe().contains("another version"));
+        // It belongs to other recordings: the test ran again in the meantime.
+        dir.write("s/a.wave.new", &snapshot(4));
+        let text = describe();
+        assert!(
+            text.contains("another version of wavesnap, or ran again"),
+            "{text}"
+        );
+        assert!(text.contains("pump.on: differs ticks 2–3"), "{text}");
+        a.reject().unwrap();
+        assert!(!dir.0.join("s/a.review").exists());
+    }
+
+    #[test]
     fn a_picture_of_another_type_replaces_the_old_one() {
         let dir = TempDir::new("types");
         let (curves, table) = (View::default(), View::of(wavesnap::Table::of(["pump.on"])));
@@ -429,6 +488,7 @@ pub(crate) mod tests {
         for name in ["a", "b", "c"] {
             dir.write(&format!("s/{name}.wave.new"), &snapshot(1));
             dir.write(&format!("s/{name}.diff.html"), "differences");
+            dir.write(&format!("s/{name}.review"), "how to show it");
         }
         dir.write("s/a.md.new", &ours(&table));
         dir.write("s/a.svg", &ours(&curves));

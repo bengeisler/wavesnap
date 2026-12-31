@@ -123,7 +123,7 @@ pub struct TermOptions {
     /// Show only these ticks, as wide as fits (zoomed in). `None`: all ticks, with quiet
     /// stretches folded and, if that's not enough, a window around the first difference.
     pub range: Option<Range<Tick>>,
-    /// Diffs: also show the signals that don't differ, for context.
+    /// Diffs: also show the signals that don't differ, for context. Tables: show all rows.
     pub context: bool,
     /// Diffs with [`color`](Self::color): accepted and new in one plot. Otherwise, and without
     /// colors, one above the other.
@@ -389,9 +389,9 @@ pub fn terminal_diff(
 pub struct Drawing {
     /// The title of the view, above everything else.
     pub title: Option<String>,
-    /// One line per marker or ruler, above the plots, aligned with them.
+    /// One line per marker or ruler, above the plots, aligned with them. The headings of a table.
     pub lanes: Vec<String>,
-    /// The plot lines of all signals, with blank lines between them; with ANSI colors if
+    /// The rows of a table, or the plot lines of all signals, with blank lines between them; with ANSI colors if
     /// [`TermOptions::color`] is set.
     pub plots: Vec<String>,
     /// Each signal's path and its lines in [`plots`](Self::plots), top to bottom.
@@ -425,7 +425,7 @@ impl std::fmt::Display for Drawing {
 /// [`terminal`] in parts, see [`Drawing`].
 #[must_use]
 pub fn draw(recording: &Recording, view: &View, opts: &TermOptions) -> Drawing {
-    match view.representation().output() {
+    match view.output() {
         Output::Text => Grid::of_recording(recording, view).terminal(opts),
         Output::Drawing => term::recording(recording, view, opts),
     }
@@ -470,7 +470,7 @@ pub fn draw_diff(
     view: &View,
     opts: &TermOptions,
 ) -> Drawing {
-    match view.representation().output() {
+    match view.output() {
         Output::Text => Grid::of_diff(old, new, diff, view).terminal(opts),
         Output::Drawing => term::diff(old, new, diff, view, opts),
     }
@@ -525,7 +525,7 @@ impl Document {
 /// ```
 #[must_use]
 pub fn document(recording: &Recording, view: &View) -> Document {
-    match view.representation().output() {
+    match view.output() {
         Output::Text => Document::new("md", Grid::of_recording(recording, view).markdown()),
         Output::Drawing => Document::new("svg", svg::recording(recording, view)),
     }
@@ -569,7 +569,7 @@ pub fn is_document(text: &str) -> bool {
 /// ```
 #[must_use]
 pub fn document_diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> Document {
-    match view.representation().output() {
+    match view.output() {
         Output::Text => Document::new("html", Grid::of_diff(old, new, diff, view).html()),
         Output::Drawing => Document::new("svg", svg::diff(old, new, diff, view)),
     }

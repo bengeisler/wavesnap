@@ -411,10 +411,10 @@ impl Block {
 
 #[derive(Debug, Clone)]
 pub(crate) struct CurveBlock {
-    signal: Box<str>,
+    pub(crate) signal: Box<str>,
     /// Without the radix, which belongs to the view.
-    look: Look,
-    guides: Vec<Box<str>>,
+    pub(crate) look: Look,
+    pub(crate) guides: Vec<Box<str>>,
 }
 
 /// A row with the ticks it covers.
@@ -537,12 +537,9 @@ pub(crate) struct Curves {
 }
 
 impl Curves {
-    pub(crate) fn of(representation: &dyn Representation, recording: &Recording) -> Self {
+    pub(crate) fn of(rows: Vec<Laid>) -> Self {
         let mut curves = Self::default();
-        for block in lay_out(representation, recording)
-            .into_iter()
-            .flat_map(|row| row.blocks)
-        {
+        for block in rows.into_iter().flat_map(|row| row.blocks) {
             match block {
                 Block::Curve(curve) => {
                     for guide in curve.guides {
@@ -633,7 +630,7 @@ mod tests {
     /// Drawings span the whole recording, so what several sections add is there once.
     #[test]
     fn a_drawing_has_everything_once() {
-        let curves = Curves::of(&Repeating::default(), &six_ticks());
+        let curves = Curves::of(lay_out(&Repeating::default(), &six_ticks()));
         assert_eq!(curves.signals, ["on".into()]);
         assert_eq!(curves.annotations.len(), 2);
         assert_eq!(curves.guide_target("limit"), Some("on"));

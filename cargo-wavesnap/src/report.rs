@@ -8,11 +8,9 @@
 use std::fmt::Write as _;
 use std::fs;
 
-use wavesnap::View;
-use wavesnap::format::Snapshot;
 use wavesnap::render::{document, document_diff};
 
-use crate::pending::{Pending, TextPicture, load};
+use crate::pending::{Pending, Shown, load};
 
 /// Files with more lines than this get no line diff (the table would be too large).
 const MAX_DIFF_LINES: usize = 5000;
@@ -87,18 +85,17 @@ fn entry(html: &mut String, i: usize, p: &Pending) {
             }
         }
     };
-    match (p.text_picture(), &old) {
-        (Some(TextPicture::Html(page)), Some(_)) => frame(html, &p.shown, &page),
-        (Some(TextPicture::Markdown(text)), _) => {
-            let _ = write!(html, "<pre>{}</pre>", escape(&text));
-        }
-        (_, old) => image(html, &p.shown, old.as_ref(), &new),
+    let texts = [
+        old.as_ref()
+            .map(|_| fs::read_to_string(&p.accepted).unwrap_or_default()),
+        fs::read_to_string(&p.new).ok(),
+    ];
+    let shown = p.shown_as(old.map(|old| old.recording), new.recording);
+    if let Some(note) = shown.note {
+        let _ = write!(html, "<p class=\"source\">{note}</p>");
     }
-    let old_text = old
-        .as_ref()
-        .and_then(|_| fs::read_to_string(&p.accepted).ok())
-        .unwrap_or_default();
-    let new_text = fs::read_to_string(&p.new).unwrap_or_default();
+    picture(html, &p.shown, &shown);
+    let [old_text, new_text] = texts.map(Option::unwrap_or_default);
     html.push_str("<details><summary>.wave file</summary>");
     line_diff(html, &old_text, &new_text);
     html.push_str("</details>");
@@ -106,38 +103,40 @@ fn entry(html: &mut String, i: usize, p: &Pending) {
     html.push_str("</section>");
 }
 
-/// The recording, or its differences, as curves.
-fn image(html: &mut String, shown: &str, old: Option<&Snapshot>, new: &Snapshot) {
-    let picture = match old {
+/// The recording, or its differences, as the test shows them.
+fn picture(html: &mut String, name: &str, shown: &Shown) {
+    let picture = match &shown.old {
         Some(old) => {
-            let diff = wavesnap::diff(&old.recording, &new.recording);
+            let diff = wavesnap::diff(old, &shown.new);
             if diff.is_empty() {
                 html.push_str("<p>No differences to the accepted snapshot.</p>");
             }
-            document_diff(&old.recording, &new.recording, &diff, &View::default())
+            document_diff(old, &shown.new, &diff, &shown.view)
         }
-        None => document(&new.recording, &View::default()),
+        None => document(&shown.new, &shown.view),
     };
-    let _ = write!(
-        html,
-        "<div class=\"zoom\"><button data-zoom=\"1\" class=\"on\">1×</button>\
-         <button data-zoom=\"2\">2×</button><button data-zoom=\"4\">4×</button></div>\
-         <div class=\"image\"><img alt=\"recording of {}\" src=\"data:image/svg+xml;base64,{}\"></div>",
-        escape(shown),
-        base64(picture.text.as_bytes())
-    );
-}
-
-/// A page that the test wrote, in a frame of its own: its styles stay apart, and scripts don't run.
-fn frame(html: &mut String, shown: &str, page: &str) {
-    let lines = page.matches("<tr").count() + page.matches("<p").count();
-    let _ = write!(
-        html,
-        "<iframe sandbox title=\"differences of {}\" style=\"height:{}px\" srcdoc=\"{}\"></iframe>",
-        escape(shown),
-        (40 + 28 * lines).min(800),
-        escape(page)
-    );
+    let _ = match picture.extension {
+        "svg" => write!(
+            html,
+            "<div class=\"zoom\"><button data-zoom=\"1\" class=\"on\">1×</button>\
+             <button data-zoom=\"2\">2×</button><button data-zoom=\"4\">4×</button></div>\
+             <div class=\"image\"><img alt=\"recording of {}\" src=\"data:image/svg+xml;base64,{}\"></div>",
+            escape(name),
+            base64(picture.text.as_bytes())
+        ),
+        // A frame of its own keeps the styles apart.
+        "html" => {
+            let lines = picture.text.matches("<tr").count() + picture.text.matches("<p").count();
+            write!(
+                html,
+                "<iframe sandbox title=\"differences of {}\" style=\"height:{}px\" srcdoc=\"{}\"></iframe>",
+                escape(name),
+                (40 + 28 * lines).min(800),
+                escape(&picture.text)
+            )
+        }
+        _ => write!(html, "<pre>{}</pre>", escape(&picture.text)),
+    };
 }
 
 /// The accept and reject commands, with copy buttons.
@@ -293,7 +292,7 @@ mod tests {
 
     use super::*;
     use crate::pending::find;
-    use crate::pending::tests::TempDir;
+    use crate::pending::tests::{TempDir, table_review};
 
     fn snapshot(start: u64) -> String {
         let mut rec = Recorder::new(Timebase::ticks());
@@ -361,20 +360,23 @@ mod tests {
         );
     }
 
-    /// Only the test has the view, so its table is shown instead of curves.
+    /// The report shows what the test shows.
     #[test]
-    fn tables_come_from_the_test() {
+    fn tables_are_shown_as_tables() {
         let dir = TempDir::new("report-table");
         dir.write("s/a.wave", &snapshot(2));
         dir.write("s/a.wave.new", &snapshot(3));
-        dir.write("s/a.diff.html", "<table><tr><td>\"x\"</td></tr></table>");
+        dir.write("s/a.review", &table_review(Some(2), 3));
         dir.write("s/b.wave.new", &snapshot(3));
-        dir.write("s/b.md.new", "| at | a<b |\n");
+        dir.write("s/b.review", &table_review(None, 3));
+        dir.write("s/c.wave.new", &snapshot(3));
+        dir.write("s/c.review", "from the future");
         let html = report(&find(&dir.0).unwrap());
-        assert!(html.contains("<iframe sandbox "));
-        assert!(html.contains("srcdoc=\"&lt;table&gt;&lt;tr&gt;&lt;td&gt;&quot;x&quot;"));
-        assert!(html.contains("<pre>| at | a&lt;b |\n</pre>"));
-        assert!(!html.contains("<img"));
+        assert!(html.contains("<iframe sandbox title=\"differences of s/a.wave\""));
+        assert!(html.contains("&lt;del&gt;2 ticks&lt;/del&gt; &lt;ins&gt;3 ticks&lt;/ins&gt;"));
+        assert!(html.contains("| tick 0 | 3 ticks | 0 |"), "{html}");
+        assert_eq!(html.matches("<img").count(), 1, "only c");
+        assert_eq!(html.matches("another version of wavesnap").count(), 1);
     }
 
     #[test]
