@@ -7,6 +7,7 @@
 //! `prefers-color-scheme: dark` variant; the SVG can be inlined into rustdoc and then follows
 //! its theme.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -17,6 +18,7 @@ use super::plot::{
     LaneItem, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, has_band,
     nice_step, spans_apart, start_of, starts_sample, truncate, visible_span,
 };
+use super::summary::Visible;
 use crate::diff::Diff;
 use crate::recording::Recording;
 use crate::time::Tick;
@@ -30,6 +32,8 @@ pub(super) const MARGIN: f64 = 12.0;
 /// Width of the plot area in "columns" of the [`Axis`], and in pixels.
 const COLUMNS: usize = 640;
 const PLOT_WIDTH: f64 = 960.0;
+/// A difference that is smaller in either direction is easily missed, so a line below names it.
+const MIN_VISIBLE: f64 = 4.0;
 /// Height of int and real plots; distance between two levels of discrete plots, and the most
 /// a discrete plot gets.
 const NUMBER_HEIGHT: f64 = 96.0;
@@ -287,9 +291,14 @@ fn draw(picture: &Picture, legend: bool) -> String {
         );
     }
     y = time_axis(&mut body, &axis, &columns, column_width, plot_x, y, picture);
-    let notes = window_note(&axis);
-    for note in notes.iter().chain(&picture.details) {
-        y = wrapped(&mut body, MARGIN, y, width, 4.0, note);
+    let labels = picture.time_labels();
+    let part = (axis.is_windowed()).then(|| labels.part(&axis.shown(), &axis.full));
+    let visible = Visible {
+        signals: visible(&tracks, &frame, &axis.shown()),
+        ..Visible::default()
+    };
+    for note in part.into_iter().chain(picture.notes(Some(&visible))) {
+        y = wrapped(&mut body, MARGIN, y, width, 4.0, &note);
     }
     page(width, y + MARGIN, &body, "")
 }
@@ -525,6 +534,54 @@ fn apart(frame: &Frame, spec: &PlotSpec) -> Vec<(f64, f64)> {
     areas(frame, spec, |c| {
         column_in(c, &spec.apart) || common.is_some_and(|end| start_of(c) >= end)
     })
+}
+
+/// The changed signals that need no line below the plots, as all of their differences can be seen.
+fn visible<'a>(
+    tracks: &'a [(&Track, Vec<PlotSpec>)],
+    frame: &Frame,
+    shown: &Range<Tick>,
+) -> HashSet<&'a str> {
+    let drawn = |span: &Range<Tick>| shown.start <= span.start && span.end <= shown.end;
+    (tracks.iter())
+        .filter(|(_, specs)| {
+            let mut changed = specs
+                .iter()
+                .filter(|spec| !spec.fails.is_empty())
+                .peekable();
+            changed.peek().is_some()
+                && changed.all(|spec| spec.fails.iter().all(drawn) && stands_out(spec, frame))
+        })
+        .map(|(track, _)| track.path.as_str())
+        .collect()
+}
+
+/// Whether each stretch where the test fails is wide enough to be seen, and the curves are far enough
+/// apart somewhere in it.
+fn stands_out(spec: &PlotSpec, frame: &Frame) -> bool {
+    let fails = |c: &Column| column_in(c, spec.fails);
+    let wide = |(from, to): &(f64, f64)| to - from >= MIN_VISIBLE;
+    let height = plot_height(spec);
+    let sides: Vec<Side> = (spec.curves.iter())
+        .filter(|(_, style)| matches!(style, Style::Old | Style::New))
+        .map(|(side, _)| *side)
+        .collect();
+    let y_of = |side: &Side, c: &Column| {
+        let position = spec.axis.position(side.decl(), side.value(c)?)?;
+        Some(spec.axis.fraction(position) * height)
+    };
+    let far = |c: &Column| match sides.as_slice() {
+        [old, new] => match (y_of(old, c), y_of(new, c)) {
+            (Some(a), Some(b)) => (a - b).abs() >= MIN_VISIBLE,
+            (a, b) => a.is_some() != b.is_some(),
+        },
+        // Each has a plot of its own.
+        _ => true,
+    };
+    areas(frame, spec, fails).iter().all(wide)
+        && runs(frame.columns, fails)
+            .into_iter()
+            .all(|run| frame.columns[run].iter().any(far))
 }
 
 /// The left and right ends of the stretches where `differs`, as the curves of a plot show them: straight
@@ -818,6 +875,11 @@ fn time_axis(
             Column::Tick { tick, first: true }
                 if x >= free && (tick.0 % step == 0 || piece_starts.contains(tick)) =>
             {
+                let label = labels.label(*tick);
+                let end = x + label.chars().count() as f64 * CHAR;
+                if end > plot_x + plot_width + MARGIN {
+                    continue;
+                }
                 let _ = write!(
                     body,
                     r#"<line class="axis" x1="{x}" y1="{}" x2="{x}" y2="{}"/>"#,
@@ -825,9 +887,8 @@ fn time_axis(
                     n(y + 4.0),
                     x = n(x),
                 );
-                let label = labels.label(*tick);
                 text(body, x, y + FONT + 4.0, "muted", &label);
-                free = x + (label.chars().count() as f64 + 1.0) * CHAR;
+                free = end + CHAR;
             }
             _ => {}
         }
@@ -870,17 +931,6 @@ fn write_legend<'a>(body: &mut String, x: f64, y: f64, areas: impl Iterator<Item
             meaning,
         );
     }
-}
-
-/// "showing @a..@b of @0..@n" if the axis is windowed.
-fn window_note(axis: &Axis) -> Option<String> {
-    axis.is_windowed().then(|| {
-        let shown = axis.shown();
-        format!(
-            "showing {}..{} of {}..{}",
-            shown.start, shown.end, axis.full.start, axis.full.end
-        )
-    })
 }
 
 /// How many characters fit between `x` and the right margin of an image `width` wide.
@@ -1244,6 +1294,91 @@ mod tests {
         svg
     }
 
+    /// Only what can't be seen has a line below.
+    #[test]
+    fn visible_differences_have_no_line() {
+        let record = |end: u64, value: &dyn Fn(u64) -> (f64, bool)| {
+            let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
+            let (temp, on) = (rec.real("temp", 1), rec.bool("on"));
+            for t in 0..end {
+                rec.tick(t);
+                rec.set(temp, value(t).0);
+                rec.set(on, value(t).1);
+            }
+            rec.finish()
+        };
+        let lines = |old: &Recording, new: &Recording| -> Vec<String> {
+            let svg = diff(old, new, &compute_diff(old, new), &View::default());
+            let texts = svg.split("</text>").filter_map(|t| t.rsplit_once('>'));
+            let is_line = |t: &str| {
+                ["temp: ", "on: ", "end: ", "showing "]
+                    .iter()
+                    .any(|s| t.starts_with(s))
+            };
+            texts
+                .map(|(_, t)| t.to_owned())
+                .filter(|t| is_line(t))
+                .collect()
+        };
+        #[allow(clippy::cast_precision_loss, reason = "small")]
+        let ramp = |t: u64| t as f64;
+        let old = record(100, &|t| (ramp(t), true));
+        // One tick of 100 is 9.6 pixels wide; the axis has 0.96 pixels per degree.
+        assert_eq!(lines(&old, &record(100, &|t| (ramp(t), t != 50))), [""; 0]);
+        let by = |d: f64| record(100, &|t| (ramp(t) + if t == 50 { d } else { 0.0 }, true));
+        assert_eq!(lines(&old, &by(9.0)), [""; 0]);
+        let line = |d| format!("temp: differs 500–510 ms (by at most {d})");
+        assert_eq!(lines(&old, &by(1.0)), [line("1.0")]);
+        // Only one of several is too small.
+        let two = record(100, &|t| {
+            let by = [(20, 30.0), (60, 0.1)].iter().find(|(at, _)| *at == t);
+            (ramp(t) + by.map_or(0.0, |(_, by)| *by), true)
+        });
+        assert_eq!(
+            lines(&old, &two),
+            ["temp: differs 200–210 ms, 600–610 ms (by at most 30.0)"]
+        );
+        // Too short to be seen, as every tick has something to show.
+        let long = |odd: u64| record(600, &|t| (if t % 2 == 0 { 0.0 } else { 9.0 }, t != odd));
+        assert_eq!(lines(&long(999), &long(300)), ["on: differs 3000–3010 ms"]);
+        // Not all of it is drawn.
+        let pulses = |odd: &[u64]| record(3000, &|t| (0.0, (t % 2 == 0) != odd.contains(&t)));
+        let part = lines(&pulses(&[]), &pulses(&[900, 2500]));
+        assert!(
+            part[0].starts_with("showing ") && part[0].ends_with(" s of 0–30 s"),
+            "{part:?}"
+        );
+        assert_eq!(part[1..], ["on: differs 9–9.01 s, 25–25.01 s"]);
+        // The plot doesn't say that the end is meant.
+        let shorter = record(90, &|t| (ramp(t), true));
+        assert_eq!(lines(&old, &shorter), ["end: 1000 ms → 900 ms"]);
+    }
+
+    /// The last label of the time axis stays in the image.
+    #[test]
+    fn labels_of_the_time_axis_fit() {
+        for end in 990..1012 {
+            let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
+            let n = rec.int::<u64>("n");
+            for t in (0..end).step_by(3) {
+                rec.tick(t);
+                rec.set(n, t);
+            }
+            let svg = recording(&rec.finish(), &View::default());
+            let width = image_width(&svg);
+            for label in svg.split("<text class=\"muted\" x=\"").skip(1) {
+                let (x, rest) = label.split_once('"').unwrap();
+                let content = rest.split_once('>').unwrap().1.split_once('<').unwrap().0;
+                #[allow(clippy::cast_precision_loss, reason = "short")]
+                let right = x.parse::<f64>().unwrap() + content.chars().count() as f64 * CHAR;
+                assert!(
+                    rest.contains("text-anchor") || right <= width,
+                    "{content}: {right} > {width}"
+                );
+            }
+        }
+    }
+
     /// The background is as wide as the lines are apart: from the last sample that is the same to the next.
     #[test]
     fn straight_lines_are_shaded_from_where_they_part() {
@@ -1334,7 +1469,8 @@ mod tests {
         // Only the lamp fails, but the pressure isn't the same either.
         let new = record(&[1.0, 2.4, 3.0], true);
         let svg = draw(&new, &View::default());
-        assert!(svg.contains("p: differs within the tolerance (by at most 0.4)"));
+        // The picture shows it, so there is no line.
+        assert!(!svg.contains("differs within"));
         assert_eq!(
             classes(&new),
             [
@@ -1359,10 +1495,7 @@ mod tests {
         // The background is gray where the test fails: one area, and one in the legend.
         let svg = draw(&record(&[1.0, 2.6, 3.1], false), &View::default());
         assert_eq!(svg.matches("class=\"differs\"").count(), 2);
-        assert!(
-            svg.contains("p: differs ticks 1–2 (by at most 0.6)"),
-            "{svg}"
-        );
+        assert!(!svg.contains("p: differs"), "{svg}");
     }
 
     /// The corners of the tolerance band, in ticks and bar.

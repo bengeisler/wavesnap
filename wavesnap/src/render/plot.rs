@@ -443,8 +443,18 @@ pub(super) struct Picture<'a> {
     /// Where a window starts (minus context): the first difference.
     pub(super) focus: Tick,
     pub(super) timebase: Timebase,
-    /// Lines below the drawing: what is not shown or what differs, the log, the legend.
-    pub(super) details: Vec<String>,
+    /// Lines below the drawing: what is not shown, the log, the legend. See [`notes`](Self::notes).
+    details: Vec<String>,
+    differences: Option<Differences<'a>>,
+}
+
+/// What the lines about differences are made from.
+struct Differences<'a> {
+    old: &'a Recording,
+    new: &'a Recording,
+    diff: &'a Diff,
+    /// Lines for signals that differ within their tolerance.
+    within: Vec<String>,
 }
 
 impl<'a> Picture<'a> {
@@ -481,6 +491,7 @@ impl<'a> Picture<'a> {
             focus: Tick(0),
             timebase: w.timebase(),
             details,
+            differences: None,
         }
     }
 
@@ -539,8 +550,6 @@ impl<'a> Picture<'a> {
             tracks.sort_by_key(|t| rank.get(t.path.as_str()).copied().unwrap_or(usize::MAX));
         }
         let tracks = attach_guides(new, view, tracks);
-        let mut details = summary(old, new, diff, &Visible::default());
-        details.extend(within);
         let labels = TimeLabels::new(new.timebase(), old.end().max(new.end()));
         let focus = spans
             .iter()
@@ -548,7 +557,6 @@ impl<'a> Picture<'a> {
             .min()
             .or(diff.end.map(|(a, b)| a.min(b)))
             .unwrap_or(Tick(0));
-        details.extend(legend(view.view));
         let full = Tick(0)..old.end().max(new.end());
         Picture {
             title: view.title.map(str::to_owned),
@@ -559,8 +567,28 @@ impl<'a> Picture<'a> {
             full,
             focus,
             timebase: new.timebase(),
-            details,
+            details: legend(view.view).collect(),
+            differences: Some(Differences {
+                old,
+                new,
+                diff,
+                within,
+            }),
         }
+    }
+
+    /// The lines below the drawing. Those about differences are left out if they are `visible` in it, as
+    /// are those within a tolerance; without it, all have a line.
+    pub(super) fn notes(&self, visible: Option<&Visible>) -> Vec<String> {
+        let mut notes = Vec::new();
+        if let Some(d) = &self.differences {
+            notes = summary(d.old, d.new, d.diff, visible.unwrap_or(&Visible::default()));
+            if visible.is_none() {
+                notes.extend(d.within.iter().cloned());
+            }
+        }
+        notes.extend(self.details.iter().cloned());
+        notes
     }
 
     /// Ticks where any shown signal changes, plus the span edges: what the time axis must
@@ -1397,6 +1425,11 @@ impl TimeLabels {
         }
     }
 
+    /// `showing 110–130 ms of 0–900 ms`.
+    pub(super) fn part(&self, shown: &Range<Tick>, full: &Range<Tick>) -> String {
+        format!("showing {} of {}", self.stretch(shown), self.stretch(full))
+    }
+
     /// From one point in time to another: `110–130 ms`. Without a period, the ticks in it: `tick 3`,
     /// `ticks 3–4`.
     pub(super) fn stretch(&self, ticks: &Range<Tick>) -> String {
@@ -1540,7 +1573,7 @@ mod tests {
         let new = record("raised alarms.b");
         let d = diff(&old, &new);
         assert_eq!(
-            Picture::of_diff(&old, &new, &d, &View::default(), false).details,
+            Picture::of_diff(&old, &new, &d, &View::default(), false).notes(None),
             [
                 "log - 2.5 s  raised alarms.a",
                 "log + 2.5 s  raised alarms.b"

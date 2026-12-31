@@ -187,17 +187,19 @@ longer labels. So a text can't overflow; if there isn't enough room, the picture
 Accepted and new are drawn over each other, and the stretches where they differ are marked. That is how
 most tools for signals do it, and it is easier to grasp than any text.
 
-Below, one line per signal says where it differs, and measured values by how much at most: `temp:
-differs 1500–1600 ms (by at most 0.1 °C)`. The lines are made from the data alone. So they name what the picture
-can't show: 36.0 and 35.9 look the same in a curve.
+**An image has text only for what can't be seen in it.** A line names a signal and where it differs if the
+lines are less than 4 pixels apart (36.0 and 35.9 look the same in a curve), if a stretch is that narrow, or
+if it isn't drawn at all: `temp: differs 1500–1600 ms (by at most 0.1 °C)`. Units, kinds, the log and the
+end always have one. The terminal is coarser, and its text is searched and copied, so there every signal
+that differs has a line. The lines are made from the data alone.
 
 A tolerance is drawn as a band around the accepted curve, so it is visible where the new one leaves it.
 Within the band, the curves are red and green as well wherever they are apart: the colors say that values
 aren't the same, the band says whether that is allowed. For the same reason, a signal that only differs
-within its tolerance is drawn if the test fails because of another one. The
-background is gray where the test fails, in every plot. With straight lines, it goes from the last sample
-that matches to the next one that does, as the lines are apart there. The y-axis has room for the band, and is labelled at its limits. The terminal
-has too few dots for it.
+within its tolerance is drawn if the test fails because of another one. The background is gray where the
+test fails, in every plot. With straight lines, it goes from the last sample that matches to the next one
+that does, as the lines are apart there. The y-axis has room for the band, and is labelled at its limits. The
+terminal has too few dots for a band.
 
 Values are compared at the same time, nothing is shifted to make it match. A list that recognized shifts
 (`20 ms earlier: et from 110 ms`) was tried. It described how the matching had been done, not what had

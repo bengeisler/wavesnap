@@ -238,7 +238,7 @@ fn empty(picture: &Picture, opts: &TermOptions) -> Drawing {
         plots: Vec::new(),
         signals: Vec::new(),
         axis: Vec::new(),
-        notes: picture.details.clone(),
+        notes: picture.notes(None),
         plot_x: 0,
         columns: Vec::new(),
         full: picture.full.clone(),
@@ -340,9 +340,9 @@ fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
         .iter()
         .map(format)
         .collect();
-    let notes = window_note(&axis, &picture.spans)
+    let notes = window_note(&axis, &picture.spans, &picture.time_labels())
         .into_iter()
-        .chain(picture.details.iter().cloned())
+        .chain(picture.notes(None))
         .collect();
     let columns = frame
         .columns
@@ -818,17 +818,14 @@ fn format_line(
     text.trim_end().to_owned()
 }
 
-/// "showing @a..@b of @0..@n", plus differing regions after the window; `None` if every
+/// "showing 20–60 ms of 0–900 ms", plus differing regions after the window; `None` if every
 /// tick is shown.
-fn window_note(axis: &Axis, spans: &[Range<Tick>]) -> Option<String> {
+fn window_note(axis: &Axis, spans: &[Range<Tick>], labels: &TimeLabels) -> Option<String> {
     if !axis.is_windowed() {
         return None;
     }
     let shown = axis.shown();
-    let mut note = format!(
-        "showing {}..{} of {}..{}",
-        shown.start, shown.end, axis.full.start, axis.full.end
-    );
+    let mut note = labels.part(&shown, &axis.full);
     let mut sorted: Vec<Range<Tick>> = spans.to_vec();
     sorted.sort_by_key(|s| s.start);
     let mut regions: Vec<Range<Tick>> = Vec::new();
@@ -843,8 +840,8 @@ fn window_note(axis: &Axis, spans: &[Range<Tick>]) -> Option<String> {
         let plural = if after == 1 { "" } else { "s" };
         write!(
             note,
-            "; {after} more differing region{plural} after {}",
-            shown.end
+            "; {after} more differing region{plural} from {} on",
+            labels.point(shown.end)
         )
         .expect("writing to a String");
     }
@@ -1051,7 +1048,7 @@ mod tests {
         assert_eq!(drawing.columns.len() % 4, 0);
         let per_tick = drawing.columns.len() / 4;
         assert!(per_tick > 4, "deeper than the fit-all scale: {per_tick}");
-        assert!(drawing.notes[0].starts_with("showing @2..@6 of @0..@100"));
+        assert!(drawing.notes[0].starts_with("showing 20–60 ms of 0–1000 ms"));
     }
 
     #[test]

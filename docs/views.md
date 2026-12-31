@@ -276,7 +276,7 @@ Below the picture, the core names what it doesn't show completely:
 ### Changes
 
 **The picture shows them, the list names them.** Curves are drawn over each other, with the stretches
-where they differ marked. Below:
+where they differ marked. Below, in the terminal:
 
 ```text
 q: differs 110–130 ms
@@ -284,13 +284,14 @@ et: differs 50–130 ms, 180–240 ms (by at most 50 ms)
 ```
 
 - One line per signal that differs. It says where to look, also in a long recording, and names signals
-  that the picture doesn't show.
+  that the picture doesn't show. An image has these lines only for what can't be seen in it: lines too close
+  to each other, stretches that are too narrow or not drawn.
 - For reals and for ints with a tolerance, it says by how much at most. In a curve, 36.0 and 35.9 look
   the same. Other ints may be step numbers or status words, where a distance means nothing.
 - A line names five stretches, then how many more there are and where the last one is.
 - Units, kinds, log entries, the end and the time per tick have their own lines: `temp: unit °C → K`.
 - With a tolerance, stretches within it are left out. The image shows it as a band around the accepted
-  curve, and every deviation in red and green. A signal that is nowhere outside has a line that says so.
+  curve, and every deviation in red and green. In the terminal, a signal that is nowhere outside has a line that says so.
 - Signals are compared at the same time. Nothing is shifted to make it match.
 - The exact values are in the review tool, under the time cursor, and in the `.wave` files.
 
