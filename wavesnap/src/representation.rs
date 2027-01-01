@@ -318,13 +318,14 @@ impl Row {
         self.blocks.push(Block::Duration);
     }
 
-    /// A column with the value that a signal has at the start of the row. `…` after it means that it changes later on.
+    /// A column with the value of a signal. If it changes during the row, you see the value at the start, a small curve, and the
+    /// value at the end.
     pub fn value(&mut self, signal: &str) {
         self.blocks.push(Block::Value(signal.into()));
     }
 
-    /// A column with the value that a signal has at the end of the row. `…` in front of it means that it was another one
-    /// before.
+    /// A column with only the value that a signal has at the end of the row, and `at end` in the heading. It suits rows that
+    /// stand for a cycle, and counters.
     pub fn last(&mut self, signal: &str) {
         self.blocks.push(Block::Last(signal.into()));
     }

@@ -218,9 +218,21 @@ section.as-data > :is(.body, .terms, .line, .error) { display: none; }
 .still g.step:is(:hover, :focus-visible) rect { fill: color-mix(in srgb, var(--muted) 25%, transparent); }
 .still button.step { margin-left: 12px; padding: 0 6px; border-radius: 4px; color: var(--fg); }
 .still button.step:is(:hover, :focus-visible) { outline: none; background: color-mix(in srgb, var(--muted) 25%, transparent); }
-.still table { border-collapse: collapse; font: 13px/20px var(--mono); }
-.still :is(th, td) { text-align: left; padding: 3px 20px 3px 8px; border-bottom: 1px solid var(--marked); white-space: pre; }
-.still th { color: var(--muted); font-weight: 400; border-color: var(--muted); }
+.still table { border-collapse: collapse; border-bottom: 1px solid var(--marked); font: 13px/20px var(--mono); }
+.still :is(th, td) { text-align: left; padding: 3px 20px 3px 8px; border-top: 1px solid var(--marked); white-space: pre; }
+.still th { color: var(--muted); font-weight: 400; border-top: 0; border-bottom: 1px solid var(--muted); }
+.still .n { text-align: right; }
+/* The same as in the row above: the cell stays open. One can see its value with the mouse. */
+.still tr:not([data-full]) > .repeated { border-top-color: transparent; color: transparent; }
+.still tr:hover > .repeated { color: var(--muted) !important; }
+/* A value that changes within a row. */
+.still .way { padding: 0; }
+.still td:has(+ .way) { padding-right: 10px; }
+.still .way svg { margin: 0; max-width: none; }
+.still .way path { fill: none; stroke: var(--same); stroke-width: 1.5; }
+.still .way .gone { stroke: var(--old); stroke-dasharray: 3 2; }
+.still .way .fresh { stroke: var(--new); }
+.named .still .way .gone { stroke-dasharray: none; }
 .still td.muted, .still .muted { color: var(--muted); }
 .still :is(del, ins) { padding: 1px 4px; border-radius: 3px; }
 .still :is(del, tr.gone) { color: var(--old); }

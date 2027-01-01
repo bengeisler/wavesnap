@@ -27,14 +27,15 @@ use crate::view::check_names;
 /// assert_snapshot("table", &rec.finish(), &view);
 /// ```
 ///
-/// `@` is when the row starts, `for` is how long it lasts, and `■` is the end of the recording.
+/// `@` is when the row starts, `for` is how long it lasts, and `■` is the end of the recording. An empty cell has the same value
+/// as the one above it.
 ///
 /// Put the signal first that says where the process is, such as the step. If something changes, wavesnap uses it to find the
 /// rows that belong together.
 ///
 /// A signal with a [tolerance](crate::Recorder::tolerance) doesn't start a new row, because every small change would do so.
-/// Its value is the one at the start of the row, and `…` means that it changes later on. Only if all signals have a
-/// tolerance, each change starts a row.
+/// Instead, its cell has the value at the start of the row, a small curve, and the value at its end. Only if all signals have
+/// a tolerance, each change starts a row.
 ///
 /// If you need other rows or columns, write your own [`Representation`].
 ///

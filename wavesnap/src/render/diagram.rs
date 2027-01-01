@@ -15,6 +15,7 @@ use super::sides::Sides;
 use super::spans::{Span, levels};
 use super::svg::{CHAR, FONT, MARGIN, n, page, text, wrap, wrapped};
 use super::table::{ASCII_EXCEEDED, EXCEEDED, Grid, Line, Mark, Shown};
+use super::way;
 
 /// Characters an SVG image should have at most from left to right.
 const SVG_CHARS: usize = 136;
@@ -691,10 +692,16 @@ impl Places {
         // Rows that are gone or new have a sign in front, as in any diff.
         let sign = grid.sides.sign(Mark::Same).chars().count();
         let mut left = indent + if grid.has_signs() { sign } else { 0 };
-        for (c, heading) in grid.headings.iter().enumerate() {
-            let widest = lines.iter().map(|line| width_of(&line.cells[c])).max();
-            columns.push(left);
-            left += chars(heading).max(widest.unwrap_or(0)) + 3;
+        let mut c = 0;
+        for heading in &grid.headings {
+            let start = left;
+            for _ in 0..heading.columns {
+                let widest = lines.iter().map(|line| width_of(&line.cells[c])).max();
+                columns.push(left);
+                left += widest.unwrap_or(0) + 3;
+                c += 1;
+            }
+            left = left.max(start + chars(&heading.text) + 3);
         }
         let levels = levels(&grid.spans, SVG_SPAN.0, SVG_SPAN.1);
         let layout = Layout::of(
@@ -921,8 +928,12 @@ pub(super) fn parts<'a>(
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 fn headings(body: &mut String, grid: &Grid, places: &Places, y: f64) -> Vec<f64> {
     let x_of = |chars: usize| MARGIN + chars as f64 * CHAR;
-    for (heading, x) in grid.headings.iter().zip(&places.columns) {
-        text(body, x_of(*x), y, "muted", heading);
+    let mut columns = places.columns.iter();
+    for heading in &grid.headings {
+        if let Some(x) = columns.next() {
+            text(body, x_of(*x), y, "muted", &heading.text);
+        }
+        columns.by_ref().take(heading.columns - 1).for_each(drop);
     }
     let lanes = places.layout.lanes.iter();
     let lane_x: Vec<f64> = lanes.map(|x| x_of(places.left + x)).collect();
@@ -1201,6 +1212,7 @@ fn width_of(cell: &Shown) -> usize {
     let chars = |s: &str| s.chars().count();
     match cell {
         Shown::Nothing => 0,
+        Shown::Way { .. } => way::CHARS,
         Shown::Same(cell) => chars(&cell.text),
         Shown::Differs {
             old,
@@ -1451,6 +1463,19 @@ fn row(
         let x = x_of(*x);
         match cell {
             Shown::Nothing => {}
+            Shown::Way { old, new, .. } => {
+                let class = match (all, old) {
+                    (Some("gone"), _) => "gone-line",
+                    (Some(_), _) | (None, Some(_)) => "fresh-line",
+                    (None, None) => "new",
+                };
+                for (way, class) in [(old, "gone-line"), (new, class)] {
+                    if let Some(way) = way {
+                        let d = way.path([x, base - 10.0], [way::CHARS as f64 * CHAR, 14.0]);
+                        let _ = write!(body, r#"<path class="{class}" d="{d}"/>"#);
+                    }
+                }
+            }
             Shown::Same(cell) => {
                 let class = if cell.is_start() { "muted" } else { "" };
                 text(body, x, base + 4.0, all.unwrap_or(class), &cell.text);

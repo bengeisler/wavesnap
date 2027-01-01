@@ -337,14 +337,19 @@ class Rows {
 
   fillTable(holder) {
     const out = [this.headings];
-    const columns = this.headings.split("<th").length - 1;
+    let isAfterGap = false; // then nobody knows what is above it
     const gap = (fold, i, text) => {
       const buttons = this.waysOf(fold).map(
         ([way, label, title]) => `<button class="step" data-fold="${i}" data-way="${way}" title="${title}">${label}</button>`,
       );
-      out.push(`<tr class="fold"><td colspan="${columns}">${text}${buttons.join("")}</td></tr>`);
+      out.push(`<tr class="fold"><td colspan="${this.columns}">${text}${buttons.join("")}</td></tr>`);
+      isAfterGap = true;
     };
-    this.walk((row) => out.push(row), gap);
+    const row = (text) => {
+      out.push(isAfterGap ? text.replace("<tr", "<tr data-full") : text);
+      isAfterGap = false;
+    };
+    this.walk(row, gap);
     holder.innerHTML = `<table>${out.join("")}</table>`;
     pairValues(holder);
   }

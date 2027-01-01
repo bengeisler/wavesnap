@@ -246,25 +246,26 @@ let plot = Plot::all()
 ### Tables
 
 A table has a row for each change of its signals. This suits sequences of steps, where the order and the duration matter more
-than the course of a curve. `@` is when a row starts, `for` is how long it lasts, and `■` is the end of the recording:
+than the course of a curve. `@` is when a row starts, `for` is how long it lasts, and `■` is the end of the recording. An empty
+cell has the same value as the one above it, so you see at once what changes:
 
 ```rust
 let view = View::of(Table::of(["step", "state", "brake_opens"]));
 ```
 
 | @ \[ms\] | for \[ms\] | step | state | brake_opens |
-|---|---|---|---|---|
+|---:|---:|---|---|---|
 | 0 | 24 | SwitchOn | NotReadyToSwitchOn | 0 |
-| 24 | 1 | SwitchOn | SwitchOnDisabled | 0 |
-| 25 | 10 | SwitchOn | ReadyToSwitchOn | 0 |
-| 35 | 41 | SwitchOn | SwitchedOn | 0 |
-| 76 | 20 | SwitchOn | SwitchedOn | 1 |
-| 96 | 562 | FindSwitch | OperationEnabled | 1 |
-| 658 | 172 | LeaveSwitch | OperationEnabled | 1 |
-| 830 | 695 | Move | OperationEnabled | 1 |
-| 1525 | 200 | InPosition | OperationEnabled | 1 |
-| 1725 | 1 | Stopped | OperationEnabled | 1 |
-| 1726 | 274 | Stopped | ReadyToSwitchOn | 0 |
+| 24 | 1 |  | SwitchOnDisabled |  |
+| 25 | 10 |  | ReadyToSwitchOn |  |
+| 35 | 41 |  | SwitchedOn |  |
+| 76 | 20 |  |  | 1 |
+| 96 | 562 | FindSwitch | OperationEnabled |  |
+| 658 | 172 | LeaveSwitch |  |  |
+| 830 | 695 | Move |  |  |
+| 1525 | 200 | InPosition |  |  |
+| 1725 | 1 | Stopped |  |  |
+| 1726 | 274 |  | ReadyToSwitchOn | 0 |
 | 2000 | ■ |  |  |  |
 
 ### Your own table
@@ -272,7 +273,7 @@ let view = View::of(Table::of(["step", "state", "brake_opens"]));
 If `Table` doesn't have the rows or columns that you need, implement `Representation`. `sections` says where a row starts, and
 `draw` what it shows. You only name the signals. wavesnap fills in the values and marks the differences.
 
-This table has a row for each step of the controller, with its duration and where the axis was at its end:
+This table has a row for each step of the controller, with its duration and the position of the axis:
 
 ```rust
 impl Representation for Steps {
@@ -283,7 +284,7 @@ impl Representation for Steps {
     fn draw(&self, _: &Section, row: &mut Row) {
         row.value("step");
         row.duration();
-        row.last("position");
+        row.value("position");
     }
 }
 ```
@@ -291,18 +292,19 @@ impl Representation for Steps {
 If the axis looks for its reference switch more slowly, the terminal shows this:
 
 ```text
-step         for [ms]   position [mm]
-SwitchOn     96         0.0
-FindSwitch   562 → 839  … -41.8 → … -40.7 (±0.5) ✗
-LeaveSwitch  172 → 69   … -40.0
-Move         695        … 200.1
-InPosition   200        … 200.0
-Stopped      275 → 101  200.0
-             ■
+step          for [ms]                                             position [mm]
+SwitchOn            96                                                       0.0
+FindSwitch   562 → 839                     0.0  ⢤⣀⣀⣀⣀⣀⣀⣀  -41.8 → -40.7 (±0.5) ✗
+LeaveSwitch   172 → 69  -41.8 → -40.7 (±0.5) ✗  ⣀⣀⣀⣀⣀⣀⣀⣀                   -40.0
+Move               695                     0.0  ⠤⠤⠤⠖⠒⠚⠉⠉                   200.1
+InPosition         200                   200.1  ⠉⠉⠉⠉⠉⠉⠉⠉                   200.0
+Stopped      275 → 101
+                     ■
 position: differs 150–1676 ms (by at most 71.2 mm)
 ```
 
-`✗` marks a value that is off by more than its tolerance. `…` means that a value was still changing during the step.
+A value that changes during a step has a small curve between its value at the start and the one at the end. `✗` marks a value
+that is off by more than its tolerance.
 
 ### Long recordings
 

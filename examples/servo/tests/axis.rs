@@ -190,7 +190,7 @@ fn sequence() {
     assert_snapshot("sequence", &recording, &view);
 }
 
-/// A row for each step, with the position at its end.
+/// A row for each step, with its position.
 #[derive(Debug)]
 struct Steps;
 
@@ -202,7 +202,7 @@ impl Representation for Steps {
     fn draw(&self, _: &Section, row: &mut Row) {
         row.value("step");
         row.duration();
-        row.last("position");
+        row.value("position");
     }
 }
 

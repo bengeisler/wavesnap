@@ -16,6 +16,7 @@ use super::sides::Sides;
 use super::spans::{Measured, Span, spans};
 use super::summary::{Visible, summary, within_tolerance};
 use super::svg::{DARK, LIGHT, NAMED_DARK, NAMED_LIGHT};
+use super::way::{self, Way, ends};
 use super::x_axis::XAxis;
 use super::{Drawing, TermOptions};
 use crate::align::{Pair, align};
@@ -58,6 +59,9 @@ enum Column {
     Start,
     After,
     Duration,
+    /// If a value changes within a row, its column has two more in front: the value at the start of the row, and its way.
+    From(Box<str>),
+    Way(Box<str>),
     Value(Box<str>),
     Last(Box<str>),
     Bar(Box<str>),
@@ -88,7 +92,11 @@ impl Column {
 
     fn signal(&self) -> Option<&str> {
         match self {
-            Self::Value(signal) | Self::Last(signal) | Self::Bar(signal) => Some(signal),
+            Self::From(signal)
+            | Self::Way(signal)
+            | Self::Value(signal)
+            | Self::Last(signal)
+            | Self::Bar(signal) => Some(signal),
             Self::Start | Self::After | Self::Duration | Self::Note(_) => None,
         }
     }
@@ -105,11 +113,106 @@ impl Column {
             Self::After => time(DELTA),
             Self::Duration => time("for"),
             Self::Note(name) => name.to_string(),
-            Self::Value(signal) | Self::Last(signal) | Self::Bar(signal) => (recordings.iter())
-                .find_map(|w| w.lookup(signal).map(|id| names.signal(w.decl(id))))
-                .unwrap_or_else(|| signal.to_string()),
+            Self::From(signal)
+            | Self::Way(signal)
+            | Self::Value(signal)
+            | Self::Last(signal)
+            | Self::Bar(signal) => {
+                let name = (recordings.iter())
+                    .find_map(|w| w.lookup(signal).map(|id| names.signal(w.decl(id))))
+                    .unwrap_or_else(|| signal.to_string());
+                match (self, name.rsplit_once(" [")) {
+                    (Self::Last(_), Some((name, unit))) => format!("{name} at end [{unit}"),
+                    (Self::Last(_), None) => format!("{name} at end"),
+                    _ => name,
+                }
+            }
         }
     }
+
+    /// Whether `block` fills it.
+    fn is_of(&self, block: &Block) -> bool {
+        match (self, block) {
+            (Self::From(signal) | Self::Way(signal), Block::Value(other)) => signal == other,
+            _ => Self::of(block).as_ref() == Some(self),
+        }
+    }
+
+    /// Whether it has numbers, which are on the right, so that one can compare their sizes.
+    fn has_numbers(&self, recordings: &[&Recording]) -> bool {
+        match self {
+            Self::Start | Self::After | Self::Duration => true,
+            Self::Bar(_) | Self::Note(_) => false,
+            _ => (recordings.iter())
+                .find_map(|w| w.lookup(self.signal()?).map(|id| &w.decl(id).kind))
+                .is_some_and(|kind| kind.decimals().is_some()),
+        }
+    }
+
+    /// Whether an empty cell can stand for the same as in the row above. Times are different ones, even if they are equal.
+    fn can_repeat(&self) -> bool {
+        matches!(self, Self::Value(_) | Self::Last(_) | Self::Note(_))
+    }
+}
+
+/// What stands above one column, or above the three of a value that changes within a row.
+pub(super) struct Heading {
+    pub(super) text: String,
+    pub(super) columns: usize,
+    is_right: bool,
+    can_repeat: bool,
+}
+
+/// The headings of a table, or of the cells next to messages. These are all on the left and complete.
+fn headings(
+    columns: &[Column],
+    recordings: &[&Recording],
+    output: Output,
+    text: impl Fn(&Column) -> String,
+) -> Vec<Heading> {
+    let is_table = output == Output::Table;
+    let of_their_own = columns.iter().enumerate().filter(|(_, column)| {
+        // They belong to the value after them.
+        !matches!(column, Column::From(_) | Column::Way(_))
+    });
+    of_their_own
+        .map(|(i, column)| {
+            let has_way = i > 0 && matches!(columns[i - 1], Column::Way(_));
+            Heading {
+                text: text(column),
+                columns: if has_way { 3 } else { 1 },
+                is_right: is_table && column.has_numbers(recordings),
+                can_repeat: is_table && column.can_repeat(),
+            }
+        })
+        .collect()
+}
+
+/// Two more columns for each value that changes within a row.
+fn with_ways(columns: Vec<Column>, sides: &[&Side]) -> Vec<Column> {
+    let moves = |signal: &str| {
+        sides.iter().any(|side| {
+            let rows = side.rows.iter().filter(|row| !row.is_end);
+            let mut rows = rows.filter(|row| {
+                let is_it = |b: &Block| matches!(b, Block::Value(other) if **other == *signal);
+                row.blocks.iter().any(is_it)
+            });
+            rows.any(|row| {
+                side.w
+                    .lookup(signal)
+                    .is_some_and(|id| side.moves(id, &row.ticks))
+            })
+        })
+    };
+    let all = columns.into_iter().flat_map(|column| match column {
+        Column::Value(signal) if moves(&signal) => vec![
+            Column::From(signal.clone()),
+            Column::Way(signal.clone()),
+            Column::Value(signal),
+        ],
+        column => vec![column],
+    });
+    all.collect()
 }
 
 /// A cell: its text, and the value it stands for.
@@ -148,6 +251,8 @@ enum Data {
     End,
     /// The value at this tick, and whether the signal has others in the section.
     Value(SignalId, Tick, bool),
+    /// How the value changes during these ticks.
+    Way(SignalId, Range<Tick>),
     /// Not a value of the recording.
     Other,
 }
@@ -507,9 +612,8 @@ impl<'a> Side<'a> {
         columns
             .iter()
             .map(|column| {
-                (row.blocks.iter())
-                    .find(|b| Column::of(b).as_ref() == Some(column))
-                    .map(|b| self.cell(b, row))
+                let block = row.blocks.iter().find(|b| column.is_of(b))?;
+                Some(self.cell(column, block, row))
             })
             .collect()
     }
@@ -525,10 +629,10 @@ impl<'a> Side<'a> {
             .iter()
             .enumerate()
             .map(|(i, column)| {
-                let has = |b: &Block| Column::of(b).as_ref() == Some(column);
+                let has = |b: &Block| column.is_of(b);
                 match column {
                     Column::Start if row.blocks.iter().any(has) => {
-                        let cell = self.cell(&Block::Start, row);
+                        let cell = self.cell(column, &Block::Start, row);
                         Some(Cell {
                             data: Data::End,
                             ..cell
@@ -553,7 +657,7 @@ impl<'a> Side<'a> {
             .collect()
     }
 
-    fn cell(&self, block: &Block, row: &SideRow) -> Cell {
+    fn cell(&self, column: &Column, block: &Block, row: &SideRow) -> Cell {
         let ticks = &row.ticks;
         let text = |text: String| Cell {
             text,
@@ -590,29 +694,30 @@ impl<'a> Side<'a> {
                 text: self.way(ticks),
                 data: Data::Duration(ticks.clone()),
             },
-            Block::Value(signal) => self.value(signal, ticks, false, |value, partial| {
-                if partial {
-                    format!("{value} …")
-                } else {
-                    value
-                }
-            }),
-            Block::Last(signal) => self.value(signal, ticks, true, |value, partial| {
-                if partial {
-                    format!("… {value}")
-                } else {
-                    value
-                }
-            }),
+            Block::Value(signal) => match (column, self.w.lookup(signal)) {
+                (Column::Way(_), Some(id)) => Cell {
+                    text: String::new(),
+                    data: Data::Way(id, ticks.clone()),
+                },
+                (Column::Way(_), None) => Cell {
+                    text: String::new(),
+                    data: Data::Unknown,
+                },
+                (Column::From(_), _) => self.value(signal, ticks, ticks.start),
+                _ => self.value(signal, ticks, last(ticks)),
+            },
+            Block::Last(signal) => self.value(signal, ticks, last(ticks)),
             Block::Bar { signal, low, high } => {
                 let fraction = self.w.lookup(signal).and_then(|id| {
-                    let x = number(&self.w.decl(id).kind, self.w.value_at(id, last(ticks)))?;
+                    let value = self.w.value_at(id, last(ticks));
+                    let x = way::number(&self.w.decl(id).kind, value)?;
                     Some((x - low) / (high - low))
                 });
-                self.value(signal, ticks, true, |value, partial| {
-                    let gap = if partial { "… " } else { "" };
-                    format!("{} {gap}{value}", bar(fraction))
-                })
+                let cell = self.value(signal, ticks, last(ticks));
+                Cell {
+                    text: format!("{} {}", bar(fraction), cell.text),
+                    ..cell
+                }
             }
             Block::Note { text: note, .. } => text(note.to_string()),
             Block::Curve(_)
@@ -638,34 +743,27 @@ impl<'a> Side<'a> {
         }
     }
 
-    /// The first or last value of a signal in `ticks`, written by `write`, which also gets whether
-    /// there are others.
-    fn value(
-        &self,
-        signal: &str,
-        ticks: &Range<Tick>,
-        at_end: bool,
-        write: impl Fn(String, bool) -> String,
-    ) -> Cell {
+    /// The value of a signal at `tick`, in a row with these `ticks`.
+    fn value(&self, signal: &str, ticks: &Range<Tick>, tick: Tick) -> Cell {
         let Some(id) = self.w.lookup(signal) else {
             return Cell {
                 text: "–".to_owned(),
                 data: Data::Other,
             };
         };
-        let tick = if at_end { last(ticks) } else { ticks.start };
-        let changes = self.w.trace(id).changes();
-        let next = changes.partition_point(|(t, _)| *t <= ticks.start);
-        let partial = changes.get(next).is_some_and(|(t, _)| *t < ticks.end);
-        let value = value_text(
-            self.w.decl(id),
-            self.view.radix_of(signal),
-            self.w.value_at(id, tick),
-        );
         Cell {
-            text: write(value, partial),
-            data: Data::Value(id, tick, partial),
+            text: value_text(
+                self.w.decl(id),
+                self.view.radix_of(signal),
+                self.w.value_at(id, tick),
+            ),
+            data: Data::Value(id, tick, self.moves(id, ticks)),
         }
+    }
+
+    /// Whether a signal changes after the first of these ticks.
+    fn moves(&self, id: SignalId, ticks: &Range<Tick>) -> bool {
+        changes_in(self.w, id, ticks).next().is_some()
     }
 
     /// The signals of which every value can be read from the rows: each row has one, it is the only
@@ -687,10 +785,12 @@ impl<'a> Side<'a> {
         complete
     }
 
-    /// The signals that have a cell, but with others in between.
+    /// The signals that have only the value at the end, although there are others.
     fn partial(&self, columns: &[Column]) -> Vec<String> {
+        let only_end = |column: &&Column| matches!(column, Column::Last(_) | Column::Bar(_));
+        let columns: Vec<Column> = columns.iter().filter(only_end).cloned().collect();
         let partial: BTreeSet<usize> = (0..self.rows.len())
-            .flat_map(|i| self.cells(i, columns))
+            .flat_map(|i| self.cells(i, &columns))
             .flatten()
             .filter_map(|c| match c.data {
                 Data::Value(id, _, true) => Some(id.index()),
@@ -711,16 +811,6 @@ fn after_of(row: &SideRow, after: u64) -> Range<Tick> {
 /// The last tick of a section.
 fn last(ticks: &Range<Tick>) -> Tick {
     Tick(ticks.end.0.saturating_sub(1).max(ticks.start.0))
-}
-
-/// For the length of a bar only.
-#[allow(clippy::cast_precision_loss, reason = "ten cells don't need more")]
-fn number(kind: &Kind, value: &Value) -> Option<f64> {
-    match (value, kind) {
-        (Value::Int(i), _) => Some(*i as f64),
-        (Value::Real(v), Kind::Real { prec }) => Some(*v as f64 / 10f64.powi(i32::from(*prec))),
-        _ => None,
-    }
 }
 
 /// `███░░░░░░░`; empty without a value, or for a range that is none.
@@ -752,12 +842,55 @@ pub(super) enum Shown {
         /// Whether it doesn't allow that.
         fails: bool,
     },
+    /// The way from the value at the start of the row to the one at its end. Of an accepted and a new one that look the same,
+    /// it is only the new one.
+    Way {
+        old: Option<Way>,
+        new: Option<Way>,
+        fails: bool,
+    },
 }
 
-/// A cell of a single row.
-fn only(cell: Option<Cell>) -> Shown {
-    let cell = cell.filter(|cell| cell.data != Data::Unknown);
-    cell.map_or(Shown::Nothing, Shown::Same)
+/// From the lowest to the highest value, for each column with a [`Way`]. So all of its rows have the same scale.
+type Scales = Vec<[f64; 2]>;
+
+fn scales(columns: &[Column], recordings: &[&Recording]) -> Scales {
+    let scale = |column: &Column| match column {
+        Column::Way(signal) => ends(recordings, signal),
+        _ => [0.0; 2],
+    };
+    columns.iter().map(scale).collect()
+}
+
+/// The cells of a row that only one recording has.
+fn only(
+    side: &Side,
+    (columns, scales): (&[Column], &Scales),
+    cells: Vec<Option<Cell>>,
+) -> Vec<Shown> {
+    let one = |(cell, scale): (Option<Cell>, &[f64; 2])| match cell {
+        None => Shown::Nothing,
+        Some(cell) => match &cell.data {
+            Data::Way(id, ticks) if side.moves(*id, ticks) => Shown::Way {
+                old: None,
+                new: Some(Way::of(side.w, *id, ticks, *scale)),
+                fails: false,
+            },
+            Data::Way(..) | Data::Unknown => Shown::Nothing,
+            _ => Shown::Same(cell),
+        },
+    };
+    without_start(columns, cells.into_iter().zip(scales).map(one).collect())
+}
+
+/// Where a value stays the same during the row, one number is enough.
+fn without_start(columns: &[Column], mut cells: Vec<Shown>) -> Vec<Shown> {
+    for (i, column) in columns.iter().enumerate() {
+        if matches!(column, Column::Way(_)) && cells[i] == Shown::Nothing {
+            cells[i - 1] = Shown::Nothing;
+        }
+    }
+    cells
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -785,10 +918,12 @@ pub(super) struct Line {
 impl Line {
     pub(super) fn differs(&self) -> bool {
         self.mark != Mark::Same
-            || self
-                .cells
-                .iter()
-                .any(|c| matches!(c, Shown::Differs { fails: true, .. }))
+            || self.cells.iter().any(|c| {
+                matches!(
+                    c,
+                    Shown::Differs { fails: true, .. } | Shown::Way { fails: true, .. }
+                )
+            })
             || self.arrow.as_ref().is_some_and(Arrow::differs)
     }
 
@@ -806,7 +941,7 @@ pub(super) struct Grid {
     pub(super) title: Option<String>,
     /// Abbreviations and what they stand for.
     pub(super) short: Vec<(String, String)>,
-    pub(super) headings: Vec<String>,
+    pub(super) headings: Vec<Heading>,
     /// The participants of the messages.
     pub(super) lanes: Vec<String>,
     pub(super) lines: Vec<Line>,
@@ -993,6 +1128,7 @@ fn hidden_log(a: &Side, b: &Side, diff: &Diff, differs: bool) -> Vec<Entry> {
 
 /// The rows of a recording. `long`: from how many ticks on much time has passed.
 fn lines(side: &Side, columns: &[Column], who: &[Box<str>], names: &Names, long: u64) -> Vec<Line> {
+    let scales = scales(columns, &[side.w]);
     (side.rows.iter().enumerate())
         .map(|(i, row)| Line {
             mark: Mark::Same,
@@ -1000,7 +1136,7 @@ fn lines(side: &Side, columns: &[Column], who: &[Box<str>], names: &Names, long:
             is_end: row.is_end,
             log: side.log_text(i),
             arrow: (row.message.as_ref()).and_then(|m| arrow(None, Some((side, m)), who, names)),
-            cells: (side.cells(i, columns).into_iter()).map(only).collect(),
+            cells: only(side, (columns, &scales), side.cells(i, columns)),
         })
         .collect()
 }
@@ -1012,7 +1148,7 @@ fn columns_of_both(a: &Side, b: &Side) -> Vec<Column> {
             columns.push(column);
         }
     }
-    columns
+    with_ways(columns, &[a, b])
 }
 
 /// The rows of the accepted recording (`a`) and the new one, matched, with the brackets next to them.
@@ -1031,6 +1167,7 @@ fn lines_of_both(
     };
     let (old_cells, new_cells) = (cells(a), cells(b));
     let compare = Compare::new(a, b);
+    let scales = scales(columns, &[a.w, b.w]);
     let same = |x: &Option<Cell>, y: &Option<Cell>| compare.same(x.as_ref(), y.as_ref());
     let pairs = align(a.rows.len(), b.rows.len(), |i, j| {
         (a.rows[i].key == b.rows[j].key).then(|| {
@@ -1046,13 +1183,13 @@ fn lines_of_both(
     });
     let old_message = |i: usize| a.rows[i].message.as_ref().map(|m| (a, m));
     let new_message = |j: usize| b.rows[j].message.as_ref().map(|m| (b, m));
-    let one_sided = |mark, cells: &[Option<Cell>], arrow, log| Line {
+    let one_sided = |mark, (side, cells): (&Side, &[Option<Cell>]), arrow, log| Line {
         mark,
         arrow,
         log,
         is_late: false,
         is_end: false,
-        cells: (cells.iter().cloned()).map(only).collect(),
+        cells: only(side, (columns, &scales), cells.to_vec()),
     };
     let line_of = |is_it: &dyn Fn(&Pair) -> bool| pairs.iter().position(is_it);
     let old = a.measured(|row| {
@@ -1068,11 +1205,11 @@ fn lines_of_both(
         .map(|pair| match pair {
             Pair::Gone(i) => {
                 let arrow = arrow(old_message(i), None, who, names);
-                one_sided(Mark::Gone, &old_cells[i], arrow, a.log_text(i))
+                one_sided(Mark::Gone, (a, &old_cells[i]), arrow, a.log_text(i))
             }
             Pair::New(j) => {
                 let arrow = arrow(None, new_message(j), who, names);
-                one_sided(Mark::New, &new_cells[j], arrow, b.log_text(j))
+                one_sided(Mark::New, (b, &new_cells[j]), arrow, b.log_text(j))
             }
             Pair::Both(i, j) => Line {
                 mark: Mark::Same,
@@ -1082,9 +1219,12 @@ fn lines_of_both(
                 is_end: b.rows[j].is_end,
                 log: b.log_text(j),
                 arrow: arrow(old_message(i), new_message(j), who, names),
-                cells: (old_cells[i].iter().zip(&new_cells[j]))
-                    .map(|(x, y)| compare.shown(x.as_ref(), y.as_ref(), b.view))
-                    .collect(),
+                cells: {
+                    let cells = (old_cells[i].iter().zip(&new_cells[j])).zip(&scales).map(
+                        |((x, y), scale)| compare.shown(x.as_ref(), y.as_ref(), (b.view, *scale)),
+                    );
+                    without_start(columns, cells.collect())
+                },
             },
         })
         .collect();
@@ -1101,7 +1241,7 @@ impl Grid {
         let side = Side::new(w, view, w.end());
         let names = Names::new(view, vec![w]);
         let who = participants(&[&side]);
-        let columns = side.columns();
+        let columns = with_ways(side.columns(), &[&side]);
         let lines = lines(&side, &columns, &who, &names, side.long_time());
         let shown: HashSet<SignalId> = (columns.iter())
             .filter_map(|c| w.lookup(c.signal()?))
@@ -1121,9 +1261,9 @@ impl Grid {
             notes.extend(event_lines(w, &side.labels));
         }
         notes.extend(last_lines(view));
-        let headings = (columns.iter())
-            .map(|c| c.heading(&[w], &names, Some(side.labels.unit())))
-            .collect();
+        let headings = headings(&columns, &[w], view.output(), |c| {
+            c.heading(&[w], &names, Some(side.labels.unit()))
+        });
         let participants = who.iter().map(|name| names.short(name)).collect();
         Grid {
             title: view.title.as_deref().map(str::to_owned),
@@ -1139,6 +1279,7 @@ impl Grid {
             mark: (view.output() == Output::Drawing).then(|| mark(w)),
             sides: Sides::of(view),
         }
+        .on_the_left()
     }
 
     pub(super) fn of_diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> Self {
@@ -1169,9 +1310,9 @@ impl Grid {
         }
         notes.extend(b.without_span());
         notes.extend(last_lines(view));
-        let headings = (columns.iter())
-            .map(|c| c.heading(&[new, old], &names, time_unit))
-            .collect();
+        let headings = headings(&columns, &[new, old], view.output(), |c| {
+            c.heading(&[new, old], &names, time_unit)
+        });
         let participants = who.iter().map(|name| names.short(name)).collect();
         Grid {
             title: view.title.as_deref().map(str::to_owned),
@@ -1187,6 +1328,7 @@ impl Grid {
             mark: None,
             sides,
         }
+        .on_the_left()
     }
 
     /// A part of a sequence diagram of one recording, or of an accepted one and a new one.
@@ -1201,7 +1343,8 @@ impl Grid {
                 (columns, who, lines)
             }
             [side, ..] => {
-                let (columns, who) = (side.columns(), participants(&[side]));
+                let columns = with_ways(side.columns(), &[side]);
+                let who = participants(&[side]);
                 let lines = lines(side, &columns, &who, &names, window.usual);
                 let spans = spans(None, &side.measured(Some), (0, false), &side.labels);
                 (columns, who, (lines, spans))
@@ -1209,13 +1352,11 @@ impl Grid {
             [] => (Vec::new(), Vec::new(), (Vec::new(), Vec::new())),
         };
         let labels = sides[sides.len() - 1].labels.clone();
-        let headings = (columns.iter())
-            .map(|c| {
-                let is_after = *c == Column::After;
-                let labels = if is_after { &window.lengths } else { &labels };
-                c.heading(&recordings, &names, Some(labels.unit()))
-            })
-            .collect();
+        let headings = headings(&columns, &recordings, view.output(), |c| {
+            let is_after = *c == Column::After;
+            let labels = if is_after { &window.lengths } else { &labels };
+            c.heading(&recordings, &names, Some(labels.unit()))
+        });
         Grid {
             title: None,
             headings,
@@ -1230,6 +1371,7 @@ impl Grid {
             mark: None,
             sides: Sides::of(view),
         }
+        .on_the_left()
     }
 
     /// Whether rows have a sign in front, as some are gone or new.
@@ -1244,6 +1386,59 @@ impl Grid {
         } else {
             String::new()
         }
+    }
+
+    /// The position of the last column of each heading.
+    fn columns(&self) -> impl Iterator<Item = (usize, &Heading)> {
+        let mut next = 0;
+        self.headings.iter().map(move |heading| {
+            next += heading.columns;
+            (next - 1, heading)
+        })
+    }
+
+    /// How many columns there are.
+    pub(super) fn width(&self) -> usize {
+        self.headings.iter().map(|heading| heading.columns).sum()
+    }
+
+    /// Whether the last column `c` of a heading has the same as in the row above, so that it can stay empty. Rows that only one
+    /// recording has are always complete, and the first one after them as well.
+    fn is_repeated(&self, i: usize, (c, heading): (usize, &Heading)) -> bool {
+        let Some(before) = i.checked_sub(1).map(|i| &self.lines[i]) else {
+            return false;
+        };
+        let line = &self.lines[i];
+        // One that stays the same can also be the first of three, see `on_the_left`.
+        let end = |line: &Line| match &line.cells[c] {
+            Shown::Nothing if heading.columns > 1 => line.cells[c - 2].clone(),
+            cell => cell.clone(),
+        };
+        let moves = heading.columns > 1 && line.cells[c - 1] != Shown::Nothing;
+        heading.can_repeat
+            && !moves
+            && [before, line].iter().all(|line| line.mark == Mark::Same)
+            && match (end(before), end(line)) {
+                (Shown::Same(above), Shown::Same(cell)) => above.text == cell.text,
+                _ => false,
+            }
+    }
+
+    /// A value that stays the same is below the other ends. But if the column isn't on the right, it starts where all others do.
+    fn on_the_left(mut self) -> Self {
+        let mut next = 0;
+        for heading in &self.headings {
+            next += heading.columns;
+            if heading.columns == 1 || heading.is_right {
+                continue;
+            }
+            for line in &mut self.lines {
+                if line.cells[next - 2] == Shown::Nothing {
+                    line.cells.swap(next - 3, next - 1);
+                }
+            }
+        }
+        self
     }
 
     /// An image with the messages as arrows.
@@ -1272,31 +1467,24 @@ impl Grid {
             let row = |out: &mut String, cells: &[String]| {
                 let _ = writeln!(out, "| {} |", cells.join(" | "));
             };
-            let headings: Vec<String> = self.headings.iter().map(|h| markdown_text(h)).collect();
-            row(&mut out, &headings);
-            let _ = writeln!(out, "|{}", "---|".repeat(headings.len()));
-            for line in &self.lines {
-                let cells: Vec<String> = (line.cells.iter())
-                    .map(|cell| match cell {
-                        Shown::Nothing => String::new(),
-                        Shown::Same(cell) => markdown_text(&cell.text),
-                        Shown::Differs {
-                            old,
-                            new,
-                            tolerance,
-                            fails,
-                        } => {
-                            let tolerance = after(tolerance.as_deref(), *fails, false);
-                            let (old, new) = (markdown_text(old), markdown_text(new));
-                            if self.sides.are_named() {
-                                format!("{old} / {new}{tolerance}")
-                            } else {
-                                format!("~~{old}~~ **{new}**{tolerance}")
-                            }
-                        }
-                    })
-                    .collect();
-                row(&mut out, &cells);
+            let headings = self.headings.iter().map(|h| markdown_text(&h.text));
+            row(&mut out, &headings.collect::<Vec<_>>());
+            let lines = self
+                .headings
+                .iter()
+                .map(|h| if h.is_right { "---:|" } else { "---|" });
+            let _ = writeln!(out, "|{}", lines.collect::<String>());
+            for (i, line) in self.lines.iter().enumerate() {
+                let cells = self.columns().map(|(c, heading)| {
+                    if self.is_repeated(i, (c, heading)) {
+                        return String::new();
+                    }
+                    let parts = line.cells[c + 1 - heading.columns..=c].iter();
+                    let parts = parts.map(|cell| self.markdown_cell(cell));
+                    let parts: Vec<String> = parts.filter(|part| !part.is_empty()).collect();
+                    parts.join(" ")
+                });
+                row(&mut out, &cells.collect::<Vec<_>>());
             }
         }
         let plain = TermOptions::default();
@@ -1308,6 +1496,35 @@ impl Grid {
             let _ = writeln!(out, "\n{}", markdown_text(note));
         }
         out
+    }
+
+    fn markdown_cell(&self, cell: &Shown) -> String {
+        match cell {
+            Shown::Nothing => String::new(),
+            Shown::Same(cell) => {
+                // In a cell, no list and no heading can start.
+                let text = markdown_text(&cell.text);
+                let is_number = text.starts_with("\\-");
+                text[usize::from(is_number)..].to_owned()
+            }
+            Shown::Way { new, old, .. } => {
+                (new.as_ref().or(old.as_ref())).map_or_else(String::new, |way| way.text(false))
+            }
+            Shown::Differs {
+                old,
+                new,
+                tolerance,
+                fails,
+            } => {
+                let tolerance = after(tolerance.as_deref(), *fails, false);
+                let (old, new) = (markdown_text(old), markdown_text(new));
+                if self.sides.are_named() {
+                    format!("{old} / {new}{tolerance}")
+                } else {
+                    format!("~~{old}~~ **{new}**{tolerance}")
+                }
+            }
+        }
     }
 
     /// A complete HTML page.
@@ -1365,12 +1582,17 @@ impl Grid {
         for fold in self.folds() {
             out.extend(rows[next..fold.start].iter().map(String::as_str));
             let (count, what) = (fold.len(), self.what_is_in(&fold));
-            let columns = self.headings.len() + usize::from(self.has_signs());
+            let columns = self.width() + usize::from(self.has_signs());
             let _ = writeln!(
                 out,
                 "<tr class=\"fold\"><td colspan=\"{columns}\">⋯ {count} {what}</td></tr>"
             );
             next = fold.end;
+            // Nobody knows what is above it.
+            if let Some(row) = rows.get(next) {
+                out.push_str(&row.replacen("<tr", "<tr data-full", 1));
+                next += 1;
+            }
         }
         out.extend(rows[next..].iter().map(String::as_str));
         out + "</table>\n"
@@ -1385,7 +1607,12 @@ impl Grid {
             "<tr>"
         });
         for heading in &self.headings {
-            let _ = write!(out, "<th>{}</th>", html_text(heading));
+            let class = if heading.is_right { " class=\"n\"" } else { "" };
+            let span = match heading.columns {
+                1 => String::new(),
+                count => format!(" colspan=\"{count}\""),
+            };
+            let _ = write!(out, "<th{class}{span}>{}</th>", html_text(&heading.text));
         }
         out + "</tr>\n"
     }
@@ -1393,64 +1620,95 @@ impl Grid {
     /// The other rows, also those that are left out.
     pub(super) fn html_rows(&self) -> Vec<String> {
         let signs = self.has_signs();
-        let row = |line: &Line| {
-            let mut out = String::new();
-            out.push_str(match line.mark {
+        let row = |(i, line): (usize, &Line)| {
+            let mut out = String::from(match line.mark {
                 Mark::Same => "<tr>",
                 Mark::Gone => "<tr class=\"gone\">",
                 Mark::New => "<tr class=\"fresh\">",
             });
             if signs {
-                let _ = write!(
-                    out,
-                    "<td>{}</td>",
-                    html_text(self.sides.sign(line.mark).trim_end())
-                );
+                let sign = self.sides.sign(line.mark);
+                let _ = write!(out, "<td>{}</td>", html_text(sign.trim_end()));
             }
-            for cell in &line.cells {
-                let _ = match (cell, line.mark) {
-                    (Shown::Nothing, _) => write!(out, "<td></td>"),
-                    (Shown::Same(cell), Mark::Same) => {
-                        let class = if cell.data == Data::Start {
-                            " class=\"muted\""
-                        } else {
-                            ""
-                        };
-                        write!(out, "<td{class}>{}</td>", html_text(&cell.text))
-                    }
-                    (Shown::Same(cell), Mark::Gone) => {
-                        write!(out, "<td><del>{}</del></td>", html_text(&cell.text))
-                    }
-                    (Shown::Same(cell), Mark::New) => {
-                        write!(out, "<td><ins>{}</ins></td>", html_text(&cell.text))
-                    }
-                    (
-                        Shown::Differs {
-                            old,
-                            new,
-                            tolerance,
-                            fails,
-                        },
-                        _,
-                    ) => {
-                        let tolerance = (tolerance.as_ref()).map_or_else(String::new, |t| {
-                            format!(" <span class=\"muted\">{t}</span>")
-                        });
-                        let (old, new) = (html_text(old), html_text(new));
-                        let text = format!("<del>{old}</del> <ins>{new}</ins>{tolerance}");
-                        if *fails {
-                            write!(out, "<td><span class=\"fails\">{text}</span></td>")
-                        } else if self.sides.are_named() {
-                            write!(out, "<td class=\"agrees\">{text}</td>")
-                        } else {
-                            write!(out, "<td>{text}</td>")
-                        }
-                    }
-                };
+            for (c, heading) in self.columns() {
+                let is_repeated = self.is_repeated(i, (c, heading));
+                for cell in &line.cells[c + 1 - heading.columns..=c] {
+                    self.html_cell(&mut out, cell, line.mark, [heading.is_right, is_repeated]);
+                }
             }
             out + "</tr>\n"
         };
-        self.lines.iter().map(row).collect()
+        self.lines.iter().enumerate().map(row).collect()
+    }
+
+    fn html_cell(
+        &self,
+        out: &mut String,
+        cell: &Shown,
+        mark: Mark,
+        [is_right, is_repeated]: [bool; 2],
+    ) {
+        let is_start = matches!(cell, Shown::Same(cell) if cell.data == Data::Start);
+        let agrees = matches!(cell, Shown::Differs { fails: false, .. }) && self.sides.are_named();
+        let classes = [
+            (is_right, "n"),
+            (is_repeated, "repeated"),
+            (is_start && mark == Mark::Same, "muted"),
+            (agrees, "agrees"),
+            (matches!(cell, Shown::Way { .. }), "way"),
+        ];
+        let classes: Vec<&str> = (classes.into_iter())
+            .filter_map(|(is_it, class)| is_it.then_some(class))
+            .collect();
+        out.push_str("<td");
+        if !classes.is_empty() {
+            let _ = write!(out, " class=\"{}\"", classes.join(" "));
+        }
+        out.push('>');
+        let _ = match (cell, mark) {
+            (Shown::Nothing, _) => Ok(()),
+            (Shown::Same(cell), Mark::Same) => write!(out, "{}", html_text(&cell.text)),
+            (Shown::Same(cell), Mark::Gone) => {
+                write!(out, "<del>{}</del>", html_text(&cell.text))
+            }
+            (Shown::Same(cell), Mark::New) => write!(out, "<ins>{}</ins>", html_text(&cell.text)),
+            (Shown::Way { old, new, .. }, _) => {
+                let class = match (mark, old) {
+                    (Mark::Gone, _) => "gone",
+                    (Mark::New, _) | (_, Some(_)) => "fresh",
+                    _ => "both",
+                };
+                out.push_str("<svg width=\"92\" height=\"20\">");
+                for (way, class) in [(old, "gone"), (new, class)] {
+                    if let Some(way) = way {
+                        let d = way.path([0.0, 2.0], [92.0, 16.0]);
+                        let _ = write!(out, "<path class=\"{class}\" d=\"{d}\"/>");
+                    }
+                }
+                write!(out, "</svg>")
+            }
+            (
+                Shown::Differs {
+                    old,
+                    new,
+                    tolerance,
+                    fails,
+                },
+                _,
+            ) => {
+                let tolerance = (tolerance.as_ref()).map_or_else(String::new, |t| {
+                    format!(" <span class=\"muted\">{t}</span>")
+                });
+                let (old, new) = (html_text(old), html_text(new));
+                let text = format!("<del>{old}</del> <ins>{new}</ins>{tolerance}");
+                if *fails {
+                    write!(out, "<span class=\"fails\">{text}</span>")
+                } else {
+                    write!(out, "{text}")
+                }
+            }
+        };
+        out.push_str("</td>");
     }
 
     /// For the terminal. In a table of differences, only rows near one that differs.
@@ -1458,44 +1716,17 @@ impl Grid {
         let shown = self.shown_lines(opts.context, MAX_ROWS);
         let folds = gaps(&shown);
         let shown: Vec<usize> = (0..shown.len()).filter(|i| shown[*i]).collect();
-        let mut rows: Vec<Vec<(usize, String)>> = vec![
-            (self.headings.iter())
-                .map(|h| heading_text(h, opts))
-                .map(|h| (h.chars().count(), h))
-                .collect(),
-        ];
-        rows.extend(shown.iter().map(|&i| {
-            let line = &self.lines[i];
-            line.cells
-                .iter()
-                .map(|c| written(c, line.mark, opts))
-                .collect()
-        }));
-        let widths: Vec<usize> = (0..self.headings.len())
-            .map(|c| rows.iter().map(|row| row[c].0).max().unwrap_or(0))
-            .collect();
-        let format = |mark: &str, row: &[(usize, String)]| {
-            let mut out = String::from(mark);
-            for ((width, text), column) in row.iter().zip(&widths) {
-                out.push_str(text);
-                out.push_str(&" ".repeat(column - width + 2));
-            }
-            out
-        };
+        let cells = TextCells::new(self, &shown, &folds, opts);
         // Rows that are gone or new have a sign in front, as colors may be missing.
         let gap = if opts.ascii { ":" } else { "⋯" };
-        let mut rows = rows.into_iter();
-        let headings = rows.next().filter(|h| !h.is_empty());
-        let left: usize =
-            self.sign(Mark::Same).chars().count() + widths.iter().map(|w| w + 2).sum::<usize>();
+        let left = cells.width();
         let layout = Layout::terminal(
             self,
             opts.width
                 .saturating_sub(left + diagram::brackets_width(&self.spans, opts.ascii)),
         );
-        let lanes = (headings.iter())
-            .map(|h| format(&self.sign(Mark::Same), h) + &layout.heading(&self.lanes))
-            .map(|line| line.trim_end().to_owned())
+        let lanes = (cells.headings().into_iter())
+            .map(|line| (line + &layout.heading(&self.lanes)).trim_end().to_owned())
             .collect();
         let mut plots = Vec::new();
         // The line of each row that has its arrow.
@@ -1507,11 +1738,10 @@ impl Grid {
                 out.push(format!("{gap} {} {what}", fold.len()));
             }
         };
-        for &i in &shown {
+        for (n, &i) in shown.iter().enumerate() {
             skipped(&mut plots, i);
-            let row = rows.next().expect("one per shown line");
             let line = &self.lines[i];
-            let mut start = format(&self.sign(line.mark), &row);
+            let mut start = cells.row(n, line.mark);
             let arrow = line.arrow.as_ref();
             if line.is_late {
                 plots.extend(layout.pause(opts).map(|line| " ".repeat(left) + &line));
@@ -1649,6 +1879,95 @@ fn gaps(shown: &[bool]) -> Vec<Range<usize>> {
         .collect()
 }
 
+/// The cells of a table in the terminal, one column below the other.
+struct TextCells<'a> {
+    grid: &'a Grid,
+    opts: &'a TermOptions,
+    /// For each line that is shown, how wide its cells are, and what is in them.
+    rows: Vec<Vec<(usize, String)>>,
+    widths: Vec<usize>,
+}
+
+impl<'a> TextCells<'a> {
+    fn new(grid: &'a Grid, shown: &[usize], folds: &[Range<usize>], opts: &'a TermOptions) -> Self {
+        let mut is_after_gap = vec![false; grid.lines.len() + 1];
+        for fold in folds {
+            is_after_gap[fold.end] = true;
+        }
+        let rows = shown.iter().map(|&i| {
+            let line = &grid.lines[i];
+            let mut row: Vec<(usize, String)> = (line.cells.iter())
+                .map(|c| written(c, line.mark, opts))
+                .collect();
+            for (c, heading) in grid.columns() {
+                if !is_after_gap[i] && grid.is_repeated(i, (c, heading)) {
+                    row[c] = (0, String::new());
+                }
+            }
+            row
+        });
+        let rows: Vec<Vec<(usize, String)>> = rows.collect();
+        let widths = (0..grid.width())
+            .map(|c| rows.iter().map(|row| row[c].0).max().unwrap_or(0))
+            .collect();
+        let mut cells = Self {
+            grid,
+            opts,
+            rows,
+            widths,
+        };
+        for (c, heading) in grid.columns() {
+            let own = heading_text(&heading.text, opts).chars().count();
+            let more = own.saturating_sub(cells.width_of(c, heading));
+            cells.widths[c + 1 - heading.columns] += more;
+        }
+        cells
+    }
+
+    /// How wide the columns of a heading are, of which `c` is the last one.
+    fn width_of(&self, c: usize, heading: &Heading) -> usize {
+        let own = &self.widths[c + 1 - heading.columns..=c];
+        own.iter().sum::<usize>() + 2 * (heading.columns - 1)
+    }
+
+    /// How wide all of them are, with the sign in front.
+    fn width(&self) -> usize {
+        let sign = self.grid.sign(Mark::Same).chars().count();
+        sign + self.widths.iter().map(|width| width + 2).sum::<usize>()
+    }
+
+    fn headings(&self) -> Option<String> {
+        let mut out = self.grid.sign(Mark::Same);
+        for (c, heading) in self.grid.columns() {
+            let text = heading_text(&heading.text, self.opts);
+            let cell = (text.chars().count(), text.as_str());
+            push_aligned(&mut out, cell, self.width_of(c, heading), heading.is_right);
+        }
+        (!self.grid.headings.is_empty()).then_some(out)
+    }
+
+    /// The cells of the line that is shown at position `n`.
+    fn row(&self, n: usize, mark: Mark) -> String {
+        let mut out = self.grid.sign(mark);
+        for (c, heading) in self.grid.columns() {
+            for c in c + 1 - heading.columns..=c {
+                let (width, text) = &self.rows[n][c];
+                push_aligned(&mut out, (*width, text), self.widths[c], heading.is_right);
+            }
+        }
+        out
+    }
+}
+
+fn push_aligned(out: &mut String, (width, text): (usize, &str), room: usize, is_right: bool) {
+    let free = " ".repeat(room - width);
+    let _ = if is_right {
+        write!(out, "{free}{text}  ")
+    } else {
+        write!(out, "{text}{free}  ")
+    };
+}
+
 /// ` (±0.05)` after two values as plain text. There is no gray there, so a sign says if it is exceeded.
 fn after(tolerance: Option<&str>, fails: bool, ascii: bool) -> String {
     let Some(tolerance) = tolerance else {
@@ -1689,6 +2008,20 @@ fn written(cell: &Shown, mark: Mark, opts: &TermOptions) -> (usize, String) {
                 Mark::New => paint(&cell.text, second),
             };
             (width(&cell.text), text)
+        }
+        // There is room for one only.
+        (Shown::Way { old, new, .. }, mark) => {
+            let Some(way) = new.as_ref().or(old.as_ref()) else {
+                return (0, String::new());
+            };
+            let text = way.text(opts.ascii);
+            let text = match mark {
+                Mark::Gone => paint(&text, first),
+                Mark::New => paint(&text, second),
+                Mark::Same if old.is_some() => paint(&text, second),
+                Mark::Same => text,
+            };
+            (way::CHARS, text)
         }
         (
             Shown::Differs {
@@ -1738,8 +2071,11 @@ pub(super) const MARKDOWN_START: &str = "<!-- written by wavesnap -->";
 const CSS: &str = "\
 body{margin:12px;background:var(--ws-bg);color:var(--ws-fg);font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}\
 p{margin:4px 0}.muted,th{color:var(--ws-muted);font-weight:400}\
-table{border-collapse:collapse;margin:8px 0}th,td{text-align:left;padding:3px 20px 3px 8px;border-bottom:1px solid var(--ws-grid);white-space:pre}\
-th{border-color:var(--ws-muted)}\
+table{border-collapse:collapse;margin:8px 0}th,td{text-align:left;padding:3px 20px 3px 8px;border-top:1px solid var(--ws-grid);white-space:pre}\
+table{border-bottom:1px solid var(--ws-grid)}th{border-top:0;border-bottom:1px solid var(--ws-muted)}.n{text-align:right}\
+tr:not([data-full])>.repeated{border-top-color:transparent;color:transparent}tr:hover>.repeated{color:var(--ws-muted)!important}\
+.way{padding:0}td:has(+.way){padding-right:10px}.way svg{display:block}.way path{fill:none;stroke:var(--ws-same);stroke-width:1.5}\
+.way .gone{stroke:var(--ws-gone);stroke-dasharray:3 2}.way .fresh{stroke:var(--ws-fresh)}\
 del,ins{padding:1px 4px;border-radius:3px}del{color:var(--ws-gone)}\
 ins{color:var(--ws-fresh);font-weight:600;text-decoration:none}\
 .fails del{background:color-mix(in srgb,var(--ws-gone) 12%,transparent)}.fails ins{background:color-mix(in srgb,var(--ws-fresh) 12%,transparent)}\
@@ -1751,6 +2087,7 @@ tr.gone del,tr.fresh ins{padding:0;font-weight:400;text-decoration:none}\
 
 /// In addition, for two recordings with names.
 const NAMED: &str = "\
+.way .gone{stroke-dasharray:none}\
 del{text-decoration:none}.fails del,.fails ins,.gone,.fresh{background:var(--ws-outside)}\
 .agrees del,.agrees ins{color:var(--ws-same);font-weight:400}";
 
@@ -1809,7 +2146,15 @@ impl<'a> Compare<'a> {
     }
 
     /// What a row shows of two cells.
-    fn shown(&self, x: Option<&Cell>, y: Option<&Cell>, view: &View) -> Shown {
+    fn shown(&self, x: Option<&Cell>, y: Option<&Cell>, (view, scale): (&View, [f64; 2])) -> Shown {
+        let of_way = |cell: Option<&Cell>| match cell.map(|cell| &cell.data) {
+            Some(Data::Way(id, ticks)) => Some((*id, ticks.clone())),
+            _ => None,
+        };
+        match (of_way(x), of_way(y)) {
+            (None, None) => {}
+            (old, new) => return self.way(old, new, scale),
+        }
         let fails = !self.same(x, y);
         let mut differs = fails;
         let mut tolerance = None;
@@ -1841,7 +2186,89 @@ impl<'a> Compare<'a> {
                 fails,
             };
         }
-        only(y.cloned())
+        match y {
+            Some(cell) if cell.data != Data::Unknown => Shown::Same(cell.clone()),
+            _ => Shown::Nothing,
+        }
+    }
+
+    /// How a value changes during a row, if it does.
+    fn way(
+        &self,
+        old: Option<(SignalId, Range<Tick>)>,
+        new: Option<(SignalId, Range<Tick>)>,
+        scale: [f64; 2],
+    ) -> Shown {
+        let moves = |w: &Recording, (id, ticks): &(SignalId, Range<Tick>)| {
+            changes_in(w, *id, ticks).next().is_some()
+        };
+        if !old.iter().any(|old| moves(self.old, old))
+            && !new.iter().any(|new| moves(self.new, new))
+        {
+            return Shown::Nothing;
+        }
+        let fails =
+            (old.as_ref().zip(new.as_ref())).is_some_and(|(old, new)| !self.is_same_way(old, new));
+        let of =
+            |w: &Recording, (id, ticks): (SignalId, Range<Tick>)| Way::of(w, id, &ticks, scale);
+        let (old, new) = (
+            old.map(|old| of(self.old, old)),
+            new.map(|new| of(self.new, new)),
+        );
+        let is_one = |old: &Way, new: &Way| !fails && !old.looks_different(new);
+        match (old, new) {
+            (Some(old), Some(new)) if is_one(&old, &new) => Shown::Way {
+                old: None,
+                new: Some(new),
+                fails,
+            },
+            (old, new) => Shown::Way { old, new, fails },
+        }
+    }
+
+    /// Whether the values of two rows are the same at each of their ticks. If one takes longer, this is said elsewhere.
+    fn is_same_way(
+        &self,
+        (old_id, old): &(SignalId, Range<Tick>),
+        (new_id, new): &(SignalId, Range<Tick>),
+    ) -> bool {
+        let length = |ticks: &Range<Tick>| ticks.end.0 - ticks.start.0;
+        if length(old) != length(new) {
+            return true;
+        }
+        let after = |w, id, ticks: &Range<Tick>| {
+            let start = ticks.start.0;
+            changes_in(w, id, ticks)
+                .map(move |tick| tick.0 - start)
+                .collect::<Vec<u64>>()
+        };
+        let ticks = [after(self.old, *old_id, old), after(self.new, *new_id, new)].concat();
+        ticks.into_iter().all(|after| {
+            let (from, to) = (Tick(old.start.0 + after), Tick(new.start.0 + after));
+            self.same_values((*old_id, from), (*new_id, to))
+        })
+    }
+
+    /// Whether the value of a signal at a tick is the same as in the new recording at another one, within the tolerances.
+    fn same_values(
+        &self,
+        (old_id, from): (SignalId, Tick),
+        (new_id, to): (SignalId, Tick),
+    ) -> bool {
+        let (od, nd) = (self.old.decl(old_id), self.new.decl(new_id));
+        let a = self.old.value_at(old_id, from);
+        let b = self.new.value_at(new_id, to);
+        let tolerance = nd.tolerance.at(to);
+        let near = self.reach.as_ref().zip(self.back.as_ref());
+        let is_near = |(reach, back)| {
+            let near = Near {
+                expected: (reach, old_id),
+                actual: (back, new_id),
+            };
+            let are_there = from < self.old.end() && to < self.new.end();
+            are_there && near.allows(((from, a), od), ((to, b), nd), tolerance)
+        };
+        same_type(od, nd) && (same_value(a, od, b, nd, tolerance) || near.is_some_and(is_near))
     }
 
     /// Whether two cells show the same. Values may differ by the tolerance.
@@ -1852,25 +2279,13 @@ impl<'a> Compare<'a> {
             _ => return false,
         };
         match (&x.data, &y.data) {
-            (Data::Start, Data::Start) | (Data::Unknown, _) | (_, Data::Unknown) => true,
-            (Data::Value(old_id, from, old_more), Data::Value(new_id, to, new_more)) => {
-                let (od, nd) = (self.old.decl(*old_id), self.new.decl(*new_id));
-                let a = self.old.value_at(*old_id, *from);
-                let b = self.new.value_at(*new_id, *to);
-                // With a tolerance, further values may be noise.
-                let more = old_more == new_more || !nd.tolerance.is_zero();
-                let tolerance = nd.tolerance.at(*to);
-                let near = self.reach.as_ref().zip(self.back.as_ref());
-                let is_near = |(reach, back)| {
-                    let near = Near {
-                        expected: (reach, *old_id),
-                        actual: (back, *new_id),
-                    };
-                    let are_there = *from < self.old.end() && *to < self.new.end();
-                    are_there && near.allows(((*from, a), od), ((*to, b), nd), tolerance)
-                };
-                more && same_type(od, nd)
-                    && (same_value(a, od, b, nd, tolerance) || near.is_some_and(is_near))
+            // Of a way, the numbers and the duration are compared.
+            (Data::Start, Data::Start)
+            | (Data::Unknown, _)
+            | (_, Data::Unknown)
+            | (Data::Way(..), Data::Way(..)) => true,
+            (Data::Value(old, from, _), Data::Value(new, to, _)) => {
+                self.same_values((*old, *from), (*new, *to))
             }
             (Data::After(old), Data::After(new)) | (Data::Duration(old), Data::Duration(new)) => {
                 x.text == y.text || self.same_time(old, new)
@@ -1882,6 +2297,14 @@ impl<'a> Compare<'a> {
             _ => x == y,
         }
     }
+}
+
+/// The ticks at which a signal changes, after the first of `ticks`.
+fn changes_in(w: &Recording, id: SignalId, ticks: &Range<Tick>) -> impl Iterator<Item = Tick> {
+    let changes = w.trace(id).changes();
+    let first = changes.partition_point(|(tick, _)| *tick <= ticks.start);
+    let end = ticks.end;
+    (changes[first..].iter().map(|(tick, _)| *tick)).take_while(move |tick| *tick < end)
 }
 
 /// How many fields of the messages of two rows are the same.
@@ -1982,13 +2405,13 @@ mod tests {
             terminal(&grid),
             [
                 "Fill, heat, drain",
-                "@ [ms]  for [ms]    step   valve  heater",
-                "0       300         Idle   0      0",
-                "300     800 → 1000  Fill   1      0",
-                "1300    1000        Heat   0      1",
-                "2300    400         Drain  0      0 → 1",
-                "2700    700 → 500   Idle   0      0",
-                "3200    ■",
+                "@ [ms]    for [ms]  step   valve  heater",
+                "     0         300  Idle   0      0",
+                "   300  800 → 1000  Fill   1",
+                "  1300        1000  Heat   0      1",
+                "  2300         400  Drain         0 → 1",
+                "  2700   700 → 500  Idle          0",
+                "  3200           ■",
                 // Not in the table, so it is named here.
                 "level: differs 1100–1300 ms (by at most 4.0 l)",
             ]
@@ -2005,32 +2428,32 @@ mod tests {
             lines.remove(0);
             lines
         };
-        assert_eq!(lines(4, 6).last().unwrap(), "10        ■");
+        assert_eq!(lines(4, 6).last().unwrap(), "      10           ■");
         // A test that runs for a fixed time.
         assert_eq!(
             lines(5, 5),
             [
-                "0         4 → 5       A",
-                "5         6 → 5       B",
-                "10        ■"
+                "       0       4 → 5  A",
+                "       5       6 → 5  B",
+                "      10           ■"
             ]
         );
         // All of it is later.
         assert_eq!(
             lines(5, 6),
             [
-                "0         4 → 5       A",
-                "5         6           B",
-                "10 → 11   ■"
+                "       0       4 → 5  A",
+                "       5           6  B",
+                " 10 → 11           ■"
             ]
         );
         // The end alone is another one.
         assert_eq!(
             lines(4, 8),
             [
-                "0         4           A",
-                "4         6 → 8       B",
-                "10 → 12   ■"
+                "       0           4  A",
+                "       4       6 → 8  B",
+                " 10 → 12           ■"
             ]
         );
     }
@@ -2072,14 +2495,14 @@ mod tests {
         let only_start = View::of(Times(Row::start));
         assert_eq!(
             lines(&longer, &only_start),
-            ["0         A", "          B", "10 → 12   ■"]
+            ["       0  A", "          B", " 10 → 12  ■"]
         );
         assert_eq!(
             lines(&later, &only_start),
             [
-                "0         A",
+                "       0  A",
                 "          B",
-                "10 → 11   ■",
+                " 10 → 11  ■",
                 "step: differs tick 4"
             ]
         );
@@ -2091,14 +2514,14 @@ mod tests {
         }));
         assert_eq!(
             lines(&later, &some)[2..],
-            ["10 → 11   6         ■", "step: differs tick 4"]
+            [" 10 → 11         6  ■", "step: differs tick 4"]
         );
         // The last row doesn't say how long it lasts.
         let some = View::of(Times(|row| {
             row.start();
             row.duration();
         }));
-        assert_eq!(lines(&longer, &some)[2], "10 → 12   ■");
+        assert_eq!(lines(&longer, &some)[2], " 10 → 12           ■");
         // Not even when it starts: then the end has a line below.
         let first = View::of(Times(Row::duration));
         assert_eq!(
@@ -2164,10 +2587,10 @@ mod tests {
         assert_eq!(
             terminal(&grid(&old, &new, &View::of(Table::of(["on"])))),
             [
-                "@                for             on",
-                "0 ms             3 ticks → 3 ms  0",
-                "3 ms             8 ticks → 8 ms  1",
-                "tick 11 → 11 ms  ■",
+                "              @             for  on",
+                "           0 ms  3 ticks → 3 ms  0",
+                "           3 ms  8 ticks → 8 ms  1",
+                "tick 11 → 11 ms               ■",
                 "timebase: tick → cycle (1ms)",
             ]
         );
@@ -2200,20 +2623,20 @@ mod tests {
             terminal(&grid),
             [
                 "  @ [tick]  for [tick]  step",
-                "  0         1           A",
-                "- 1         1           B",
-                "+ 1         1           C",
-                "  2         1           D",
-                "  3         ■",
+                "         0           1  A",
+                "-        1           1  B",
+                "+        1           1  C",
+                "         2           1  D",
+                "         3           ■",
             ]
         );
         let html = grid.html();
-        assert!(html.contains("<tr class=\"gone\"><td>-</td><td><del>1</del></td>"));
-        assert!(html.contains("<tr class=\"fresh\"><td>+</td><td><ins>1</ins></td>"));
+        assert!(html.contains("<tr class=\"gone\"><td>-</td><td class=\"n\"><del>1</del></td>"));
+        assert!(html.contains("<tr class=\"fresh\"><td>+</td><td class=\"n\"><ins>1</ins></td>"));
         let colors = grid.terminal(&TermOptions::default().color(true));
         assert_eq!(
             colors.plots[1],
-            "- \x1b[31m1\x1b[0m         \x1b[31m1\x1b[0m           \x1b[31mB\x1b[0m"
+            "-        \x1b[31m1\x1b[0m           \x1b[31m1\x1b[0m  \x1b[31mB\x1b[0m"
         );
         let ascii = grid.terminal(&TermOptions::default().ascii(true));
         assert_eq!((ascii.lanes.len(), ascii.plots.len()), (1, 5));
@@ -2260,10 +2683,10 @@ mod tests {
         assert_eq!(
             terminal(&grid),
             [
-                "@ [tick]  n    n    n               remark",
-                "0         1 …  … 3  ███░░░░░░░ … 3",
-                "4         12   12   ██████████ 12   b",
-                "6         ■",
+                "@ [tick]                n  n at end  n              remark",
+                "       0  1  ⣀⣀⣀⣀⠤⠤⠤⠤   3         3  ███░░░░░░░ 3",
+                "       4               12        12  ██████████ 12  b",
+                "       6",
                 "shown in part: n",
             ]
         );
@@ -2330,12 +2753,11 @@ mod tests {
             text(&sent(&messages)),
             [
                 // The step changes before the next message.
-                "dt [tick]  step     b           a",
-                "1          Idle …   |<-- one ---|",
-                "3          Run      |--- two -->|",
-                "0                   |<- three --|",
-                "6                   +           +",
-                "shown in part: step",
+                "dt [tick]  step                  b           a",
+                "1          Idle  .....|..  Run   |<-- one ---|",
+                "3          Run                   |--- two -->|",
+                "0                                |<- three --|",
+                "6                                +           +",
                 "not shown: 1 message",
             ]
         );
@@ -2343,7 +2765,7 @@ mod tests {
         more.push((6, "c", "a", "elsewhere"));
         assert_eq!(text(&sent(&more)).last().unwrap(), "not shown: 2 messages");
         // All of them have an arrow.
-        assert_eq!(text(&sent(&messages[..3])).len(), 6);
+        assert_eq!(text(&sent(&messages[..3])).len(), 5);
         // A text lists them instead.
         let table = Grid::of_recording(&sent(&messages), &View::of(Table::of(["step"])));
         assert_eq!(table.notes[0], "1 tick  a -> b: one");
@@ -2481,10 +2903,10 @@ mod tests {
         assert_eq!(
             rows(&["p", "step"]),
             [
-                "@ [tick]  for [tick]  p                   step",
-                "0         2           1.0 → 1.1 (±0.5)    0",
-                "2         2           1.0 → 1.3 … (±0.5)  1",
-                "4         ■",
+                "@ [tick]  for [tick]                                             p  step",
+                "       0           2                              1.0 → 1.1 (±0.5)     0",
+                "       2           2  1.0 → 1.3 (±0.5)  ⠉⠉⠉⠉⣀⣀⣀⣀               1.0     1",
+                "       4           ■",
                 "p: differs within the tolerance (by at most 0.3)",
             ]
         );
@@ -2516,7 +2938,7 @@ mod tests {
         let ascii = failing.terminal(&TermOptions::default().ascii(true)).plots;
         assert!(ascii[0].contains("2.00 -> 2.06 (+-0.05) !  1"), "{ascii:?}");
         let html = failing.html();
-        let cell = "<td><span class=\"fails\"><del>2.00</del> <ins>2.06</ins> \
+        let cell = "<td class=\"n\"><span class=\"fails\"><del>2.00</del> <ins>2.06</ins> \
                     <span class=\"muted\">(±0.05)</span></span></td>";
         assert!(
             html.contains(cell) && html.contains("</span> fails</span></p>"),
@@ -2560,9 +2982,9 @@ mod tests {
         assert_eq!(
             lines[1..],
             [
-                "0         3           1     1.00                 0",
-                "3         1           2     2.00 → 2.04 (±0.05)  1 → 0",
-                "4         ■",
+                "       0           3     1                 1.00  0",
+                "       3           1     2  2.00 → 2.04 (±0.05)  1 → 0",
+                "       4           ■",
                 "p: differs within the tolerance (by at most 0.04)",
             ]
         );
@@ -2648,7 +3070,7 @@ mod tests {
         let grid = Grid::of_recording(&count(&[14], 0), &View::of(Shifted));
         assert_eq!(terminal(&grid), ["n", "████░░░░░░ 14"], "from low to high");
         let real = Kind::Real { prec: 2 };
-        assert_eq!(number(&real, &Value::Real(150)), Some(1.5));
+        assert_eq!(way::number(&real, &Value::Real(150)), Some(1.5));
     }
 
     #[test]
@@ -2666,20 +3088,23 @@ mod tests {
         let view = View::of(Table::of(["n", "x"]));
         let whole = terminal(&Grid::of_recording(&record(None), &view));
         assert_eq!(whole.len(), 1 + MAX_ROWS + 2);
-        assert_eq!(whole[whole.len() - 2..], ["⋯ 50 more rows", "150       ■"]);
+        assert_eq!(
+            whole[whole.len() - 2..],
+            ["⋯ 50 more rows", "     150           ■"]
+        );
         let near = terminal(&grid(&record(None), &record(Some(70)), &view));
         assert_eq!(
             near,
             [
-                "@ [tick]  for [tick]  n   x",
+                "@ [tick]  for [tick]   n  x",
                 "⋯ 68 unchanged rows",
-                "68        1           68  0",
-                "69        1           69  0",
-                "70        1           70  0 → 1",
-                "71        1           71  0",
-                "72        1           72  0",
+                "      68           1  68  0",
+                "      69           1  69",
+                "      70           1  70  0 → 1",
+                "      71           1  71  0",
+                "      72           1  72",
                 "⋯ 77 unchanged rows",
-                "150       ■",
+                "     150           ■",
             ]
         );
         let all = TermOptions::default().context(true);
@@ -2695,11 +3120,104 @@ mod tests {
             near[..3],
             [
                 "@ [tick]  for [tick]  n  x",
-                "0         1           0  0",
-                "1         1           1  0"
+                "       0           1  0  0",
+                "       1           1  1"
             ],
             "a single row isn't left out"
         );
+    }
+
+    /// An axis moves to a position in each step, and then stands still for a while.
+    fn steps(target: f64, tolerance: f64) -> Recording {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let (step, done) = (rec.text("step"), rec.bool("done"));
+        let position = rec.real("position", 1);
+        rec.unit(position, "mm");
+        rec.tolerance(position, tolerance);
+        for t in 0..40_u32 {
+            rec.tick(t.into());
+            rec.set(step, ["start", "move", "wait", "stop"][t as usize / 10]);
+            rec.set(done, t >= 20);
+            rec.set(
+                position,
+                f64::from(t.saturating_sub(10).min(10)) * target / 10.0,
+            );
+        }
+        rec.finish()
+    }
+
+    #[test]
+    fn a_value_has_its_way_and_repeated_ones_are_empty() {
+        let view = View::of(Table::of(["step", "done", "position"]));
+        let (old, new) = (steps(8.0, 0.5), steps(9.0, 0.5));
+        let alone = Grid::of_recording(&old, &view);
+        assert_eq!(
+            terminal(&alone),
+            [
+                "@ [tick]  for [tick]  step   done       position [mm]",
+                "       0          10  start  0                    0.0",
+                "      10          10  move         0.0  ⣀⣠⠤⠤⠒⠒⠒⠋  7.2",
+                "      20          10  wait   1                    8.0",
+                "      30          10  stop",
+                "      40           ■",
+            ]
+        );
+        let markdown = alone.markdown();
+        assert!(markdown.contains("|---:|---:|---|---|---:|"), "{markdown}");
+        assert!(markdown.contains("| 20 | 10 | wait | 1 | 8.0 |\n| 30 | 10 | stop |  |  |\n"));
+
+        let grid = grid(&old, &new, &view);
+        let rows = grid.html_rows();
+        // Those of a value that moves are one below the other.
+        assert!(rows[1].contains("<td class=\"n\">0.0</td><td class=\"n way\"><svg"));
+        let (_, end) = rows[1].split_once("</svg>").unwrap();
+        assert!(end.starts_with(
+            "</td><td class=\"n\"><span class=\"fails\"><del>7.2</del> <ins>8.1</ins>"
+        ));
+        assert!(
+            rows[1].contains("<path class=\"gone\"") && rows[1].contains("<path class=\"fresh\"")
+        );
+        // What repeats can still be read with the mouse, but what differs is always there.
+        assert!(
+            rows[3].contains("<td class=\"repeated\">1</td>") && rows[3].contains("<del>8.0</del>")
+        );
+        assert!(
+            grid.html_headings()
+                .contains("<th class=\"n\" colspan=\"3\">position [mm]</th>")
+        );
+    }
+
+    /// Both ends are the same, but not what is in between.
+    #[test]
+    fn a_way_can_differ_by_itself() {
+        let record = |peak: f64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let (step, x) = (rec.text("step"), rec.real("x", 0));
+            rec.tolerance(x, 1.0);
+            for t in 0..20 {
+                rec.tick(t);
+                rec.set(step, if t < 10 { "up" } else { "down" });
+                rec.set(x, if t == 5 { peak } else { 0.0 });
+            }
+            rec.finish()
+        };
+        let view = View::of(Table::of(["step", "x"]));
+        let way = |peak| {
+            let grid = grid(&record(9.0), &record(peak), &view);
+            (grid.lines[0].cells[4].clone(), grid.lines[0].differs())
+        };
+        assert!(matches!(
+            way(5.0),
+            (
+                Shown::Way {
+                    old: Some(_),
+                    fails: true,
+                    ..
+                },
+                true
+            )
+        ));
+        assert!(matches!(way(8.0), (Shown::Way { fails: false, .. }, false)));
     }
 
     /// Images and pages show the same rows as the terminal, as long as it has room for them.
@@ -2728,8 +3246,8 @@ mod tests {
         assert_eq!(folds(&[10, 17], 0, &view).0, [0..8, 20..40]);
         assert_eq!(folds(&[10, 18], 0, &view).0, [0..8, 13..16, 21..40]);
         // If nothing differs, one wants to see all of it.
-        assert_eq!(folds(&[], 0, &view).0, []);
-        assert_eq!(folds(&[10], 1, &view).0, []);
+        assert_eq!(folds(&[], 0, &view).0.len(), 0);
+        assert_eq!(folds(&[10], 1, &view).0.len(), 0);
         let named = view.clone().comparing(["a", "b"], Vec::new());
         let agree = "rows agree".to_owned();
         assert_eq!(folds(&[10], 0, &named), (vec![0..8, 13..40], agree));
@@ -2815,7 +3333,7 @@ mod tests {
             for signal in &d.signals {
                 let start = format!("{}: ", signal.path);
                 let named = grid.notes.iter().any(|n| n.starts_with(&start));
-                let heading = |h: &String| h.split(' ').next() == Some(signal.path.as_str());
+                let heading = |h: &Heading| h.text.split(' ').next() == Some(signal.path.as_str());
                 prop_assert!(named || (marked && grid.headings.iter().any(heading)), "{}", signal.path);
             }
             if !d.is_empty() {
@@ -2839,7 +3357,7 @@ mod tests {
             let grid = Grid::of_recording(&w, &view);
             for decl in w.signals() {
                 let path = decl.path.as_str();
-                let heading = |h: &String| h.split(' ').next() == Some(path);
+                let heading = |h: &Heading| h.text.split(' ').next() == Some(path);
                 let named = |n: &String| {
                     n.split([' ', ',', ':']).any(|word| word == path)
                 };

@@ -265,6 +265,11 @@ pictures are coarser, and because you can search and copy text.
 **Nothing is moved to make it fit.** Values are always compared at the same time, or at the same position. If something is late, you see two edges
 next to each other.
 
+**A cell of a table that would only repeat the one above it is empty.** So one sees at once what changes. Where there can be
+lines, there is none between the two, and a state is one tall cell for as long as it lasts. What differs is never left out, and
+rows that are gone or new are complete, as are the rows after them. A value that changes within a row has a small curve between
+its values at the start and at the end. All curves of a signal have the same scale.
+
 **Diagrams and tables only show what is near a difference.** A test can send thousands of messages, and nobody would find the one
 that is wrong. So two rows stay before and after each difference, and a gray band stands for the others, as in `git diff`. It says
 how many there are. This isn't done for one or two rows, as it would save nothing. A recording that one accepts, or two recordings

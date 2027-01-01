@@ -1264,7 +1264,7 @@ mod tests {
         for part in [
             "counting",
             "@ [tick]  for [tick]",
-            "│10        1 ",
+            "│      10           1  10 ",
             "1 → 0",
             "0 → 1",
             "⋯ 8 unchanged rows",

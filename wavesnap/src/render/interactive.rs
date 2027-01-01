@@ -215,6 +215,10 @@ fn folds(grid: &Grid) -> String {
 fn table(grid: &Grid) -> String {
     Object::new()
         .with("headings", string(&grid.html_headings()))
+        .with(
+            "columns",
+            (grid.width() + usize::from(grid.has_signs())).to_string(),
+        )
         .with("rows", list(grid.html_rows().iter().map(|row| string(row))))
         .with("folds", folds(grid))
         .end()

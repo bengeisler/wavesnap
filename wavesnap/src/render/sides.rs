@@ -302,15 +302,15 @@ mod tests {
             lines,
             [
                 "measured / simulated",
-                "@ [ms]  for [ms]         state  speed",
-                "0       100 / 110 (±10)  Off    0",
-                "110     300 / 290 (±10)  On     … 100 / … 140 (±2) ✗",
-                "400     ■",
+                "@ [ms]         for [ms]  state      speed at end",
+                "     0  100 / 110 (±10)  Off                   0",
+                "   110  300 / 290 (±10)  On     100 / 140 (±2) ✗",
+                "   400                ■",
             ]
         );
         let page = document_diff(&old, &new, &d, &view).text;
-        assert!(page.contains("<td class=\"agrees\"><del>100</del> <ins>110</ins>"));
-        assert!(page.contains("<span class=\"fails\"><del>… 100</del> <ins>… 140</ins> "));
+        assert!(page.contains("<td class=\"n agrees\"><del>100</del> <ins>110</ins>"));
+        assert!(page.contains("<span class=\"fails\"><del>100</del> <ins>140</ins> "));
         let (good, d) = (motor(101, 1), diff(&old, &motor(101, 1)));
         let markdown = document_agreeing(&old, &good, &d, &view);
         assert_eq!(markdown.extension, "md");

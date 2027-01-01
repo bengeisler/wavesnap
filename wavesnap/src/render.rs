@@ -113,6 +113,7 @@ mod svg;
 mod table;
 mod term;
 mod traffic;
+mod way;
 mod x_axis;
 
 use std::io::IsTerminal;
@@ -597,7 +598,7 @@ impl Document {
 /// <!-- written by wavesnap -->
 ///
 /// | @ \\[tick\\] | for \\[tick\\] | pump.on |
-/// |---|---|---|
+/// |---:|---:|---|
 /// | 0 | 3 | 0 |
 /// | 3 | 1 | 1 |
 /// | 4 | ■ |  |
