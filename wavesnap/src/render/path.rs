@@ -611,6 +611,48 @@ mod tests {
         vec![(number(root, " width"), number(root, " height"))]
     }
 
+    /// A motor gets faster and slower again, so the limit ends where it starts: at the edge, where there is little room.
+    #[test]
+    fn the_name_of_a_reference_is_not_on_its_line() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let (speed, torque) = (rec.real("speed", 1), rec.real("torque", 1));
+        let limit = rec.real("torque_limit", 1);
+        for t in 0..=200_u32 {
+            let now = 400.0 - 4.0 * (f64::from(t) - 100.0).abs();
+            rec.tick(t.into());
+            rec.set(speed, now);
+            rec.set(torque, if t < 100 { 36.0 } else { 24.0 });
+            rec.set(limit, 140.0 - now * 0.12);
+        }
+        let plot = XyPlot::of("speed", "torque")
+            .reference("torque_limit")
+            .range_x(-50.0, 450.0)
+            .range_y(-20.0, 150.0);
+        let svg = document(&rec.finish(), &View::of(plot)).text;
+        let numbers = |text: &str| -> Vec<f64> {
+            let parts = text.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'));
+            parts.filter_map(|part| part.parse().ok()).collect()
+        };
+        let (before, _) = svg.split_once(">torque_limit</text>").unwrap();
+        let (_, at) = before.rsplit_once("translate(").unwrap();
+        let (place, text) = at.split_once(')').unwrap();
+        let (place, text) = (numbers(place), numbers(text));
+        let (x, base) = (place[0] + text[0], place[1] + text[1]);
+        let (_, line) = svg
+            .split_once("<path class=\"path reference\" d=\"")
+            .unwrap();
+        let line = numbers(line.split('"').next().unwrap());
+        for ends in line.as_chunks::<2>().0.windows(2) {
+            for step in 0..=50 {
+                let part = f64::from(step) / 50.0;
+                let at = |k: usize| ends[0][k] + part * (ends[1][k] - ends[0][k]);
+                let is_in =
+                    (x..x + 12.0 * 7.2).contains(&at(0)) && (base - 9.0..base).contains(&at(1));
+                assert!(!is_in, "{x} {base}: {} {}", at(0), at(1));
+            }
+        }
+    }
+
     #[test]
     fn what_a_recording_shows() {
         let w = ellipse([40.0, 20.0], |part| part);

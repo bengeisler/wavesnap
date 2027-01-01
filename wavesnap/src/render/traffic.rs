@@ -1127,6 +1127,25 @@ mod tests {
         );
     }
 
+    /// They stand in the same order in all diagrams, whoever sends first there.
+    #[test]
+    fn participants_keep_their_order_in_parts() {
+        let w = polled(60, |i| (40..44).contains(&i), 2);
+        for order in [["plc", "drive0", "drive1"], ["drive1", "drive0", "plc"]] {
+            let view = View::of(SequenceDiagram::of(order));
+            let text = terminal(&w, &view, &TermOptions::default());
+            let (_, part) = text.split_once("\nA  ").unwrap();
+            let head = part.lines().next().unwrap();
+            let here: Vec<&str> = order
+                .into_iter()
+                .filter(|name| head.contains(name))
+                .collect();
+            assert!(here.len() > 1, "{text}");
+            let places: Vec<_> = here.iter().map(|name| head.find(name)).collect();
+            assert!(places.is_sorted(), "{order:?}: {head}");
+        }
+    }
+
     #[test]
     fn few_or_irregular_messages_have_an_arrow_each() {
         let traffic = |w: &Recording| Traffic::of(None, w, &view()).is_some();

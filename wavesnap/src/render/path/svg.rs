@@ -208,11 +208,13 @@ impl Path<'_> {
     fn texts(&self, body: &mut String, around: &Around, detail: Detail) -> Vec<String> {
         let mut room = Room::new(self);
         for (i, reference) in self.y.references.iter().enumerate() {
-            let lines = self.lines.iter().filter(|line| line.reference == Some(i));
-            let end = lines.filter_map(|line| line.points.last()).next_back();
-            if let Some(end) = end {
-                let name = reference.name_for(&self.y);
-                room.write(body, *end, name, detail);
+            let mut lines = self.lines.iter().filter(|line| line.reference == Some(i));
+            if let Some(line) = lines.next_back() {
+                let last = line.points.len().saturating_sub(1);
+                // At its end, or where there is more room.
+                let places = [4, 0, 3, 1, 2].map(|k| line.points.get(last * k / 4).copied());
+                let places: Vec<Point> = places.into_iter().flatten().collect();
+                room.write(body, &places, reference.name_for(&self.y), detail);
             }
         }
         let start = self.start();
@@ -220,7 +222,7 @@ impl Path<'_> {
             room.dots.push(place.1);
         }
         if let Some(start) = start {
-            room.write(body, start, "start", detail);
+            room.write(body, &[start], "start", detail);
             detail.at(body, start, r#"<circle class="start" r="3.5"/>"#);
         }
         let mut rest = Vec::new();
@@ -306,20 +308,22 @@ impl Room {
         self.dots.push((left + width, base - 4.0));
     }
 
-    /// Writes a text where it covers the least.
-    fn write(&mut self, body: &mut String, place: Point, label: &str, detail: Detail) {
-        let (x, y) = place;
+    /// Writes a text next to the first of these places where it covers the least.
+    fn write(&mut self, body: &mut String, places: &[Point], label: &str, detail: Detail) {
         let width = chars(label);
-        let corners = [
-            (x + 8.0, y - 8.0),
-            (x + 8.0, y + FONT + 6.0),
-            (x - 8.0 - width, y - 8.0),
-            (x - 8.0 - width, y + FONT + 6.0),
-        ];
-        let best = corners
-            .into_iter()
-            .min_by_key(|corner| self.hits(*corner, width));
-        if let Some(corner) = best {
+        let corners = |&(x, y): &Point| {
+            [
+                (x + 8.0, y - 8.0),
+                (x + 8.0, y + FONT + 6.0),
+                (x - 8.0 - width, y - 8.0),
+                (x - 8.0 - width, y + FONT + 6.0),
+            ]
+            .map(|corner| ((x, y), corner))
+        };
+        let best =
+            (places.iter().flat_map(corners)).min_by_key(|(_, corner)| self.hits(*corner, width));
+        if let Some((place, corner)) = best {
+            let (x, y) = place;
             let mut own = String::new();
             text(&mut own, corner.0 - x, corner.1 - y, "muted", label);
             detail.at(body, place, &own);
