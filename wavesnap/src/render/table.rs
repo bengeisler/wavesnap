@@ -2084,7 +2084,7 @@ body{margin:12px;background:var(--ws-bg);color:var(--ws-fg);font:13px/1.5 ui-mon
 p{margin:4px 0}.muted,th{color:var(--ws-muted);font-weight:400}\
 table{border-collapse:collapse;margin:8px 0}th,td{text-align:left;padding:3px 20px 3px 8px;border-top:1px solid var(--ws-grid);white-space:pre}\
 table{border-bottom:1px solid var(--ws-grid)}th{border-top:0;border-bottom:1px solid var(--ws-muted)}.n{text-align:right}\
-tr:not([data-full])>.repeated{border-top-color:transparent;color:transparent}tr:hover>.repeated{color:var(--ws-muted)!important}\
+tr:not([data-full])>.repeated{border-top-color:transparent;color:transparent}\
 .way{padding:0}td:has(+.way){padding-right:10px}.way svg{display:block}.way path{fill:none;stroke:var(--ws-same);stroke-width:1.5}\
 .way .gone{stroke:var(--ws-gone);stroke-dasharray:3 2}.way .fresh{stroke:var(--ws-fresh)}\
 del,ins{padding:1px 4px;border-radius:3px}del{color:var(--ws-gone)}\
@@ -3189,7 +3189,7 @@ mod tests {
         assert!(
             rows[1].contains("<path class=\"gone\"") && rows[1].contains("<path class=\"fresh\"")
         );
-        // What repeats can still be read with the mouse, but what differs is always there.
+        // The page needs the value of a repeated cell, and what differs is always there.
         assert!(
             rows[3].contains("<td class=\"repeated\">1</td>") && rows[3].contains("<del>8.0</del>")
         );

@@ -47,6 +47,7 @@ class Snapshot {
     Object.assign(this, entry);
     this.index = index;
     this.plots = [];
+    this.rows = [];
     this.section = element("section");
     this.section.id = this.id;
     this.names = this.picture?.names ?? null;
@@ -107,6 +108,7 @@ class Snapshot {
     if (!this.body.clientWidth) return;
     if (this.picture?.kind === "curves") this.drawCurves();
     else if (!this.body.firstChild) this.fillStill();
+    for (const rows of this.rows) rows.fit();
     this.elsewhere?.draw(this.body.clientWidth);
   }
 
@@ -210,6 +212,7 @@ class Snapshot {
   /** A diagram or a table, twice for Split: once without what is new, and once without what is gone. */
   makeStills(content) {
     const rows = new Rows(content);
+    this.rows.push(rows);
     const sides = ["old", "new"].map((side) => element("div", `still ${side}`, rows.makePicture()));
     const [old, now] = sides;
     old.addEventListener("scroll", () => (now.scrollLeft = old.scrollLeft));
@@ -340,8 +343,14 @@ class Rows {
     if (way === "down") fold.from += STEP;
     if (way === "all") this.folds = this.folds.filter((other) => other !== fold);
     for (const each of this.holders) this.fill(each);
+    this.fit();
     if (way !== "all") scrollBy(0, at() - before);
     if (hasKeys) $(`[data-fold="${this.folds.indexOf(fold)}"]`, holder)?.focus({ preventScroll: true });
+  }
+
+  /** Only what is too wide scrolls on its own, as nothing can stay at the top of the window then. */
+  fit() {
+    for (const { parentElement: still } of this.holders) still?.classList.toggle("wide", still.scrollWidth > still.clientWidth);
   }
 
   /** What one can do with a gap: `[way, text, explanation]`. */
@@ -384,6 +393,7 @@ class Rows {
     this.walk(row, gap);
     holder.innerHTML = `<table>${out.join("")}</table>`;
     pairValues(holder);
+    joinRepeated(holder);
   }
 
   /** The same as the image, but with rows that can move. */
@@ -440,6 +450,31 @@ function pairValues(table) {
     const pair = element("span", "pair");
     old.before(pair);
     pair.append(old, now);
+  }
+}
+
+/** Cells that only repeat the value above become one tall cell, so that its value can stay in the window. */
+function joinRepeated(table) {
+  let above = [];
+  for (const row of table.querySelectorAll("tr")) {
+    if (row.classList.contains("fold")) above = [];
+    const isFull = row.dataset.full !== undefined;
+    for (const [i, cell] of [...row.cells].entries()) {
+      const first = above[i];
+      // Next to a value that changes within a row, there are also empty ones.
+      const isSame = !isFull && cell.matches(".repeated") && cell.textContent && first?.textContent === cell.textContent;
+      if (!isSame) {
+        above[i] = cell;
+        continue;
+      }
+      if (first.rowSpan === 1) {
+        const value = element("div", "stays");
+        value.append(...first.childNodes);
+        first.append(value);
+      }
+      first.rowSpan++;
+      cell.remove();
+    }
   }
 }
 
