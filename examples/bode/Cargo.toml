@@ -1,0 +1,15 @@
+[package]
+name = "bode"
+version = "0.0.0"
+description = "A Bode plot as a representation of your own for wavesnap"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dev-dependencies]
+wavesnap = { path = "../../wavesnap" }
+
+[lints]
+workspace = true

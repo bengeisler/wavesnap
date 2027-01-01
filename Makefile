@@ -35,4 +35,4 @@ deny: ## Check advisories, licenses and sources (needs cargo-deny)
 # wavesnap with the same version that it keeps in ~/.cargo. `cargo clean` removes the directories.
 package: ## Build the crates as crates.io would get them, without publishing
 	mkdir -p target
-	cargo package --workspace --exclude servo --allow-dirty --target-dir "$$(mktemp -d target/package-XXXXXX)"
+	cargo package --workspace --exclude bode --exclude servo --allow-dirty --target-dir "$$(mktemp -d target/package-XXXXXX)"

@@ -152,6 +152,10 @@ where does a new row start, and what does the row show?
 A representation only names the signals and messages. wavesnap reads the values and writes them, marks what has changed, and
 lists what isn't shown. So a bad representation can be confusing, but it can't be wrong.
 
+**The x-axis can be a signal instead of the time**, such as the frequency in the [Bode plot](../examples/bode). The recording
+stays the same: it still has ticks, and only their labels are different. So comparing, markers and close-ups work as before.
+Each tick is equally wide. If the axis were to scale, points of a measurement could be too close to each other to see them.
+
 **It is either a table or a drawing**, and never changes between the two, because the type of the file depends on it. A table
 is a Markdown file: GitHub shows it well, and you can read its changes. Its differences are a web page, because Markdown has no
 colors. This page only exists while a recording waits for a review.

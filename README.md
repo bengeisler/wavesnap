@@ -156,6 +156,8 @@ The [servo example](examples/servo) goes through all of this, with pictures:
 - review everything in the browser
 - check in CI whether a branch has weakened a test
 
+The [Bode plot](examples/bode) shows how to write a plot of your own, if none of the included pictures fits.
+
 The [small examples](https://docs.rs/wavesnap/latest/wavesnap/examples/) show one thing each, such as timers, a PID
 controller or SPI.
 

@@ -281,6 +281,8 @@ position: differs 150–1676 ms (by at most 71.2 mm)
 The `✗` marks a position that is off by more than the tolerance. An `…` in front of a position means that it was still
 changing during the step.
 
+You can write your own plots as well. The [Bode plot](../bode) shows how.
+
 ## Find small differences in long recordings
 
 This test records everything from power-on to standstill. The brake opens too early again, but next to a movement of
