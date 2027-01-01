@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::ops::Range;
+use std::rc::Rc;
 
 use super::diagram::{self, Arrow, Item, Layout, Tone, brackets};
 use super::log::Entry;
@@ -14,6 +15,7 @@ use super::plot::{
 use super::spans::{Measured, Span, spans};
 use super::summary::{Visible, summary, within_tolerance};
 use super::svg::{DARK, LIGHT};
+use super::x_axis::XAxis;
 use super::{Drawing, TermOptions};
 use crate::align::{Pair, align};
 use crate::diff::{Diff, LogDiff, MessageDiff, field_tolerance, same_value};
@@ -69,7 +71,6 @@ impl Column {
             Block::Bar { signal, .. } => Self::Bar(signal.clone()),
             Block::Note { name, .. } => Self::Note(name.clone()),
             Block::Curve(_)
-            | Block::Axis(_)
             | Block::Annotation(_)
             | Block::Arrow(_)
             | Block::Log(_)
@@ -321,7 +322,8 @@ impl<'a> Side<'a> {
         Side {
             w,
             view,
-            labels: TimeLabels::new(w.timebase(), end),
+            labels: TimeLabels::new(w.timebase(), end)
+                .along(XAxis::of(None, w, |decl| decl.path.to_string()).map(Rc::new)),
             lengths: TimeLabels::new(w.timebase(), end),
             with_unit: false,
             rows,
@@ -528,7 +530,12 @@ impl<'a> Side<'a> {
                         })
                     }
                     Column::After if row.blocks.iter().any(has) => Some(Cell {
-                        text: self.length(row.after.unwrap_or(0)),
+                        text: match row.after.unwrap_or(0) {
+                            after if self.labels.axis.is_some() => {
+                                self.way(&(Tick(row.ticks.start.0 - after)..row.ticks.start))
+                            }
+                            after => self.length(after),
+                        },
                         data: Data::After,
                     }),
                     _ if Some(i) == symbol => Some(Cell {
@@ -557,6 +564,10 @@ impl<'a> Side<'a> {
                 data: Data::Start,
             },
             Block::After => match row.after {
+                Some(after) if self.labels.axis.is_some() => Cell {
+                    text: self.way(&(Tick(ticks.start.0 - after)..ticks.start)),
+                    data: Data::After,
+                },
                 Some(after) if !self.with_unit => Cell {
                     text: self.lengths.label(Tick(after)),
                     data: Data::After,
@@ -571,7 +582,7 @@ impl<'a> Side<'a> {
                 },
             },
             Block::Duration => Cell {
-                text: self.length(ticks.end.0 - ticks.start.0),
+                text: self.way(ticks),
                 data: Data::Duration,
             },
             Block::Value(signal) => self.value(signal, ticks, false, |value, partial| {
@@ -600,7 +611,6 @@ impl<'a> Side<'a> {
             }
             Block::Note { text: note, .. } => text(note.to_string()),
             Block::Curve(_)
-            | Block::Axis(_)
             | Block::Annotation(_)
             | Block::Arrow(_)
             | Block::Log(_)
@@ -608,6 +618,11 @@ impl<'a> Side<'a> {
             | Block::Span(..)
             | Block::Participants(_) => text(String::new()),
         }
+    }
+
+    fn way(&self, ticks: &Range<Tick>) -> String {
+        let [with_unit, without] = self.labels.way(ticks);
+        if self.with_unit { with_unit } else { without }
     }
 
     fn length(&self, ticks: u64) -> String {

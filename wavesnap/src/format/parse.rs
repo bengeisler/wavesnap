@@ -34,11 +34,18 @@ pub(super) fn parse(text: &str) -> Result<Snapshot, ParseError> {
     if first.text != "---" {
         return Err(first.error(first.whole(), ErrorKind::Expected(START)));
     }
-    let (header, timebase) = header(&mut lines)?;
+    let (header, timebase, over) = header(&mut lines)?;
     let mut builder = RecordingBuilder::new(timebase);
     // Their ticks are the positions of the messages, see `Recording`.
     let mut fields = RecordingBuilder::new(Timebase::ticks());
     declarations(&mut lines, &mut builder, &mut fields)?;
+    if let Some((line, span, path)) = over {
+        let decl = builder.lookup(path.as_str()).map(|id| builder.decl(id));
+        if !decl.is_some_and(|decl| decl.is_ok_and(|decl| decl.kind.decimals().is_some())) {
+            return Err(line.error(span, ErrorKind::Build(BuildError::Over(path))));
+        }
+        builder.set_over(path);
+    }
     let (end, end_line, end_span, messages) = body(&mut lines, &mut builder, &mut fields)?;
     tolerances(
         &mut lines,
@@ -114,9 +121,12 @@ impl Line<'_> {
     }
 }
 
-/// The header up to and including the closing `---`. The timebase is part of the recording, so it is
-/// returned separately.
-fn header(lines: &mut Lines) -> Result<(Header, Timebase), ParseError> {
+/// Where the header says over which signal it is recorded.
+type Over<'a> = (Line<'a>, Span, SignalPath);
+
+/// The header up to and including the closing `---`. The timebase and the signal over which it is recorded are part of the
+/// recording, so they are returned separately.
+fn header<'a>(lines: &mut Lines<'a>) -> Result<(Header, Timebase, Option<Over<'a>>), ParseError> {
     let line = lines.next().ok_or_else(|| lines.eof("`version: 1`"))?;
     let version = match header_line(line.text) {
         Ok(kv) if kv.key == "version" => kv.value,
@@ -133,13 +143,14 @@ fn header(lines: &mut Lines) -> Result<(Header, Timebase), ParseError> {
 
     let mut header = Header::default();
     let mut timebase = Timebase::ticks();
+    let mut over = None;
     let mut seen = HashSet::from(["version"]);
     loop {
         let line = lines
             .next()
             .ok_or_else(|| lines.eof("`---` ending the header"))?;
         if line.text == "---" {
-            return Ok((header, timebase));
+            return Ok((header, timebase, over));
         }
         let kv = header_line(line.text).map_err(|e| line.err(e))?;
         if !seen.insert(kv.key) {
@@ -159,6 +170,10 @@ fn header(lines: &mut Lines) -> Result<(Header, Timebase), ParseError> {
             "period" => match parse_duration(&text) {
                 Some(period) => timebase.period = Some(period),
                 None => return Err(line.error(span, ErrorKind::InvalidPeriod(text))),
+            },
+            "over" => match SignalPath::new(&text) {
+                Ok(path) => over = Some((line, span, path)),
+                Err(e) => return Err(line.error(span, ErrorKind::InvalidPath(e))),
             },
             key => header
                 .insert_extra(key, &text)

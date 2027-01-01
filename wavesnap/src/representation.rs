@@ -61,9 +61,6 @@ use crate::view::{Interpolation, Look, Radix, Scale, one_line};
 /// When a test fails, wavesnap also draws the accepted recording with your representation. It may be older and lack some of
 /// the signals, so don't rely on them if you look at the data yourself.
 ///
-/// The [Bode plot](https://github.com/bengeisler/wavesnap/tree/main/examples/bode) is a larger example. It explains step by
-/// step how to build a plot of your own.
-///
 /// This trait may still change before version 1.0.
 pub trait Representation: fmt::Debug + Send + Sync {
     /// Whether it is a table or a drawing. By default, it is a table. Always return the same, because the type of the file
@@ -104,7 +101,7 @@ pub enum Output {
     /// An image. It shows one of these:
     ///
     /// - Curves, with [`curve`](Row::curve), [`marker`](Row::marker) and [`ruler`](Row::ruler). They always show the whole
-    ///   recording, so you don't need more than one row. With [`axis`](Row::axis), they are over a signal instead of the time.
+    ///   recording, so you don't need more than one row.
     /// - Messages, with [`arrow`](Row::arrow) and [`span`](Row::span). The cells of a table can be next to them, such as the
     ///   step in which a message is sent.
     Drawing,
@@ -416,50 +413,6 @@ impl Row {
         self.blocks.push(Block::Participants(names));
     }
 
-    /// Writes the values of a signal along the x-axis instead of the time. Use it if the ticks of your recording aren't points
-    /// in time, but for example the frequencies of a measurement:
-    ///
-    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__axis.svg"))]
-    ///
-    /// ```
-    /// use wavesnap::{
-    ///     Interpolation, Output, Recorder, Representation, Row, Section, Timebase, View, assert_snapshot,
-    /// };
-    ///
-    /// /// How strongly a filter reacts to each frequency.
-    /// #[derive(Debug)]
-    /// struct OverFrequency;
-    ///
-    /// impl Representation for OverFrequency {
-    ///     fn output(&self) -> Output {
-    ///         Output::Drawing
-    ///     }
-    ///     fn draw(&self, _: &Section, row: &mut Row) {
-    ///         row.axis("frequency");
-    ///         row.curve("gain").interpolation(Interpolation::Linear);
-    ///     }
-    /// }
-    ///
-    /// let mut rec = Recorder::new(Timebase::ticks());
-    /// let (frequency, gain) = (rec.int::<u32>("frequency"), rec.real("gain", 1));
-    /// rec.unit(frequency, "Hz");
-    /// rec.unit(gain, "dB");
-    /// for (t, f) in [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].into_iter().enumerate() {
-    ///     rec.tick(t as u64);
-    ///     rec.set(frequency, f);
-    ///     // A low-pass filter for 50 Hz.
-    ///     rec.set(gain, -10.0 * (1.0 + (f64::from(f) / 50.0).powi(2)).log10());
-    /// }
-    /// assert_snapshot("axis", &rec.finish(), &View::of(OverFrequency));
-    /// ```
-    ///
-    /// Each tick is as wide as the others, so the values of the signal decide about the scale. If each one is larger than the
-    /// last by the same factor, as here, the scale is logarithmic. The signal has to be a number. A [ruler](Self::ruler) says
-    /// from which value to which one it goes.
-    pub fn axis(&mut self, signal: &str) {
-        self.blocks.push(Block::Axis(signal.into()));
-    }
-
     /// A marker, as in [`Plot::marker`](crate::Plot::marker).
     ///
     /// # Panics
@@ -534,8 +487,6 @@ pub(crate) enum Block {
         text: Box<str>,
     },
     Curve(CurveBlock),
-    /// The signal along the x-axis.
-    Axis(Box<str>),
     Annotation(Annotation),
     Arrow(usize),
     Log(usize),
@@ -566,7 +517,6 @@ impl Block {
             Block::Bar { .. } => ("bar", Place::Cell),
             Block::Note { .. } => ("note", Place::Cell),
             Block::Curve(_) => ("curve", Place::Curves),
-            Block::Axis(_) => ("signal along the x-axis", Place::Curves),
             Block::Annotation(a) => match a.kind {
                 AnnotationKind::Marker(_) => ("marker", Place::Curves),
                 AnnotationKind::Ruler(..) => ("ruler", Place::Curves),
@@ -641,7 +591,6 @@ pub(crate) fn check(
     let output = representation.output();
     let rows = lay_out(representation, recording);
     let has_curves = (rows.iter().flat_map(|row| &row.blocks)).any(|b| !b.is_diagram());
-    let mut axis = None;
     for block in rows.iter().flat_map(|row| &row.blocks) {
         let (name, place) = block.describe();
         if output == Output::Text && place != Place::Cell {
@@ -675,12 +624,6 @@ pub(crate) fn check(
                 kind(recording, signal)?;
             }
             Block::Bar { signal, .. } => number(recording, "bar", signal)?,
-            Block::Axis(signal) => {
-                number(recording, "the x-axis", signal)?;
-                if let Some(other) = axis.replace(signal).filter(|other| *other != signal) {
-                    return Err(format!("the x-axis is both `{other}` and `{signal}`"));
-                }
-            }
             Block::Curve(curve) => {
                 kind(recording, &curve.signal)?;
                 for reference in &curve.references {
@@ -735,8 +678,6 @@ pub(crate) struct Curves {
     looks: BTreeMap<Box<str>, Look>,
     /// Each reference with a signal in whose plot it is drawn.
     references: BTreeSet<(Box<str>, Box<str>)>,
-    /// The signal along the x-axis, if it isn't the time.
-    pub(crate) axis: Option<Box<str>>,
     pub(crate) annotations: Vec<Annotation>,
 }
 
@@ -753,9 +694,6 @@ impl Curves {
                         curves.signals.push(curve.signal.clone());
                         curves.looks.insert(curve.signal, curve.look);
                     }
-                }
-                Block::Axis(signal) => {
-                    curves.axis.get_or_insert(signal);
                 }
                 Block::Annotation(a) if !curves.annotations.contains(&a) => {
                     curves.annotations.push(a);
@@ -800,48 +738,6 @@ mod tests {
 
     use super::*;
     use crate::{Recorder, Timebase};
-
-    /// Draws `on` over these signals.
-    #[derive(Debug)]
-    struct Over(&'static [&'static str], Output);
-
-    impl Representation for Over {
-        fn output(&self) -> Output {
-            self.1
-        }
-
-        fn draw(&self, _: &Section, row: &mut Row) {
-            for signal in self.0 {
-                row.axis(signal);
-            }
-        }
-    }
-
-    #[test]
-    fn an_axis_is_one_number() {
-        let mut rec = Recorder::new(Timebase::ticks());
-        rec.bool("on");
-        rec.int::<u8>("x");
-        rec.int::<u8>("y");
-        let w = rec.finish();
-        let error = |signals, output| check(&Over(signals, output), &w).err();
-        let drawing = |signals| error(signals, Output::Drawing);
-        assert_eq!(drawing(&["x", "x"]), None);
-        assert_eq!(
-            drawing(&["x", "y"]).unwrap(),
-            "the x-axis is both `x` and `y`"
-        );
-        assert_eq!(
-            drawing(&["on"]).unwrap(),
-            "the x-axis needs an int or real signal, `on` is bool"
-        );
-        assert_eq!(drawing(&["z"]).unwrap(), "there is no signal `z`");
-        assert!(
-            error(&["x"], Output::Text)
-                .unwrap()
-                .starts_with("a signal along the x-axis needs")
-        );
-    }
 
     /// A curve, a marker and a ruler in each section; writes down what the sections are.
     #[derive(Debug, Default)]

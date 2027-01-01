@@ -19,6 +19,7 @@ use super::x_axis::XAxis;
 use super::{Kind, plot};
 use crate::diff::Diff;
 use crate::recording::Recording;
+use crate::recording::over::{Reach, align};
 use crate::signal::Kind as SignalKind;
 use crate::time::Tick;
 use crate::value::Value;
@@ -39,8 +40,15 @@ pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -
         return curves(&traffic.picture(true), view);
     }
     match Kind::of(view, &[old, new]) {
-        Kind::Curves => curves(&Picture::of_diff(old, new, diff, view, true), view),
-        kind => grid(&Grid::of_diff(old, new, diff, view), kind, view),
+        Kind::Curves => {
+            let (old, new) = align(old, new);
+            curves(&Picture::of_diff(&old, &new, diff, view, true), view)
+        }
+        kind => grid(
+            &Grid::of_diff(old.original(), new.original(), diff, view),
+            kind,
+            view,
+        ),
     }
 }
 
@@ -165,7 +173,13 @@ fn curves(picture: &Picture, view: &View) -> String {
     notes.retain(|note| !says_so(note));
     head(picture.title.as_deref(), &picture.short, view, &notes)
         .with("kind", string("curves"))
-        .with("unit", string(labels.unit()))
+        .with(
+            "unit",
+            string(match &labels.axis {
+                Some(axis) => axis.unit.as_deref().unwrap_or_default(),
+                None => labels.unit(),
+            }),
+        )
         .with("tick", number(tick))
         .with("digits", digits.to_string())
         .with("axis", optional(labels.axis.as_deref().map(x_axis)))
@@ -402,18 +416,13 @@ fn curve(side: Side, axis: &YAxis, index: usize) -> String {
 
 /// What the tolerance allows around the accepted curve: from each tick on, the lowest and highest position.
 fn band(old: Side, new: Side, axis: &YAxis) -> String {
-    let ticks = old.w.trace(old.id).changes().iter().map(|(tick, _)| *tick);
-    let tolerance = new.decl().tolerance.changes().iter().map(|(tick, _)| *tick);
-    let mut ticks: Vec<Tick> = ticks.chain(tolerance).collect();
-    ticks.sort_unstable();
-    ticks.dedup();
+    let reach = Reach::new(old.w, new.w);
     list(
-        ticks
+        plot::band_ticks(old, new, reach.as_ref())
             .into_iter()
             .filter(|tick| *tick < old.w.end())
             .map(|tick| {
-                let value = old.w.value_at(old.id, tick);
-                let (low, high) = match axis.tolerated(old.decl(), value, new.decl(), tick) {
+                let (low, high) = match axis.tolerated(old, new, reach.as_ref(), tick) {
                     Some((low, high)) => (number(low), number(high)),
                     None => ("null".to_owned(), "null".to_owned()),
                 };

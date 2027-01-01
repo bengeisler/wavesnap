@@ -48,6 +48,8 @@ use crate::value::{UNDEFINED, Value, ValueError};
 /// See the [module docs](self) for how callers use it.
 pub(crate) struct RecordingBuilder {
     timebase: Timebase,
+    /// Over which signal, if not over time.
+    pub(super) over: Option<SignalPath>,
     /// Declarations in declaration order; index = `SignalId`.
     signals: Vec<SignalDecl>,
     /// Change points per signal, parallel to `signals`. Canonical at all times.
@@ -102,6 +104,8 @@ pub(crate) enum BuildError {
         path: SignalPath,
         source: ValueError,
     },
+    /// Recorded over something that isn't a number, or doesn't exist.
+    Over(SignalPath),
     NotEnum(SignalPath),
     TickBackwards {
         from: Tick,
@@ -141,6 +145,10 @@ impl fmt::Display for BuildError {
                 )
             }
             BuildError::Value { path, source } => write!(f, "signal `{path}`: {source}"),
+            BuildError::Over(path) => write!(
+                f,
+                "can't compare over `{path}`: it has to be a signal that is an int or real"
+            ),
             BuildError::NotEnum(p) => write!(f, "signal `{p}` is not an enum"),
             BuildError::TickBackwards { from, to } => {
                 write!(f, "time can't go backwards: from {from} to {to}")
@@ -170,6 +178,7 @@ impl RecordingBuilder {
     pub(crate) fn new(timebase: Timebase) -> Self {
         Self {
             timebase,
+            over: None,
             signals: Vec::new(),
             traces: Vec::new(),
             by_path: HashMap::new(),
@@ -272,6 +281,11 @@ impl RecordingBuilder {
         let decl = (self.signals.get_mut(id.index())).ok_or(BuildError::UnknownSignal(id))?;
         decl.tolerance.set_from(tick, units);
         Ok(())
+    }
+
+    pub(crate) fn has_values(&self, id: SignalId) -> bool {
+        let trace = self.traces.get(id.index());
+        trace.is_some_and(|t| !t.is_empty())
     }
 
     /// Whether the signal has a value before the cursor.
@@ -465,8 +479,15 @@ impl RecordingBuilder {
         {
             return Err(BuildError::EndTooEarly { end, last_change });
         }
+        if let Some(path) = &self.over {
+            let decl = self.signals.iter().find(|decl| decl.path == *path);
+            if decl.is_none_or(|decl| decl.kind.decimals().is_none()) {
+                return Err(BuildError::Over(path.clone()));
+            }
+        }
         let recording = Recording {
             timebase: self.timebase,
+            over: self.over,
             end,
             signals: self.signals,
             traces: self
@@ -477,6 +498,7 @@ impl RecordingBuilder {
             log: self.log,
             messages: self.messages,
             fields: self.fields.map(Box::new),
+            alignment: None,
         };
         debug_assert_eq!(recording.check_invariants(), Ok(()));
         Ok(recording)
@@ -954,6 +976,7 @@ mod tests {
                 BuildError::UnknownSignal(_) => "unknown",
                 BuildError::Value { .. } => "value",
                 BuildError::NotEnum(_) => "not_enum",
+                BuildError::Over(_) => "over",
                 BuildError::TickBackwards { .. } => "backwards",
                 BuildError::EndTooEarly { .. } => "end",
                 BuildError::Log(_) => "log",

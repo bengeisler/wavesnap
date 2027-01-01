@@ -565,8 +565,9 @@ impl Plot {
     fn paths(&self, recording: &Recording) -> Vec<String> {
         match &self.signals {
             Some(names) => recording.expand(names),
-            None => (recording.signals().iter())
-                .map(|d| d.path.to_string())
+            // That one is along the x-axis already.
+            None => (recording.ids().filter(|id| Some(*id) != recording.over()))
+                .map(|id| recording.decl(id).path.to_string())
                 .collect(),
         }
     }

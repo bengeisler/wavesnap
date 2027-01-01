@@ -267,6 +267,7 @@ impl ErrorKind {
                 BuildError::PathConflict { .. } => "path-conflict",
                 BuildError::Kind { .. } => "invalid-kind",
                 BuildError::Value { .. } => "value-out-of-range",
+                BuildError::Over(_) => "invalid-over",
                 BuildError::EndTooEarly { .. } => "end-too-early",
                 BuildError::Log(_) => "invalid-log",
                 BuildError::Message { .. } => "invalid-message",

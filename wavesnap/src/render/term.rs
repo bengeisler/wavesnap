@@ -30,6 +30,7 @@ use super::traffic::Lane;
 use super::{Drawing, TermOptions};
 use crate::diff::Diff;
 use crate::recording::Recording;
+use crate::recording::over::align;
 use crate::time::Tick;
 use crate::value::Value;
 use crate::view::{Interpolation, View};
@@ -423,7 +424,8 @@ pub(super) fn diff(
     view: &View,
     opts: &TermOptions,
 ) -> Drawing {
-    let picture = Picture::of_diff(old, new, diff, view, opts.context);
+    let (old, new) = align(old, new);
+    let picture = Picture::of_diff(&old, &new, diff, view, opts.context);
     if picture.tracks.is_empty() {
         return empty(&picture, opts);
     }

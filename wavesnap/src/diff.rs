@@ -4,6 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 
 use crate::align::{Pair, align, align_many};
+use crate::recording::over::{Reach, align as align_points};
 use crate::recording::{LogEntry, Message, Recording, Trace};
 use crate::signal::{Kind, SignalDecl, SignalId, SignalPath, Tolerance};
 use crate::time::{Tick, Timebase};
@@ -25,10 +26,12 @@ use crate::value::{UNDEFINED, Value};
 /// | a field of a message has another type or unit | [`Diff::fields`] |
 /// | a log entry is missing, comes at another time, or says something else | [`Diff::log`] |
 /// | a tick has another length, or things happen in another order within a tick | [`Diff::notes`] |
+/// | the recording has other points, or is [over](crate::Recorder::over) another signal | [`Diff::notes`] |
 ///
 /// # What doesn't count
 ///
 /// - Numbers that are within their tolerance. The tolerance of the `new` recording counts, because it comes from the test.
+/// - Values that are within the [tolerance along the axis](crate::Recorder::over).
 /// - The order of the signals, states that never occur, and the tolerances themselves.
 /// - Everything that belongs to the [`View`](crate::View).
 ///
@@ -36,6 +39,9 @@ use crate::value::{UNDEFINED, Value};
 ///
 /// If one recording is longer, values are only compared up to the end of the shorter one. If the type of a signal has
 /// changed, its values are still compared as far as possible, so that 7 is the same as `u8` and as `u16`.
+///
+/// Recordings [over](crate::Recorder::over) a signal are compared where this signal has the same value. If one of them has more
+/// points than the other, the ticks in the [`Diff`] count the points of both.
 ///
 /// Messages are compared like the lines of two texts: wavesnap matches those with the same participants and name, so that as
 /// many as possible are the same. What is left was added or removed.
@@ -68,6 +74,9 @@ use crate::value::{UNDEFINED, Value};
 /// ```
 #[must_use]
 pub fn diff(old: &Recording, new: &Recording) -> Diff {
+    let (old, new) = align_points(old, new);
+    let (old, new) = (&*old, &*new);
+    let reach = Reach::new(old, new);
     let old_ids = ids_by_path(old);
     let new_ids = ids_by_path(new);
     let limit = old.end().min(new.end());
@@ -98,7 +107,10 @@ pub fn diff(old: &Recording, new: &Recording) -> Diff {
                 let od = old.decl(old_id);
                 let (kind, unit) = declaration(od, nd);
                 let traces = (old.trace(old_id), new.trace(new_id));
-                let spans = spans(traces.0, od, traces.1, nd, &nd.tolerance, limit);
+                // The tolerance of the position itself has decided already which points belong together.
+                let reach = reach.as_ref().filter(|_| new.over() != Some(new_id));
+                let reach = reach.map(|reach| (reach, old_id));
+                let spans = spans(traces.0, od, traces.1, nd, &nd.tolerance, reach, limit);
                 if kind.is_some() || unit.is_some() || !spans.is_empty() {
                     signals.push(SignalDiff {
                         path: nd.path.clone(),
@@ -115,6 +127,21 @@ pub fn diff(old: &Recording, new: &Recording) -> Diff {
         notes.push(Note::Timebase {
             old: old.timebase(),
             new: new.timebase(),
+        });
+    }
+    let over = |w: &Recording| w.over().map(|id| w.decl(id).path.clone());
+    if over(old) != over(new) {
+        notes.push(Note::Over {
+            old: over(old),
+            new: over(new),
+        });
+    }
+    let (removed, added) = (new.missing_points(), old.missing_points());
+    if let Some(over) = over(new).filter(|_| removed + added > 0) {
+        notes.push(Note::Points {
+            over,
+            removed,
+            added,
         });
     }
     let log: Vec<LogDiff> = (log_pairs(old, new).into_iter())
@@ -289,7 +316,15 @@ pub(crate) fn deviations(
     let limit = old.0.end().min(new.0.end());
     let (od, nd) = (old.0.decl(old.1), new.0.decl(new.1));
     let traces = (old.0.trace(old.1), new.0.trace(new.1));
-    spans(traces.0, od, traces.1, nd, &Tolerance::default(), limit)
+    spans(
+        traces.0,
+        od,
+        traces.1,
+        nd,
+        &Tolerance::default(),
+        None,
+        limit,
+    )
 }
 
 /// `position` of the field `open.position`.
@@ -487,6 +522,25 @@ pub enum Note {
         /// After.
         new: Timebase,
     },
+    /// They were recorded [over](crate::Recorder::over) something else. `None` stands for the time.
+    #[non_exhaustive]
+    Over {
+        /// Before.
+        old: Option<SignalPath>,
+        /// After.
+        new: Option<SignalPath>,
+    },
+    /// Recorded [over](crate::Recorder::over) the same signal, but not at the same points. Points after the end of a
+    /// recording aren't among them, see [`Diff::end`].
+    #[non_exhaustive]
+    Points {
+        /// The signal.
+        over: SignalPath,
+        /// How many points only the old recording has.
+        removed: usize,
+        /// How many points only the new recording has.
+        added: usize,
+    },
     /// The same log entries, in another order within a tick.
     LogOrder,
     /// The same messages and log entries, but with another order between them within a tick.
@@ -504,13 +558,14 @@ fn same_kind(old: &Kind, new: &Kind) -> bool {
 
 /// Merges the change points of both traces and of the tolerance, and collects the stretches before `limit`
 /// where the values differ by more. Between two consecutive change points all three are constant, so one
-/// comparison per stretch suffices.
+/// comparison per stretch suffices. With a tolerance along the axis, its points are change points as well.
 fn spans(
     old: &Trace,
     od: &SignalDecl,
     new: &Trace,
     nd: &SignalDecl,
     tolerance: &Tolerance,
+    reach: Option<(&Reach, SignalId)>,
     limit: Tick,
 ) -> Vec<Range<Tick>> {
     let (old_changes, new_changes) = (old.changes(), new.changes());
@@ -535,9 +590,14 @@ fn spans(
         let changes = [old_changes.get(oi), new_changes.get(ni)];
         let next = (changes.into_iter().flatten().map(|(tick, _)| *tick))
             .chain(tolerance.changes().get(ti).map(|(tick, _)| *tick))
+            .chain(reach.and_then(|(reach, _)| reach.next_change(t)))
             .min()
             .map_or(limit, |n| n.min(limit));
-        if !same_value(old_value, od, new_value, nd, allowed) {
+        let is_same = same_value(old_value, od, new_value, nd, allowed)
+            || reach.is_some_and(|(reach, id)| {
+                is_within_reach(reach, id, od, (t, new_value), nd, allowed)
+            });
+        if !is_same {
             match out.last_mut() {
                 Some(span) if span.end == t => span.end = next,
                 _ => out.push(t..next),
@@ -546,6 +606,28 @@ fn spans(
         t = next;
     }
     out
+}
+
+/// Whether the accepted signal `id` has such a value within the tolerance of the position.
+fn is_within_reach(
+    reach: &Reach,
+    id: SignalId,
+    od: &SignalDecl,
+    (tick, value): (Tick, &Value),
+    nd: &SignalDecl,
+    tolerance: i64,
+) -> bool {
+    let (Value::Real(x), Kind::Real { prec: pa }, Kind::Real { prec: pb }) =
+        (value, &od.kind, &nd.kind)
+    else {
+        return reach.any(id, tick, |old| same_value(old, od, value, nd, tolerance));
+    };
+    let p = *pa.max(pb);
+    let scale = |units: i128, from: u8| units * 10_i128.pow(u32::from(p - from));
+    let (x, tolerance) = (scale((*x).into(), *pb), scale(tolerance.into(), *pb));
+    (reach.extent(id, tick)).is_some_and(|[low, high]| {
+        scale(low, *pa) - tolerance <= x && x <= scale(high, *pa) + tolerance
+    })
 }
 
 /// Value equality as described on [`diff`], with a tolerance in units of `nd`.

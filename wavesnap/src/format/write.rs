@@ -34,6 +34,9 @@ pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::
     if let Some(period) = w.timebase().period {
         write_kv(out, "period", &format_duration(period))?;
     }
+    if let Some(over) = w.over() {
+        write_kv(out, "over", w.decl(over).path.as_str())?;
+    }
     for (key, value) in header.extra() {
         write_kv(out, key, value)?;
     }

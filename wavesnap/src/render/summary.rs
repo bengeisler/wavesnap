@@ -11,7 +11,8 @@ use super::plot::{
 };
 use crate::diff::{Change, Diff, MessageDiff, Note, deviations, field_name};
 use crate::recording::Recording;
-use crate::signal::{Kind, SignalId};
+use crate::recording::over::Reach;
+use crate::signal::{Kind, SignalId, SignalPath};
 use crate::time::{Tick, Timebase};
 use crate::value::{Value, format_fixed};
 use crate::view::Radix;
@@ -184,7 +185,8 @@ pub(super) fn within_tolerance(
     id: SignalId,
 ) -> Option<String> {
     let decl = new.decl(id);
-    if decl.tolerance.is_zero() || diff.signals.iter().any(|s| s.path == decl.path) {
+    let is_exact = decl.tolerance.is_zero() && Reach::new(old, new).is_none();
+    if is_exact || diff.signals.iter().any(|s| s.path == decl.path) {
         return None;
     }
     let path = decl.path.as_str();
@@ -252,6 +254,25 @@ fn note_text(note: &Note) -> String {
         Note::Timebase { old, new } => {
             let text = |t: &Timebase| timebase_text(*t);
             format!("timebase: {} → {}", text(old), text(new))
+        }
+        Note::Over { old, new } => {
+            let text = |path: &Option<SignalPath>| {
+                path.as_ref()
+                    .map_or_else(|| "time".to_owned(), ToString::to_string)
+            };
+            format!("compared over: {} → {}", text(old), text(new))
+        }
+        Note::Points {
+            over,
+            removed,
+            added,
+        } => {
+            let count = |n: &usize, what| (*n > 0).then(|| format!("{n} {what}"));
+            let plural = if removed + added == 1 { "" } else { "s" };
+            let counts: Vec<String> = (count(removed, "gone").into_iter())
+                .chain(count(added, "new"))
+                .collect();
+            format!("point{plural} of {over}: {}", counts.join(", "))
         }
         Note::LogOrder => "log entries reordered".to_owned(),
         Note::EventOrder => "messages and log entries reordered".to_owned(),

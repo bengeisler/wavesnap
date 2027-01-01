@@ -61,6 +61,7 @@ depends on its input.
 | `time`, `signal`, `value`, `recording` | the data |
 | `recording/builder` | the only place that makes recordings, and checks that they follow the rules |
 | `record` | `Recorder`, `Sampler` and `sample!` |
+| `recording/over` | recordings over a signal instead of time |
 | `format` | reads and writes `.wave` files |
 | `diff` | compares two recordings |
 | `align` | finds out which rows of two tables, or which messages, belong together |
@@ -137,6 +138,15 @@ numbers have to match, because many of them are counters or steps.
 **A tolerance can change during a recording.** A signal may be allowed to differ more while it is moving. If this depends on
 a state, the test should record the state as well. Otherwise nobody notices that the larger tolerance lasts too long.
 
+**Not everything is compared over time.** A press has to have the right force at the right position, no matter how fast it is.
+So a test can [record over a signal](../examples/over). What a tick stands for is then the position, just like it can be a
+millisecond. This is part of the data and not of the picture. If it were only an option of the picture, the test would still
+compare at the same time, and fail because the press is faster.
+
+Inside, such a recording is like any other one, and its points are numbered. Before comparing and drawing, `recording/over`
+gives the points of both recordings the same numbers if they have the same position. Everything else doesn't have to know
+about it. The tolerance of the position says how far to the left and right an accepted value may be.
+
 **There is no tolerance in time.** If something happens one cycle later, the test fails. In control engineering, this is
 often exactly what matters.
 
@@ -151,10 +161,6 @@ where does a new row start, and what does the row show?
 
 A representation only names the signals and messages. wavesnap reads the values and writes them, marks what has changed, and
 lists what isn't shown. So a bad representation can be confusing, but it can't be wrong.
-
-**The x-axis can be a signal instead of the time**, such as the frequency in the [Bode plot](../examples/bode). The recording
-stays the same: it still has ticks, and only their labels are different. So comparing, markers and close-ups work as before.
-Each tick is equally wide. If the axis were to scale, points of a measurement could be too close to each other to see them.
 
 **It is either a table or a drawing**, and never changes between the two, because the type of the file depends on it. A table
 is a Markdown file: GitHub shows it well, and you can read its changes. Its differences are a web page, because Markdown has no
@@ -226,7 +232,7 @@ setpoint, it would look as if it had missed a target that it never had.
 close-ups, for one place per signal. The other differences are listed as text. In the terminal, everything is listed, because its
 pictures are coarser, and because you can search and copy text.
 
-**Nothing is moved to make it fit.** Values are always compared at the same time. If something is late, you see two edges
+**Nothing is moved to make it fit.** Values are always compared at the same time, or at the same position. If something is late, you see two edges
 next to each other.
 
 ## Reviewing
@@ -304,10 +310,17 @@ different.
 - **Options of the picture next to the recorded values**, such as `pressure: prec(2).scale(..)`. It would be shorter, but it
   wouldn't be clear any more what can make a test fail.
 - **Pictures of differences in the repository.** They are out of date with the next commit.
+- **Fixed lines in a picture**, such as a limit from a data sheet. Almost every plotting library has them. Here, they would be
+  data that nobody compares. Record the limit as a signal, and use it as a reference.
+- **The x-axis as an option of the picture.** See [Comparing](#comparing).
 - **Forbidding agents to accept recordings.** Nothing could enforce it. It is better to show what they have accepted.
 
 ## Ideas
 
+- XY plots, such as the path of a gantry, or the torque of a motor over its speed in all four quadrants. They don't show when
+  something happened, so if only the time differs, x and y have to be drawn over time as well.
+- An x-axis to scale, if points aren't equally far apart
+- Angles that start again at 0° after each turn
 - When accepting everything at once, say how many of the recordings nobody has looked at
 - An extension for VS Code
 - Read and write VCD or CSV files

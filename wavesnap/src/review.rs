@@ -40,7 +40,7 @@ impl Replay {
 
     /// Empty for any other recording.
     pub(crate) fn rows(&self, recording: &Recording) -> Vec<Laid> {
-        let hash = hash(recording);
+        let hash = hash(recording.original());
         (self.recordings.iter())
             .find(|(h, _)| *h == hash)
             .map_or_else(Vec::new, |(_, rows)| rows.clone())
@@ -119,6 +119,14 @@ pub fn write(view: &View, old: Option<&Recording>, new: &Recording) -> String {
     out.0
 }
 
+/// With the same ticks for the same points, if both were recorded [over](crate::Recorder::over) the same signal. So they
+/// match the ticks of a [`Diff`](crate::Diff) and of a picture. Draw and compare them as if they were the original ones.
+#[must_use]
+pub fn align(old: &Recording, new: &Recording) -> (Recording, Recording) {
+    let (old, new) = crate::recording::over::align(old, new);
+    (old.into_owned(), new.into_owned())
+}
+
 struct Lines(String);
 
 impl Lines {
@@ -168,7 +176,6 @@ impl Lines {
                 self.line(&["bar", signal, &low.to_string(), &high.to_string()]);
             }
             Block::Note { name, text } => self.line(&["note", name, text]),
-            Block::Axis(signal) => self.line(&["axis", signal]),
             Block::Curve(curve) => {
                 let mut fields = vec![
                     "curve",
@@ -341,7 +348,6 @@ fn block(fields: &[&str]) -> Option<Block> {
             },
             references: references.iter().map(|&g| g.into()).collect(),
         }),
-        ["axis", signal] => Block::Axis(signal.into()),
         ["marker", label, on, path, value] => Block::Annotation(Annotation {
             label: label.into(),
             kind: AnnotationKind::Marker(Edge::from_fields([on, path, value])?),
@@ -460,29 +466,6 @@ mod tests {
             ]
         );
         let new = small(1);
-        let review = read(&text, None, &from_file(&new)).unwrap();
-        assert_eq!(document(&review.new, &review.view), document(&new, &view));
-    }
-
-    #[test]
-    fn a_plot_over_a_signal() {
-        #[derive(Debug)]
-        struct OverA;
-
-        impl Representation for OverA {
-            fn output(&self) -> Output {
-                Output::Drawing
-            }
-
-            fn draw(&self, _: &Section, row: &mut Row) {
-                row.axis("a");
-                row.curve("z");
-            }
-        }
-
-        let (view, new) = (View::of(OverA), small(1));
-        let text = write(&view, None, &new);
-        assert!(text.contains("\naxis\ta\ncurve\tz"), "{text}");
         let review = read(&text, None, &from_file(&new)).unwrap();
         assert_eq!(document(&review.new, &review.view), document(&new, &view));
     }

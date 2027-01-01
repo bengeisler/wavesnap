@@ -23,6 +23,7 @@ use crate::annotation::Annotation;
 use crate::diff::{Change, Diff, deviations};
 use crate::format::escape::write_escaped;
 use crate::format::write::{format_duration, write_message};
+use crate::recording::over::{Reach, align};
 use crate::recording::{Event, Recording};
 use crate::representation::{Curves, Laid, Output, lay_out};
 use crate::signal::{Kind, SignalDecl, SignalId};
@@ -100,11 +101,6 @@ impl<'v> Shown<'v> {
         }
     }
 
-    /// The signal along the x-axis, if it isn't the time.
-    pub(super) fn axis(&self) -> Option<&str> {
-        self.curves.axis.as_deref()
-    }
-
     /// The name of a signal as it is next to its plot.
     pub(super) fn heading(&self, decl: &SignalDecl) -> String {
         self.names.signal(decl)
@@ -180,36 +176,62 @@ impl<'a> Side<'a> {
 /// Where the values of a changed signal are apart: in `spans`, where they differ, and also where they are
 /// within a tolerance but not the same.
 pub(super) fn spans_apart(old: Side, new: Side, spans: &[Range<Tick>]) -> Vec<Range<Tick>> {
-    if new.decl().tolerance.is_zero() || !same_type(old.decl(), new.decl()) {
+    let is_exact = new.decl().tolerance.is_zero() && Reach::new(old.w, new.w).is_none();
+    if is_exact || !same_type(old.decl(), new.decl()) {
         return spans.to_vec();
     }
     deviations((old.w, old.id), (new.w, new.id))
 }
 
-/// The lowest and highest number that the tolerance of `new` allows at `tick`, where the accepted recording
-/// has `value`; `None` unless both are ints or both reals.
-fn allowed(old: &SignalDecl, value: &Value, new: &SignalDecl, tick: Tick) -> Option<[Number; 2]> {
+/// The lowest and highest number that the tolerance of `new` allows at `tick`, and that of the position, see [`Reach`];
+/// `None` unless both are ints or both reals, or if there is no accepted value.
+fn allowed(
+    old_side: Side,
+    new_side: Side,
+    reach: Option<&Reach>,
+    tick: Tick,
+) -> Option<[Number; 2]> {
+    let (old, new) = (old_side.decl(), new_side.decl());
     if !same_type(old, new) {
         return None;
     }
+    let value = old_side.value_at(tick)?;
     let tolerance = Number {
         units: i128::from(new.tolerance.at(tick)),
         prec: new.kind.decimals()?,
     };
-    let (units, tolerance, prec) = Number::of(old, value)?.aligned(tolerance)?;
-    let mut low = units.saturating_sub(tolerance);
+    let number = Number::of(old, value)?;
+    let of = |units| Number { units, ..number };
+    let extent = reach.and_then(|reach| reach.extent(old_side.id, tick));
+    let [low, high] = extent.map_or([number, number], |extent| extent.map(of));
+    let (low, tolerance, prec) = low.aligned(tolerance)?;
+    let high = high.aligned(Number { units: 0, prec })?.0;
+    let mut low = low.saturating_sub(tolerance);
     if matches!(new.kind, Kind::Int { signed: false, .. }) {
         low = low.max(0);
     }
-    let high = units.saturating_add(tolerance);
+    let high = high.saturating_add(tolerance);
     Some([low, high].map(|units| Number { units, prec }))
 }
 
 /// Whether a changed signal has a band: numbers that aren't all the same, with a tolerance.
 pub(super) fn has_band(old: Side, new: Side) -> bool {
-    !new.decl().tolerance.is_zero()
+    // Whole numbers between two accepted ones aren't allowed, as they may be steps.
+    let is_real = matches!(new.decl().kind, Kind::Real { .. });
+    (!new.decl().tolerance.is_zero() || (is_real && Reach::new(old.w, new.w).is_some()))
         && same_type(old.decl(), new.decl())
         && !spans_apart(old, new, &[]).is_empty()
+}
+
+/// The ticks at which what is allowed can change.
+pub(super) fn band_ticks(old: Side, new: Side, reach: Option<&Reach>) -> Vec<Tick> {
+    let values = old.w.trace(old.id).changes().iter().map(|(t, _)| *t);
+    let tolerance = new.decl().tolerance.changes().iter().map(|(t, _)| *t);
+    let points = reach.into_iter().flat_map(Reach::ticks);
+    let mut ticks: Vec<Tick> = values.chain(tolerance).chain(points).collect();
+    ticks.sort_unstable();
+    ticks.dedup();
+    ticks
 }
 
 /// All that the tolerance of a changed signal allows, each with a side that can write it.
@@ -217,11 +239,10 @@ fn allowed_values<'a>(old: Side<'a>, new: Side<'a>) -> Vec<(Side<'a>, Value)> {
     if !has_band(old, new) {
         return Vec::new();
     }
-    let tolerance = &new.decl().tolerance;
-    let ticks = old.w.trace(old.id).changes().iter().map(|(t, _)| *t);
     let mut limits = Vec::new();
-    for tick in ticks.chain(tolerance.changes().iter().map(|(t, _)| *t)) {
-        let numbers = (old.value_at(tick)).and_then(|v| allowed(old.decl(), v, new.decl(), tick));
+    let reach = Reach::new(old.w, new.w);
+    for tick in band_ticks(old, new, reach.as_ref()) {
+        let numbers = allowed(old, new, reach.as_ref(), tick);
         for number in numbers.into_iter().flatten() {
             let is_old = old.decl().kind.decimals() == Some(number.prec);
             let value = match new.decl().kind {
@@ -684,14 +705,14 @@ impl<'a> Picture<'a> {
             .map(|id| Track::of(Side::new(w, *id, view), Role::Only, view))
             .collect();
         let tracks = attach_references(None, w, view, tracks);
-        let axis = XAxis::of(view, None, w).map(Rc::new);
+        let axis = XAxis::of(None, w, |decl| view.heading(decl)).map(Rc::new);
         let labels = TimeLabels::new(w.timebase(), w.end()).along(axis.clone());
         let shown = tracks
             .iter()
             .flat_map(Track::signals)
             .flat_map(Track::all_sides)
             .map(|side| side.id)
-            .chain(view.axis().and_then(|path| w.lookup(path)))
+            .chain(w.over())
             .collect();
         let mut details = left_out(w, view.view, &shown);
         details.extend(message_lines(w, &labels));
@@ -785,7 +806,7 @@ impl<'a> Picture<'a> {
             tracks.sort_by_key(|t| rank.get(t.path.as_str()).copied().unwrap_or(usize::MAX));
         }
         let tracks = attach_references(Some(old), new, view, tracks);
-        let axis = XAxis::of(view, Some(old), new).map(Rc::new);
+        let axis = XAxis::of(Some(old), new, |decl| view.heading(decl)).map(Rc::new);
         let labels = TimeLabels::new(new.timebase(), old.end().max(new.end())).along(axis.clone());
         let (log, more_log) = that_fit(entries(Some(old), new));
         let focus = spans
@@ -1307,16 +1328,15 @@ impl YAxis {
         }
     }
 
-    /// The lowest and highest position that the tolerance of `new` allows at `tick`, where the accepted
-    /// recording has `value`; `None` unless both are ints or both reals.
+    /// The lowest and highest position that is [`allowed`] at `tick`.
     pub(super) fn tolerated(
         &self,
-        old: &SignalDecl,
-        value: &Value,
-        new: &SignalDecl,
+        old: Side,
+        new: Side,
+        reach: Option<&Reach>,
         tick: Tick,
     ) -> Option<(f64, f64)> {
-        let [low, high] = allowed(old, value, new, tick)?;
+        let [low, high] = allowed(old, new, reach, tick)?;
         Some((self.place(low), self.place(high)))
     }
 
@@ -1739,8 +1759,15 @@ impl TimeLabels {
         }
     }
 
+    /// For two recordings that are compared without a picture.
+    pub(crate) fn of(old: &Recording, new: &Recording) -> Self {
+        let (old, new) = align(old, new);
+        let axis = XAxis::of(Some(&old), &new, |decl| decl.path.to_string());
+        Self::new(new.timebase(), old.end().max(new.end())).along(axis.map(Rc::new))
+    }
+
     /// With the values of a signal instead of the time.
-    fn along(self, axis: Option<Rc<XAxis>>) -> Self {
+    pub(crate) fn along(self, axis: Option<Rc<XAxis>>) -> Self {
         Self { axis, ..self }
     }
 
@@ -1793,7 +1820,7 @@ impl TimeLabels {
     /// What [`label`](Self::label) counts: `ms`, or `tick`.
     pub(super) fn unit(&self) -> &str {
         if let Some(axis) = &self.axis {
-            return axis.unit.as_deref().unwrap_or_default();
+            return axis.unit.as_deref().unwrap_or(&axis.name);
         }
         self.unit
             .map_or(self.timebase.unit.as_str(), |(unit, _)| unit)
@@ -1810,6 +1837,16 @@ impl TimeLabels {
         [self.length(ticks), self.label(Tick(ticks))].map(|length| format!("{from}{length}"))
     }
 
+    /// How long it takes from one tick to another, with and without the unit, or how far it goes, there and back.
+    pub(super) fn way(&self, ticks: &Range<Tick>) -> [String; 2] {
+        if let Some(axis) = &self.axis {
+            let way = axis.way(ticks);
+            return [axis.with_unit(&way), way];
+        }
+        let ticks = ticks.end.0 - ticks.start.0;
+        [self.length(ticks), self.label(Tick(ticks))]
+    }
+
     /// The time since the start, or the value there.
     pub(super) fn since_start(&self, tick: Tick) -> String {
         match &self.axis {
@@ -1819,7 +1856,7 @@ impl TimeLabels {
     }
 
     /// How long a recording is that ends before `end`, or its last value.
-    pub(super) fn whole(&self, end: Tick) -> String {
+    pub(crate) fn whole(&self, end: Tick) -> String {
         match &self.axis {
             Some(_) => self.point(Tick(end.0.saturating_sub(1))),
             None => self.length(end.0),
@@ -1867,11 +1904,11 @@ impl TimeLabels {
         }
     }
 
-    /// The [caption](Self::caption) without how long a tick is.
-    pub(super) fn short_caption(&self) -> String {
+    /// Only the unit, where there is little room.
+    pub(super) fn short_caption(&self) -> &str {
         match &self.axis {
-            Some(axis) => axis.heading(),
-            None => self.unit().to_owned(),
+            Some(axis) => axis.unit.as_deref().unwrap_or_default(),
+            None => self.unit(),
         }
     }
 

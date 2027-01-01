@@ -64,6 +64,10 @@
 //! It goes through all of the topics below, and shows many more pictures. The [small examples](examples) show
 //! one thing each, such as timers, a PID controller or SPI.
 //!
+//! By default, wavesnap compares what happened at the same time. With [`over`](Recorder::over), it compares a press at
+//! the same position, a cam at the same angle, or a Bode plot at the same frequency. There is
+//! [an example for these](https://github.com/bengeisler/wavesnap/tree/main/examples/over) as well.
+//!
 //! # Record signals
 //!
 //! A [`Recorder`] collects what happens. [`tick`](Recorder::tick) says which cycle it is, and a
@@ -164,7 +168,8 @@ pub use diff::{Change, Diff, LogDiff, MessageDiff, Note, SignalDiff, diff};
 #[doc(hidden)]
 pub use record::autoref as __private;
 pub use record::{
-    Enum, Field, IntType, Numeric, Real, Recorder, SampleValue, Sampler, Signal, SignalType, Text,
+    Enum, Field, IntType, Numeric, Over, Real, Recorder, SampleValue, Sampler, Signal, SignalType,
+    Text,
 };
 pub use recording::{LogEntry, Message, Recording, Trace};
 pub use representation::{Curve, Cut, Output, Representation, Row, Section};

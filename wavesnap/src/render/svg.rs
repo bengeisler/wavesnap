@@ -35,6 +35,7 @@ use super::summary::Visible;
 use super::table::Mark;
 use crate::diff::Diff;
 use crate::recording::Recording;
+use crate::recording::over::{Reach, align};
 use crate::review::mark;
 use crate::time::Tick;
 use crate::view::{Interpolation, View};
@@ -211,7 +212,8 @@ pub(super) fn recording(w: &Recording, view: &View) -> String {
 }
 
 pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> String {
-    draw(&Picture::of_diff(old, new, diff, view, false), None)
+    let (old, new) = align(old, new);
+    draw(&Picture::of_diff(&old, &new, diff, view, false), None)
 }
 
 /// The plots of a track, see [`PlotSpec`].
@@ -814,15 +816,14 @@ fn draw_tolerance(body: &mut String, frame: &Frame, spec: &PlotSpec, y_of: impl 
         return;
     };
     let linear = old.look.interpolation == Interpolation::Linear;
+    let reach = Reach::new(old.w, new.w);
     let d = band(
         frame.columns,
         frame.column_width,
         frame.plot_x,
         linear,
         |c| {
-            let (low, high) =
-                spec.axis
-                    .tolerated(old.decl(), old.value(c)?, new.decl(), start_of(c))?;
+            let (low, high) = spec.axis.tolerated(old, new, reach.as_ref(), start_of(c))?;
             Some((y_of(high), y_of(low)))
         },
     );

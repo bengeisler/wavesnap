@@ -540,7 +540,9 @@ pub fn draw_diff(
         return traffic.terminal(opts);
     }
     match Kind::of(view, &[old, new]) {
-        Kind::Text | Kind::Diagram => Grid::of_diff(old, new, diff, view).terminal(opts),
+        Kind::Text | Kind::Diagram => {
+            Grid::of_diff(old.original(), new.original(), diff, view).terminal(opts)
+        }
         Kind::Curves => term::diff(old, new, diff, view, opts),
     }
 }
@@ -649,8 +651,14 @@ pub fn document_diff(old: &Recording, new: &Recording, diff: &Diff, view: &View)
         return traffic.image();
     }
     match Kind::of(view, &[old, new]) {
-        Kind::Text => Document::new("html", Grid::of_diff(old, new, diff, view).html()),
-        Kind::Diagram => Document::new("svg", Grid::of_diff(old, new, diff, view).svg()),
+        Kind::Text => Document::new(
+            "html",
+            Grid::of_diff(old.original(), new.original(), diff, view).html(),
+        ),
+        Kind::Diagram => Document::new(
+            "svg",
+            Grid::of_diff(old.original(), new.original(), diff, view).svg(),
+        ),
         Kind::Curves => Document::new("svg", svg::diff(old, new, diff, view)),
     }
 }

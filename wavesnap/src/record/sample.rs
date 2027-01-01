@@ -587,7 +587,7 @@ impl Writer<'_, '_> {
 
     fn real(&mut self, v: Option<f64>) {
         let opts = self.opts;
-        self.fixed(
+        let id = self.fixed(
             opts,
             v.map(|x| {
                 move |prec, decl: &SignalDecl| {
@@ -595,6 +595,9 @@ impl Writer<'_, '_> {
                 }
             }),
         );
+        if let Some(x) = v {
+            self.sampler.rec.keep_exact(id, x);
+        }
     }
 
     /// A duration as a real in the field's unit and precision. Without precision, it is recorded

@@ -3,6 +3,7 @@
 
 use crate::diff::{Change, diff};
 use crate::recording::Recording;
+use crate::recording::over::align;
 use crate::render::{TimeLabels, largest_difference};
 use crate::signal::{Kind, SignalDecl, Tolerance};
 use crate::time::Tick;
@@ -32,7 +33,7 @@ use crate::value::Value;
 /// ```
 #[must_use]
 pub fn checks_less(old: &Recording, new: &Recording) -> Vec<String> {
-    let labels = TimeLabels::new(new.timebase(), old.end().max(new.end()));
+    let labels = TimeLabels::of(old, new);
     let differs = diff(old, &as_strict_as(old, new));
     let mut lines = Vec::new();
     let fields = new.fields().iter().map(|decl| (decl, true));
@@ -51,13 +52,29 @@ pub fn checks_less(old: &Recording, new: &Recording) -> Vec<String> {
         };
         let path = decl.path.as_str();
         let (was, is) = (text(before, tick, false), text(decl, tick, true));
+        let is_over = !is_field && new.over().is_some_and(|id| new.decl(id).path == decl.path);
+        if is_over {
+            // It decides what the other signals are compared with.
+            let passes = diff(old, new);
+            let hidden: Vec<&str> = (differs.signals.iter())
+                .filter(|signal| !passes.signals.iter().any(|s| s.path == signal.path))
+                .map(|signal| signal.path.as_str())
+                .collect();
+            let hides = match &hidden[..] {
+                [] => String::new(),
+                paths => format!(", which hides differences of {}", paths.join(", ")),
+            };
+            lines.push(format!("tolerance of {path}{from}: {was} → {is}{hides}"));
+            continue;
+        }
         let hidden = differs
             .signals
             .iter()
             .find(|s| s.path == decl.path && !is_field);
         let hidden = hidden.and_then(|signal| match &signal.change {
             Change::Changed { spans, .. } if !spans.is_empty() => {
-                largest_difference(old, new, path, spans)
+                let (old, new) = align(old, new);
+                largest_difference(&old, &new, path, spans)
             }
             _ => None,
         });
@@ -70,8 +87,16 @@ pub fn checks_less(old: &Recording, new: &Recording) -> Vec<String> {
     for decl in old.signals().iter().chain(old.fields()).filter(gone) {
         lines.push(format!("{} is no longer recorded", decl.path));
     }
+    let (old, new) = align(old, new);
+    if let (gone @ 1.., Some(id)) = (new.missing_points(), new.over()) {
+        let (plural, are) = if gone == 1 { ("", "is") } else { ("s", "are") };
+        let path = &new.decl(id).path;
+        lines.push(format!(
+            "{gone} point{plural} of {path} {are} no longer recorded"
+        ));
+    }
     if new.end() < old.end() {
-        let (was, is) = (labels.length(old.end().0), labels.length(new.end().0));
+        let (was, is) = (labels.whole(old.end()), labels.whole(new.end()));
         lines.push(format!("the recording ends earlier: {was} → {is}"));
     }
     lines
@@ -193,6 +218,48 @@ mod tests {
             ["tolerance of x: none → ±2.0"]
         );
         assert_eq!(less(&[(0, 2.0)], &[(0, 1.0), (4, 2.0)]), [""; 0]);
+    }
+
+    /// `y` rises from 0 to 10 at `edge`, over these positions.
+    fn over(positions: std::ops::Range<u8>, edge: u8, reach: u8) -> Recording {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.over("x");
+        let (x, y) = (rec.int::<u8>("x"), rec.int::<u8>("y"));
+        rec.unit(x, "mm");
+        rec.tolerance(x, reach);
+        for (t, position) in (0..).zip(positions) {
+            rec.tick(t);
+            rec.set(x, position);
+            rec.set(y, if position < edge { 0 } else { 10 });
+        }
+        rec.finish()
+    }
+
+    #[test]
+    fn tolerances_along_the_axis() {
+        let accepted = over(0..9, 4, 0);
+        assert_eq!(
+            checks_less(&accepted, &over(0..9, 4, 2)),
+            ["tolerance of x: none → ±2 mm"]
+        );
+        assert_eq!(
+            checks_less(&accepted, &over(0..9, 5, 2)),
+            ["tolerance of x: none → ±2 mm, which hides differences of y"]
+        );
+    }
+
+    #[test]
+    fn fewer_points() {
+        let accepted = over(0..9, 4, 0);
+        assert_eq!(
+            checks_less(&accepted, &over(0..5, 4, 0)),
+            ["the recording ends earlier: 8 mm → 4 mm"]
+        );
+        assert_eq!(
+            checks_less(&accepted, &over(2..9, 4, 0)),
+            ["2 points of x are no longer recorded"]
+        );
+        assert_eq!(checks_less(&over(2..9, 4, 0), &accepted), [""; 0]);
     }
 
     /// Only what the new tolerance hides counts, not what fails anyway.

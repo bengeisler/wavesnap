@@ -15,7 +15,8 @@ pub use sample::autoref;
 pub use sample::{Field, SampleValue, Sampler};
 
 use crate::recording::Recording;
-use crate::recording::builder::RecordingBuilder;
+use crate::recording::builder::{BuildError, RecordingBuilder};
+use crate::recording::over;
 use crate::signal::{Kind, MAX_PREC, SignalDecl, SignalId, SignalPath};
 use crate::time::{Tick, Timebase};
 use crate::value::{Value, quantize};
@@ -94,6 +95,51 @@ pub struct Recorder {
     fields: Option<Box<Recorder>>,
     /// When recording fields: the tick of the message, for panic messages.
     message_at: Option<Tick>,
+    /// What it is recorded over, if not over time.
+    over: Option<Position>,
+}
+
+struct Position {
+    path: SignalPath,
+    /// From one point to the next one; `None` if each tick is a point.
+    step: Option<f64>,
+    /// The values before they were rounded, as the other signals are calculated from them.
+    exact: Vec<(Tick, f64)>,
+}
+
+/// How a recording over a signal gets its points, see [`Recorder::over`].
+#[derive(Debug)]
+pub struct Over<'a> {
+    step: &'a mut Option<f64>,
+}
+
+impl Over<'_> {
+    /// Takes a point each time that the signal passes a multiple of `step`, in its unit. You go on recording every cycle as
+    /// before.
+    ///
+    /// Such a point is usually between two cycles. Numbers with decimals are calculated for it, as if they changed steadily
+    /// from one cycle to the next. Everything else keeps the value of the cycle before.
+    ///
+    /// # Good to know
+    ///
+    /// - What happens between two points isn't recorded, also not while the signal stands still.
+    /// - If the signal goes back, it passes the same points again. They are compared with the way back.
+    /// - If a signal jumps, such as the angle of an axis from 360° to 0°, it passes all points on the way back. So let the angle
+    ///   go on beyond 360°.
+    /// - Messages and log entries belong to the last point before them.
+    ///
+    /// When the recording is finished, the test panics if `step` has more decimal places than the signal, or if there is no
+    /// point.
+    ///
+    /// # Panics
+    /// If `step` isn't larger than 0.
+    #[track_caller]
+    pub fn every(self, step: f64) {
+        if !step.is_finite() || step <= 0.0 {
+            fail(format_args!("there can't be a point every {step}"));
+        }
+        *self.step = Some(step);
+    }
 }
 
 /// A signal that you have declared. You need it to [`set`](Recorder::set) values.
@@ -324,6 +370,7 @@ impl Recorder {
             durations: BTreeMap::new(),
             fields: None,
             message_at: None,
+            over: None,
         }
     }
 
@@ -586,6 +633,87 @@ impl Recorder {
         ok(self.apply_tolerance(signal.id, tolerance.into()));
     }
 
+    /// Compares over the values of a signal instead of over time.
+    ///
+    /// By default, wavesnap compares what happened at the same time. Often something else has to be the same: the angle of the
+    /// master for a cam, the position for a press, or the frequency for a Bode plot. `signal` is the name of this signal, and it
+    /// has to be a number. All pictures then have it along their x-axis.
+    ///
+    /// This press goes 50 mm down and up again. There is a point every 0.5 mm:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__over.svg"))]
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use wavesnap::{Recorder, Recording, Timebase, View, assert_snapshot, diff};
+    ///
+    /// /// `cycles` is how long the press needs for one way. The part is as high as the press is at `contact`.
+    /// fn press(cycles: u32, contact: f64) -> Recording {
+    ///     let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
+    ///     rec.over("position").every(0.5);
+    ///     let (position, force) = (rec.real("position", 1), rec.real("force", 1));
+    ///     rec.unit(position, "mm");
+    ///     rec.unit(force, "kN");
+    ///     rec.tolerance(force, 0.5);
+    ///     for t in 0..=2 * cycles {
+    ///         let way = f64::from(t) / f64::from(cycles);
+    ///         let now = 50.0 * if way < 1.0 { way } else { 2.0 - way };
+    ///         let down = (now - contact).max(0.0);
+    ///         rec.tick(t.into());
+    ///         rec.set(position, now);
+    ///         rec.set(force, if way <= 1.0 { down } else { (down - 3.0 * (50.0 - now)).max(0.0) });
+    ///     }
+    ///     rec.finish()
+    /// }
+    ///
+    /// let accepted = press(1000, 38.0);
+    /// assert_snapshot("over", &accepted, &View::default());
+    ///
+    /// // It doesn't matter how fast the press is, only how high the part is.
+    /// assert!(diff(&accepted, &press(700, 38.0)).is_empty());
+    /// assert!(!diff(&accepted, &press(700, 36.0)).is_empty());
+    /// ```
+    ///
+    /// Without [`every`](Over::every), each tick is a point. Use this if you don't record over time at all, but measure at one
+    /// frequency after the other, for example.
+    ///
+    /// # Which points are compared
+    ///
+    /// Points with the same value are compared with each other, no matter which tick they have. If the signal goes up and down
+    /// again, the way up is compared with the way up, and the way down with the way down.
+    ///
+    /// If only one of the recordings has a point, the test fails. In the picture, the curve of the other one goes on straight
+    /// between its own points, and has a gap where it never was.
+    ///
+    /// # A tolerance along the axis
+    ///
+    /// Where a force rises steeply, a part that is 0.1 mm higher already makes a large difference. Give the signal itself a
+    /// tolerance: `rec.tolerance(position, 0.2)`. A value then only has to fit the accepted curve somewhere within ±0.2 mm.
+    ///
+    /// # Panics
+    /// If `signal` isn't a valid name, or already has values.
+    #[track_caller]
+    pub fn over(&mut self, signal: &str) -> Over<'_> {
+        let path = match SignalPath::new(signal) {
+            Ok(path) => path,
+            Err(e) => fail(format_args!("invalid signal path {signal:?}: {e}")),
+        };
+        let id = self.builder.lookup(signal);
+        if id.is_some_and(|id| self.builder.has_values(id)) {
+            fail(format_args!(
+                "call `over` before you record values of `{signal}`"
+            ));
+        }
+        let position = self.over.insert(Position {
+            path,
+            step: None,
+            exact: Vec::new(),
+        });
+        Over {
+            step: &mut position.step,
+        }
+    }
+
     /// Goes to tick `t`. What you record after this happens at this tick. You can skip ticks: the signals keep their values.
     ///
     /// ```
@@ -637,7 +765,10 @@ impl Recorder {
             Raw::Real(x) => {
                 let prec = self.real_prec(signal.id);
                 match quantize(x, prec) {
-                    Ok(v) => Value::Real(v),
+                    Ok(v) => {
+                        self.keep_exact(signal.id, x);
+                        Value::Real(v)
+                    }
                     Err(e) => {
                         let path = &self.decl(signal.id).path;
                         fail(format_args!("signal `{path}`: {x}: {e}"))
@@ -833,7 +964,31 @@ impl Recorder {
         let Some(end) = self.builder.cursor().0.checked_add(1) else {
             fail("can't end a recording after tick u64::MAX")
         };
-        ok(self.builder.finish(Tick(end)))
+        let Some(Position { path, step, exact }) = self.over.take() else {
+            return ok(self.builder.finish(Tick(end)));
+        };
+        let Some(step) = step else {
+            self.builder.set_over(path);
+            return ok(self.builder.finish(Tick(end)));
+        };
+        let recording = ok(self.builder.finish(Tick(end)));
+        let id = recording.lookup(path.as_str());
+        let Some((id, prec)) = id.and_then(|id| Some((id, recording.decl(id).kind.decimals()?)))
+        else {
+            fail(BuildError::Over(path))
+        };
+        let units = quantize(step, prec)
+            .ok()
+            .filter(|units| *units > 0 && is_exact(step, *units, prec));
+        let Some(units) = units else {
+            fail(format_args!(
+                "`{path}` has {prec} decimal places, so it can't have a point every {step}"
+            ))
+        };
+        match over::every(&recording, id, units, &exact) {
+            Ok(recording) => recording,
+            Err(e) => fail(format_args!("a point every {step} of `{path}`: {e}")),
+        }
     }
 
     #[track_caller]
@@ -847,6 +1002,25 @@ impl Recorder {
             Kind::Real { prec } => prec,
             _ => unreachable!("Signal<Real> always refers to a real signal"),
         }
+    }
+
+    /// Keeps what was recorded before rounding, if the signal is the one for the x-axis.
+    fn keep_exact(&mut self, id: SignalId, value: f64) {
+        let Some(position) = self.over.as_mut().filter(|over| over.step.is_some()) else {
+            return;
+        };
+        if !self
+            .builder
+            .decl(id)
+            .is_ok_and(|decl| decl.path == position.path)
+        {
+            return;
+        }
+        let tick = self.builder.cursor();
+        if position.exact.last().is_some_and(|(last, _)| *last == tick) {
+            position.exact.pop();
+        }
+        position.exact.push((tick, value));
     }
 
     #[track_caller]

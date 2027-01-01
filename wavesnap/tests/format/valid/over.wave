@@ -1,0 +1,16 @@
+---
+version: 1
+time-unit: tick
+over: press.position
+---
+signal press.force real prec=1 unit=kN
+signal press.position real prec=1 unit=mm
+
+@0
+  press.force=0.0
+  press.position=0.0
+@1
+  press.position=0.5
+end @2
+
+tolerance signal press.position 0.2

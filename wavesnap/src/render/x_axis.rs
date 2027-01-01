@@ -1,38 +1,49 @@
-//! The values of a signal along the x-axis, instead of the time: see [`Row::axis`](crate::Row::axis).
+//! The values of a signal along the x-axis, instead of the time: see [`Recorder::over`](crate::Recorder::over).
 
-use super::plot::{Shown, Side, quoted, same_type};
+use super::plot::{quoted, same_type};
 use super::svg::{CHAR, Label};
 use crate::recording::Recording;
+use crate::signal::SignalDecl;
 use crate::time::Tick;
-use crate::value::Value;
+use crate::value::{Value, format_fixed};
 
 /// What stands along the x-axis.
 #[derive(Debug)]
-pub(super) struct XAxis {
+pub(crate) struct XAxis {
     /// The name of the signal.
     pub(super) name: String,
     pub(super) unit: Option<String>,
     /// From each of these ticks on, the signal has this value.
     pub(super) values: Vec<(Tick, String)>,
+    /// The same as numbers, in units of the last of these decimals.
+    numbers: Vec<(Tick, i128)>,
+    decimals: u8,
     /// Ticks with round values, in several sets. Each set can label an axis on its own.
     pub(super) rounds: Vec<Vec<Tick>>,
 }
 
 impl XAxis {
-    /// `None` if the view wants the time, or if `new` doesn't have the signal.
-    pub(super) fn of(view: &Shown, old: Option<&Recording>, new: &Recording) -> Option<Self> {
-        let side = Side::find(new, view.axis()?, view)?;
-        let heading = view.heading(side.decl());
+    /// `None` if `new` is recorded over time. `heading` is the name that a signal has in the picture, with its unit.
+    pub(crate) fn of(
+        old: Option<&Recording>,
+        new: &Recording,
+        heading: impl Fn(&SignalDecl) -> String,
+    ) -> Option<Self> {
+        let id = new.over()?;
+        let decl = new.decl(id);
+        let heading = heading(decl);
         let name = heading.split(" [").next().unwrap_or_default().to_owned();
-        let mut changes: Vec<(Tick, &Value)> =
-            (side.w.trace(side.id).changes().iter().map(|(t, v)| (*t, v))).collect();
+        let mut changes: Vec<(Tick, &Value)> = (new.trace(id).changes().iter())
+            .map(|(t, v)| (*t, v))
+            .collect();
         // Where only the accepted recording goes on, its values.
         let longer = old.filter(|old| old.end() > new.end());
-        if let Some(old) = longer.and_then(|old| Side::find(old, view.axis()?, view))
-            && same_type(old.decl(), side.decl())
+        if let Some((old, old_id)) =
+            longer.and_then(|old| Some((old, old.lookup(decl.path.as_str())?)))
+            && same_type(old.decl(old_id), decl)
         {
-            let rest = old.w.trace(old.id).changes();
-            changes.push((new.end(), old.w.value_at(old.id, new.end())));
+            let rest = old.trace(old_id).changes();
+            changes.push((new.end(), old.value_at(old_id, new.end())));
             changes.extend(
                 (rest.iter())
                     .filter(|(t, _)| *t > new.end())
@@ -48,11 +59,28 @@ impl XAxis {
             .collect();
         Some(Self {
             name,
-            unit: side.decl().unit.as_deref().map(quoted),
+            unit: decl.unit.as_deref().map(quoted),
             values: (changes.iter())
-                .map(|(tick, value)| (*tick, without_zeros(side.text(value))))
+                .map(|(tick, value)| (*tick, without_zeros(decl.format_value(value))))
                 .collect(),
             rounds: rounds(&numbers),
+            numbers,
+            decimals: decl.kind.decimals().unwrap_or(0),
+        })
+    }
+
+    /// How far the value goes between two ticks, there and back.
+    pub(super) fn way(&self, ticks: &std::ops::Range<Tick>) -> String {
+        let after = |tick: Tick| self.numbers.partition_point(|(t, _)| *t <= tick);
+        let first = after(ticks.start).saturating_sub(1);
+        let passed = &self.numbers[first..after(ticks.end).max(first)];
+        let way = passed
+            .windows(2)
+            .map(|pair| pair[0].1.saturating_sub(pair[1].1).saturating_abs());
+        let way = way.fold(0_i128, i128::saturating_add);
+        without_zeros(match i64::try_from(way) {
+            Ok(way) => format_fixed(way, self.decimals),
+            Err(_) => way.to_string(),
         })
     }
 
@@ -180,7 +208,6 @@ mod tests {
         }
 
         fn draw(&self, _: &Section, row: &mut Row) {
-            row.axis("x");
             row.curve("y").interpolation(Interpolation::Linear);
             row.ruler("high", Edge::above("y", 5), Edge::below("y", 5));
         }
@@ -188,6 +215,7 @@ mod tests {
 
     fn recording(points: &[(f64, i32)]) -> Recording {
         let mut rec = Recorder::new(Timebase::ticks());
+        rec.over("x");
         let (x, y) = (rec.real("x", 2), rec.int::<i32>("y"));
         rec.unit(x, "Hz");
         for (t, point) in (0..).zip(points) {
@@ -206,6 +234,8 @@ mod tests {
             unit: None,
             values: Vec::new(),
             rounds: rounds(&numbers),
+            numbers,
+            decimals: 0,
         };
         let mut at = 0.0;
         let ticks = (0..).map(Tick).zip(values).map(|(tick, value)| {
@@ -276,17 +306,43 @@ mod tests {
         assert!(axis.contains("20"), "{text}");
     }
 
-    /// If the values along the axis differ, they have a plot of their own.
+    /// Points that only one recording has are a line of text, and the curves are where they belong.
     #[test]
-    fn a_changed_axis_is_seen() {
+    fn other_points_are_seen() {
         let old = recording(&[(1.0, 0), (2.0, 8), (5.0, 9)]);
         let new = recording(&[(1.0, 0), (3.0, 8), (5.0, 9)]);
         let diff = diff(&old, &new);
         let svg = document_diff(&old, &new, &diff, &View::of(Over)).text;
-        assert_eq!(svg.matches(">x [Hz]<").count(), 2, "{svg}");
+        assert!(svg.contains("points of x: 1 gone, 1 new"), "{svg}");
         let text = terminal_diff(&old, &new, &diff, &View::of(Over), &TermOptions::default());
+        assert!(text.contains("points of x: 1 gone, 1 new"), "{text}");
+        let axis = text
+            .lines()
+            .find(|line| line.starts_with("x [Hz]"))
+            .unwrap();
+        for value in ["1", "2", "3", "5"] {
+            assert!(axis.contains(value), "{text}");
+        }
+    }
+
+    /// The first two columns are where a row starts, and how far it goes.
+    #[test]
+    fn tables_over_a_signal() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.over("x").every(1.0);
+        let x = rec.real("x", 1);
+        rec.unit(x, "mm");
+        let step = rec.text("step");
+        for t in 0..=10_u8 {
+            rec.tick(t.into());
+            rec.set(x, f64::from(if t < 6 { 2 * t } else { 20 - 2 * t }));
+            rec.set(step, if t < 2 { "a" } else { "b" });
+        }
+        let view = View::of(crate::Table::of(["step"]));
+        let text = document(&rec.finish(), &view).text;
+        assert!(text.contains("@ \\[mm\\] | for \\[mm\\]"), "{text}");
         assert!(
-            text.contains("x: differs 3 Hz (by at most 1.00 Hz)"),
+            text.contains("| 0 | 4 | a |") && text.contains("| 4 | 16 | b |"),
             "{text}"
         );
     }

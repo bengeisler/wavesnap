@@ -106,14 +106,18 @@ impl Entry {
                 .clone()
                 .filter(|_| !pending.is_unchecked());
             let shown = pending.shown_as(old, new.recording);
-            let old = shown.old.map(|old| {
-                let diff = wavesnap::diff(&old, &shown.new);
-                (old, diff)
-            });
+            let (old, new) = match shown.old {
+                Some(old) => {
+                    let (old, new) = wavesnap::review::align(&old, &shown.new);
+                    let diff = wavesnap::diff(&old, &new);
+                    (Some((old, diff)), new)
+                }
+                None => (None, shown.new),
+            };
             Ok(Loaded {
                 source: shown.note.map(str::to_owned).or(source),
                 view: shown.view,
-                new: shown.new,
+                new,
                 old,
             })
         });
@@ -930,6 +934,21 @@ fn header_lines(drawing: &Drawing, cursor_columns: &[usize]) -> Vec<Line<'static
         .collect()
 }
 
+/// `@12`, or `12.5 mm` if it is recorded over another signal than the time.
+fn position(loaded: &Loaded, cursor: Tick) -> String {
+    let old = loaded.old.as_ref().map(|(old, _)| old);
+    // At the end, only one of them may go on.
+    let recordings = [Some(&loaded.new), old].into_iter().flatten();
+    let position = recordings.filter(|w| cursor < w.end()).find_map(|w| {
+        let id = w.over()?;
+        let decl = w.decl(id);
+        let value = decl.format_value(w.value_at(id, cursor));
+        let unit = decl.unit.as_deref().unwrap_or_default();
+        Some(format!("{value} {unit}").trim_end().to_owned())
+    });
+    position.unwrap_or_else(|| cursor.to_string())
+}
+
 /// The focused signal's values at the cursor: `pump.level @12  accepted 120  new 40`.
 fn readout(app: &App, drawing: &Drawing) -> Line<'static> {
     let (Some((path, _)), Some(loaded)) = (drawing.signals.get(app.signal), app.loaded()) else {
@@ -947,7 +966,7 @@ fn readout(app: &App, drawing: &Drawing) -> Line<'static> {
     };
     let mut spans = vec![
         Span::styled(path.clone(), Style::new().add_modifier(Modifier::BOLD)),
-        Span::raw(format!(" {}  ", app.cursor)),
+        Span::raw(format!(" {}  ", position(loaded, app.cursor))),
     ];
     let new = value(&loaded.new);
     let is_known = |w: &Recording| w.lookup(path).is_some();

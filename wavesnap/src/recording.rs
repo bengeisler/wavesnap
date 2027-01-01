@@ -6,11 +6,13 @@
 #[cfg(test)]
 pub(crate) mod arbitrary;
 pub(crate) mod builder;
+pub(crate) mod over;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
-use crate::signal::{Kind, SignalDecl, SignalId, Tolerance};
+use crate::signal::{Kind, SignalDecl, SignalId, SignalPath, Tolerance};
 use crate::time::{Tick, Timebase};
 use crate::value::{UNDEFINED, Value};
 
@@ -64,6 +66,8 @@ use crate::value::{UNDEFINED, Value};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recording {
     timebase: Timebase,
+    /// The signal over which it is recorded, if it isn't the time.
+    over: Option<SignalPath>,
     end: Tick,
     signals: Vec<SignalDecl>,
     traces: Vec<Trace>,
@@ -73,6 +77,8 @@ pub struct Recording {
     /// the positions in `messages`. So they have kinds, units and tolerances, and are compared, like
     /// other signals. A value only means something at the messages of that name.
     fields: Option<Box<Recording>>,
+    /// Only in one that is drawn or compared with another one.
+    alignment: Option<Arc<over::Alignment>>,
 }
 
 /// A message that one participant has sent to another, see [`Recording::messages`].
@@ -166,6 +172,12 @@ impl Recording {
     #[must_use]
     pub fn timebase(&self) -> Timebase {
         self.timebase
+    }
+
+    /// The signal over which it is recorded, see [`Recorder::over`](crate::Recorder::over). `None` if it is over time.
+    #[must_use]
+    pub fn over(&self) -> Option<SignalId> {
+        self.lookup(self.over.as_ref()?.as_str())
     }
 
     /// The first tick after the recording.
@@ -355,28 +367,35 @@ impl Recording {
         recording
     }
 
-    /// Only this signal, in these ticks: it has no value before them, and the recording ends after them.
+    /// Only this signal and the one over which it is recorded, in these ticks: it has no value before them, and the recording ends after them.
     pub(crate) fn part(&self, id: SignalId, ticks: &Range<Tick>) -> Recording {
         let end = ticks.end.min(self.end);
-        let trace = self.trace(id);
-        let first = Some((ticks.start, trace.value_at(ticks.start).clone()))
-            .filter(|(tick, value)| *tick < end && *value != Value::Undefined);
-        let later = trace
-            .changes
-            .iter()
-            .filter(|(t, _)| ticks.start < *t && *t < end);
-        let mut decl = self.decl(id).clone();
-        decl.tolerance.end_at(end);
+        let part = |id| {
+            let trace: &Trace = self.trace(id);
+            let first = Some((ticks.start, trace.value_at(ticks.start).clone()))
+                .filter(|(tick, value)| *tick < end && *value != Value::Undefined);
+            let later = trace
+                .changes
+                .iter()
+                .filter(|(t, _)| ticks.start < *t && *t < end);
+            let mut decl = self.decl(id).clone();
+            decl.tolerance.end_at(end);
+            let changes = first.into_iter().chain(later.cloned()).collect();
+            (decl, Trace { changes })
+        };
+        // The tolerance of the position matters for the other signals.
+        let over = self.over().filter(|over| *over != id);
+        let (signals, traces) = [id].into_iter().chain(over).map(part).unzip();
         let part = Recording {
             timebase: self.timebase,
+            over: self.over.clone(),
             end,
-            signals: vec![decl],
-            traces: vec![Trace {
-                changes: first.into_iter().chain(later.cloned()).collect(),
-            }],
+            signals,
+            traces,
             log: Vec::new(),
             messages: Vec::new(),
             fields: None,
+            alignment: None,
         };
         debug_assert_eq!(part.check_invariants(), Ok(()));
         part
@@ -416,7 +435,10 @@ impl Recording {
             log: self.log.clone(),
             messages: self.messages.clone(),
             fields: (self.fields.as_ref()).map(|f| Box::new(f.arranged(fields, &[]))),
-            ..*self
+            timebase: self.timebase,
+            over: self.over.clone(),
+            end: self.end,
+            alignment: None,
         };
         debug_assert_eq!(arranged.check_invariants(), Ok(()));
         arranged
@@ -485,6 +507,14 @@ impl Recording {
                     .map_err(|e| format!("{}: {e} at {tick}", decl.path))?;
                 prev_value = value;
                 prev_tick = Some(*tick);
+            }
+        }
+        if let Some(path) = &self.over {
+            let decl = self.signals.iter().find(|decl| decl.path == *path);
+            if decl.is_none_or(|decl| decl.kind.decimals().is_none()) {
+                return Err(format!(
+                    "recorded over {path}, which isn't a recorded number"
+                ));
             }
         }
         let mut prev_log = Tick(0);
