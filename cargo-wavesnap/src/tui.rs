@@ -618,7 +618,7 @@ pub(crate) fn render(app: &mut App, frame: &mut Frame) {
         } else {
             "accept/reject/skip"
         };
-        format!("? help  q quit  a/r/s {decide}  A/R all  j/k snapshot  ↑↓ signal  ←→ cursor  +/- zoom  n/N difference  o overlay  c context")
+        key_hints(decide, footer.width.into())
     });
     frame.render_widget(
         Paragraph::new(hints).style(Style::new().add_modifier(Modifier::DIM)),
@@ -627,6 +627,34 @@ pub(crate) fn render(app: &mut App, frame: &mut Frame) {
     if app.help {
         render_help(frame);
     }
+}
+
+/// The most important keys, as many as there is room for. `?` shows all of them.
+fn key_hints(decide: &str, width: usize) -> String {
+    let decide = format!("a/r/s {decide}");
+    let hints = [
+        "? help",
+        "q quit",
+        &decide,
+        "A/R all",
+        "j/k snapshot",
+        "↑↓ signal",
+        "←→ cursor",
+        "+/- zoom",
+        "n/N difference",
+        "o overlay",
+        "c context",
+    ];
+    let mut line = String::new();
+    for hint in hints {
+        let space = if line.is_empty() { "" } else { "  " };
+        if line.chars().count() + space.len() + hint.chars().count() > width {
+            break;
+        }
+        line.push_str(space);
+        line.push_str(hint);
+    }
+    line
 }
 
 /// What the list calls each snapshot: its file name, followed by the directory if several
@@ -1141,6 +1169,26 @@ mod tests {
     }
 
     /// The sequence diagrams follow the curves, and `n` goes to the messages that differ.
+    #[test]
+    fn key_hints_are_never_cut_off() {
+        let all = key_hints("accept/reject/skip", 200);
+        assert!(
+            all.starts_with("? help  q quit  a/r/s accept/reject/skip")
+                && all.ends_with("  c context")
+        );
+        for width in 0..all.chars().count() {
+            let some = key_hints("accept/reject/skip", width);
+            assert!(
+                some.chars().count() <= width && all.starts_with(&some),
+                "{some}"
+            );
+            assert!(
+                some.is_empty() || all[some.len()..].starts_with("  "),
+                "{some}"
+            );
+        }
+    }
+
     #[test]
     fn very_many_messages() {
         let polled = |lost: &[u64]| {

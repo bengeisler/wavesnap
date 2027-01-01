@@ -1,18 +1,17 @@
 """Records a page in Chromium as a GIF: python3 browser.py PAGE OUT.gif STEPS…
 
-With OUT.png, it is a picture of the last step.
-
-A step is one of these, where X and Y are pixels:
+With OUT.png, it is a picture of the last step. A step is one of these, where X and Y are pixels:
 
     wait=SECONDS    key=K    move=X,Y    drag=X1,Y1,X2,Y2    scroll=Y
 
-Needs Pillow. The pointer and the keys are drawn into the page, as a headless browser shows neither.
+After ` :: ` it can have a subtitle. Needs Pillow. The pointer is drawn into the page, as a headless browser shows none.
 """
 
 import base64, io, json, os, shutil, subprocess, sys, tempfile, time
-from collections import Counter
 
 from PIL import Image
+
+from subtitles import before, save, with_bar
 
 WIDTH, HEIGHT = 1100, int(os.environ.get("HEIGHT", 620))
 FRAME = 0.1  # seconds
@@ -20,11 +19,8 @@ POINTER = """
 const pointer = document.createElement("div");
 pointer.innerHTML = '<svg width="18" height="22"><path d="M1 1V17L5 13L8 20L11 19L8 12H14Z" fill="#000" stroke="#fff"/></svg>';
 pointer.style = "position:fixed;left:-50px;top:0;z-index:99;pointer-events:none";
-const key = document.createElement("kbd");
-key.style = "position:fixed;right:24px;bottom:20px;z-index:99;padding:6px 14px;font:600 20px monospace;color:#fff;background:#1f2328;border-radius:6px;visibility:hidden";
-document.body.append(pointer, key);
+document.body.append(pointer);
 addEventListener("mousemove", (e) => { pointer.style.left = e.clientX + "px"; pointer.style.top = e.clientY + "px"; }, true);
-window.showKey = (text) => { key.textContent = text; key.style.visibility = text ? "visible" : "hidden"; };
 """
 
 page, out, *steps = sys.argv[1:]
@@ -59,11 +55,13 @@ def call(method, **params):
             return answer["result"]
 
 
-frames = []
+frames, subtitle = [], None
 
 
 def shoot(seconds=FRAME):
     image = Image.open(io.BytesIO(base64.b64decode(call("Page.captureScreenshot", format="png")["data"]))).convert("RGB")
+    if subtitle:
+        image = with_bar(image, *subtitle)
     if frames and frames[-1][0].tobytes() == image.tobytes():
         frames[-1][1] += seconds
     else:
@@ -94,15 +92,18 @@ try:
     time.sleep(1.5)
     call("Runtime.evaluate", expression=POINTER)
     for step in steps:
+        step, _, text = step.partition(" :: ")
         name, _, value = step.partition("=")
+        if text:
+            subtitle = ({"key": value, "move": "mouse", "drag": "drag"}.get(name, ""), text)
+            lead, hold = before(text, name == "key")
+            shoot(lead)
         if name == "wait":
             shoot(float(value))
         elif name == "key":
-            call("Runtime.evaluate", expression=f"showKey({json.dumps(value)})")
             call("Input.dispatchKeyEvent", type="keyDown", key=value, text=value)
             call("Input.dispatchKeyEvent", type="keyUp", key=value)
-            shoot(0.8)
-            call("Runtime.evaluate", expression="showKey('')")
+            shoot()
         elif name == "move":
             move(*map(float, value.split(",")))
         elif name == "drag":
@@ -117,6 +118,8 @@ try:
             shoot()
         else:
             sys.exit(f"unknown step {step}")
+        if text:
+            shoot(hold)
 finally:
     browser.terminate()
     browser.wait()
@@ -124,15 +127,5 @@ finally:
 
 if out.endswith(".png"):
     frames[-1][0].quantize(128, dither=Image.Dither.NONE).save(out, optimize=True)
-    sys.exit()
-
-# The same exact colors in all frames, so that nothing flickers.
-images = [image for image, _ in frames]
-colors = Counter()
-for image in images:
-    colors.update({color: n for n, color in image.getcolors(WIDTH * HEIGHT)})
-palette = Image.new("P", (1, 1))
-palette.putpalette([value for color, _ in colors.most_common(128) for value in color])
-reduced = [image.quantize(palette=palette, dither=Image.Dither.NONE) for image in images]
-durations = [int(seconds * 1000) for _, seconds in frames]
-reduced[0].save(out, save_all=True, append_images=reduced[1:], duration=durations, loop=0, optimize=True)
+else:
+    save(frames, out)

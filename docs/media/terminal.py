@@ -1,23 +1,25 @@
-"""Records a terminal session as an asciicast, for `agg`: python3 terminal.py DIR OUT.cast KEYS…
+"""Records a terminal session as an asciicast for `agg`: python3 terminal.py DIR OUT.cast SUBTITLES.json STEPS…
 
-Each of the KEYS is typed after a pause. `wait=2` is a longer pause, `slow=text` is typed letter by letter.
+A step is a key, such as `n`, `Enter` or `+ +`, or `type=TEXT`, or `wait`. After ` :: ` it can have a subtitle.
 """
 
 import fcntl, json, os, pty, select, struct, sys, termios, time
 
-COLUMNS, ROWS = 120, 28
-ENTER = {"Enter": "\r", "Tab": "\t", "Esc": "\x1b", "Right": "\x1b[C", "Left": "\x1b[D"}
+from subtitles import before
 
-folder, out, *keys = sys.argv[1:]
+COLUMNS, ROWS = 120, 28
+KEYS = {"Enter": "\r", "Tab": "\t", "Esc": "\x1b", "→": "\x1b[C", "←": "\x1b[D"}
+
+folder, out, subtitles_out, *steps = sys.argv[1:]
 pid, terminal = pty.fork()
 if pid == 0:
     os.chdir(folder)
-    os.environ.update(PS1="$ ", TERM="xterm-256color", CARGO_TERM_PROGRESS_WHEN="never", BASH_SILENCE_DEPRECATION_WARNING="1")
+    os.environ.update(PS1="$ ", TERM="xterm-256color", CARGO_TERM_PROGRESS_WHEN="never")
     os.environ.pop("BASH_ENV", None)
     os.execvp("bash", ["bash", "--norc", "--noprofile"])
 fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLUMNS, 0, 0))
 
-events, start = [], time.monotonic()
+events, subtitles, start = [], [], time.monotonic()
 
 
 def read(seconds):
@@ -32,18 +34,26 @@ def read(seconds):
             events.append([round(time.monotonic() - start, 3), "o", data])
 
 
-read(0.5)
-for key in keys:
-    name, _, value = key.partition("=")
-    if name == "wait" and value:
-        read(float(value))
-    elif name == "slow" and value:
+read(0.3)
+for step in steps:
+    step, _, text = step.partition(" :: ")
+    name, _, value = step.partition("=")
+    is_typed = name == "type" and value
+    keys = "" if is_typed or step == "wait" else step
+    lead, hold = before(text, keys) if text else (0, 0.5)
+    if text:
+        # The first one is there from the beginning.
+        subtitles.append([round(time.monotonic() - start, 3) if subtitles else 0, keys, text])
+    read(lead)
+    if is_typed:
         for letter in value:
             os.write(terminal, letter.encode())
             read(0.05)
     else:
-        os.write(terminal, ENTER.get(key, key).encode())
-        read(0.9)
+        for key in keys.split():
+            os.write(terminal, KEYS.get(key, key).encode())
+            read(0.5)
+    read(hold)
 
 # Characters can be split between two reads.
 rest = b""
@@ -61,3 +71,5 @@ with open(out, "w") as file:
             text, cut = data.decode(errors="replace"), 0
         rest = data[len(data) - cut :] if cut else b""
         file.write(json.dumps([at, kind, text]) + "\n")
+with open(subtitles_out, "w") as file:
+    json.dump(subtitles, file)
