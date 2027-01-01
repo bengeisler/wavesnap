@@ -102,6 +102,7 @@ mod log;
 mod markers;
 mod names;
 mod plot;
+mod sides;
 pub(crate) use plot::{TimeLabels, value_text};
 mod spans;
 mod states;
@@ -121,6 +122,7 @@ use crate::recording::Recording;
 use crate::representation::Output;
 use crate::time::Tick;
 use crate::view::View;
+use sides::Sides;
 use table::Grid;
 use traffic::Traffic;
 
@@ -177,6 +179,8 @@ pub struct TermOptions {
     /// Whether to draw a difference that is too small to see a second time, but larger. This doesn't apply if there is a
     /// [`range`](Self::range).
     pub close_ups: bool,
+    /// What the recordings are called. It comes from the view.
+    pub(crate) sides: Sides,
 }
 
 impl Default for TermOptions {
@@ -191,6 +195,7 @@ impl Default for TermOptions {
             context: false,
             overlay: true,
             close_ups: true,
+            sides: Sides::default(),
         }
     }
 }
@@ -536,6 +541,10 @@ pub fn draw_diff(
     view: &View,
     opts: &TermOptions,
 ) -> Drawing {
+    let opts = &TermOptions {
+        sides: Sides::of(view),
+        ..opts.clone()
+    };
     if let Some(traffic) = Traffic::of(Some((expected, diff)), actual, view) {
         return traffic.terminal(opts);
     }
@@ -665,6 +674,22 @@ pub fn document_diff(
             Grid::of_diff(expected.original(), actual.original(), diff, view).svg(),
         ),
         Kind::Curves => Document::new("svg", svg::diff(expected, actual, diff, view)),
+    }
+}
+
+/// The picture of two recordings that agree. A table is Markdown then, as it needs no colors.
+pub(crate) fn document_agreeing(
+    expected: &Recording,
+    actual: &Recording,
+    diff: &Diff,
+    view: &View,
+) -> Document {
+    match Kind::of(view, &[expected, actual]) {
+        Kind::Text => {
+            let grid = Grid::of_diff(expected.original(), actual.original(), diff, view);
+            Document::new("md", grid.markdown())
+        }
+        _ => document_diff(expected, actual, diff, view),
     }
 }
 

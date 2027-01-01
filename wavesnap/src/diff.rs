@@ -648,8 +648,8 @@ fn spans(
     out
 }
 
-/// Whether the accepted signal `id` has such a value within the tolerance of the position.
-fn is_within_reach(
+/// Whether the accepted signal `id` has such a value within the tolerance of the position or time.
+pub(crate) fn is_within_reach(
     reach: &Reach,
     id: SignalId,
     od: &SignalDecl,

@@ -4,9 +4,12 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use super::markers::Rect;
-use super::{CHAR, Frame, PlotSpec, Style, Track, apart, areas, n, path, plots, split, text};
+use super::{
+    CHAR, Frame, PlotSpec, Style, Track, apart, areas, escape, n, path, plots, split, text,
+};
 use crate::render::layout::Column;
 use crate::render::plot::{column_in, start_of};
+use crate::render::sides::Sides;
 use crate::render::states::{Hung, State, hang, states};
 
 /// Height of a strip, and the room between two.
@@ -18,8 +21,6 @@ const ROW: f64 = 15.0;
 const AROUND: f64 = 4.0;
 /// From the line of a name to the name, and from there to the next line.
 const NEXT_TO: f64 = 5.0;
-/// To the right of the names at the y-axis.
-const TAGS: [&str; 2] = ["accepted", "new"];
 
 /// The styles of a strip.
 pub(super) const STYLES: &str = "\
@@ -34,6 +35,8 @@ pub(in crate::render) struct Band {
     below: (Vec<Name>, usize),
     /// Columns where there are too many names. They are left out.
     pub(super) crowds: Vec<Range<usize>>,
+    /// What the recordings are called.
+    names: Sides,
 }
 
 /// A name outside of its box.
@@ -75,7 +78,7 @@ pub(in crate::render) fn plots_on<'a>(
             continue;
         }
         spec.axis = axis;
-        let band = Band::new(spec, columns, column_width);
+        let band = Band::new(spec, columns, column_width, &track.names);
         all.extend(band.crowds.iter().cloned());
         spec.band = Some(band);
     }
@@ -100,7 +103,7 @@ fn joined(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
 
 impl Band {
     #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
-    fn new(spec: &PlotSpec, columns: &[Column], column_width: f64) -> Self {
+    fn new(spec: &PlotSpec, columns: &[Column], column_width: f64, names: &Sides) -> Self {
         let common = (spec.curves.iter()).map(|(side, _)| side.w.end()).min();
         let is_apart = |column: &Column| {
             let is_over = common.is_some_and(|end| start_of(column) >= end);
@@ -118,6 +121,7 @@ impl Band {
             above: (Vec::new(), 0),
             below: (Vec::new(), 0),
             crowds: Vec::new(),
+            names: names.clone(),
         };
         let mut outside = Vec::new();
         for (i, (states, style)) in strips.iter().enumerate() {
@@ -189,7 +193,7 @@ impl Band {
     /// How many characters there are at the y-axis.
     pub(super) fn tag_width(&self) -> usize {
         if self.strips.len() == 2 {
-            TAGS[0].len()
+            self.names.widest()
         } else {
             0
         }
@@ -236,7 +240,7 @@ impl Band {
                 let _ = write!(
                     body,
                     r#"<text class="muted" x="{x}" y="{base}" text-anchor="end">{}</text>"#,
-                    TAGS[i],
+                    escape(self.names.names()[i]),
                 );
             }
             boxes(body, frame, states, *style, &apart, top);

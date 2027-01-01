@@ -50,6 +50,10 @@
 //! - **Over another signal than the time.** A press has to have the right force at the right position, no matter when it gets
 //!   there. [`Recorder::over`] compares where a signal has the same value, instead of at the same tick.
 //!
+//! What a recording is compared with depends on the test. Usually, it is an accepted one, which the next two sections are
+//! about. But a test can also compare two recordings with each other, such as the measurement of a machine and its
+//! simulation: [`assert_agree`].
+//!
 //! # Accepting
 //!
 //! The first recording can't be compared with anything, so a person has to look at it and accept it. It is then stored as a
@@ -202,7 +206,7 @@ pub use record::Recorder;
 #[doc(hidden)]
 pub use record::autoref as __private;
 pub use recording::Recording;
-pub use runtime::{Outcome, assert_snapshot, check_snapshot};
+pub use runtime::{Outcome, assert_agree, assert_snapshot, check_snapshot};
 pub use sequence::SequenceDiagram;
 pub use table::Table;
 pub use time::{Tick, Timebase};

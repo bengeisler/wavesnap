@@ -10,16 +10,18 @@ use super::diagram::{self, Arrow, Item, Layout, Tone, brackets};
 use super::log::Entry;
 use super::names::{Columns, Names};
 use super::plot::{
-    TimeLabels, event_lines, left_out, legend, log_line, one_line, same_type, value_text,
+    TimeLabels, event_lines, last_lines, left_out, log_line, one_line, same_type, value_text,
 };
+use super::sides::Sides;
 use super::spans::{Measured, Span, spans};
 use super::summary::{Visible, summary, within_tolerance};
-use super::svg::{DARK, LIGHT};
+use super::svg::{DARK, LIGHT, NAMED_DARK, NAMED_LIGHT};
 use super::x_axis::XAxis;
 use super::{Drawing, TermOptions};
 use crate::align::{Pair, align};
-use crate::diff::{Diff, LogDiff, MessageDiff, field_tolerance, same_value};
+use crate::diff::{Diff, LogDiff, MessageDiff, field_tolerance, is_within_reach, same_value};
 use crate::recording::Recording;
+use crate::recording::over::Reach;
 use crate::representation::{Block, Output};
 use crate::review::mark;
 use crate::signal::{Kind, SignalDecl, SignalId};
@@ -134,10 +136,10 @@ impl Cell {
 enum Data {
     /// When a row starts. Never compared: if one row takes longer, all later ones start later.
     Start,
-    /// How long after the one before it starts.
-    After,
+    /// How long after the one before it starts, with both ticks.
+    After(Range<Tick>),
     /// How long it lasts.
-    Duration,
+    Duration(Range<Tick>),
     /// Nothing to show or compare: the row before isn't there.
     Unknown,
     /// When the end is. Compared, as nothing follows that would be later as well.
@@ -537,7 +539,7 @@ impl<'a> Side<'a> {
                             }
                             after => self.length(after),
                         },
-                        data: Data::After,
+                        data: Data::After(after_of(row, row.after.unwrap_or(0))),
                     }),
                     _ if Some(i) == symbol => Some(Cell {
                         text: END.to_owned(),
@@ -566,16 +568,16 @@ impl<'a> Side<'a> {
             },
             Block::After => match row.after {
                 Some(after) if self.labels.axis.is_some() => Cell {
-                    text: self.way(&(Tick(ticks.start.0 - after)..ticks.start)),
-                    data: Data::After,
+                    text: self.way(&after_of(row, after)),
+                    data: Data::After(after_of(row, after)),
                 },
                 Some(after) if !self.with_unit => Cell {
                     text: self.lengths.amount(after),
-                    data: Data::After,
+                    data: Data::After(after_of(row, after)),
                 },
                 Some(after) => Cell {
                     text: self.length(after),
-                    data: Data::After,
+                    data: Data::After(after_of(row, after)),
                 },
                 None => Cell {
                     text: String::new(),
@@ -584,7 +586,7 @@ impl<'a> Side<'a> {
             },
             Block::Duration => Cell {
                 text: self.way(ticks),
-                data: Data::Duration,
+                data: Data::Duration(ticks.clone()),
             },
             Block::Value(signal) => self.value(signal, ticks, false, |value, partial| {
                 if partial {
@@ -698,6 +700,11 @@ impl<'a> Side<'a> {
     }
 }
 
+/// The time from `after` ticks before the start of a row to its start.
+fn after_of(row: &SideRow, after: u64) -> Range<Tick> {
+    Tick(row.ticks.start.0 - after)..row.ticks.start
+}
+
 /// The last tick of a section.
 fn last(ticks: &Range<Tick>) -> Tick {
     Tick(ticks.end.0.saturating_sub(1).max(ticks.start.0))
@@ -759,16 +766,6 @@ pub(super) enum Mark {
     New,
 }
 
-impl Mark {
-    pub(super) fn sign(self) -> &'static str {
-        match self {
-            Mark::Same => "  ",
-            Mark::Gone => "- ",
-            Mark::New => "+ ",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Line {
     pub(super) mark: Mark,
@@ -820,6 +817,8 @@ pub(super) struct Grid {
     pub(super) is_diff: bool,
     /// Of the recording, if there is only one.
     pub(super) mark: Option<String>,
+    /// What the two recordings are called.
+    pub(super) sides: Sides,
 }
 
 /// Who takes part in the messages: as the representation says, then in the order of their messages.
@@ -1017,7 +1016,7 @@ fn lines_of_both(
             .collect()
     };
     let (old_cells, new_cells) = (cells(a), cells(b));
-    let compare = Compare { old: a.w, new: b.w };
+    let compare = Compare::new(a, b);
     let same = |x: &Option<Cell>, y: &Option<Cell>| compare.same(x.as_ref(), y.as_ref());
     let pairs = align(a.rows.len(), b.rows.len(), |i, j| {
         (a.rows[i].key == b.rows[j].key).then(|| {
@@ -1048,7 +1047,8 @@ fn lines_of_both(
     let new = b.measured(|row| {
         line_of(&|pair| matches!(pair, Pair::New(j) | Pair::Both(_, j) if *j == row))
     });
-    let spans = spans(Some(&old), &new, &b.labels);
+    let tolerance = (b.w.time_tolerance(), b.view.names.is_some());
+    let spans = spans(Some(&old), &new, tolerance, &b.labels);
     let lines = pairs
         .into_iter()
         .map(|pair| match pair {
@@ -1106,7 +1106,7 @@ impl Grid {
         } else {
             notes.extend(event_lines(w, &side.labels));
         }
-        notes.extend(legend(view));
+        notes.extend(last_lines(view));
         let headings = (columns.iter())
             .map(|c| c.heading(&[w], &names, Some(side.labels.unit())))
             .collect();
@@ -1117,12 +1117,13 @@ impl Grid {
             headings,
             lanes: participants,
             lines,
-            spans: spans(None, &side.measured(Some), &side.labels),
+            spans: spans(None, &side.measured(Some), (0, false), &side.labels),
             log: Vec::new(),
             labels: side.labels,
             notes,
             is_diff: false,
             mark: (view.output() == Output::Drawing).then(|| mark(w)),
+            sides: Sides::of(view),
         }
     }
 
@@ -1139,7 +1140,8 @@ impl Grid {
         let (lines, spans) = lines_of_both(&a, &b, &columns, &who, &names, b.long_time());
         let differs = lines.iter().any(Line::differs);
         let visible = visible(&a, &b, &columns, diff, differs);
-        let mut notes = summary(old, new, diff, &visible, &b.labels);
+        let sides = Sides::of(view);
+        let mut notes = summary(old, new, diff, &visible, &b.labels, &sides);
         let shown: BTreeSet<usize> = (0..b.rows.len())
             .flat_map(|i| b.cells(i, &columns))
             .flatten()
@@ -1147,9 +1149,12 @@ impl Grid {
             .map(SignalId::index)
             .collect();
         let shown = shown.into_iter().map(SignalId::from_index);
-        notes.extend(shown.filter_map(|id| within_tolerance(old, new, diff, id)));
+        // If the recordings have names, this is nothing special.
+        if !sides.are_named() {
+            notes.extend(shown.filter_map(|id| within_tolerance(old, new, diff, id)));
+        }
         notes.extend(b.without_span());
-        notes.extend(legend(view));
+        notes.extend(last_lines(view));
         let headings = (columns.iter())
             .map(|c| c.heading(&[new, old], &names, time_unit))
             .collect();
@@ -1166,6 +1171,7 @@ impl Grid {
             notes,
             is_diff: true,
             mark: None,
+            sides,
         }
     }
 
@@ -1183,7 +1189,7 @@ impl Grid {
             [side, ..] => {
                 let (columns, who) = (side.columns(), participants(&[side]));
                 let lines = lines(side, &columns, &who, &names, window.usual);
-                let spans = spans(None, &side.measured(Some), &side.labels);
+                let spans = spans(None, &side.measured(Some), (0, false), &side.labels);
                 (columns, who, (lines, spans))
             }
             [] => (Vec::new(), Vec::new(), (Vec::new(), Vec::new())),
@@ -1208,12 +1214,22 @@ impl Grid {
             notes: Vec::new(),
             is_diff: false,
             mark: None,
+            sides: Sides::of(view),
         }
     }
 
     /// Whether rows have a sign in front, as some are gone or new.
     pub(super) fn has_signs(&self) -> bool {
         self.lines.iter().any(|line| line.mark != Mark::Same)
+    }
+
+    /// The sign of a row, if there are any.
+    fn sign(&self, mark: Mark) -> String {
+        if self.has_signs() {
+            self.sides.sign(mark)
+        } else {
+            String::new()
+        }
     }
 
     pub(super) fn arrows(&self) -> impl Iterator<Item = &Arrow> {
@@ -1244,6 +1260,9 @@ impl Grid {
             let entries: Vec<String> = self.short.iter().map(short).collect();
             let _ = writeln!(out, "\n{}", entries.join(", "));
         }
+        if let Some(key) = self.sides.key(false).filter(|_| self.is_diff) {
+            let _ = writeln!(out, "\n{}", markdown_text(&key));
+        }
         if !self.headings.is_empty() {
             out.push('\n');
             let row = |out: &mut String, cells: &[String]| {
@@ -1265,7 +1284,11 @@ impl Grid {
                         } => {
                             let tolerance = after(tolerance.as_deref(), *fails, false);
                             let (old, new) = (markdown_text(old), markdown_text(new));
-                            format!("~~{old}~~ **{new}**{tolerance}")
+                            if self.sides.are_named() {
+                                format!("{old} / {new}{tolerance}")
+                            } else {
+                                format!("~~{old}~~ **{new}**{tolerance}")
+                            }
                         }
                     })
                     .collect();
@@ -1285,10 +1308,17 @@ impl Grid {
 
     /// A complete HTML page.
     pub(super) fn html(&self) -> String {
+        let named = if self.sides.are_named() {
+            format!(
+                ":root{{{NAMED_LIGHT}}}@media (prefers-color-scheme:dark){{:root{{{NAMED_DARK}}}}}{NAMED}"
+            )
+        } else {
+            String::new()
+        };
         let mut out = format!(
             "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>{}</title>\
-             <style>:root{{{LIGHT}}}@media (prefers-color-scheme:dark){{:root{{{DARK}}}}}{CSS}</style></head><body>\n",
-            html_text(self.title.as_deref().unwrap_or("wavesnap"))
+             <style>:root{{{LIGHT}}}@media (prefers-color-scheme:dark){{:root{{{DARK}}}}}{CSS}{named}</style></head><body>\n",
+            html_text(self.title.as_deref().unwrap_or("wavesnap")),
         );
         if let Some(title) = &self.title {
             let _ = writeln!(out, "<p>{}</p>", html_text(title));
@@ -1298,17 +1328,23 @@ impl Grid {
             let _ = writeln!(out, "<p class=\"muted\">{short} = {meaning}</p>");
         }
         if self.is_diff {
-            out.push_str("<p class=\"muted key\"><span><del>0</del> accepted</span><span><ins>1</ins> new</span>");
+            let [old, new] = self.sides.names().map(html_text);
+            let _ = write!(
+                out,
+                "<p class=\"muted key\"><span><del>0</del> {old}</span><span><ins>1</ins> {new}</span>"
+            );
             if self.has_failures() {
-                out.push_str(
-                    "<span><span class=\"fails\"><del>0</del> <ins>1</ins></span> fails</span>",
+                let fails = self.sides.fails();
+                let _ = write!(
+                    out,
+                    "<span><span class=\"fails\"><del>0</del> <ins>1</ins></span> {fails}</span>"
                 );
             }
             out.push_str("</p>\n");
         }
         out.push_str(&self.html_table());
         for entry in &self.log {
-            out.push_str(&entry.html(&self.labels));
+            out.push_str(&entry.html(&self.labels, &self.sides));
         }
         for note in &self.notes {
             let _ = writeln!(out, "<p class=\"muted\">{}</p>", html_text(note));
@@ -1338,7 +1374,11 @@ impl Grid {
                 Mark::New => "<tr class=\"fresh\">",
             });
             if signs {
-                let _ = write!(out, "<td>{}</td>", line.mark.sign().trim_end());
+                let _ = write!(
+                    out,
+                    "<td>{}</td>",
+                    html_text(self.sides.sign(line.mark).trim_end())
+                );
             }
             for cell in &line.cells {
                 let _ = match (cell, line.mark) {
@@ -1373,6 +1413,8 @@ impl Grid {
                         let text = format!("<del>{old}</del> <ins>{new}</ins>{tolerance}");
                         if *fails {
                             write!(out, "<td><span class=\"fails\">{text}</span></td>")
+                        } else if self.sides.are_named() {
+                            write!(out, "<td class=\"agrees\">{text}</td>")
                         } else {
                             write!(out, "<td>{text}</td>")
                         }
@@ -1413,19 +1455,18 @@ impl Grid {
             out
         };
         // Rows that are gone or new have a sign in front, as colors may be missing.
-        let signs = self.has_signs();
-        let sign = |mark: Mark| if signs { mark.sign() } else { "" };
         let gap = if opts.ascii { ":" } else { "⋯" };
         let mut rows = rows.into_iter();
         let headings = rows.next().filter(|h| !h.is_empty());
-        let left: usize = sign(Mark::Same).len() + widths.iter().map(|w| w + 2).sum::<usize>();
+        let left: usize =
+            self.sign(Mark::Same).chars().count() + widths.iter().map(|w| w + 2).sum::<usize>();
         let layout = Layout::terminal(
             self,
             opts.width
                 .saturating_sub(left + diagram::brackets_width(&self.spans, opts.ascii)),
         );
         let lanes = (headings.iter())
-            .map(|h| format(sign(Mark::Same), h) + &layout.heading(&self.lanes))
+            .map(|h| format(&self.sign(Mark::Same), h) + &layout.heading(&self.lanes))
             .map(|line| line.trim_end().to_owned())
             .collect();
         let mut plots = Vec::new();
@@ -1443,7 +1484,7 @@ impl Grid {
             next = i + 1;
             let row = rows.next().expect("one per shown line");
             let line = &self.lines[i];
-            let mut start = format(sign(line.mark), &row);
+            let mut start = format(&self.sign(line.mark), &row);
             let arrow = line.arrow.as_ref();
             if line.is_late {
                 plots.extend(layout.pause(opts).map(|line| " ".repeat(left) + &line));
@@ -1474,7 +1515,7 @@ impl Grid {
         }
         Drawing {
             title: self.title.clone(),
-            legend: Columns::new(&self.short, opts.width).text(),
+            legend: self.legend(opts),
             lanes,
             plots,
             signals: Vec::new(),
@@ -1491,6 +1532,14 @@ impl Grid {
         }
     }
 
+    /// Which value is which, and the abbreviations.
+    fn legend(&self, opts: &TermOptions) -> Vec<String> {
+        let key = self.sides.key(opts.color).filter(|_| self.is_diff);
+        (key.into_iter())
+            .chain(Columns::new(&self.short, opts.width).text())
+            .collect()
+    }
+
     /// The lines the terminal shows.
     fn shown_lines(&self, all: bool) -> Vec<usize> {
         let near = |i: usize| {
@@ -1503,7 +1552,8 @@ impl Grid {
             .take(if all { usize::MAX } else { MAX_ROWS })
             .collect();
         // What the tolerance allows as well, but never in place of a difference.
-        let deviates = |i: &usize| self.lines[*i].deviates() && !shown.contains(i);
+        let deviates =
+            |i: &usize| self.lines[*i].deviates() && !self.sides.are_named() && !shown.contains(i);
         let free = MAX_ROWS.saturating_sub(shown.len());
         let more: Vec<usize> = (0..self.lines.len()).filter(deviates).take(free).collect();
         shown.extend(more);
@@ -1547,7 +1597,8 @@ fn written(cell: &Shown, mark: Mark, opts: &TermOptions) -> (usize, String) {
             text.to_owned()
         }
     };
-    let arrow = if opts.ascii { "->" } else { "→" };
+    let between = opts.sides.between(opts.ascii);
+    let [first, second] = opts.sides.colors();
     let width = |s: &str| s.chars().count();
     match (cell, mark) {
         (Shown::Nothing, _) => (0, String::new()),
@@ -1555,8 +1606,8 @@ fn written(cell: &Shown, mark: Mark, opts: &TermOptions) -> (usize, String) {
         (Shown::Same(cell), mark) => {
             let text = match mark {
                 Mark::Same => cell.text.clone(),
-                Mark::Gone => paint(&cell.text, OLD),
-                Mark::New => paint(&cell.text, NEW),
+                Mark::Gone => paint(&cell.text, first),
+                Mark::New => paint(&cell.text, second),
             };
             (width(&cell.text), text)
         }
@@ -1570,9 +1621,14 @@ fn written(cell: &Shown, mark: Mark, opts: &TermOptions) -> (usize, String) {
             _,
         ) => {
             let tolerance = after(tolerance.as_deref(), *fails, opts.ascii);
+            let (shown_old, shown_new) = if *fails || !opts.sides.are_named() {
+                (paint(old, first), paint(new, second))
+            } else {
+                (old.clone(), new.clone())
+            };
             (
-                width(old) + width(new) + width(arrow) + 2 + width(&tolerance),
-                format!("{} {arrow} {}{tolerance}", paint(old, OLD), paint(new, NEW)),
+                width(old) + width(new) + width(between) + width(&tolerance),
+                format!("{shown_old}{between}{shown_new}{tolerance}"),
             )
         }
     }
@@ -1597,10 +1653,6 @@ fn heading_text(heading: &str, opts: &TermOptions) -> String {
     }
 }
 
-/// Terminal colors of what is gone and new, as in any other diff.
-pub(super) const OLD: &str = "31";
-pub(super) const NEW: &str = "32";
-
 /// The first line of a Markdown file, by which wavesnap knows that it wrote it.
 pub(super) const MARKDOWN_START: &str = "<!-- written by wavesnap -->";
 
@@ -1617,13 +1669,59 @@ ins{color:var(--ws-fresh);font-weight:600;text-decoration:none}\
 tr.gone del,tr.fresh ins{padding:0;font-weight:400;text-decoration:none}\
 .key>*{margin-right:16px}";
 
+/// In addition, for two recordings with names.
+const NAMED: &str = "\
+del{text-decoration:none}.fails del,.fails ins,.gone,.fresh{background:var(--ws-outside)}\
+.agrees del,.agrees ins{color:var(--ws-same);font-weight:400}";
+
 /// Compares the cells of matched rows.
 struct Compare<'a> {
     old: &'a Recording,
     new: &'a Recording,
+    /// If something may be earlier or later, or at another position.
+    reach: Option<Reach<'a>>,
+    /// By how much, as text.
+    reaches: Option<String>,
 }
 
-impl Compare<'_> {
+impl<'a> Compare<'a> {
+    fn new(a: &Side<'a>, b: &Side<'a>) -> Self {
+        let reach = Reach::new(a.w, b.w);
+        let text = || match b.w.over() {
+            Some(id) => {
+                let decl = b.w.decl(id);
+                let radix = b.view.radix_of(decl.path.as_str());
+                tolerance_text(decl, radix, decl.tolerance.at(Tick(0)))
+            }
+            None => format!("(±{})", b.length(b.w.time_tolerance())),
+        };
+        Self {
+            old: a.w,
+            new: b.w,
+            reaches: reach.as_ref().map(|_| text()),
+            reach,
+        }
+    }
+
+    /// Whether the time from one tick to another is the same. The test compares when something happens, and not how long it
+    /// takes. So if there is a tolerance, this is where something first is too early or too late, or a time that by itself
+    /// differs by too much.
+    fn same_time(&self, old: &Range<Tick>, new: &Range<Tick>) -> bool {
+        let Some(reach) = &self.reach else {
+            return false;
+        };
+        let is_near = |a: Tick, b: Tick| {
+            let are_ends = a == self.old.end() && b == self.new.end();
+            reach.is_near(a, b) || are_ends && reach.ends_near(self.new)
+        };
+        if is_near(old.end, new.end) {
+            return true;
+        }
+        let length = |ticks: &Range<Tick>| ticks.end.0 - ticks.start.0;
+        let apart = length(old).abs_diff(length(new));
+        !is_near(old.start, new.start) && apart <= self.new.time_tolerance()
+    }
+
     /// What a row shows of two cells.
     fn shown(&self, x: Option<&Cell>, y: Option<&Cell>, view: &View) -> Shown {
         let fails = !self.same(x, y);
@@ -1640,6 +1738,13 @@ impl Compare<'_> {
                 let radix = view.radix_of(nd.path.as_str());
                 tolerance = Some(tolerance_text(nd, radix, nd.tolerance.at(*to)));
             }
+        }
+        if let (Some(x), Some(y)) = (x, y)
+            && matches!(y.data, Data::After(_) | Data::Duration(_) | Data::End)
+            && x.text != y.text
+        {
+            differs = true;
+            tolerance.clone_from(&self.reaches);
         }
         if differs {
             let text = |c: Option<&Cell>| c.map_or_else(|| "–".to_owned(), |c| c.text.clone());
@@ -1668,7 +1773,21 @@ impl Compare<'_> {
                 let b = self.new.value_at(*new_id, *to);
                 // With a tolerance, further values may be noise.
                 let more = old_more == new_more || !nd.tolerance.is_zero();
-                more && same_type(od, nd) && same_value(a, od, b, nd, nd.tolerance.at(*to))
+                let tolerance = nd.tolerance.at(*to);
+                let is_near = |reach: &Reach| {
+                    *to < self.new.end()
+                        && is_within_reach(reach, *old_id, od, (*to, b), nd, tolerance)
+                };
+                more && same_type(od, nd)
+                    && (same_value(a, od, b, nd, tolerance)
+                        || self.reach.as_ref().is_some_and(is_near))
+            }
+            (Data::After(old), Data::After(new)) | (Data::Duration(old), Data::Duration(new)) => {
+                x.text == y.text || self.same_time(old, new)
+            }
+            (Data::End, Data::End) => {
+                let ends_near = |reach: &Reach| reach.ends_near(self.new);
+                x.text == y.text || self.reach.as_ref().is_some_and(ends_near)
             }
             _ => x == y,
         }

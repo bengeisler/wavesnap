@@ -3,12 +3,13 @@
 use std::fmt::{Display, Write as _};
 
 use super::TermOptions;
-use super::diagram::{pair, wash};
+use super::diagram::{Pair as PairOf, pair, wash};
 use super::plot::{TimeLabels, one_line};
+use super::sides::Sides;
 use super::svg::{CHAR, FONT, MARGIN, n, text, wrap};
-use super::table::{Mark, NEW, OLD, html_text};
+use super::table::{Mark, html_text};
 use crate::align::Pair;
-use crate::diff::{LogDiff, log_pairs};
+use crate::diff::{Diff, LogDiff, log_pairs};
 use crate::recording::{LogEntry, Recording};
 use crate::time::Tick;
 
@@ -83,25 +84,28 @@ impl Entry {
         };
         let (old, time) = self.times(labels);
         let text = &self.text;
+        let sign = opts.sides.before(self.mark());
+        let [first, second] = opts.sides.colors();
         match (self.mark(), old) {
-            (Mark::Gone, _) => paint(&format!("- {time}  {text}"), OLD),
-            (Mark::New, _) => paint(&format!("+ {time}  {text}"), NEW),
+            (Mark::Gone, _) => paint(&format!("{sign}{time}  {text}"), first),
+            (Mark::New, _) => paint(&format!("{sign}{time}  {text}"), second),
             (Mark::Same, None) => format!("{time}  {text}"),
             (Mark::Same, Some(old)) => {
-                let arrow = if opts.ascii { "->" } else { "→" };
-                let (old, time) = (paint(&old, OLD), paint(&time, NEW));
-                format!("{old} {arrow} {time}  {text}")
+                let between = opts.sides.between(opts.ascii);
+                let (old, time) = (paint(&old, first), paint(&time, second));
+                format!("{old}{between}{time}  {text}")
             }
         }
     }
 
     /// A paragraph.
-    pub(super) fn html(&self, labels: &TimeLabels) -> String {
+    pub(super) fn html(&self, labels: &TimeLabels, sides: &Sides) -> String {
         let (old, time) = self.times(labels);
+        let sign = html_text(&sides.before(self.mark()));
         let text = html_text(&self.text);
         let content = match (self.mark(), old) {
-            (Mark::Gone, _) => format!("<span class=\"gone\">- {time}  {text}</span>"),
-            (Mark::New, _) => format!("<span class=\"fresh\">+ {time}  {text}</span>"),
+            (Mark::Gone, _) => format!("<span class=\"gone\">{sign}{time}  {text}</span>"),
+            (Mark::New, _) => format!("<span class=\"fresh\">{sign}{time}  {text}</span>"),
             (Mark::Same, None) => format!("{time}  {text}"),
             (Mark::Same, Some(old)) => {
                 format!("<span class=\"fails\"><del>{old}</del> <ins>{time}</ins></span>  {text}")
@@ -116,8 +120,8 @@ impl Entry {
         &self,
         body: &mut String,
         labels: &TimeLabels,
-        x: f64,
-        y: f64,
+        sides: &Sides,
+        [x, y]: [f64; 2],
         width: f64,
     ) -> f64 {
         let chars = |x: f64| ((width - MARGIN - x) / CHAR).max(20.0);
@@ -131,12 +135,12 @@ impl Entry {
         };
         let mut start = x;
         let first = if let Some(old) = old {
-            pair(body, x, y, [&old, &time], None, true);
+            pair(body, [x, y], [&old, &time], None, PairOf::Fails);
             start += (count(&old) + count(&time) + 3) as f64 * CHAR;
             self.text.clone()
         } else {
-            let sign = self.mark().sign().trim_start();
-            format!("{sign}{time}  {}", self.text)
+            let sign = sides.before(self.mark());
+            format!("{}{time}  {}", sign.trim_start(), self.text)
         };
         #[allow(
             clippy::cast_possible_truncation,
@@ -157,15 +161,27 @@ impl Entry {
     }
 }
 
-/// All entries of `new`, in their order; with `old`, also those that are only there.
-pub(super) fn entries(old: Option<&Recording>, new: &Recording) -> Vec<Entry> {
-    let Some(old) = old else {
+/// All entries of `new`, in their order; with `old`, also those that are only there. Of two recordings with names, one that
+/// comes earlier or later within the tolerance is the same.
+pub(super) fn entries(
+    old: Option<(&Recording, &Diff)>,
+    new: &Recording,
+    sides: &Sides,
+) -> Vec<Entry> {
+    let Some((old, diff)) = old else {
         return (new.log().iter())
             .map(|e| Entry::of(Some(e), Some(e)))
             .collect();
     };
+    let has_moved = |j: usize| {
+        let is_it = |d: &LogDiff| matches!(d, LogDiff::Moved { actual, .. } if *actual == j);
+        diff.log.iter().any(is_it)
+    };
     (log_pairs(old, new).into_iter())
         .map(|pair| match pair {
+            Pair::Both(_, j) if sides.are_named() && !has_moved(j) => {
+                Entry::of(Some(&new.log()[j]), Some(&new.log()[j]))
+            }
             Pair::Both(i, j) => Entry::of(Some(&old.log()[i]), Some(&new.log()[j])),
             Pair::Gone(i) => Entry::of(Some(&old.log()[i]), None),
             Pair::New(j) => Entry::of(None, Some(&new.log()[j])),
@@ -672,7 +688,9 @@ mod tests {
             record(&entries)
         };
         let fit = |old: Option<&Recording>, new: &Recording| {
-            let (entries, more) = that_fit(entries(old, new));
+            let d = old.map(|old| diff(old, new));
+            let old = old.zip(d.as_ref());
+            let (entries, more) = that_fit(entries(old, new, &Sides::default()));
             (entries.len(), more)
         };
         assert_eq!(fit(None, &log(20, 99)), (20, None));

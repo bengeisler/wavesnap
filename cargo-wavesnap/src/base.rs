@@ -15,8 +15,9 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use wavesnap::Recording;
 use wavesnap::format::Snapshot;
-use wavesnap::review::checks_less;
+use wavesnap::review::{agrees_with, checks_less, pair_checks_less};
 
 use crate::pending::{Compared, Pending, find_files as find, load};
 
@@ -144,11 +145,12 @@ fn extract(root: &Path, commit: &str, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Tests keep them in `snapshots/`. Other `.wave` files don't belong to a test.
+/// What tests keep in `snapshots/`, also that of two recordings that should agree. Other `.wave` files don't belong to a test.
 fn is_snapshot(file: &Path) -> bool {
     let extension = file.extension().and_then(OsStr::to_str);
     let dir = file.parent().and_then(Path::file_name);
-    matches!(extension, Some("wave" | "svg" | "md")) && dir == Some(OsStr::new("snapshots"))
+    matches!(extension, Some("wave" | "agree" | "svg" | "md"))
+        && dir == Some(OsStr::new("snapshots"))
 }
 
 /// Returns whether all tests passed. What they write goes to stderr, as stdout is for the result.
@@ -170,23 +172,49 @@ fn test(root: &Path, dir: &Path, args: &[String]) -> Result<bool, String> {
     Ok(status.success())
 }
 
+/// What is different about a snapshot that waits for a review. For two recordings that should agree, `before` and `now` only
+/// have the signals and their tolerances.
+fn compared(p: &Pending, before: &Recording, now: &Recording) -> Result<Compared, String> {
+    if p.is_pair() {
+        let pair = p.pair()?;
+        let less = pair_checks_less(&pair, before, now);
+        return Ok(Compared {
+            is_same: agrees_with(&pair, now),
+            // Otherwise, its tolerances are those of the test.
+            is_strict: !less.is_empty(),
+            less,
+            is_unchecked: false,
+        });
+    }
+    Ok(Compared {
+        less: checks_less(before, now),
+        is_same: wavesnap::diff(before, now).is_empty(),
+        is_strict: load(&p.new, &p.shown)?.recording != *now,
+        is_unchecked: false,
+    })
+}
+
 /// What the tests left in `dir`.
 fn evaluate(dir: &Path, base: String, tests_failed: bool) -> Result<Comparison, String> {
-    let search = |extension| {
-        find(dir, extension).map_err(|e| format!("can't search `{}`: {e}", dir.display()))
+    // Snapshots, and two recordings that should agree.
+    let search = |extension: &str| {
+        let all = [".wave", ".agree"].map(|kind| find(dir, &format!("{kind}{extension}")));
+        let all: Result<Vec<_>, _> = all.into_iter().collect();
+        all.map(|all| all.concat())
+            .map_err(|e| format!("can't search `{}`: {e}", dir.display()))
     };
-    let mut pending: BTreeMap<String, Pending> = search(".wave.new")?
+    let mut pending: BTreeMap<String, Pending> = search(".new")?
         .into_iter()
         .map(|p| (p.shown.clone(), p))
         .collect();
-    let checked = search(".wave.checked")?;
+    let checked = search(".checked")?;
     let mut new: BTreeMap<String, Snapshot> = BTreeMap::new();
     for p in &checked {
         new.insert(p.shown.clone(), load(&p.new, &p.shown)?);
     }
     let mut renamed = Vec::new();
     let mut same = 0;
-    for mut old in search(".wave")? {
+    for mut old in search("")? {
         let before = load(&old.accepted, &old.shown).ok();
         if let (None, Some(p)) = (&before, pending.get_mut(&old.shown)) {
             // Someone has to look at the new one as a whole. What is shown says why.
@@ -197,24 +225,15 @@ fn evaluate(dir: &Path, base: String, tests_failed: bool) -> Result<Comparison, 
             continue;
         }
         if let (Some(before), Some(now)) = (&before, new.get(&old.shown)) {
-            let less = checks_less(&before.recording, &now.recording);
             match pending.get_mut(&old.shown) {
-                Some(p) => {
-                    let is_same = wavesnap::diff(&before.recording, &now.recording).is_empty();
-                    let shown = load(&p.new, &p.shown)?.recording;
-                    p.compared = Some(Compared {
-                        less,
-                        is_same,
-                        is_strict: shown != now.recording,
-                        is_unchecked: false,
-                    });
-                }
+                Some(p) => p.compared = Some(compared(p, &before.recording, &now.recording)?),
                 None => same += 1,
             }
             continue;
         }
         let is_it = |(name, now): &(&String, &Snapshot)| {
-            pending.get(*name).is_some_and(Pending::is_new)
+            !old.is_pair()
+                && pending.get(*name).is_some_and(Pending::is_new)
                 && before.as_ref().is_some_and(|before| {
                     wavesnap::diff(&before.recording, &now.recording).is_empty()
                         && checks_less(&before.recording, &now.recording).is_empty()

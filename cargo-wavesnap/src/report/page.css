@@ -36,6 +36,23 @@
     --band: rgba(110, 160, 230, 0.2);
   }
 }
+/* Two recordings that are compared with each other: none of them is gone or new. */
+.named {
+  --old: #1f66bd;
+  --new: #b5179e;
+  --del: #ffe9a3;
+  --add: #ffe9a3;
+  --band: #dfe9f7;
+}
+@media (prefers-color-scheme: dark) {
+  .named {
+    --old: #58a6ff;
+    --new: #ea6ad6;
+    --del: #3c3107;
+    --add: #3c3107;
+    --band: #1d2c42;
+  }
+}
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 /* The page itself keeps the current snapshot in place. */
@@ -155,6 +172,7 @@ section.as-data > :is(.body, .terms, .line, .error) { display: none; }
 .plot .dashed { stroke-dasharray: 4 3; }
 .plot .mark { stroke-width: 1; stroke-opacity: 0.6; }
 .plot path.band, .plot rect.band { fill: var(--band); stroke: none; }
+.plot path.between { fill: var(--add); stroke: none; }
 .plot .row { stroke: var(--line); }
 .plot .grid { stroke: var(--muted); stroke-opacity: 0.55; stroke-dasharray: 1 3; }
 .plot .now { stroke: var(--fg); }
@@ -203,6 +221,11 @@ section.as-data > :is(.body, .terms, .line, .error) { display: none; }
 .still .fails ins, .still tr.fresh { background: var(--add); }
 .still :is(tr.gone, tr.fresh) :is(del, ins) { padding: 0; font-weight: 400; text-decoration: none; }
 .still .pair ins { margin-left: 1ch; }
+.named .still :is(del, ins) { text-decoration: none; }
+.named .still .agrees :is(del, ins) { color: var(--same); font-weight: 400; }
+.named .dashed { stroke-dasharray: none; }
+html:not(.data) .legend.named :is(.key-old, .key-new) b { display: none; }
+.named .wave .line { background: none; }
 .still :is(.pair del, tr.gone) { opacity: var(--is-old); }
 .still :is(.pair ins, tr.fresh) { opacity: var(--is-new); }
 

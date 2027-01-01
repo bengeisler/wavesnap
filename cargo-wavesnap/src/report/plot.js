@@ -128,7 +128,8 @@ class Side {
 
 /** A signal, with one side or both. */
 class Track {
-  constructor(data, ends) {
+  /** `names`: of the recordings, if they are compared with each other. Then what agrees within the tolerance is the same. */
+  constructor(data, ends, names) {
     Object.assign(this, data);
     for (const name of ["old", "new", "both"]) {
       if (!data[name]) continue;
@@ -136,13 +137,14 @@ class Track {
       this[name] = new Side({ ...rest, text_of: text }, data.axes);
     }
     // Signals to compare this one with, on the same axis. Each can differ by itself.
-    this.references = (data.references ?? []).map((reference) => new Track({ ...reference, axes: data.axes }, ends));
+    this.references = (data.references ?? []).map((reference) => new Track({ ...reference, axes: data.axes }, ends, names));
     // A signal that turned from a number into a word, say, can't be drawn on one axis.
     this.apart = data.axes.length > 1;
     this.diff = this.differing(ends);
     const [from, to] = [Math.min(...ends), Math.max(...ends)];
     if (this.old && this.new && from < to) this.fails = [...this.fails, [from, to]];
     if (!this.both && !(this.old && this.new)) this.fails = [[0, to]];
+    if (names) this.diff = joined(this.fails);
   }
 
   /** Where the values aren't the same, within the tolerance or not. */
@@ -200,8 +202,13 @@ class Recording {
     this.isNew = isNew;
     this.full = Math.max(1, data.full); // an empty recording has an axis, too
     this.ends = data.ends.map((end) => end ?? data.full);
-    this.tracks = data.tracks.map((track) => new Track(track, this.ends));
+    this.tracks = data.tracks.map((track) => new Track(track, this.ends, this.names));
     this.log = data.log.map(([tick, text, sign]) => ({ tick, text, sign })).sort((a, b) => a.tick - b.tick);
+  }
+
+  /** What a row or a plot with this sign is called. */
+  name(sign) {
+    return (this.names ?? ["accepted", "new"])["-+".indexOf(sign)];
   }
 
   /** The time at `tick`, or the value that stands there instead. */
@@ -338,6 +345,7 @@ class Plot {
     const more = [
       ...(recording.axis ? [`${recording.axis.name} ${recording.unit}`] : []),
       ...recording.tracks.map((t) => t.sub ?? ""),
+      ...(recording.names ?? []),
       ...recording.markers.map((m) => (m.label.length > MOST_NAME ? "" : m.label)),
       ...(recording.lanes?.rows ?? []).flatMap((row) => [row.name, row.sub]),
     ];
@@ -346,6 +354,8 @@ class Plot {
     );
     const withLabels = recording.tracks.flatMap((t) => t.axes).filter((axis) => !axis.states);
     const labels = withLabels.flatMap((axis) => axis.ticks.map(([, label]) => label));
+    // Next to the strips of states that differ.
+    if (recording.tracks.some((t) => t.axes[0].states && t.diff.length)) labels.push(...(recording.names ?? []));
     // Only the longest one matters, and there may be very many.
     const longest = (texts) => texts.reduce((most, text) => Math.max(most, text.length), 0) * CHAR;
     const name = Math.max(longest(signals), longest(more), 7 * CHAR) + 24;
@@ -439,7 +449,7 @@ class Plot {
       const { levels, ticks } = track.axes[axis];
       const count = levels ? Math.min(12, ticks.length) : 0;
       let height = levels ? Math.max(32, count * 16 + 10) : signs ? 72 : isChanged || this.recording.isNew ? 104 : 64;
-      if ((isChanged && !signs) || track.sub) height = Math.max(44, height);
+      if ((isChanged && !signs) || track.sub || (signs && this.recording.names)) height = Math.max(44, height);
       const row = { track, sign, axis, height, name: track.name, unit: track.unit, sub: track.sub };
       row.range = this.rangeOf(track, axis);
       if (track.axes[axis].states) this.layStrips(row, isChanged);
@@ -677,8 +687,9 @@ class Plot {
       const left = this.x(this.from);
       const clip = `<rect x="${left}" y="0" width="${this.plotWidth}" height="${this.bottom}"/>`;
       this.out.push(`<defs><clipPath id="${this.id}-${this.side}">${clip}</clipPath></defs>`);
-      if (this.isSplit) this.text(left, 16, ["accepted", "new"][this.side], "gf"[this.side]);
+      if (this.isSplit) this.text(left, 16, this.recording.name("-+"[this.side]), "gf"[this.side]);
       this.clipped(() => this.drawFailing());
+      this.clipped(() => this.drawBands());
       this.drawGrid();
       for (const row of this.rows) {
         if (row.places) this.drawTexts(row);
@@ -711,12 +722,14 @@ class Plot {
     for (const row of this.rows) {
       const base = row.y + LINE;
       if (row.y) this.line(0, row.y + 0.5, this.width, row.y + 0.5, "row");
-      if (row.sign === "-" || row.sign === "+") this.text(8, base, row.sign, OF_SIGN[row.sign].text);
+      const hasOne = row.sign === "-" || row.sign === "+";
+      if (hasOne && this.recording.names) this.text(24, base + 16, this.recording.name(row.sign), OF_SIGN[row.sign].text);
+      else if (hasOne) this.text(8, base, row.sign, OF_SIGN[row.sign].text);
       this.text(24, base, row.name);
       if (row.unit) this.text(24 + ([...row.name].length + 1) * CHAR, base, row.unit, "m");
       const hidden = (row.places ?? []).flat().filter((place) => place.isHidden && place.text).length;
       const below = hidden || row.hidden ? `${hidden || row.hidden} more` : row.sub;
-      if (below) this.text(24, base + 16, below, "m");
+      if (below) this.text(24, base + (hasOne && this.recording.names ? 32 : 16), below, "m");
       if (row.track) for (const [y, label] of this.labels(row)) this.text(this.columns.plot - 8, y + 4, label, "m", "end");
     }
     this.line(0, this.bottom + 0.5, this.width, this.bottom + 0.5, "row");
@@ -759,12 +772,47 @@ class Plot {
     for (const row of this.rows.filter((row) => row.track && !row.plots)) {
       const sign = this.signOf(row);
       if (sign === " " || sign === null) continue;
+      // There, the area is between the curves.
+      if (this.isBetween(row)) continue;
       const name = sign === "both" ? "add fail" : OF_SIGN[sign].area;
       const top = row.y ? row.y + 1 : 0;
       for (const [from, to] of joined(row.track.signals().flatMap((signal) => signal.fails))) {
         this.rect(this.x(from), top, Math.max(2, this.x(to) - this.x(from)), row.y + row.height - top, name);
       }
     }
+  }
+
+  /** Whether the two curves of a row have their names and are in one plot. */
+  isBetween({ track, sign }) {
+    return this.recording.names && sign === "both" && !this.isSplit && !track.apart;
+  }
+
+  /** What the tolerance allows, and the area between two curves where they don't agree. */
+  drawBands() {
+    for (const row of this.rows.filter((row) => row.track && !row.plots)) {
+      const sign = this.signOf(row);
+      if (sign === null) continue;
+      const signals = [...row.track.references, row.track];
+      for (const track of signals) if (track.band && sign !== "-") this.path(this.band(row, track), "band");
+      if (!this.isBetween(row)) continue;
+      for (const track of signals) for (const [from, to] of joined(track.fails)) this.drawBetween(row, track, from, to);
+    }
+  }
+
+  drawBetween(row, { old, new: now }, from, to) {
+    if (to <= this.from || from >= this.to) return;
+    const there = old && this.curve(row, old, from, Math.min(to, old.end), true);
+    const back = now && this.curve(row, now, from, Math.min(to, now.end), true);
+    const hasAll = old && now && to <= Math.min(old.end, now.end);
+    const isWhole = (path) => path && path.lastIndexOf("M") === 0;
+    if (hasAll && isWhole(there) && isWhole(back)) {
+      const points = back.slice(1).split("L").reverse();
+      this.path(`${there}L${points.join("L")}Z`, "between");
+      return;
+    }
+    // Only one of them has a value.
+    const top = row.y ? row.y + 1 : 0;
+    this.rect(this.x(from), top, Math.max(2, this.x(to) - this.x(from)), row.y + row.height - top, "add");
   }
 
   drawTexts(row) {
@@ -824,7 +872,7 @@ class Plot {
     strips.forEach(({ sign, boxes, names }, i) => {
       const isGone = sign === "-";
       const { area, text, side } = OF_SIGN[sign];
-      const own = `${OF_SIGN[sign].curve} ${side}${isGone && strips.length > 1 ? " dashed" : ""}`;
+      const own = `${OF_SIGN[sign].curve} ${side}${isGone && strips.length > 1 && !this.recording.names ? " dashed" : ""}`;
       const same = sign === " " && this.recording.isNew ? "fresh" : `same ${side}`;
       const top = row.y + row.top + i * (STRIP + 4);
       const bottom = top + STRIP;
@@ -865,7 +913,7 @@ class Plot {
         const isLeft = left < from;
         this.text(isLeft ? from - 5 : from + 5, base, box.name, color(box), isLeft ? "end" : "start");
       }
-      if (strips.length > 1) this.text(this.columns.plot - 8, top + 15, sign, text, "end");
+      if (strips.length > 1) this.text(this.columns.plot - 8, top + 15, this.recording.names ? this.recording.name(sign) : sign, text, "end");
     });
   }
 
@@ -883,7 +931,6 @@ class Plot {
   drawCurvesOf(row, track, kind) {
     const sign = this.signOf(row);
     if (sign === null) return;
-    if (track.band && sign !== "-") this.path(this.band(row, track), "band");
     if (!track.old || !track.new) {
       const side = track.both ?? track.old ?? track.new;
       const isFresh = track.both ? this.recording.isNew && !kind.includes("reference") : !track.old;
@@ -896,14 +943,20 @@ class Plot {
     let [same, gone, fresh] = ["", "", ""];
     let from = 0;
     for (const [start, end] of [...track.diff, [Infinity, Infinity]]) {
-      // Where both are the same, either will do.
-      same += this.curve(row, track.new, from, Math.min(start, track.old.end, track.new.end));
+      const upTo = Math.min(start, track.old.end, track.new.end);
+      if (!this.recording.names) {
+        // Where both are the same, either will do.
+        same += this.curve(row, track.new, from, upTo);
+      } else {
+        if (sign !== "-") same += this.curve(row, track.new, from, upTo);
+        if (sign !== "+") same += this.curve(row, track.old, from, upTo);
+      }
       if (sign !== "+") gone += this.curve(row, track.old, start, Math.min(end, track.old.end), true);
       if (sign !== "-") fresh += this.curve(row, track.new, start, Math.min(end, track.new.end), true);
       from = end;
     }
     this.path(same, `same${kind}`);
-    this.path(gone, `gone old${sign === "both" ? " dashed" : ""}${kind}`);
+    this.path(gone, `gone old${sign === "both" && !this.recording.names ? " dashed" : ""}${kind}`);
     this.path(fresh, `fresh new${kind}`);
   }
 
@@ -912,10 +965,10 @@ class Plot {
     const sign = this.signOf(row);
     if (sign === null) return;
     const names = [];
-    for (const { name, old, new: now, both } of row.track.references) {
+    for (const { name, old, new: now, both, diff } of row.track.references) {
       const end = (side) => side && this.lastOf(row, side);
       const [gone, fresh] = [sign === "+" ? null : end(old), sign === "-" ? null : end(now)];
-      const isSame = (old && now && end(old) === end(now)) || both;
+      const isSame = (old && now && (end(old) === end(now) || (this.recording.names && !diff.length))) || both;
       if (isSame) names.push({ name, y: end(both ?? now), sign: " " });
       else {
         names.push({ name, y: gone, sign: "-" }, { name, y: fresh, sign: "+" });
@@ -1058,8 +1111,10 @@ class Plot {
     if (track.both) value(base, track.both.text(tick));
     else if (old === now) value(base, now);
     else if (sign === "both") {
-      value(base, old, "g");
-      value(base + 16, now, "f");
+      // What agrees is gray.
+      const isGray = this.recording.names && !this.differsAt(track, tick);
+      value(base, old, isGray ? "m" : "g");
+      value(base + 16, now, isGray ? "m" : "f");
     } else value(base, sign === "-" ? old : now, OF_SIGN[sign].text);
   }
 

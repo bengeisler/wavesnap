@@ -8,6 +8,9 @@ shows you both recordings and lets you decide:
 
 ![](../docs/media/review.gif)
 
+If a test compares two recordings with [`assert_agree`](https://docs.rs/wavesnap/latest/wavesnap/fn.assert_agree.html), there
+is nothing to accept. You can look at them with the same commands, but the test only passes again if they agree.
+
 ```sh
 cargo install cargo-wavesnap
 ```

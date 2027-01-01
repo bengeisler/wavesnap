@@ -4,12 +4,16 @@
 use std::time::Duration;
 use std::{env, fs};
 
-use wavesnap::render::document_diff;
+use wavesnap::render::{Document, document_diff};
+use wavesnap::review::draw_pair;
 use wavesnap::{Recorder, Recording, SequenceDiagram, Timebase, View, diff, sample};
 
 fn draw(name: &str, accepted: &Recording, new: &Recording, view: &View) {
     let diff = diff(accepted, new);
-    let picture = document_diff(accepted, new, &diff, view);
+    write(name, &document_diff(accepted, new, &diff, view));
+}
+
+fn write(name: &str, picture: &Document) {
     let path = format!(
         "{}/src/snapshots/diff__{name}.svg",
         env!("CARGO_MANIFEST_DIR")
@@ -18,7 +22,7 @@ fn draw(name: &str, accepted: &Recording, new: &Recording, view: &View) {
         return;
     }
     assert!(env::var_os("CI").is_none(), "{path} is out of date");
-    fs::write(&path, picture.text).unwrap();
+    fs::write(&path, &picture.text).unwrap();
 }
 
 /// The boiler on the first page, which turns off at 65 °C.
@@ -50,6 +54,44 @@ fn boiler() {
     };
     let view = View::default().title("The heater keeps the water between 60 and 65 °C");
     draw("boiler", &run(65.0), &run(67.0), &view);
+}
+
+/// The tank of `assert_agree`, which is empty after 40 s, and its simulation after 45 s.
+#[test]
+fn tank() {
+    let record = |rows: &[(f64, f64)]| {
+        let mut rec = Recorder::new(Timebase::cycles(Duration::from_secs(1)));
+        rec.sample_rows(
+            rows,
+            |row| Duration::from_secs_f64(row.0),
+            |s, row| {
+                s.field("level", row.1).prec(1).unit("l").tolerance(4.0);
+            },
+        );
+        rec.finish()
+    };
+    let measured = [
+        (0.0, 100.9),
+        (3.1, 84.2),
+        (6.0, 73.5),
+        (9.2, 58.4),
+        (12.1, 49.3),
+        (15.0, 38.2),
+        (18.2, 30.8),
+        (21.1, 21.9),
+        (24.0, 17.1),
+        (27.1, 9.8),
+        (30.0, 6.6),
+    ];
+    let level = |t: f64| 100.0 * (1.0 - t / 45.0).powi(2);
+    let simulated: Vec<(f64, f64)> = (0..=30).map(f64::from).map(|t| (t, level(t))).collect();
+    let (measured, simulated) = (record(&measured), record(&simulated));
+    let picture = draw_pair(
+        ("measured", &measured),
+        ("simulated", &simulated),
+        &View::default(),
+    );
+    write("tank", &picture);
 }
 
 /// A pressure that settles at another value.

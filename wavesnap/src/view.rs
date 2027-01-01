@@ -87,6 +87,10 @@ pub struct View {
     representation: Arc<dyn Representation>,
     /// What the representation of a test made. It is used instead.
     replay: Option<Arc<Replay>>,
+    /// What two recordings are called that are compared with each other. Without, one is accepted and the other one new.
+    pub(crate) names: Option<[Box<str>; 2]>,
+    /// What only the second one of them has.
+    pub(crate) not_compared: Vec<String>,
 }
 
 impl Default for View {
@@ -107,6 +111,8 @@ impl View {
             radix: BTreeMap::new(),
             representation: Arc::new(representation),
             replay: None,
+            names: None,
+            not_compared: Vec::new(),
         }
     }
 
@@ -226,6 +232,14 @@ impl View {
     /// The radix of the signal at `path`.
     pub(crate) fn radix_of(&self, path: &str) -> Radix {
         self.radix.get(path).copied().unwrap_or_default()
+    }
+
+    /// For two recordings with these names, see [`assert_agree`](crate::assert_agree). `not_compared`: what only the second
+    /// one has.
+    pub(crate) fn comparing(mut self, names: [&str; 2], not_compared: Vec<String>) -> Self {
+        self.names = Some(names.map(Into::into));
+        self.not_compared = not_compared;
+        self
     }
 
     pub(crate) fn replaying(mut self, replay: Replay) -> Self {

@@ -10,7 +10,8 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use super::names::Names;
-use super::plot::{Picture, TimeLabels, legend, nice_step, value_text};
+use super::plot::{Picture, TimeLabels, last_lines, nice_step, value_text};
+use super::sides::Sides;
 use super::summary::{Visible, summary};
 use super::svg::MAX_LABEL;
 use super::table::{Grid, Mark, Side, Window};
@@ -206,7 +207,8 @@ impl<'a> Traffic<'a> {
     }
 
     pub(super) fn image(&self) -> Document {
-        let picture = self.picture(false);
+        // If the recordings have names, one also wants to see what agrees.
+        let picture = self.picture(self.view.names.is_some());
         let is_alone = self.old.is_none();
         let mark = is_alone.then(|| mark(self.new));
         Document::new("svg", svg::draw(&picture, mark.as_deref()))
@@ -260,7 +262,9 @@ impl<'a> Traffic<'a> {
             .collect();
         let names = Names::new(self.view, recordings);
         let unit = lengths(self.new, &self.flows);
-        let is_same = |track: &super::plot::Track| old.is_some() && track.changed.is_none();
+        let is_same = |track: &super::plot::Track| {
+            old.is_some() && (track.changed.is_none() || track.agrees())
+        };
         // The time between messages is always shown: it says what the others are about.
         (picture.tracks).retain(|track| context || !is_same(track) || is_gap(&track.path));
         for track in &mut picture.tracks {
@@ -284,7 +288,8 @@ impl<'a> Traffic<'a> {
                     let width = track.label.chars().count()
                         + 1
                         + track.sub.iter().map(|s| s.chars().count()).sum::<usize>();
-                    let is_usual = track.changed.is_none() && self.gaps(flow).is_empty();
+                    let has_changed = track.changed.is_some() && !track.agrees();
+                    let is_usual = !has_changed && self.gaps(flow).is_empty();
                     track.is_low = is_usual && width <= MAX_LABEL;
                 }
             }
@@ -303,7 +308,7 @@ impl<'a> Traffic<'a> {
         let notes = self.notes(old);
         let title = self.view.title.as_deref().map(str::to_owned);
         picture.show_messages(title, names.legend(), notes, extras);
-        picture.show_log(old.map(|(old, _)| old), self.new);
+        picture.show_log(old, self.new);
     }
 
     fn recordings(&self) -> Vec<&'a Recording> {
@@ -544,7 +549,14 @@ impl<'a> Traffic<'a> {
             };
             let labels =
                 TimeLabels::new(self.new.timebase(), self.end()).with_zero(self.new.zero());
-            notes.extend(summary(old, self.new, diff, &visible, &labels));
+            notes.extend(summary(
+                old,
+                self.new,
+                diff,
+                &visible,
+                &labels,
+                &Sides::of(self.view),
+            ));
             notes.extend(self.narrow_places(old, diff));
         } else {
             let side = &self.sides[0];
@@ -557,7 +569,7 @@ impl<'a> Traffic<'a> {
                 notes.push(format!("constant: {}", constant.join(", ")));
             }
         }
-        notes.extend(legend(self.view));
+        notes.extend(last_lines(self.view));
         notes
     }
 
@@ -809,6 +821,16 @@ fn curves(
             last: None,
         })
         .collect();
+    // A message may be too late, and the one before too early.
+    let may_differ = |ticks: u64| match lengths.value(ticks.saturating_mul(2)) {
+        Value::Real(units) => units,
+        _ => 0,
+    };
+    builder.time_tolerance = w.time_tolerance().div_ceil(step);
+    for id in curves.iter().filter_map(|curve| curve.gap) {
+        let set = builder.set_tolerance(id, Tick(0), may_differ(w.time_tolerance()));
+        set.expect("declared above");
+    }
     let end = w.end().min(end).0;
     for tick in 0..end.div_ceil(step) {
         builder.advance(Tick(tick)).expect("one after the other");
@@ -864,6 +886,7 @@ fn plot(curves: &[Recording], flows: &[Flow], view: &View, recordings: &[&Record
         plot = plot.interpolation(path, Interpolation::Linear);
     }
     let mut shown = View::of(plot);
+    shown.names.clone_from(&view.names);
     for w in recordings {
         for decl in w.fields() {
             for (f, _) in flows

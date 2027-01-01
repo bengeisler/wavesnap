@@ -1,7 +1,7 @@
 //! Markers and rulers in the terminal: a row each, with the times in the brackets or below them, and lines to the
 //! curve through cells that are free.
 
-use super::{BLANK, Cell, Frame, Line, Paint, TermAxis};
+use super::{BLANK, Cell, Frame, Line, Paint, Tag, TermAxis};
 use crate::annotation::Stretch;
 use crate::render::log::Entry;
 use crate::render::markers::{Marker, Measure, Run, Tone, places};
@@ -73,7 +73,7 @@ impl<'a> Rows<'a> {
                 let row = self.lines.len();
                 let (mut lines, ends) = rows(frame, marker, run, i == 0);
                 if !tagged {
-                    lines[0].tag = "";
+                    lines[0].tag = Tag::None;
                 }
                 self.lines.extend(lines);
                 for end in ends {
@@ -177,11 +177,11 @@ fn paint(tone: Tone) -> Paint {
     }
 }
 
-fn tag(tone: Tone) -> &'static str {
+fn tag(tone: Tone) -> Tag {
     match tone {
-        Tone::Same => "",
-        Tone::Gone => "accepted",
-        Tone::Fresh => "new",
+        Tone::Same => Tag::None,
+        Tone::Gone => Tag::Old,
+        Tone::Fresh => Tag::New,
     }
 }
 
@@ -267,7 +267,7 @@ pub(super) fn rows(
 }
 
 fn line(cells: Vec<Cell>) -> Line {
-    Line::new(String::new(), "", String::new(), cells)
+    Line::new(String::new(), Tag::None, String::new(), cells)
 }
 
 /// Text has a space on each side, so that no line touches it.

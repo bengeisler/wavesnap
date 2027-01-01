@@ -1,6 +1,6 @@
 //! What an overview of messages has in addition to curves, see [`Extras`].
 
-use super::{BLANK, Cell, Frame, Line, Paint};
+use super::{BLANK, Cell, Frame, Line, Paint, Tag};
 use crate::render::TermOptions;
 use crate::render::table::Mark;
 use crate::render::traffic::{Extras, Lane, Part};
@@ -43,7 +43,7 @@ pub(super) fn lines(frame: &Frame, lane: &Lane) -> Vec<Line> {
         *taken = (start + len).max(x) + 2;
     }
     let mut lines: Vec<Line> = (rows.into_iter())
-        .map(|(_, cells)| Line::new(String::new(), "", String::new(), cells))
+        .map(|(_, cells)| Line::new(String::new(), Tag::None, String::new(), cells))
         .collect();
     if differs.contains(&true) {
         let bar = Cell {
@@ -52,7 +52,7 @@ pub(super) fn lines(frame: &Frame, lane: &Lane) -> Vec<Line> {
         };
         let cell = |differs| if differs { bar } else { BLANK };
         let cells = differs.into_iter().map(cell).collect();
-        lines.push(Line::new(String::new(), "", String::new(), cells));
+        lines.push(Line::new(String::new(), Tag::None, String::new(), cells));
     }
     if !lane.sub.is_empty() && lines.len() == 1 {
         lines.push(Line::empty());

@@ -291,10 +291,10 @@ fn frame_of<'a>(track: &Track, columns: &'a [Column], width: f64) -> Frame<'a> {
     // Whether states are strips depends on how wide the plot is. So there is room for both.
     let specs = plots(track);
     let ticks = (specs.iter().map(PlotSpec::label_width))
-        .chain(track.has_states().then_some(chars("accepted")));
+        .chain(track.has_states().then(|| track.names.widest()));
     let captions = specs
         .iter()
-        .filter_map(|spec| spec.caption)
+        .filter_map(|spec| spec.caption.as_deref())
         .map(chars)
         .max();
     // The unit of time also stands on the left.

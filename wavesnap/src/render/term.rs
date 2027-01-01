@@ -23,8 +23,9 @@ use super::markers::{Marker, Tone};
 use super::names::Columns;
 use super::plot::{
     Numbers, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, nice_step,
-    spans_apart, start_of, starts_sample, ticks_of, truncate,
+    start_of, starts_sample, ticks_of, truncate,
 };
+use super::sides::Sides;
 use super::svg::{CHAR, Label, MOST_COLUMNS, time_labels};
 use super::traffic::Lane;
 use super::{Drawing, TermOptions};
@@ -122,7 +123,7 @@ enum Paint {
     Plain,
     /// Axes, references, the difference bar, and accepted values that are the same.
     Dim,
-    /// Accepted values where they differ.
+    /// Accepted values where they differ. Recordings with names have other colors.
     Red,
     /// New values where they differ.
     Green,
@@ -133,12 +134,13 @@ enum Paint {
 }
 
 impl Paint {
-    fn code(self) -> Option<&'static str> {
+    fn code(self, sides: &Sides) -> Option<&'static str> {
+        let [old, new] = sides.colors();
         match self {
             Paint::Plain | Paint::Text => None,
             Paint::Dim => Some("2"),
-            Paint::Red => Some("31"),
-            Paint::Green => Some("32"),
+            Paint::Red => Some(old),
+            Paint::Green => Some(new),
             Paint::Marker => Some("33"),
         }
     }
@@ -161,16 +163,42 @@ const BLANK: Cell = Cell {
     paint: Paint::Plain,
 };
 
+/// Which recording a plot is from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tag {
+    None,
+    Old,
+    New,
+    /// The signal is only there.
+    OnlyOld,
+    OnlyNew,
+}
+
+impl Tag {
+    fn text(self, sides: &Sides) -> String {
+        match self {
+            Tag::None => String::new(),
+            Tag::Old => sides.name(true).to_owned(),
+            Tag::New => sides.name(false).to_owned(),
+            Tag::OnlyOld | Tag::OnlyNew if sides.are_named() => {
+                sides.name(self == Tag::OnlyOld).to_owned()
+            }
+            Tag::OnlyOld => sides.alone(true),
+            Tag::OnlyNew => sides.alone(false),
+        }
+    }
+}
+
 /// One output line before the label, tag and gutter columns are padded.
 struct Line {
     label: String,
-    tag: &'static str,
+    tag: Tag,
     gutter: String,
     cells: Vec<Cell>,
 }
 
 impl Line {
-    fn new(label: String, tag: &'static str, gutter: String, cells: Vec<Cell>) -> Self {
+    fn new(label: String, tag: Tag, gutter: String, cells: Vec<Cell>) -> Self {
         Self {
             label,
             tag,
@@ -180,7 +208,7 @@ impl Line {
     }
 
     fn empty() -> Self {
-        Self::new(String::new(), "", String::new(), Vec::new())
+        Self::new(String::new(), Tag::None, String::new(), Vec::new())
     }
 }
 
@@ -197,6 +225,7 @@ struct Frame<'a> {
     overlay: bool,
     /// Whether there is room for the names of references on the right of the plots.
     has_names: bool,
+    sides: Sides,
 }
 
 impl<'a> Frame<'a> {
@@ -210,6 +239,7 @@ impl<'a> Frame<'a> {
             ascii: opts.ascii,
             overlay: opts.overlay,
             has_names: false,
+            sides: opts.sides.clone(),
         }
     }
 
@@ -253,11 +283,11 @@ impl<'a> Frame<'a> {
 }
 
 /// The tag and color of a one-sided track.
-fn role_style(role: Role) -> (&'static str, Paint) {
+fn role_style(role: Role) -> (Tag, Paint) {
     match role {
-        Role::Only | Role::Same => ("", Paint::Plain),
-        Role::Removed => ("removed", Paint::Red),
-        Role::Added => ("added", Paint::Green),
+        Role::Only | Role::Same => (Tag::None, Paint::Plain),
+        Role::Removed => (Tag::OnlyOld, Paint::Red),
+        Role::Added => (Tag::OnlyNew, Paint::Green),
     }
 }
 
@@ -532,7 +562,14 @@ pub(super) fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
         .collect();
     Drawing {
         title: picture.title.clone(),
-        legend: Columns::new(&picture.short, opts.width).text(),
+        // With colors, both are in the same plot.
+        legend: (opts
+            .sides
+            .key(true)
+            .filter(|_| opts.color && opts.overlay)
+            .into_iter())
+        .chain(Columns::new(&picture.short, opts.width).text())
+        .collect(),
         lanes: above.iter().map(format).collect(),
         plots: rows.lines.iter().map(format).collect(),
         signals,
@@ -636,12 +673,13 @@ impl Layout {
         let label_width = label_width(picture);
         let tag_width = tracks
             .iter()
-            .flat_map(|t| t.sides.iter().map(|(_, role)| role_style(*role).0.len()))
+            .flat_map(|t| t.sides.iter().map(|(_, role)| role_style(*role).0))
+            .map(|tag| tag.text(&opts.sides).chars().count())
             .chain(
                 tracks
                     .iter()
                     .filter(|t| t.changed.is_some())
-                    .map(|_| "accepted".len()),
+                    .map(|_| opts.sides.widest()),
             )
             .max()
             .unwrap_or(0);
@@ -892,7 +930,7 @@ fn log_lines(frame: &Frame, log: &[Entry]) -> Vec<Line> {
     (rows.into_iter().enumerate())
         .map(|(i, cells)| {
             let label = if i == 0 { LOG } else { "" };
-            Line::new(label.to_owned(), "", String::new(), cells)
+            Line::new(label.to_owned(), Tag::None, String::new(), cells)
         })
         .collect()
 }
@@ -946,13 +984,15 @@ fn track_lines<'a>(
         }
         push_legend(&mut out.lines, frame, axis);
     }
-    if let Some((old, new, spans)) = track.changed {
+    if let Some((old, new, _)) = track.changed {
+        let one_axis = old.category() == new.category();
         let fails = track.fails();
         let in_span = |column: &Column| column_in(column, &fails);
-        let spans = &spans_apart(old, new, spans);
+        let spans = &track.apart();
         // Also where only one of them goes on.
         let common = old.w.end().min(new.w.end());
         let apart = |column: &Column| column_in(column, spans) || start_of(column) >= common;
+        let is_one = one_axis && track.agrees() && fails.is_empty();
         let old_paint = |columns: &[Column]| {
             if columns.iter().any(apart) {
                 Paint::Red
@@ -968,10 +1008,9 @@ fn track_lines<'a>(
             }
         };
         let old_axis = next_axis();
-        let one_axis = old.category() == new.category();
         let mut band = next_band();
         if let (Some(band), true) = (&band, one_axis) {
-            let sides = [(old, true, "accepted"), (new, false, "new")];
+            let sides = [(old, true, Tag::Old), (new, false, Tag::New)];
             first = push_band(out, frame, band, old_axis, track, &sides, &mut take_label);
             push_legend(&mut out.lines, frame, old_axis);
         } else if one_axis && frame.color && frame.overlay {
@@ -979,18 +1018,26 @@ fn track_lines<'a>(
             out.add_plot(old_axis, new, track, false);
             let references = References::new(frame, old_axis, track, &[true, false]);
             let rows = overlay(frame, old_axis, old, new, &references, &apart);
-            push_rows(&mut out.lines, &mut take_label, "", rows);
+            push_rows(&mut out.lines, &mut take_label, Tag::None, rows);
+            references.push_names(out);
+            push_legend(&mut out.lines, frame, old_axis);
+        } else if is_one {
+            // What agrees needs only one plot.
+            out.add_plot(old_axis, new, track, false);
+            let references = References::new(frame, old_axis, track, &[false]);
+            let rows = plot(frame, old_axis, new, &references, &|_| Paint::Plain);
+            push_rows(&mut out.lines, &mut take_label, Tag::None, rows);
             references.push_names(out);
             push_legend(&mut out.lines, frame, old_axis);
         } else {
             if let Some(band) = band.take() {
-                let side = (old, true, "accepted");
+                let side = (old, true, Tag::Old);
                 first = push_band(out, frame, &band, old_axis, track, &[side], &mut take_label);
             } else {
                 out.add_plot(old_axis, old, track, true);
                 let references = References::new(frame, old_axis, track, &[true]);
                 let rows = plot(frame, old_axis, old, &references, &old_paint);
-                push_rows(&mut out.lines, &mut take_label, "accepted", rows);
+                push_rows(&mut out.lines, &mut take_label, Tag::Old, rows);
                 references.push_names(out);
             }
             let new_axis = if one_axis { old_axis } else { next_axis() };
@@ -1000,13 +1047,13 @@ fn track_lines<'a>(
             out.add_markers(frame, markers, &[Tone::Gone], false);
             tones.retain(|tone| *tone != Tone::Gone);
             if let Some(band) = next_band() {
-                let side = (new, false, "new");
+                let side = (new, false, Tag::New);
                 push_band(out, frame, &band, new_axis, track, &[side], &mut take_label);
             } else {
                 out.add_plot(new_axis, new, track, false);
                 let references = References::new(frame, new_axis, track, &[false]);
                 let rows = plot(frame, new_axis, new, &references, &new_paint);
-                push_rows(&mut out.lines, &mut take_label, "new", rows);
+                push_rows(&mut out.lines, &mut take_label, Tag::New, rows);
                 references.push_names(out);
             }
             push_legend(&mut out.lines, frame, new_axis);
@@ -1042,7 +1089,7 @@ fn push_band<'a>(
     band: &Band,
     axis: &'a TermAxis,
     track: &Track<'a>,
-    sides: &[(Side<'a>, bool, &'static str)],
+    sides: &[(Side<'a>, bool, Tag)],
     label: &mut impl FnMut() -> String,
 ) -> usize {
     let start = out.lines.len();
@@ -1066,11 +1113,11 @@ fn push_band<'a>(
 fn push_rows(
     lines: &mut Vec<Line>,
     label: &mut impl FnMut() -> String,
-    tag: &'static str,
+    tag: Tag,
     rows: Vec<(String, Vec<Cell>)>,
 ) {
     for (i, (gutter, cells)) in rows.into_iter().enumerate() {
-        let tag = if i == 0 { tag } else { "" };
+        let tag = if i == 0 { tag } else { Tag::None };
         lines.push(Line::new(label(), tag, gutter, cells));
     }
 }
@@ -1086,7 +1133,7 @@ fn push_legend(lines: &mut Vec<Line>, frame: &Frame, axis: &TermAxis) {
                 paint: Paint::Text,
             })
             .collect();
-        lines.push(Line::new(String::new(), "", String::new(), cells));
+        lines.push(Line::new(String::new(), Tag::None, String::new(), cells));
     }
 }
 
@@ -1212,9 +1259,7 @@ impl References {
             return out;
         }
         for reference in &track.references {
-            let apart = reference
-                .changed
-                .map(|(old, new, spans)| spans_apart(old, new, spans));
+            let apart = reference.changed.map(|_| reference.apart());
             let is_apart = |column: &Column| match &apart {
                 Some(apart) => column_in(column, apart),
                 None => (reference.sides.iter())
@@ -1462,8 +1507,8 @@ fn time_axis(frame: &Frame, axis: &Axis, labels: &TimeLabels) -> Vec<Line> {
         }
     }
     vec![
-        Line::new(String::new(), "", g.axis_corner.to_string(), marks),
-        Line::new(labels.caption(), "", String::new(), numbers),
+        Line::new(String::new(), Tag::None, g.axis_corner.to_string(), marks),
+        Line::new(labels.caption(), Tag::None, String::new(), numbers),
     ]
 }
 
@@ -1522,7 +1567,7 @@ fn format_line(
     }
     let mut text = format!("{label:<label_width$} ");
     if tag_width > 0 {
-        write!(text, "{:<tag_width$} ", line.tag).expect("writing to a String");
+        write!(text, "{:<tag_width$} ", line.tag.text(&frame.sides)).expect("writing to a String");
     }
     write!(text, "{:>gutter_width$}", line.gutter).expect("writing to a String");
     let last = line
@@ -1533,7 +1578,7 @@ fn format_line(
     let mut current: Option<&str> = None;
     for cell in &line.cells[..last] {
         let code = if frame.color && cell.ch != ' ' {
-            cell.paint.code()
+            cell.paint.code(&frame.sides)
         } else {
             None
         };

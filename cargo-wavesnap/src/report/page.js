@@ -2,7 +2,7 @@
 "use strict";
 
 const VIEWS = ["Overlay", "Stacked", "Split", "Data"];
-const STATUS = { M: "changed", A: "new", D: "no longer checked", R: "renamed" };
+const STATUS = { "≠": "two recordings that don't agree", M: "changed", A: "new", D: "no longer checked", R: "renamed" };
 
 const $ = (selector, within = document) => within.querySelector(selector);
 
@@ -46,6 +46,8 @@ class Snapshot {
     this.plots = [];
     this.section = element("section");
     this.section.id = this.id;
+    this.names = this.picture?.names ?? null;
+    if (this.names) this.section.classList.add("named");
     this.link = this.makeLink();
     this.body = element("div", "body");
     this.data = element("div", "wave");
@@ -60,7 +62,7 @@ class Snapshot {
       mark.title = "tolerance changed";
       link.append(mark);
     }
-    const letter = element("i", this.status, this.status);
+    const letter = element("i", this.status === "≠" ? "differs" : this.status, this.status);
     letter.title = STATUS[this.status];
     link.append(letter);
     return link;
@@ -188,7 +190,7 @@ class Snapshot {
     const { classList } = this.section;
     classList.toggle("viewed", this.isViewed);
     classList.toggle("as-data", view === "Data" && this.wave.length > 0);
-    classList.toggle("can-differ", this.status === "M");
+    classList.toggle("can-differ", this.status === "M" || Boolean(this.names));
     this.link.classList.toggle("viewed", this.isViewed);
     this.box.checked = this.isViewed;
     if (view === "Data" && !this.data.firstChild) this.fillData();
@@ -332,6 +334,17 @@ function markCurrent() {
   const top = headHeight() + 16;
   current = Math.max(0, snapshots.findLastIndex((s) => s.section.getBoundingClientRect().top <= top));
   snapshots.forEach((s, i) => s.link.classList.toggle("current", i === current));
+  nameLegend(snapshots[current]?.names ?? null);
+}
+
+/** The names in the head are those of the current snapshot. */
+function nameLegend(names) {
+  const [old, now] = names ?? ["accepted", "new"];
+  $(".legend").classList.toggle("named", Boolean(names));
+  $(".key-old .name").textContent = old;
+  $(".key-new .name").textContent = now;
+  $(".key-same .name").textContent = names ? "both agree" : "unchanged";
+  $(".key-fails .name").textContent = names ? "outside" : "fails";
 }
 
 function goTo(index) {
@@ -512,10 +525,12 @@ VIEWS.forEach((name, i) => $(".views").append(button(name, i + 1, () => setView(
 for (const [status, meaning] of Object.entries(STATUS)) {
   const count = snapshots.filter((s) => s.status === status).length;
   if (!count) continue;
-  const node = element("span", status, `${status} ${count}`);
+  const node = element("span", status === "≠" ? "differs" : status, `${status} ${count}`);
   node.title = `${count} ${meaning}`;
   $(".counts").append(node);
 }
+// Two recordings of a test aren't accepted or pending.
+$(".left code").hidden = snapshots.length > 0 && snapshots.every((s) => s.names);
 let group = null;
 for (const snapshot of snapshots) {
   if (snapshot.group !== group) {

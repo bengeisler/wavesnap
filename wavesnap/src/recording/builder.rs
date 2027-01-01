@@ -51,7 +51,7 @@ pub(crate) struct RecordingBuilder {
     /// Over which signal, if not over time.
     pub(super) over: Option<SignalPath>,
     pub(super) step: Option<i64>,
-    pub(super) time_tolerance: u64,
+    pub(crate) time_tolerance: u64,
     pub(super) zero: Tick,
     /// Declarations in declaration order; index = `SignalId`.
     signals: Vec<SignalDecl>,

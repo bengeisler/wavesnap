@@ -513,6 +513,62 @@ impl Recording {
         recording
     }
 
+    /// Without what `other` doesn't record at all: its signals, the fields of its messages, and, if it has none, messages and
+    /// log entries. Also what has been left out, in words.
+    pub(crate) fn common_with(&self, other: &Recording) -> (Recording, Vec<String>) {
+        let mut out = self.clone();
+        let mut gone = out.keep(|path| other.lookup(path).is_some());
+        if other.messages.is_empty() && !out.messages.is_empty() {
+            out.messages.clear();
+            out.fields = None;
+            gone.push("messages".to_owned());
+        }
+        if let Some(fields) = &mut out.fields {
+            let is_there = |path: &str| other.fields().iter().any(|d| d.path.as_str() == path);
+            let fields_gone = fields.keep(is_there);
+            gone.extend(fields_gone.iter().map(|path| format!("field {path}")));
+            if fields.signals.is_empty() {
+                out.fields = None;
+            }
+        }
+        if other.log.is_empty() && !out.log.is_empty() {
+            out.log.clear();
+            for message in &mut out.messages {
+                message.log_before = 0;
+            }
+            gone.push("log entries".to_owned());
+        }
+        debug_assert_eq!(out.check_invariants(), Ok(()));
+        (out, gone)
+    }
+
+    /// Removes all other signals, and returns their paths.
+    fn keep(&mut self, is_kept: impl Fn(&str) -> bool) -> Vec<String> {
+        let kept: Vec<bool> = (self.signals.iter())
+            .map(|decl| is_kept(decl.path.as_str()) || self.over.as_ref() == Some(&decl.path))
+            .collect();
+        let gone = (self.signals.iter().zip(&kept))
+            .filter(|(_, kept)| !**kept)
+            .map(|(decl, _)| decl.path.to_string())
+            .collect();
+        let mut of_signals = kept.iter();
+        self.signals.retain(|_| of_signals.next() == Some(&true));
+        let mut of_traces = kept.iter();
+        self.traces.retain(|_| of_traces.next() == Some(&true));
+        gone
+    }
+
+    /// Only what it consists of, without any values: the signals with their tolerances, and how long it is.
+    pub(crate) fn without_values(&self) -> Recording {
+        let mut out = self.clone();
+        for trace in &mut out.traces {
+            trace.changes.clear();
+        }
+        out.messages.clear();
+        out.log.clear();
+        out
+    }
+
     /// Only this signal and the one over which it is recorded, in these ticks: it has no value before them, and the recording ends after them.
     pub(crate) fn part(&self, id: SignalId, ticks: &Range<Tick>) -> Recording {
         let end = ticks.end.min(self.end);

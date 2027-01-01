@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use wavesnap::format::Snapshot;
-use wavesnap::{Recorder, SequenceDiagram, Timebase, View, assert_snapshot};
+use wavesnap::{Recorder, SequenceDiagram, Timebase, View, assert_agree, assert_snapshot};
 
 /// A fresh directory per test, removed on drop.
 struct TempDir(PathBuf);
@@ -196,6 +196,61 @@ fn from_failing_to_accepted() {
     assert!(!run(3).0, "now the old behavior is the wrong one");
 }
 
+/// Two recordings that don't agree can be looked at, but not accepted.
+#[test]
+fn two_recordings() {
+    let dir = TempDir::new("pair");
+    let record = |level: f64| {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let signal = rec.real("level", 1);
+        rec.tolerance(signal, 0.5);
+        rec.set(signal, level);
+        rec.tick(5);
+        rec.finish()
+    };
+    let here = dir.0.join(file!());
+    fs::create_dir_all(here.parent().unwrap()).unwrap();
+    fs::write(&here, "").unwrap();
+    if std::env::var_os("TWO_RECORDINGS").is_some() {
+        let (one, other) = (record(1.0), record(2.0));
+        assert_agree("twins", ("one", &one), ("other", &other), &View::default());
+        return;
+    }
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "two_recordings", "--nocapture"])
+        .env("TWO_RECORDINGS", "1")
+        .env("CARGO_MANIFEST_DIR", &dir.0)
+        .env("WAVESNAP_UPDATE", "always")
+        .env_remove("WAVESNAP_BASE")
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "it doesn't pass with `always`");
+
+    let (code, out) = wavesnap(&dir.0, &["pending"]);
+    let (status, shown) = out.lines().next().unwrap().split_once(' ').unwrap();
+    assert_eq!((code, status), (0, "differs"), "{out}");
+    assert!(shown.ends_with("/snapshots/cli__twins.agree"), "{out}");
+    let (code, out) = wavesnap(&dir.0, &["accept"]);
+    assert!(code == 2 && out.contains("can't be accepted"), "{out}");
+    let (_, out) = wavesnap(&dir.0, &["review", "--plain"]);
+    assert!(
+        out.contains("one 1.0") || out.contains("level one"),
+        "{out}"
+    );
+    assert!(
+        out.contains("level: differs ticks 0–5 (by at most 1.0)"),
+        "{out}"
+    );
+    let (_, out) = wavesnap(&dir.0, &["report"]);
+    assert!(out.ends_with("(1 pending)\n"), "{out}");
+    let page = fs::read_to_string(dir.0.join("target/wavesnap/report.html")).unwrap();
+    assert!(page.contains(r#""names":["one","other"]"#) && page.contains(r#""commands":[]"#));
+    let (code, out) = wavesnap(&dir.0, &["reject"]);
+    assert_eq!((code, out.starts_with("rejected ")), (0, true), "{out}");
+    let snapshots = here.parent().unwrap().join("snapshots");
+    assert_eq!(fs::read_dir(snapshots).unwrap().count(), 0);
+}
+
 /// What the tests of a project do in the test below, with this binary in the role of `cargo test`.
 #[test]
 fn tests_of_a_project() {
@@ -228,6 +283,8 @@ fn tests_of_a_project() {
     assert_snapshot("same", &pump(1, 0.5, 2.0), &view);
     assert_snapshot("later", &pump(start, 0.5, 2.0), &view);
     assert_snapshot("tolerant", &pump(1, tolerance, level), &view);
+    let (one, other) = (pump(1, tolerance, 2.0), pump(1, 0.0, level));
+    assert_agree("twins", ("one", &one), ("other", &other), &view);
     if is_before {
         let mut rec = Recorder::new(Timebase::ticks());
         rec.message("plc", "valve", "open");
@@ -323,7 +380,7 @@ fn compared_with_another_branch() {
     let project = Project::new("base");
     let commit = &project.commit;
     let (code, out, err) = project.wavesnap(&["pending", "--base", "main", "--strict"], "before");
-    let nothing = format!("compared with main ({commit}): 5 the same\n");
+    let nothing = format!("compared with main ({commit}): 6 the same\n");
     assert_eq!((code, out), (0, nothing), "{err}");
 
     project.accept_all("after");
@@ -333,14 +390,17 @@ fn compared_with_another_branch() {
     let expected = format!(
         "unchecked DIR/cli__dropped.wave\n\
          looser    DIR/cli__tolerant.wave\n\
+         looser    DIR/cli__twins.agree\n\
          changed   DIR/cli__later.wave\n\
          new       DIR/cli__added.wave\n\
-         compared with main ({commit}): 1 unchecked, 1 looser, 1 changed, 1 new, 1 renamed, 1 the same\n\
+         compared with main ({commit}): 1 unchecked, 2 looser, 1 changed, 1 new, 1 renamed, 1 the same\n\
          renamed: DIR/cli__old_name.wave -> DIR/cli__new_name.wave\n\
          checked less than before:\n\
          \x20 DIR/cli__dropped.wave\n\
          \x20   no test checks this snapshot any more (was cargo-wavesnap/tests/cli.rs:LINE)\n\
          \x20 DIR/cli__tolerant.wave\n\
+         \x20   tolerance of level: ±0.5 → ±5.0, which hides a difference of 2.0\n\
+         \x20 DIR/cli__twins.agree\n\
          \x20   tolerance of level: ±0.5 → ±5.0, which hides a difference of 2.0\n",
     );
     let (_, line) = out.split_once("cli.rs:").unwrap();
@@ -354,13 +414,13 @@ fn compared_with_another_branch() {
 
     let (code, out, _) = project.wavesnap(&["report", "--base", "main", "--strict"], "after");
     assert_eq!(code, 1);
-    let end = "target/wavesnap/report.html (4 to look at)\n";
+    let end = "target/wavesnap/report.html (5 to look at)\n";
     assert!(out.ends_with(end), "{out}");
     let page = fs::read_to_string(project.dir.0.join("target/wavesnap/report.html")).unwrap();
     let count = |text: &str| page.matches(text).count();
-    let of_status = ["D", "A", "M", "R"].map(|s| count(&format!("\"status\":\"{s}\"")));
-    assert_eq!(of_status, [1, 1, 2, 1]);
-    assert_eq!(count("shown with the old tolerance; the test passes"), 1);
+    let of_status = ["D", "A", "M", "R", "≠"].map(|s| count(&format!("\"status\":\"{s}\"")));
+    assert_eq!(of_status, [1, 1, 2, 1, 1]);
+    assert_eq!(count("shown with the old tolerance; the test passes"), 2);
     // The tolerance is as the test wrote it.
     assert_eq!(count(r#"["+","tolerance signal level 5.0"]"#), 1);
     let to = project.git(&["rev-parse", "--short", "HEAD"]);
@@ -374,7 +434,7 @@ fn compared_with_another_branch() {
     // Deciding changes nothing.
     let (code, out, _) = project.wavesnap(&["review", "--base", "main"], "after");
     assert_eq!(code, 0);
-    assert!(out.ends_with("0 ok, 0 not ok, 4 skipped\n"), "{out}");
+    assert!(out.ends_with("0 ok, 0 not ok, 5 skipped\n"), "{out}");
     assert_eq!(project.git(&["status", "--short"]), "");
 }
 
@@ -383,9 +443,9 @@ fn compared_with_another_branch() {
 fn comparing_when_tests_fail() {
     let project = Project::new("failing");
     let (_, out, _) = project.wavesnap(&["pending", "--base", "main"], "broken");
-    assert!(out.contains("4 unchecked, 1 the same"), "{out}");
+    assert!(out.contains("5 unchecked, 1 the same"), "{out}");
     let why = "no test came to this snapshot: it is gone, or failed before";
-    assert_eq!(out.matches(why).count(), 4, "{out}");
+    assert_eq!(out.matches(why).count(), 5, "{out}");
     project.write_script("exit 101\n");
     let (code, _, err) = project.wavesnap(&["pending", "--base", "main"], "after");
     assert_eq!((code, &*err), (2, "error: the tests didn't run\n"));

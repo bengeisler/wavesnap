@@ -28,9 +28,10 @@ use super::layout::{Axis, Column, GAP_WIDTH, Piece};
 use super::log::{self, Entry, RADIUS};
 use super::names::Columns;
 use super::plot::{
-    Numbers, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, has_band,
-    nice_step, spans_apart, start_of, starts_sample, ticks_of, truncate,
+    Numbers, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, nice_step,
+    start_of, starts_sample, ticks_of, truncate,
 };
+use super::sides::Sides;
 use super::summary::Visible;
 use super::table::Mark;
 use crate::diff::Diff;
@@ -107,6 +108,13 @@ const RULES: &str = "\
 const REFERENCES: &str = "\
 .wavesnap .reference{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-opacity:.6}\
 .wavesnap .main{stroke-width:1.6}";
+/// For two recordings with names, in addition to [`LIGHT`] and [`DARK`]: none is gone or new.
+pub(super) const NAMED_LIGHT: &str = "--ws-gone:#1f66bd;--ws-fresh:#b5179e;--ws-outside:#ffe9a3";
+pub(super) const NAMED_DARK: &str = "--ws-gone:#58a6ff;--ws-fresh:#ea6ad6;--ws-outside:#3c3107";
+const NAMED: &str = "\
+.wavesnap .gone-line,.wavesnap .ruler.gone,.wavesnap .arrow.gone{stroke-dasharray:none}.wavesnap .struck{text-decoration:none}\
+.wavesnap .differs,.wavesnap .differs.gone,.wavesnap .area{fill:var(--ws-outside);fill-opacity:1}";
+
 /// Between a plot and the names of its references.
 const TO_NAME: f64 = 15.0;
 
@@ -119,13 +127,22 @@ pub(super) fn mark_of(svg: &str) -> Option<&str> {
     mark.strip_prefix(MARK)
 }
 
-/// The complete style sheet.
-fn style() -> String {
+/// The complete style sheet, with these styles in addition to those of all images.
+fn style(more: &str, sides: &Sides) -> String {
+    let mut out = themes(LIGHT, DARK) + RULES + more;
+    // Last, so that it is in place of the others.
+    if sides.are_named() {
+        out += &(themes(NAMED_LIGHT, NAMED_DARK) + NAMED);
+    }
+    out
+}
+
+/// These variables in light and dark mode.
+fn themes(light: &str, dark: &str) -> String {
     format!(
-        ".wavesnap{{{LIGHT}}}@media (prefers-color-scheme:dark){{.wavesnap{{{DARK}}}}}\
-         :root[data-theme=light] .wavesnap{{{LIGHT};--ws-bg:transparent}}\
-         :root[data-theme=dark] .wavesnap,:root[data-theme=ayu] .wavesnap{{{DARK};--ws-bg:transparent}}\
-         {RULES}"
+        ".wavesnap{{{light}}}@media (prefers-color-scheme:dark){{.wavesnap{{{dark}}}}}\
+         :root[data-theme=light] .wavesnap{{{light};--ws-bg:transparent}}\
+         :root[data-theme=dark] .wavesnap,:root[data-theme=ayu] .wavesnap{{{dark};--ws-bg:transparent}}"
     )
 }
 
@@ -146,9 +163,12 @@ enum Style {
 pub(super) struct PlotSpec<'a> {
     pub(super) axis: YAxis,
     curves: Vec<(Side<'a>, Style)>,
-    pub(super) caption: Option<&'static str>,
+    pub(super) caption: Option<String>,
     /// Where the curves are apart, so each has its own color.
     apart: Vec<Range<Tick>>,
+    /// Whether the recordings have names. Then both curves are drawn also where they agree, and where they don't, the area
+    /// between them is colored.
+    is_named: bool,
     /// Where the test fails, as the values differ by more than the tolerance. The background is colored there.
     pub(super) fails: &'a [Range<Tick>],
     /// The accepted and the new side, if values may differ by a tolerance.
@@ -213,24 +233,36 @@ pub(super) fn recording(w: &Recording, view: &View) -> String {
 
 pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> String {
     let (old, new) = align(old, new);
-    draw(&Picture::of_diff(&old, &new, diff, view, false), None)
+    // If the recordings have names, one also wants to see what agrees.
+    let context = view.names.is_some();
+    draw(&Picture::of_diff(&old, &new, diff, view, context), None)
 }
 
 /// The plots of a track, see [`PlotSpec`].
 pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
     let mut axes = track.axes(true).into_iter();
     let mut specs = Vec::new();
+    let is_named = track.names.are_named();
+    // A signal that only one of them has.
+    let alone = |is_old: bool| {
+        if is_named {
+            track.names.name(is_old).to_owned()
+        } else {
+            track.names.alone(is_old)
+        }
+    };
     for (side, role) in &track.sides {
         let (style, caption) = match role {
             Role::Only | Role::Same => (Style::Only, None),
-            Role::Removed => (Style::Gone, Some("removed")),
-            Role::Added => (Style::Fresh, Some("added")),
+            Role::Removed => (Style::Gone, Some(alone(true))),
+            Role::Added => (Style::Fresh, Some(alone(false))),
         };
         specs.push(PlotSpec {
             axis: axes.next().expect("one axis per side"),
             curves: vec![(*side, style)],
             caption,
             apart: Vec::new(),
+            is_named,
             fails: &[],
             tolerance: None,
             low: None,
@@ -246,22 +278,23 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
                 axis: shared,
                 curves: vec![(old, Style::Old), (new, Style::New)],
                 caption: None,
-                apart: spans_apart(old, new, spans),
+                apart: track.apart(),
+                is_named,
                 fails: spans,
-                tolerance: has_band(old, new).then_some((old, new)),
+                tolerance: track.has_band().then_some((old, new)),
                 low: None,
                 band: None,
                 references: Vec::new(),
                 name: None,
             });
         } else {
-            for (side, style, caption) in [(old, Style::Old, "accepted"), (new, Style::New, "new")]
-            {
+            for (side, style) in [(old, Style::Old), (new, Style::New)] {
                 specs.push(PlotSpec {
                     axis: axes.next().expect("one axis per side"),
                     curves: vec![(side, style)],
-                    caption: Some(caption),
+                    caption: Some(track.names.name(style == Style::Old).to_owned()),
                     apart: spans.to_vec(),
+                    is_named,
                     fails: spans,
                     tolerance: None,
                     low: None,
@@ -362,8 +395,7 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
     y = write_title(&mut body, picture.title.as_deref(), y, width);
     y = legend_svg(&mut body, &abbreviations, y);
     if mark.is_none() {
-        write_legend(&mut body, plot_x, y, areas_drawn(&tracks, &picture.log));
-        y += FONT + PAD;
+        y = write_legend(&mut body, [plot_x, y], &tracks, picture);
     }
     let frame = Frame {
         columns: &columns,
@@ -427,7 +459,7 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
     let labels = picture.time_labels();
     body.push_str(&letters);
     y = time_axis(&mut body, &axis, &frame, y, &labels, &labels.caption());
-    y = write_log(&mut body, &picture.log, &picture.log_labels(), y, width);
+    y = write_log(&mut body, picture, y, width);
     let part = (axis.is_windowed()).then(|| labels.part(&axis.shown(), &axis.full));
     let mut signals = if picture.is_dense() {
         HashSet::new()
@@ -446,7 +478,7 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
     let grids = parts.map(|part| (part.letter, &part.grid));
     (y, width) = diagram::parts(&mut body, grids, y, width);
     let styles = styles_of(picture, &tracks, !close_ups.is_empty());
-    page(width, y + MARGIN, &body, &styles, mark)
+    page([width, y + MARGIN], &body, &styles, mark, &picture.sides)
 }
 
 /// The styles of what is in it, in addition to those of all images.
@@ -602,11 +634,11 @@ fn width_of_columns(count: usize, scale: usize) -> f64 {
 /// The whole document, with styles in addition to those of all images. Without the `mark` of a recording, it
 /// shows the differences between two.
 pub(super) fn page(
-    width: f64,
-    mut height: f64,
+    [width, mut height]: [f64; 2],
     body: &str,
     styles: &str,
     mark: Option<&str>,
+    sides: &Sides,
 ) -> String {
     if mark.is_some() {
         height += 8.0;
@@ -625,8 +657,8 @@ pub(super) fn page(
     );
     let _ = write!(
         out,
-        r#"<style>{}{styles}</style><rect x="-0.5" y="-0.5" width="100%" height="100%" fill="var(--ws-bg)"/>"#,
-        style()
+        r#"<style>{}</style><rect x="-0.5" y="-0.5" width="100%" height="100%" fill="var(--ws-bg)"/>"#,
+        style(styles, sides)
     );
     out.push_str(body);
     // Last, so that it is found, see [`mark_of`].
@@ -656,8 +688,9 @@ fn areas_drawn(
 }
 
 /// The texts of log entries with their numbers. Returns the y below them.
-fn write_log(body: &mut String, log: &[Entry], labels: &TimeLabels, mut y: f64, width: f64) -> f64 {
-    for (entry, number) in log.iter().zip(1..) {
+fn write_log(body: &mut String, picture: &Picture, mut y: f64, width: f64) -> f64 {
+    let (labels, sides) = (picture.log_labels(), &picture.sides);
+    for (entry, number) in picture.log.iter().zip(1..) {
         let class = match entry.mark() {
             Mark::Gone => "gone",
             Mark::New => "fresh",
@@ -665,7 +698,7 @@ fn write_log(body: &mut String, log: &[Entry], labels: &TimeLabels, mut y: f64, 
             Mark::Same => "blue",
         };
         log::number(body, class, MARGIN + 8.0, y + FONT + 2.0, number);
-        y = entry.svg(body, labels, MARGIN + 24.0, y, width);
+        y = entry.svg(body, &labels, sides, [MARGIN + 24.0, y], width);
     }
     y
 }
@@ -746,7 +779,7 @@ pub(super) fn draw_plot(
     if let Some(label) = label {
         text_cut(body, MARGIN, first_line + FONT * 0.8, "", label, MAX_LABEL);
     }
-    if let Some(caption) = spec.caption {
+    if let Some(caption) = &spec.caption {
         text(body, MARGIN, first_line + FONT * 1.9, "muted", caption);
     }
     if let Some(band) = &spec.band {
@@ -758,17 +791,20 @@ pub(super) fn draw_plot(
     } else {
         "differs"
     };
-    for (from, to) in areas(frame, spec, |c| spec.is_failing(c)) {
-        let _ = write!(
-            body,
-            r#"<rect class="{class}" x="{}" y="{}" width="{}" height="{}"/>"#,
-            n(from),
-            n(y),
-            n(to - from),
-            n(height + 2.0 * PAD),
-        );
-    }
     let y_of = |position: f64| top + (1.0 - spec.axis.fraction(position)) * height;
+    let is_between = spec.is_named && spec.curves.len() == 2;
+    if is_between {
+        for spec in spec.references.iter().chain([spec]) {
+            draw_tolerance(body, frame, spec, y_of);
+        }
+        for spec in spec.references.iter().chain([spec]) {
+            draw_between(body, frame, spec, y_of, [y, height + 2.0 * PAD]);
+        }
+    } else {
+        for (from, to) in areas(frame, spec, |c| spec.is_failing(c)) {
+            background(body, class, [from, to], [y, height + 2.0 * PAD]);
+        }
+    }
     // Values closer than MIN_LABEL_GAP to an already placed one are left out.
     let ticks = match &spec.low {
         Some(tick) => vec![tick.clone()],
@@ -797,7 +833,7 @@ pub(super) fn draw_plot(
             cut(tick_label, spec.axis.label_width()),
         );
     }
-    for spec in spec.references.iter().chain([spec]) {
+    for spec in (spec.references.iter().chain([spec])).filter(|_| !is_between) {
         draw_tolerance(body, frame, spec, y_of);
     }
     // The signal itself is on top.
@@ -808,6 +844,85 @@ pub(super) fn draw_plot(
     let bottom = y + height + 2.0 * PAD;
     write_names(body, frame, spec, y_of, bottom);
     texts_below(body, spec, plot_x, bottom, width)
+}
+
+fn background(body: &mut String, class: &str, [from, to]: [f64; 2], [y, height]: [f64; 2]) {
+    let _ = write!(
+        body,
+        r#"<rect class="{class}" x="{}" y="{}" width="{}" height="{}"/>"#,
+        n(from),
+        n(y),
+        n(to - from),
+        n(height),
+    );
+}
+
+/// The area between two curves where they don't agree, or all from top to bottom (`[y, height]`) where only one of them has a
+/// value.
+fn draw_between(
+    body: &mut String,
+    frame: &Frame,
+    spec: &PlotSpec,
+    y_of: impl Fn(f64) -> f64,
+    all: [f64; 2],
+) {
+    let lines = |side: &Side| curve(frame, spec, side, &y_of);
+    let [(old, _), (new, _)] = &spec.curves[..] else {
+        for (from, to) in areas(frame, spec, |c| spec.is_failing(c)) {
+            background(body, "differs", [from, to], all);
+        }
+        return;
+    };
+    let (old, new) = (lines(old), lines(new));
+    for (from, to) in areas(frame, spec, |c| column_in(c, spec.fails)) {
+        let of = |lines: &[Vec<Point>]| split(lines, &[(from, to)]).0;
+        let (there, back) = (of(&old), of(&new));
+        let has_all = |lines: &[Vec<Point>]| {
+            let is_near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+            let (first, last) = (lines[0].first(), lines[0].last());
+            first.is_some_and(|p| is_near(p.0, from)) && last.is_some_and(|p| is_near(p.0, to))
+        };
+        if there.len() != 1 || back.len() != 1 || !has_all(&there) || !has_all(&back) {
+            background(body, "differs", [from, to], all);
+            continue;
+        }
+        let thin = |lines: Vec<Vec<Point>>| {
+            if frame.column_width < THIN {
+                thinned(lines).concat()
+            } else {
+                lines.concat()
+            }
+        };
+        let mut outline = thin(there);
+        outline.extend(thin(back).into_iter().rev());
+        let d = path(&[outline]);
+        let _ = write!(body, r#"<path class="differs" d="{d}Z"/>"#);
+    }
+}
+
+/// The curve of a side.
+fn curve(
+    frame: &Frame,
+    spec: &PlotSpec,
+    side: &Side,
+    y_of: impl Fn(f64) -> f64,
+) -> Vec<Vec<Point>> {
+    let Frame {
+        columns,
+        column_width,
+        plot_x,
+        ..
+    } = *frame;
+    let y_at = |c: &Column| {
+        side.value(c)
+            .and_then(|v| spec.axis.position(side.decl(), v))
+            .map(&y_of)
+    };
+    if side.look.is_linear() {
+        slopes(columns, column_width, plot_x, y_at)
+    } else {
+        stairs(columns, column_width, plot_x, y_at)
+    }
 }
 
 /// What the tolerance allows around the accepted values.
@@ -831,28 +946,12 @@ fn draw_tolerance(body: &mut String, frame: &Frame, spec: &PlotSpec, y_of: impl 
 }
 
 fn draw_curves(body: &mut String, frame: &Frame, spec: &PlotSpec, y_of: impl Fn(f64) -> f64) {
-    let Frame {
-        columns,
-        column_width,
-        plot_x,
-        ..
-    } = *frame;
     let apart = apart(frame, spec);
     // Accepted first, new on top.
     for (side, style) in &spec.curves {
-        let y_at = |c: &Column| {
-            side.value(c)
-                .and_then(|v| spec.axis.position(side.decl(), v))
-                .map(&y_of)
-        };
-        let linear = side.look.is_linear();
-        let curve = if linear {
-            slopes(columns, column_width, plot_x, y_at)
-        } else {
-            stairs(columns, column_width, plot_x, y_at)
-        };
+        let curve = curve(frame, spec, side, &y_of);
         for (class, lines) in classes(spec, *style, curve, &apart) {
-            let lines = if column_width < THIN {
+            let lines = if frame.column_width < THIN {
                 thinned(lines)
             } else {
                 lines
@@ -888,7 +987,10 @@ fn write_names(
     for reference in &spec.references {
         let name = reference.name.as_deref().unwrap_or_default();
         let mut ends: Vec<(f64, &str)> = Vec::new();
-        for (side, style) in &reference.curves {
+        // If they agree, one name is enough.
+        let agrees = reference.is_named && reference.fails.is_empty() && !reference.is_alone();
+        let count = if agrees { 1 } else { reference.curves.len() };
+        for (side, style) in reference.curves.iter().take(count) {
             let position = |c: &Column| {
                 reference
                     .axis
@@ -899,6 +1001,7 @@ fn write_names(
                 continue;
             };
             let class = match style {
+                _ if agrees => "muted",
                 Style::Only => "muted",
                 Style::Old | Style::Gone => "gone",
                 Style::New | Style::Fresh => "fresh",
@@ -1144,7 +1247,7 @@ fn classes(
             let is_old = style == Style::Old;
             let mut parts = Vec::new();
             // What both have is drawn once.
-            if !is_old || spec.caption.is_some() {
+            if !is_old || spec.caption.is_some() || spec.is_named {
                 parts.push(("new", same));
             }
             parts.push((if is_old { "gone-line" } else { "fresh-line" }, differs));
@@ -1440,8 +1543,9 @@ pub(super) fn time_axis(
     y + FONT + 4.0
 }
 
-/// What the colors mean, above a diff, with the `areas` that are drawn.
-fn write_legend<'a>(body: &mut String, x: f64, y: f64, areas: impl Iterator<Item = &'a str>) {
+/// What the colors mean, above a diff. Only the areas that are drawn are explained. Returns the y below it.
+fn write_legend(body: &mut String, [x, y]: [f64; 2], tracks: &[Plots], picture: &Picture) -> f64 {
+    let sides = &picture.sides;
     let base = y + FONT * 0.8;
     let mid = n(y + FONT * 0.45);
     let mut x = x;
@@ -1452,11 +1556,20 @@ fn write_legend<'a>(body: &mut String, x: f64, y: f64, areas: impl Iterator<Item
         let width = (meaning.chars().count() + 1) as f64 * CHAR;
         x += 26.0 + width + 12.0;
     };
-    for (class, meaning) in [
-        ("gone-line", "accepted"),
-        ("fresh-line", "new"),
-        ("new", "unchanged"),
-    ] {
+    let [old, new] = sides.names();
+    let (same, tolerance) = if sides.are_named() {
+        ("both agree", "tolerance")
+    } else {
+        ("unchanged", "accepted ± tolerance")
+    };
+    let areas: Vec<&str> = areas_drawn(tracks, &picture.log).collect();
+    let both = format!("{old} and {new} agree");
+    let lines = if sides.are_named() && !areas.contains(&"differs") {
+        vec![("new", both.as_str())]
+    } else {
+        vec![("gone-line", old), ("fresh-line", new), ("new", same)]
+    };
+    for (class, meaning) in lines {
         entry(
             format!(r#"<path class="{class}" d="M{{x}} {mid}H{{to}}"/>"#),
             meaning,
@@ -1464,8 +1577,8 @@ fn write_legend<'a>(body: &mut String, x: f64, y: f64, areas: impl Iterator<Item
     }
     for class in areas {
         let meaning = match class {
-            "differs" => "fails",
-            "tolerance" => "accepted ± tolerance",
+            "differs" => sides.fails(),
+            "tolerance" => tolerance,
             other => other,
         };
         let (y, height) = (n(y), n(FONT));
@@ -1474,6 +1587,7 @@ fn write_legend<'a>(body: &mut String, x: f64, y: f64, areas: impl Iterator<Item
             meaning,
         );
     }
+    y + FONT + PAD
 }
 
 /// A possible label of the time axis: from its mark to the end of the space after it.

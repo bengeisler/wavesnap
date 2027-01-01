@@ -10,9 +10,10 @@ use std::fmt::Write as _;
 use super::TermOptions;
 use super::log::{RADIUS, number};
 use super::names::Columns;
+use super::sides::Sides;
 use super::spans::{Span, levels};
 use super::svg::{CHAR, FONT, MARGIN, n, page, text, wrap, wrapped};
-use super::table::{ASCII_EXCEEDED, EXCEEDED, Grid, Line, Mark, NEW, OLD, Shown};
+use super::table::{ASCII_EXCEEDED, EXCEEDED, Grid, Line, Mark, Shown};
 
 /// Characters an SVG image should have at most from left to right.
 const SVG_CHARS: usize = 136;
@@ -100,6 +101,11 @@ impl Item {
     fn differs(&self) -> bool {
         let has = |tone| self.0.iter().any(|(_, t)| *t == tone);
         (has(Tone::Old) || has(Tone::New)) && !has(Tone::Allowed)
+    }
+
+    /// Whether two recordings with names have values that the tolerance allows.
+    fn agrees(&self, sides: &Sides) -> bool {
+        sides.are_named() && self.0.iter().any(|(_, tone)| *tone == Tone::Allowed)
     }
 
     fn has_both(&self) -> bool {
@@ -415,10 +421,11 @@ impl Layout {
         } else {
             ('│', "┄")
         };
+        let [old, new] = opts.sides.colors();
         let (dotted, code) = match mark {
             Mark::Same => (DIM, ""),
-            Mark::Gone => (OLD, OLD),
-            Mark::New => (NEW, NEW),
+            Mark::Gone => (old, old),
+            Mark::New => (new, new),
         };
         let (from, to) = self.across();
         (self.log_label(text).into_iter())
@@ -462,10 +469,11 @@ impl Layout {
         } else {
             ['│', '─', '►', '◄', '┘']
         };
+        let [old, new] = opts.sides.colors();
         let all = match mark {
             Mark::Same => None,
-            Mark::Gone => Some(OLD),
-            Mark::New => Some(NEW),
+            Mark::Gone => Some(old),
+            Mark::New => Some(new),
         };
         let labels = self.label(arrow);
         // A label of one line stands on the arrow, otherwise it is above.
@@ -487,6 +495,7 @@ impl Layout {
                 for (k, (text, tone)) in item.0.iter().enumerate() {
                     if k > 0 {
                         let between = match (tone, item.has_both()) {
+                            (Tone::New, true) if opts.sides.are_named() => " / ",
                             (Tone::New, true) if opts.ascii => " > ",
                             (Tone::New, true) => " → ",
                             _ => " ",
@@ -497,8 +506,9 @@ impl Layout {
                     let code = all.unwrap_or(match tone {
                         Tone::Name | Tone::Value => "",
                         Tone::Field | Tone::Allowed | Tone::Exceeded => DIM,
-                        Tone::Old => OLD,
-                        Tone::New => NEW,
+                        Tone::Old | Tone::New if item.agrees(&opts.sides) => "",
+                        Tone::Old => old,
+                        Tone::New => new,
                     });
                     // As many characters in ASCII, as the place is reserved.
                     let is_tolerance = matches!(tone, Tone::Allowed | Tone::Exceeded);
@@ -587,11 +597,12 @@ pub(super) fn brackets(
         }
     }
     let mut taken: Vec<(usize, usize)> = Vec::new();
+    let [first, second] = opts.sides.colors();
     for (span, from, to) in shown {
         let code = match span.mark {
             Mark::Same => "",
-            Mark::Gone => OLD,
-            Mark::New => NEW,
+            Mark::Gone => first,
+            Mark::New => second,
         };
         let x = starts[span.level] + 1;
         for (i, canvas) in canvases.iter_mut().enumerate().take(to + 1).skip(from) {
@@ -611,12 +622,12 @@ pub(super) fn brackets(
         canvas.put(x - 1, &format!(" {}  ", span.label), code);
         x += span.label.chars().count() + 2;
         if let Some(old) = &span.old {
-            canvas.put(x, old, OLD);
+            canvas.put(x, old, first);
             x += old.chars().count();
-            canvas.put(x, if opts.ascii { " -> " } else { " → " }, "");
+            canvas.put(x, opts.sides.between(opts.ascii), "");
             x += between;
         }
-        let code = if span.old.is_some() { NEW } else { code };
+        let code = if span.old.is_some() { second } else { code };
         canvas.put(x, &span.length, code);
     }
     canvases
@@ -664,7 +675,8 @@ impl Places {
         let chars = |s: &str| s.chars().count();
         let mut columns = Vec::new();
         // Rows that are gone or new have a sign in front, as in any diff.
-        let mut left = indent + if grid.has_signs() { 2 } else { 0 };
+        let sign = grid.sides.sign(Mark::Same).chars().count();
+        let mut left = indent + if grid.has_signs() { sign } else { 0 };
         for (c, heading) in grid.headings.iter().enumerate() {
             let widest = grid.lines.iter().map(|line| width_of(&line.cells[c])).max();
             columns.push(left);
@@ -711,19 +723,26 @@ pub(super) fn svg(grid: &Grid) -> String {
     y = legend_svg(&mut body, &legend, y);
     if grid.is_diff {
         y += FONT;
-        colors(&mut body, y, grid.has_failures());
+        colors(&mut body, y, grid.has_failures(), &grid.sides);
         y += 8.0;
     }
     y = rows(&mut body, grid, &places, y + 22.0, width);
     y += 4.0;
     for entry in &grid.log {
         text(&mut body, MARGIN, y + FONT + 6.0, "muted", "log");
-        y = entry.svg(&mut body, &grid.labels, MARGIN + 5.0 * CHAR, y, width);
+        let at = [MARGIN + 5.0 * CHAR, y];
+        y = entry.svg(&mut body, &grid.labels, &grid.sides, at, width);
     }
     for note in &grid.notes {
         y = wrapped(&mut body, MARGIN, y, width, 4.0, note);
     }
-    page(width, y + MARGIN, &body, &styles(), grid.mark.as_deref())
+    page(
+        [width, y + MARGIN],
+        &body,
+        &styles(),
+        grid.mark.as_deref(),
+        &grid.sides,
+    )
 }
 
 /// The same with nothing but the rows, for a page that has the rest.
@@ -736,7 +755,7 @@ pub(super) fn bare(grid: &Grid) -> String {
     let width = 2.0 * MARGIN + places.width() as f64 * CHAR;
     let mut body = String::new();
     let y = rows(&mut body, grid, &places, 22.0, width);
-    page(width, y + 4.0, &body, &styles(), None)
+    page([width, y + 4.0], &body, &styles(), None, &grid.sides)
 }
 
 pub(super) fn styles() -> String {
@@ -821,7 +840,9 @@ fn rows(body: &mut String, grid: &Grid, places: &Places, mut y: f64, width: f64)
     for line in &grid.lines {
         let (top, before) = (y, drawn.clone());
         let base;
-        (base, y) = row(body, line, layout, columns, &lane_x, &mut drawn, y, width);
+        (base, y) = row(
+            body, grid, line, layout, columns, &lane_x, &mut drawn, y, width,
+        );
         bases.push(base);
         let class = match line.mark {
             Mark::Same => continue,
@@ -916,7 +937,10 @@ fn spans_svg(body: &mut String, grid: &Grid, places: &Places, lane_x: &[f64], ba
         text(body, x + 14.0, y, class.trim_start(), &span.label);
         let x = x + 14.0 + chars(&span.label) + 16.0;
         match &span.old {
-            Some(old) => pair(body, x, y, [old, &span.length], None, true),
+            Some(old) => {
+                let fails = Pair::of(span.fails, &grid.sides);
+                pair(body, [x, y], [old, &span.length], None, fails);
+            }
             None => text(body, x, y, class.trim_start(), &span.length),
         }
     }
@@ -979,19 +1003,17 @@ pub(super) fn wash(body: &mut String, class: &str, x: f64, y: f64, count: usize)
 
 /// What the colors mean, on the baseline `y`.
 #[allow(clippy::cast_precision_loss, reason = "short words")]
-fn colors(body: &mut String, y: f64, something_fails: bool) {
+fn colors(body: &mut String, y: f64, something_fails: bool, sides: &Sides) {
     let mut x = MARGIN;
-    for (class, sample, meaning) in [
-        ("gone struck", "0", "accepted"),
-        ("fresh strong", "1", "new"),
-    ] {
+    let [old, new] = sides.names();
+    for (class, sample, meaning) in [("gone struck", "0", old), ("fresh strong", "1", new)] {
         text(body, x, y, class, sample);
         text(body, x + 2.0 * CHAR, y, "muted", meaning);
-        x += (meaning.len() + 5) as f64 * CHAR;
+        x += (meaning.chars().count() + 5) as f64 * CHAR;
     }
     if something_fails {
-        pair(body, x, y, ["0", "1"], None, true);
-        text(body, x + 4.0 * CHAR, y, "muted", "fails");
+        pair(body, [x, y], ["0", "1"], None, Pair::Fails);
+        text(body, x + 4.0 * CHAR, y, "muted", sides.fails());
     }
 }
 
@@ -1013,26 +1035,49 @@ fn width_of(cell: &Shown) -> usize {
     }
 }
 
-/// The accepted and the new value of a cell, and the tolerance. If the test `fails` because of them, they have
-/// a background.
+/// How two values that aren't the same are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Pair {
+    /// The test fails because of them, so they have a background.
+    Fails,
+    /// The tolerance allows it.
+    Differs,
+    /// The same for two recordings with names: they agree.
+    Agrees,
+}
+
+impl Pair {
+    fn of(fails: bool, sides: &Sides) -> Self {
+        match (fails, sides.are_named()) {
+            (true, _) => Self::Fails,
+            (false, false) => Self::Differs,
+            (false, true) => Self::Agrees,
+        }
+    }
+}
+
+/// The accepted and the new value of a cell, and the tolerance.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 pub(super) fn pair(
     body: &mut String,
-    x: f64,
-    y: f64,
+    [x, y]: [f64; 2],
     [old, new]: [&str; 2],
     tolerance: Option<&str>,
-    fails: bool,
+    how: Pair,
 ) {
     let count = |s: &str| s.chars().count();
     let after = |x: f64, s: &str| x + (count(s) + 1) as f64 * CHAR;
     let new_x = after(x, old);
-    if fails {
+    if how == Pair::Fails {
         wash(body, "gone", x, y, count(old));
         wash(body, "fresh", new_x, y, count(new));
     }
-    text(body, x, y, "gone struck", old);
-    text(body, new_x, y, "fresh strong", new);
+    let [old_class, new_class] = match how {
+        Pair::Agrees => ["blue"; 2],
+        Pair::Fails | Pair::Differs => ["gone struck", "fresh strong"],
+    };
+    text(body, x, y, old_class, old);
+    text(body, new_x, y, new_class, new);
     if let Some(tolerance) = tolerance {
         text(body, after(new_x, new), y, "muted", tolerance);
     }
@@ -1044,9 +1089,9 @@ fn label_svg(
     body: &mut String,
     labels: &[(usize, Vec<&Item>)],
     all: Option<&'static str>,
+    sides: &Sides,
     (lane_x, drawn): (&[f64], &mut [f64]),
-    left: f64,
-    mut baseline: f64,
+    [left, mut baseline]: [f64; 2],
 ) {
     let x_of = |chars: usize| left + MARGIN + chars as f64 * CHAR;
     for (start, items) in labels {
@@ -1062,6 +1107,7 @@ fn label_svg(
                     x += CHAR;
                 }
                 let class = match (tone, all) {
+                    (Tone::Old | Tone::New, None) if item.agrees(sides) => "blue",
                     (Tone::Name, Some("gone")) => "gone strong",
                     (Tone::Name, Some(_)) | (Tone::New, None) => "fresh strong",
                     (_, Some(class)) => class,
@@ -1180,6 +1226,7 @@ fn log_svg(
 )]
 fn row(
     body: &mut String,
+    grid: &Grid,
     line: &Line,
     layout: &Layout,
     columns: &[usize],
@@ -1218,7 +1265,13 @@ fn row(
             width - 8.0,
             base + below - y - 1.0,
         );
-        text(body, MARGIN, base + 4.0, class, line.mark.sign().trim_end());
+        text(
+            body,
+            MARGIN,
+            base + 4.0,
+            class,
+            grid.sides.sign(line.mark).trim_end(),
+        );
     }
     for (cell, x) in line.cells.iter().zip(columns) {
         let x = x_of(*x);
@@ -1235,11 +1288,10 @@ fn row(
                 fails,
             } => pair(
                 body,
-                x,
-                base + 4.0,
+                [x, base + 4.0],
                 [old, new],
                 tolerance.as_deref(),
-                *fails,
+                Pair::of(*fails, &grid.sides),
             ),
         }
     }
@@ -1252,7 +1304,8 @@ fn row(
     let (Some(arrow), Some(labels)) = (&line.arrow, labels) else {
         return (base, base);
     };
-    label_svg(body, &labels, all, (lane_x, drawn), left, y + ABOVE);
+    let at = [left, y + ABOVE];
+    label_svg(body, &labels, all, &grid.sides, (lane_x, drawn), at);
     arrow_svg(
         body,
         lane_x[arrow.from],
@@ -1470,15 +1523,15 @@ mod tests {
     fn colors_are_only_written_where_they_change() {
         let mut canvas = Canvas(Vec::new());
         canvas.put(0, "ab", "");
-        canvas.put(2, "cd", OLD);
-        canvas.put(4, "e", NEW);
+        canvas.put(2, "cd", "31");
+        canvas.put(4, "e", "32");
         canvas.put(5, "f  ", "");
         assert_eq!(canvas.finish(true), "ab\x1b[31mcd\x1b[0m\x1b[32me\x1b[0mf");
         let mut canvas = Canvas(Vec::new());
-        canvas.put(1, "x", NEW);
+        canvas.put(1, "x", "32");
         assert_eq!(canvas.finish(true), " \x1b[32mx\x1b[0m");
         let mut canvas = Canvas(Vec::new());
-        canvas.put(0, "x", NEW);
+        canvas.put(0, "x", "32");
         assert_eq!(canvas.finish(false), "x");
     }
 

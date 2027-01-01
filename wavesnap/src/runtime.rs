@@ -1,6 +1,8 @@
 //! The test runtime: [`assert_snapshot`] and [`check_snapshot`]. Files and update modes are documented
 //! on [`assert_snapshot`].
 
+mod agree;
+
 use std::fmt::Write as _;
 use std::panic::Location;
 use std::path::{Path, PathBuf};
@@ -12,6 +14,8 @@ use crate::recording::Recording;
 use crate::render::{self, TermOptions, terminal, terminal_diff};
 use crate::review;
 use crate::view::View;
+
+pub use agree::{assert_agree, draw_pair};
 
 /// Compares a recording with the accepted one, and fails the test if they differ.
 ///
@@ -132,11 +136,14 @@ pub fn check_snapshot(name: &str, recording: &Recording, view: &View) -> Outcome
         }
         return Outcome::Match;
     }
-    let mode = UpdateMode::from_vars(
-        env::var("WAVESNAP_UPDATE").ok().as_deref(),
-        env::var("CI").ok().as_deref(),
-    );
-    check_files(&files, name, &source, recording, view, mode)
+    check_files(
+        &files,
+        name,
+        &source,
+        recording,
+        view,
+        UpdateMode::from_env(),
+    )
 }
 
 /// What [`check_snapshot`] has found.
@@ -308,6 +315,13 @@ enum UpdateMode {
 }
 
 impl UpdateMode {
+    fn from_env() -> Self {
+        Self::from_vars(
+            env::var("WAVESNAP_UPDATE").ok().as_deref(),
+            env::var("CI").ok().as_deref(),
+        )
+    }
+
     /// From the values of `WAVESNAP_UPDATE` and `CI`. An empty variable counts as unset, and
     /// `CI=false` or `CI=0` as not on CI.
     fn from_vars(update: Option<&str>, ci: Option<&str>) -> Self {
@@ -703,17 +717,17 @@ mod tests {
     use crate::{Plot, Recorder, Table, Timebase};
 
     /// A fresh directory per test, removed on drop.
-    struct TempDir(PathBuf);
+    pub(super) struct TempDir(pub(super) PathBuf);
 
     impl TempDir {
-        fn new(test: &str) -> Self {
+        pub(super) fn new(test: &str) -> Self {
             let dir = env::temp_dir().join(format!("wavesnap-{}-{test}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             Self(dir)
         }
 
-        fn files(&self) -> SnapshotFiles {
+        pub(super) fn files(&self) -> SnapshotFiles {
             let accepted = self.0.join("snapshots/pump__startup.wave");
             SnapshotFiles {
                 pending: pending_of(&accepted),

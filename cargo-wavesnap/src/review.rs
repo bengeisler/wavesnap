@@ -83,6 +83,8 @@ pub(crate) fn review(
             loop {
                 let keys = if p.compared.is_some() {
                     "[a] ok [r] not ok"
+                } else if p.is_pair() {
+                    "can't be accepted, [r]emove these files"
                 } else {
                     "[a]ccept [r]eject"
                 };

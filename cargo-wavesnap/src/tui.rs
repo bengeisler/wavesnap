@@ -35,7 +35,7 @@ use wavesnap::diff::{Diff, MessageDiff};
 use wavesnap::render::{Drawing, TermOptions, draw, draw_diff};
 use wavesnap::{Recording, Tick, View};
 
-use crate::pending::{Pending, Problem, load, parse, read};
+use crate::pending::{Opened, Pending, Problem, read};
 use crate::review::Summary;
 
 /// Messages that differ are one place if they are at most this many ticks apart.
@@ -92,21 +92,10 @@ struct Entry {
 impl Entry {
     fn new(pending: Pending) -> Self {
         let is_new = pending.is_new();
-        let shown = pending.shown_new();
-        let text = read(&pending.new, &shown);
-        let new = text.as_ref().map_err(Clone::clone);
-        let loaded = new.and_then(|text| parse(text, &shown)).and_then(|new| {
-            let old = if pending.has_old() {
-                Some(load(&pending.accepted, &pending.shown)?.recording)
-            } else {
-                None
-            };
-            let source = new
-                .header
-                .source
-                .clone()
-                .filter(|_| !pending.is_unchecked());
-            let shown = pending.shown_as(old, new.recording);
+        // Read before the recordings: a later change is noticed when accepting.
+        let text = read(&pending.new, &pending.shown_new());
+        let loaded = pending.open().map(|Opened { source, shown }| {
+            let source = source.filter(|_| !pending.is_unchecked());
             let (old, new) = match shown.old {
                 Some(old) => {
                     let (old, new) = wavesnap::review::align(&old, &shown.new);
@@ -115,12 +104,12 @@ impl Entry {
                 }
                 None => (None, shown.new),
             };
-            Ok(Loaded {
+            Loaded {
                 source: shown.note.map(str::to_owned).or(source),
                 view: shown.view,
                 new,
                 old,
-            })
+            }
         });
         Self {
             pending,
@@ -264,12 +253,14 @@ impl App {
 
     /// The terminal options for a drawing `width` columns wide.
     fn options(&self, width: usize) -> TermOptions {
+        // Two recordings with names start one above the other: in so few rows, one curve would cover the other one.
+        let is_pair = self.entry().is_some_and(|e| e.pending.is_pair());
         TermOptions::default()
             .width(width)
             .color(true)
             .range(self.range.clone())
             .context(self.context)
-            .overlay(self.overlay)
+            .overlay(self.overlay != is_pair)
             // One can zoom in.
             .close_ups(false)
     }
@@ -624,6 +615,8 @@ pub(crate) fn render(app: &mut App, frame: &mut Frame) {
     let hints = app.message.clone().unwrap_or_else(|| {
         let decide = if app.entry().is_some_and(|e| e.pending.compared.is_some()) {
             "ok/not ok/skip"
+        } else if app.entry().is_some_and(|e| e.pending.is_pair()) {
+            "-/remove/skip"
         } else {
             "accept/reject/skip"
         };
@@ -703,6 +696,7 @@ fn render_list(app: &App, frame: &mut Frame, area: Rect) {
                 _ if e.is_new => "new",
                 "unchecked" => "off",
                 "looser" => "tol",
+                "differs" => " ≠ ",
                 _ => "chg",
             };
             ListItem::new(Line::from(vec![
@@ -929,7 +923,7 @@ fn header_lines(drawing: &Drawing, cursor_columns: &[usize]) -> Vec<Line<'static
         .title
         .iter()
         .chain(&drawing.legend)
-        .map(|d| Line::raw(d.clone()))
+        .map(|line| styled(line, &[], None))
         .chain(
             drawing
                 .lanes
@@ -991,13 +985,17 @@ fn readout(app: &App, drawing: &Drawing) -> Line<'static> {
                     Style::new()
                 }
             };
+            let (names, colors) = match wavesnap::review::names(&loaded.view) {
+                Some(names) => (names, [Color::LightBlue, Color::Magenta]),
+                None => (["accepted", "new"], [Color::Red, Color::Green]),
+            };
             spans.push(Span::styled(
-                format!("accepted {}  ", old.unwrap_or_else(|| "—".into())),
-                style(Color::Red),
+                format!("{} {}  ", names[0], old.unwrap_or_else(|| "—".into())),
+                style(colors[0]),
             ));
             spans.push(Span::styled(
-                format!("new {}", new.unwrap_or_else(|| "—".into())),
-                style(Color::Green),
+                format!("{} {}", names[1], new.unwrap_or_else(|| "—".into())),
+                style(colors[1]),
             ));
         }
         None => spans.push(Span::raw(new.unwrap_or_default())),
@@ -1005,7 +1003,7 @@ fn readout(app: &App, drawing: &Drawing) -> Line<'static> {
     Line::from(spans)
 }
 
-/// One drawing line as styled spans: our ANSI codes (dim, red, green, yellow, reset) become styles, cursor
+/// One drawing line as styled spans: our ANSI codes (dim and a few colors) become styles, cursor
 /// columns are reversed, and with `focus_until` the label part is bold and underlined.
 fn styled(line: &str, cursor: &[usize], focus_until: Option<usize>) -> Line<'static> {
     let mut cells: Vec<(char, Style)> = Vec::new();
@@ -1025,6 +1023,8 @@ fn styled(line: &str, cursor: &[usize], focus_until: Option<usize>) -> Line<'sta
                 "[31" => Style::new().fg(Color::Red),
                 "[32" => Style::new().fg(Color::Green),
                 "[33" => Style::new().fg(Color::Yellow),
+                "[35" => Style::new().fg(Color::Magenta),
+                "[94" => Style::new().fg(Color::LightBlue),
                 _ => Style::new(),
             };
         } else {

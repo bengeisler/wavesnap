@@ -8,7 +8,7 @@ use std::process::Command;
 
 use wavesnap::format::Snapshot;
 use wavesnap::render::{TermOptions, is_document, terminal, terminal_diff};
-use wavesnap::review::{self, Review};
+use wavesnap::review::{self, Pair, Review};
 use wavesnap::{Recording, View};
 
 /// Why a pending snapshot was not accepted or rejected.
@@ -20,6 +20,8 @@ pub(crate) enum Problem {
     Changed,
     /// The file is not a valid snapshot; contains the parser's report.
     Invalid(String),
+    /// Two recordings that don't agree. There is nothing that one of them could replace.
+    NotAcceptable,
     /// A file operation failed. The snapshot is still pending.
     Io(io::Error),
 }
@@ -30,6 +32,9 @@ impl fmt::Display for Problem {
             Problem::Gone => f.write_str("no longer pending"),
             Problem::Changed => f.write_str("changed on disk, review it again"),
             Problem::Invalid(report) => write!(f, "not a valid snapshot\n{report}"),
+            Problem::NotAcceptable => f.write_str(
+                "two recordings that don't agree can't be accepted, change one of them or the tolerance in the test",
+            ),
             Problem::Io(e) => e.fmt(f),
         }
     }
@@ -45,12 +50,13 @@ impl From<io::Error> for Problem {
     }
 }
 
-/// One `.wave.new` file and the accepted snapshot it would replace.
+/// One `.wave.new` file and the accepted snapshot it would replace. Or an `.agree.new` file with two recordings that don't
+/// agree, see [`assert_agree`](wavesnap::assert_agree): these are only shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pending {
     /// The `.wave.new` file.
     pub(crate) new: PathBuf,
-    /// The `.wave` file next to it; may not exist yet.
+    /// The `.wave` or `.agree` file next to it; may not exist yet.
     pub(crate) accepted: PathBuf,
     /// `accepted` relative to the root, with `/` separators, for messages and filters.
     pub(crate) shown: String,
@@ -74,12 +80,33 @@ pub(crate) struct Compared {
 impl Pending {
     /// Whether there is no accepted snapshot yet.
     pub(crate) fn is_new(&self) -> bool {
-        !self.accepted.exists()
+        !self.accepted.exists() && (!self.is_pair() || self.compared.is_some())
+    }
+
+    /// Whether it has two recordings that should agree, and not an accepted and a new one.
+    pub(crate) fn is_pair(&self) -> bool {
+        self.accepted.extension().is_some_and(|e| e == "agree")
+    }
+
+    /// Both of these recordings.
+    pub(crate) fn pair(&self) -> Result<Pair, String> {
+        let shown = self.shown_new();
+        review::read_pair(&read(&self.new, &shown)?)
+            .ok_or_else(|| format!("can't read `{shown}`: another version of wavesnap wrote it"))
+    }
+
+    /// A file next to it, such as `<name>.svg` or `<name>.agree.svg`.
+    fn with(&self, extension: &str) -> PathBuf {
+        if self.is_pair() {
+            self.accepted.with_extension(format!("agree.{extension}"))
+        } else {
+            self.accepted.with_extension(extension)
+        }
     }
 
     /// Whether there is an accepted one to compare it with.
     pub(crate) fn has_old(&self) -> bool {
-        !self.is_new() && !self.is_unchecked()
+        !self.is_new() && !self.is_unchecked() && !self.is_pair()
     }
 
     /// Compared with a base: no test uses it any more. What is shown is the old one.
@@ -89,7 +116,7 @@ impl Pending {
 
     /// The picture that belongs to an unchecked one, with its extension: the test that knew how to show it is gone.
     pub(crate) fn old_picture(&self) -> Option<(&'static str, String)> {
-        let read = |e| Some((e, fs::read_to_string(self.accepted.with_extension(e)).ok()?));
+        let read = |e| Some((e, fs::read_to_string(self.with(e)).ok()?));
         let mut pictures = ["svg", "md"].into_iter().filter_map(read);
         pictures.find(|(_, text)| self.is_unchecked() && is_document(text))
     }
@@ -110,27 +137,24 @@ impl Pending {
 
     /// The pictures the accepted snapshot may have: `<name>.svg` or `<name>.md`.
     fn pictures(&self) -> [PathBuf; 2] {
-        ["svg", "md"].map(|e| self.accepted.with_extension(e))
+        ["svg", "md"].map(|e| self.with(e))
     }
 
     /// The picture of the pending snapshot (`<name>.svg.new` or `<name>.md.new`) and that of the
     /// accepted one it replaces.
     fn pending_pictures(&self) -> [(PathBuf, PathBuf); 2] {
-        ["svg", "md"].map(|e| {
-            let new = self.accepted.with_extension(format!("{e}.new"));
-            (new, self.accepted.with_extension(e))
-        })
+        ["svg", "md"].map(|e| (self.with(&format!("{e}.new")), self.with(e)))
     }
 
     /// The pictures of the differences there may be while pending: `<name>.diff.svg` or
     /// `<name>.diff.html`.
     pub(crate) fn diff_pictures(&self) -> [PathBuf; 2] {
-        ["svg", "html"].map(|e| self.accepted.with_extension(format!("diff.{e}")))
+        ["svg", "html"].map(|e| self.with(&format!("diff.{e}")))
     }
 
     /// The file that says how the test shows it (`<name>.review`), while pending.
     fn review(&self) -> PathBuf {
-        self.accepted.with_extension("review")
+        self.with("review")
     }
 
     /// How to show the recordings: as the test does, if it left a file for this version of wavesnap,
@@ -161,6 +185,9 @@ impl Pending {
     pub(crate) fn accept(&self, seen: Option<&str>) -> Result<(), Problem> {
         if self.compared.is_some() {
             return Ok(());
+        }
+        if self.is_pair() {
+            return Err(Problem::NotAcceptable);
         }
         let text = fs::read_to_string(&self.new)?;
         if seen.is_some_and(|seen| seen != text) {
@@ -204,13 +231,45 @@ impl Pending {
         format!("{}.new", self.shown)
     }
 
+    /// Reads the recordings, and how the test shows them.
+    pub(crate) fn open(&self) -> Result<Opened, String> {
+        if self.is_pair() && !self.is_unchecked() {
+            let Pair {
+                source,
+                view,
+                expected,
+                actual,
+                ..
+            } = self.pair()?;
+            return Ok(Opened {
+                source: Some(source),
+                shown: Shown {
+                    view,
+                    old: Some(expected),
+                    new: actual,
+                    note: None,
+                },
+            });
+        }
+        let new = load(&self.new, &self.shown_new())?;
+        let old = if self.has_old() {
+            Some(load(&self.accepted, &self.shown)?.recording)
+        } else {
+            None
+        };
+        Ok(Opened {
+            source: new.header.source,
+            shown: self.shown_as(old, new.recording),
+        })
+    }
+
     /// What `review` shows: path, status, source, and the drawing (the
     /// diff to the accepted snapshot, or the whole recording if it is new).
     pub(crate) fn describe(&self, opts: &TermOptions) -> Result<String, String> {
-        let new = load(&self.new, &self.shown_new())?;
+        let Opened { source, shown } = self.open()?;
         let mut out = format!("{} ({})\n", self.shown, self.status());
         // For an unchecked one, the line below says where it was.
-        if let Some(source) = (new.header.source.as_ref()).filter(|_| !self.is_unchecked()) {
+        if let Some(source) = source.filter(|_| !self.is_unchecked()) {
             writeln!(out, "source:  {source}").expect("writing to a String");
         }
         for line in self.checks_less() {
@@ -227,21 +286,24 @@ impl Pending {
                 Path::new(&self.shown).with_file_name(picture.file_name().unwrap_or_default());
             writeln!(out, "picture: {}", shown.display()).expect("writing to a String");
         }
-        let old = if self.has_old() {
-            Some(load(&self.accepted, &self.shown)?.recording)
-        } else {
-            None
-        };
-        let shown = self.shown_as(old, new.recording);
         if let Some(note) = shown.note {
             writeln!(out, "{note}").expect("writing to a String");
         }
         out.push('\n');
+        if self.is_pair() && self.is_unchecked() {
+            return Ok(out);
+        }
+        // Both agree, but nobody has seen it yet.
+        let is_pair = self.is_pair();
+        let opts = &(opts.clone())
+            .context(opts.context || is_pair && self.is_new())
+            // In so few rows, one curve would cover the other one.
+            .overlay(opts.overlay && !is_pair);
         match &shown.old {
             None => out.push_str(&terminal(&shown.new, &shown.view, opts)),
             Some(old) => {
                 let diff = wavesnap::diff(old, &shown.new);
-                if diff.is_empty() {
+                if diff.is_empty() && !(self.is_pair() && self.is_new()) {
                     out.push_str(self.no_differences());
                     out.push('\n');
                 } else {
@@ -254,7 +316,9 @@ impl Pending {
 
     /// Said if there are no differences.
     pub(crate) fn no_differences(&self) -> &'static str {
-        if self.checks_less().is_empty() {
+        if self.checks_less().is_empty() && self.is_pair() {
+            "both agree"
+        } else if self.checks_less().is_empty() {
             "no differences to the accepted snapshot"
         } else {
             "passes with the old tolerance as well"
@@ -274,21 +338,31 @@ impl Pending {
     /// The new snapshot as the test recorded it.
     pub(crate) fn recorded(&self) -> PathBuf {
         if self.compared.is_some() && !self.is_unchecked() {
-            self.accepted.with_extension("wave.checked")
+            let mut name = self.accepted.as_os_str().to_owned();
+            name.push(".checked");
+            PathBuf::from(name)
         } else {
             self.new.clone()
         }
     }
 
-    /// `new` or `changed`; compared with a base also `unchecked`, or `looser` if only that is different.
+    /// `new`, `changed`, or `differs` for two recordings that don't agree; compared with a base also `unchecked`, or `looser` if only that is different.
     pub(crate) fn status(&self) -> &'static str {
         match &self.compared {
             Some(c) if c.is_unchecked => "unchecked",
             Some(c) if c.is_same => "looser",
             _ if self.is_new() => "new",
+            _ if self.is_pair() => "differs",
             _ => "changed",
         }
     }
+}
+
+/// See [`Pending::open`].
+pub(crate) struct Opened {
+    /// Where the test is.
+    pub(crate) source: Option<String>,
+    pub(crate) shown: Shown,
 }
 
 /// Recordings and how to show them, see [`Pending::shown_as`].
@@ -328,10 +402,13 @@ pub(crate) fn parse(text: &str, shown: &str) -> Result<Snapshot, String> {
 
 /// All pending snapshots under `root`, sorted by path. Skips `target` and hidden directories.
 pub(crate) fn find(root: &Path) -> io::Result<Vec<Pending>> {
-    find_files(root, ".wave.new")
+    let mut found = find_files(root, ".wave.new")?;
+    found.extend(find_files(root, ".agree.new")?);
+    found.sort_by(|a, b| a.shown.cmp(&b.shown));
+    Ok(found)
 }
 
-/// The same for files with another ending, which is that of the new snapshot.
+/// The same for files with another ending, which is that of the new snapshot: `.wave` or `.agree`, and what follows.
 pub(crate) fn find_files(root: &Path, ending: &str) -> io::Result<Vec<Pending>> {
     let mut found = Vec::new();
     let mut dirs = vec![root.to_owned()];
@@ -346,7 +423,8 @@ pub(crate) fn find_files(root: &Path, ending: &str) -> io::Result<Vec<Pending>> 
                     dirs.push(path);
                 }
             } else if let Some(accepted) = name.strip_suffix(ending) {
-                let accepted = path.with_file_name(format!("{accepted}.wave"));
+                let kind = ending.split('.').nth(1).unwrap_or_default();
+                let accepted = path.with_file_name(format!("{accepted}.{kind}"));
                 let shown = accepted
                     .strip_prefix(root)
                     .unwrap_or(&accepted)

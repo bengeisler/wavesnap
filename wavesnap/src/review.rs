@@ -11,10 +11,12 @@ mod less;
 
 use std::ops::Range;
 
+pub use crate::runtime::draw_pair;
 pub use less::checks_less;
 pub(crate) use less::{as_strict_as, with_tolerances_of};
 
 use crate::annotation::{Annotation, AnnotationKind, Edge};
+use crate::diff::diff;
 use crate::format::Snapshot;
 use crate::recording::Recording;
 use crate::representation::{Block, CurveBlock, Laid, Output};
@@ -78,6 +80,12 @@ pub fn write(view: &View, old: Option<&Recording>, new: &Recording) -> String {
     if let Some(title) = &view.title {
         out.line(&["title", title]);
     }
+    if let Some([first, second]) = &view.names {
+        out.line(&["names", first, second]);
+    }
+    for what in &view.not_compared {
+        out.line(&["not compared", what]);
+    }
     for (term, text) in &view.legend {
         out.line(&["legend", term, text]);
     }
@@ -124,6 +132,85 @@ pub fn write(view: &View, old: Option<&Recording>, new: &Recording) -> String {
         }
     }
     out.0
+}
+
+/// The first line of the file for two recordings that don't agree.
+const START_OF_PAIR: &str = "wavesnap comparison 1";
+
+/// The content of the file for two recordings that don't agree, see [`assert_agree`](crate::assert_agree): the recordings,
+/// and how to show them.
+#[must_use]
+pub fn write_pair(view: &View, expected: &Recording, actual: &Recording, source: &str) -> String {
+    let mut out = Lines(String::new());
+    out.line(&[START_OF_PAIR]);
+    out.line(&["source", source]);
+    for recording in [expected, actual] {
+        out.line(&["data", &Snapshot::new(recording.clone()).to_string()]);
+    }
+    out.0 + &write(view, Some(expected), actual)
+}
+
+/// Two recordings that don't agree, from [`read_pair`].
+#[derive(Debug)]
+pub struct Pair {
+    /// Where the test is: `file:line`.
+    pub source: String,
+    /// The view of the test, for these two recordings only.
+    pub view: View,
+    /// The expected recording.
+    pub expected: Recording,
+    /// The other one.
+    pub actual: Recording,
+}
+
+/// What the recordings are called, if they are compared with each other.
+#[must_use]
+pub fn names(view: &View) -> Option<[&str; 2]> {
+    let [first, second] = view.names.as_ref()?;
+    Some([first, second])
+}
+
+/// Whether both agree with the tolerances of `rule`.
+#[must_use]
+pub fn agrees_with(pair: &Pair, rule: &Recording) -> bool {
+    diff(&pair.expected, &with_tolerances_of(&pair.actual, rule)).is_empty()
+}
+
+/// What is checked less than `before`, as in [`checks_less`]. Both are rules, i.e. recordings without values, so only the
+/// recordings of `pair` tell what a larger tolerance hides.
+#[must_use]
+pub fn pair_checks_less(pair: &Pair, before: &Recording, rule: &Recording) -> Vec<String> {
+    let strict = with_tolerances_of(&pair.expected, before);
+    let hides = checks_less(&strict, &with_tolerances_of(&pair.actual, rule));
+    let with_reason = |line: String| {
+        let found = hides.iter().find(|other| other.starts_with(&line));
+        found.cloned().unwrap_or(line)
+    };
+    (checks_less(before, rule).into_iter())
+        .map(with_reason)
+        .collect()
+}
+
+/// Reads the file of two recordings that don't agree. `None` if another version of wavesnap wrote it.
+#[must_use]
+pub fn read_pair(text: &str) -> Option<Pair> {
+    let mut parts = text.splitn(5, '\n');
+    if parts.next()? != START_OF_PAIR {
+        return None;
+    }
+    let source = unescape(parts.next()?.strip_prefix("source\t")?)?;
+    let mut data = || {
+        let text = unescape(parts.next()?.strip_prefix("data\t")?)?;
+        Some(text.parse::<Snapshot>().ok()?.recording)
+    };
+    let (expected, actual) = (data()?, data()?);
+    let Review { view, old, new } = read(parts.next()?, Some(&expected), &actual)?;
+    Some(Pair {
+        source,
+        view,
+        expected: old?,
+        actual: new,
+    })
 }
 
 /// With the same ticks for the same points, if both were recorded [over](crate::Recorder::over) the same signal. So they
@@ -263,6 +350,11 @@ pub fn read(text: &str, old: Option<&Recording>, new: &Recording) -> Option<Revi
         let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
         match fields[..] {
             ["title", title] => view.title = Some(title.into()),
+            ["names", first, second] => {
+                let not_compared = std::mem::take(&mut view.not_compared);
+                view = view.comparing([first, second], not_compared);
+            }
+            ["not compared", what] => view.not_compared.push(what.to_owned()),
             ["legend", term, text] => view.legend.push((term.into(), text.into())),
             ["abbreviate", name, short] => {
                 view.abbreviations.push((name.into(), short.into()));

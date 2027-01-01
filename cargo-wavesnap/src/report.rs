@@ -10,12 +10,13 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
+use wavesnap::Recording;
 use wavesnap::format::Snapshot;
 use wavesnap::render::interactive;
 
 use crate::base::Comparison;
 use crate::line_diff::unified;
-use crate::pending::{Pending, load};
+use crate::pending::{Opened, Pending};
 
 const TEMPLATE: &str = include_str!("report/page.html");
 const CSS: &str = include_str!("report/page.css");
@@ -44,7 +45,9 @@ pub(crate) fn report(pending: &[Pending]) -> String {
     let entries = pending.iter().map(|p| {
         let commands =
             ["accept", "reject"].map(|name| (name, format!("cargo wavesnap {name} {}", p.shown)));
-        (p.shown.clone(), entry(p, &commands))
+        // Two recordings that don't agree can only be looked at.
+        let commands = if p.is_pair() { &[][..] } else { &commands };
+        (p.shown.clone(), entry(p, commands))
     });
     let title = format!("{} pending", pending.len());
     page(&title, ["accepted", "pending"], entries.collect(), "")
@@ -96,19 +99,29 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
 
 /// The data of one snapshot. `commands`: what can be done with it.
 fn entry(p: &Pending, commands: &[(&str, String)]) -> String {
-    let mut errors = Vec::new();
-    let mut read = |path: &Path, shown: &str| load(path, shown).map_err(|e| errors.push(e)).ok();
-    let new = read(&p.new, &p.shown_new());
-    let old = p.has_old().then(|| read(&p.accepted, &p.shown)).flatten();
-    let source =
-        (new.as_ref().or(old.as_ref())).and_then(|snapshot| snapshot.header.source.clone());
-
+    let (opened, error) = match p.open() {
+        Ok(opened) => (Some(opened), None),
+        Err(error) => (None, Some(string(&error))),
+    };
+    let source = opened.as_ref().and_then(|opened| opened.source.clone());
     let text = |is_there: bool, path: &Path| {
         let text = is_there.then(|| fs::read_to_string(path).ok()).flatten();
         text.unwrap_or_default()
     };
-    let new_text = text(!p.is_unchecked(), &p.recorded());
-    let old_text = text(p.has_old() || p.is_unchecked(), &p.accepted);
+    let (old_text, new_text) = match &opened {
+        // Both are in one file, and the rule that they should follow isn't what one wants to see.
+        Some(Opened { shown, .. }) if p.is_pair() && !p.is_unchecked() => {
+            let text = |w: &Recording| Snapshot::new(w.clone()).to_string();
+            (
+                shown.old.as_ref().map_or_else(String::new, text),
+                text(&shown.new),
+            )
+        }
+        _ => (
+            text(p.has_old() || p.is_unchecked(), &p.accepted),
+            text(!p.is_unchecked(), &p.recorded()),
+        ),
+    };
     let wave = unified(&without_header(&old_text), &without_header(&new_text));
     let tolerance = wave.iter().filter_map(|line| {
         let (sign, text) = line.split_at_checked(1)?;
@@ -120,20 +133,19 @@ fn entry(p: &Pending, commands: &[(&str, String)]) -> String {
     let (mut picture, mut image) = (None, None);
     if let Some((_, text)) = p.old_picture().filter(|(extension, _)| *extension == "svg") {
         image = Some(string(&text));
-    } else if let Some(new) = new {
-        let shown = p.shown_as(old.map(|old: Snapshot| old.recording), new.recording);
+    } else if let Some(Opened { shown, .. }) = &opened {
         remarks.extend(shown.note);
         picture = Some(interactive(shown.old.as_ref(), &shown.new, &shown.view));
     }
     let status = match p.status() {
         "unchecked" => "D",
         "new" => "A",
+        _ if p.is_pair() => "≠",
         _ => "M",
     };
     let commands = commands
         .iter()
         .map(|(name, command)| object(&[("name", string(name)), ("command", string(command))]));
-    let error = (!errors.is_empty()).then(|| string(&errors.join("\n")));
     let mut fields = names(&p.shown, source.as_deref(), status).to_vec();
     fields.extend([
         ("less", strings(less)),
@@ -170,6 +182,7 @@ fn renamed(old: &str, new: &str) -> String {
 /// How a snapshot is called on the page, below the file of its test.
 fn names<'a>(shown: &str, source: Option<&str>, status: &str) -> [(&'a str, String); 5] {
     let id = shown.strip_suffix(".wave").unwrap_or(shown);
+    let name = name_of(shown);
     let (dir, file) = id.rsplit_once("snapshots/").unwrap_or(("", id));
     let group = match file.split_once("__") {
         Some(("doc", _)) if source.is_none_or(|source| source == "a doctest") => {
@@ -184,7 +197,7 @@ fn names<'a>(shown: &str, source: Option<&str>, status: &str) -> [(&'a str, Stri
         .map(|(_, line)| string(line));
     [
         ("id", string(id)),
-        ("name", string(name_of(shown))),
+        ("name", string(name)),
         ("group", string(&group)),
         ("line", line.unwrap_or_else(null)),
         ("status", string(status)),
@@ -194,7 +207,10 @@ fn names<'a>(shown: &str, source: Option<&str>, status: &str) -> [(&'a str, Stri
 /// `startup` for `tests/snapshots/pump__startup.wave`.
 fn name_of(shown: &str) -> &str {
     let file = shown.rsplit('/').next().unwrap_or(shown);
-    let file = file.strip_suffix(".wave").unwrap_or(file);
+    let file = [".wave", ".agree"]
+        .iter()
+        .find_map(|end| file.strip_suffix(end))
+        .unwrap_or(file);
     file.split_once("__").map_or(file, |(_, name)| name)
 }
 
@@ -255,7 +271,6 @@ fn escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
-    use wavesnap::format::Snapshot;
     use wavesnap::{Recorder, Timebase};
 
     use super::*;

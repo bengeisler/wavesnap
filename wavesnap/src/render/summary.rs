@@ -9,6 +9,8 @@ use super::plot::{
     TimeLabels, kind_text, log_line, message_text, one_line, quoted, same_type, timebase_text,
     value_text,
 };
+use super::sides::Sides;
+use super::table::Mark;
 use crate::diff::{Change, Diff, MessageDiff, Note, deviations, field_name};
 use crate::recording::Recording;
 use crate::recording::over::Reach;
@@ -42,15 +44,17 @@ pub(super) fn summary(
     diff: &Diff,
     visible: &Visible,
     labels: &TimeLabels,
+    sides: &Sides,
 ) -> Vec<String> {
+    let [missing, extra] = [true, false].map(|is_old| sides.alone(is_old));
     let mut lines = Vec::new();
     for signal in &diff.signals {
         let path = signal.path.as_str();
         match &signal.change {
-            Change::Extra => lines.push(format!("{path}: added")),
-            Change::Missing => lines.push(format!("{path}: removed")),
+            Change::Extra => lines.push(format!("{path}: {extra}")),
+            Change::Missing => lines.push(format!("{path}: {missing}")),
             Change::Changed { kind, unit, spans } => {
-                lines.extend(declaration(path, kind.as_ref(), unit.as_ref()));
+                lines.extend(declaration(path, kind.as_ref(), unit.as_ref(), sides));
                 if !spans.is_empty() && !visible.signals.contains(path) {
                     let most = match unit {
                         None => largest_difference(old, new, path, spans),
@@ -78,24 +82,24 @@ pub(super) fn summary(
         match &field.change {
             Change::Extra if in_messages(new, name) => {}
             Change::Missing if in_messages(old, name) => {}
-            Change::Extra => lines.push(format!("{path}: added")),
-            Change::Missing => lines.push(format!("{path}: removed")),
+            Change::Extra => lines.push(format!("{path}: {extra}")),
+            Change::Missing => lines.push(format!("{path}: {missing}")),
             Change::Changed { kind, unit, .. } => {
-                lines.extend(declaration(&path, kind.as_ref(), unit.as_ref()));
+                lines.extend(declaration(&path, kind.as_ref(), unit.as_ref(), sides));
             }
         }
     }
     let hidden = || (diff.messages.iter().zip(0..)).filter(|(_, i)| !visible.messages.contains(i));
-    let messages = hidden().map(|(m, _)| message(old, new, m, labels));
+    let messages = hidden().map(|(m, _)| message(old, new, m, labels, sides));
     lines.extend(messages.take(MAX_MESSAGES));
     if let Some(more @ 1..) = hidden().count().checked_sub(MAX_MESSAGES) {
         lines.push(format!("and {more} more messages that differ"));
     }
     if let Some((from, to)) = diff.end.filter(|_| !visible.end) {
         let (from, to) = (labels.whole(from), labels.whole(to));
-        lines.push(format!("end: {from} → {to}"));
+        lines.push(format!("end: {}", sides.both(&from, &to)));
     }
-    lines.extend(diff.notes.iter().map(|note| note_text(note, labels)));
+    lines.extend(diff.notes.iter().map(|note| note_text(note, labels, sides)));
     lines
 }
 
@@ -105,26 +109,33 @@ fn declaration(
     path: &str,
     kind: Option<&(Kind, Kind)>,
     unit: Option<&(Option<Box<str>>, Option<Box<str>>)>,
+    sides: &Sides,
 ) -> Vec<String> {
     let kind = kind.map(|(from, to)| {
         let (from, to) = (kind_text(from), kind_text(to));
-        format!("{path}: kind {from} → {to}")
+        format!("{path}: kind {}", sides.both(&from, &to))
     });
     let unit = unit.map(|(from, to)| {
         let text =
             |unit: &Option<Box<str>>| unit.as_deref().map_or_else(|| "none".to_owned(), quoted);
-        format!("{path}: unit {} → {}", text(from), text(to))
+        format!("{path}: unit {}", sides.both(&text(from), &text(to)))
     });
     kind.into_iter().chain(unit).collect()
 }
 
 /// `plc -> valve: open at 300 ms: ramp 500 → 700 ms`.
-fn message(old: &Recording, new: &Recording, diff: &MessageDiff, labels: &TimeLabels) -> String {
+fn message(
+    old: &Recording,
+    new: &Recording,
+    diff: &MessageDiff,
+    labels: &TimeLabels,
+    sides: &Sides,
+) -> String {
     let line =
         |w: &Recording, i: usize| log_line(labels, w.messages()[i].tick, &message_text(w, i));
     match diff {
-        MessageDiff::Missing(i) => format!("message - {}", line(old, *i)),
-        MessageDiff::Extra(j) => format!("message + {}", line(new, *j)),
+        MessageDiff::Missing(i) => format!("message {}{}", sides.before(Mark::Gone), line(old, *i)),
+        MessageDiff::Extra(j) => format!("message {}{}", sides.before(Mark::New), line(new, *j)),
         MessageDiff::Changed {
             expected: i,
             actual: j,
@@ -139,7 +150,12 @@ fn message(old: &Recording, new: &Recording, diff: &MessageDiff, labels: &TimeLa
                 labels.point(now.tick)
             );
             if before.tick != now.tick {
-                let _ = write!(text, " (was at {})", labels.point(before.tick));
+                let was = labels.point(before.tick);
+                let _ = if sides.are_named() {
+                    write!(text, " ({} at {was})", sides.name(true))
+                } else {
+                    write!(text, " (was at {was})")
+                };
             }
             let value = |w: &Recording, index: usize, name: &str| {
                 (w.message_fields(index).into_iter())
@@ -152,7 +168,7 @@ fn message(old: &Recording, new: &Recording, diff: &MessageDiff, labels: &TimeLa
             for (k, name) in fields.iter().enumerate() {
                 let sign = if k == 0 { ':' } else { ',' };
                 let (a, b) = (value(old, *i, name), value(new, *j, name));
-                let _ = write!(text, "{sign} {name} {a} → {b}");
+                let _ = write!(text, "{sign} {name} {}", sides.both(&a, &b));
             }
             text
         }
@@ -249,18 +265,18 @@ pub(crate) fn largest_difference(
     })
 }
 
-fn note_text(note: &Note, labels: &TimeLabels) -> String {
+fn note_text(note: &Note, labels: &TimeLabels, sides: &Sides) -> String {
     match note {
         Note::Timebase {
             expected: old,
             actual: new,
         } => {
             let text = |t: &Timebase| timebase_text(*t);
-            format!("timebase: {} → {}", text(old), text(new))
+            format!("timebase: {}", sides.both(&text(old), &text(new)))
         }
         Note::Zero { expected, actual } => {
             let (was, is) = (labels.length(expected.0), labels.length(actual.0));
-            format!("time before the trigger: {was} → {is}")
+            format!("time before the trigger: {}", sides.both(&was, &is))
         }
         Note::Over {
             expected: old,
@@ -270,18 +286,23 @@ fn note_text(note: &Note, labels: &TimeLabels) -> String {
                 path.as_ref()
                     .map_or_else(|| "time".to_owned(), ToString::to_string)
             };
-            format!("compared over: {} → {}", text(old), text(new))
+            format!("compared over: {}", sides.both(&text(old), &text(new)))
         }
         Note::Points {
             over,
             missing,
             extra,
         } => {
-            let count = |n: &usize, what| {
+            let count = |n: &usize, what: &str| {
                 let points = if *n == 1 { "point" } else { "points" };
                 (*n > 0).then(|| format!("{n} {points} {what}"))
             };
-            let counts = [count(missing, "missing"), count(extra, "extra")];
+            let only = if sides.are_named() {
+                [true, false].map(|is_old| sides.alone(is_old))
+            } else {
+                ["missing", "extra"].map(str::to_owned)
+            };
+            let counts = [count(missing, &only[0]), count(extra, &only[1])];
             let counts: Vec<String> = counts.into_iter().flatten().collect();
             format!("{over}: {}", counts.join(", "))
         }
@@ -300,7 +321,15 @@ mod tests {
 
     fn lines(old: &Recording, new: &Recording) -> Vec<String> {
         let labels = TimeLabels::new(new.timebase(), old.end().max(new.end()));
-        summary(old, new, &diff(old, new), &Visible::default(), &labels)
+        let visible = Visible::default();
+        summary(
+            old,
+            new,
+            &diff(old, new),
+            &visible,
+            &labels,
+            &Sides::default(),
+        )
     }
 
     /// `temp` in °C with `values` per tick, 100 ms each.
@@ -518,7 +547,14 @@ mod tests {
                 ..Visible::default()
             };
             let labels = TimeLabels::new(new.timebase(), new.end());
-            summary(old, new, &diff(old, new), &visible, &labels)
+            summary(
+                old,
+                new,
+                &diff(old, new),
+                &visible,
+                &labels,
+                &Sides::default(),
+            )
         };
         let changed = "a -> b: m at tick 0: x none → 1";
         assert_eq!(shown(&without, &with, &[]), ["field m.x: added", changed]);

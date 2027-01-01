@@ -239,6 +239,16 @@ the same for people who can't tell the colors apart.
 tolerance. The blue band around the accepted curve shows what is allowed. In tables and at messages, the tolerance
 follows the value: `1.18 → 1.29 (±0.05) ✗`.
 
+**Two recordings of a test have other colors.** If a test compares a measurement with a simulation, none of them replaces the
+other one, so nothing is gone or new. Red and green only stand for what you can accept. The two recordings are blue and magenta
+instead, and have the names from the test:
+
+![](../wavesnap/src/snapshots/diff__tank.svg)
+
+Two such recordings are never exactly the same. With colors for every difference, everything would be colored. So
+here, gray means that both agree within the tolerance. Both curves are still drawn there. The yellow area
+between them shows where they don't agree, and by how much.
+
 **States and names are above each other**, because one can't draw two names in the same place.
 
 **If a reference changes, the plot shows both.** An accepted value belongs to its accepted setpoint. With only the new
@@ -258,6 +268,10 @@ next to each other.
 differences. Only the test knows the representation, so it also writes a `.review` file with what the representation has
 made. `cargo wavesnap` can then draw it again in any size. The file is only meant for the same version. If it doesn't fit,
 `cargo wavesnap` says so and draws all signals as curves.
+
+**Two recordings that don't agree can't be accepted.** None of them could replace the other one. Somebody has to change one of
+the two systems, or the tolerance in the test. The signals and their tolerances are in an `.agree` file. So a larger tolerance
+is a changed line in the pull request, and `cargo wavesnap pending --base main --strict` finds it.
 
 **You can only accept what you have seen.** If the test has run again in the meantime, you have to look again.
 

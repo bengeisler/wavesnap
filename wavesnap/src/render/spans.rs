@@ -36,6 +36,8 @@ pub(super) struct Span {
     pub(super) mark: Mark,
     /// The accepted length, if it is another one.
     pub(super) old: Option<String>,
+    /// Whether they differ by more than the tolerance of the time.
+    pub(super) fails: bool,
     pub(super) length: String,
     /// Brackets on the same level don't overlap. The first level is next to the arrows.
     pub(super) level: usize,
@@ -50,14 +52,21 @@ impl Span {
     }
 }
 
-/// The brackets for a recording, or for an accepted one and a new one.
-pub(super) fn spans(old: Option<&[Measured]>, new: &[Measured], labels: &TimeLabels) -> Vec<Span> {
+/// The brackets for a recording, or for an accepted one and a new one. `tolerance`: of the time, and whether lengths within it
+/// are the same.
+pub(super) fn spans(
+    old: Option<&[Measured]>,
+    new: &[Measured],
+    (tolerance, is_same_within): (u64, bool),
+    labels: &TimeLabels,
+) -> Vec<Span> {
     let span = |m: &Measured, mark| Span {
         label: m.label.clone(),
         rows: m.rows,
         is_whole: m.is_whole,
         mark,
         old: None,
+        fails: false,
         length: m.length(labels),
         level: 0,
     };
@@ -70,7 +79,16 @@ pub(super) fn spans(old: Option<&[Measured]>, new: &[Measured], labels: &TimeLab
             .iter()
             .find(|other| is_same(other, m));
         spans.push(match accepted {
+            Some(accepted)
+                if is_same_within
+                    && accepted.is_whole == m.is_whole
+                    && accepted.ticks.abs_diff(m.ticks) <= tolerance =>
+            {
+                span(m, Mark::Same)
+            }
             Some(accepted) => Span {
+                fails: accepted.is_whole != m.is_whole
+                    || accepted.ticks.abs_diff(m.ticks) > tolerance,
                 // The unit is written once.
                 old: (accepted.length(labels) != m.length(labels)).then(|| {
                     if accepted.is_whole {
@@ -146,7 +164,7 @@ mod tests {
             ..measured("b", [2, 9], 20)
         };
         let new = [measured("a", [0, 2], 9), open, measured("c", [5, 6], 1)];
-        let spans = spans(Some(&old), &new, &labels);
+        let spans = spans(Some(&old), &new, (0, false), &labels);
         let text = |s: &Span| (s.label.to_string(), s.mark, s.old.clone(), s.length.clone());
         let ms = |n: u64| format!("{n} ms");
         let mut found: Vec<_> = spans.iter().map(text).collect();
@@ -175,7 +193,7 @@ mod tests {
             measured("first", [0, 4], 4),
             measured("second", [4, 9], 5),
         ];
-        let spans = spans(None, &all, &labels);
+        let spans = spans(None, &all, (0, false), &labels);
         let level = |name: &str| spans.iter().find(|s| *s.label == *name).unwrap().level;
         assert_eq!((level("first"), level("second"), level("whole")), (0, 0, 1));
         // `second  5 ticks`, and `whole  9 ticks`.
@@ -185,13 +203,13 @@ mod tests {
 
         // Also if the longer one is at the top.
         let all = [measured("long", [0, 5], 5), measured("short", [3, 4], 1)];
-        let spans = super::spans(None, &all, &labels);
+        let spans = super::spans(None, &all, (0, false), &labels);
         let names: Vec<(&str, usize)> = spans.iter().map(|s| (&*s.label, s.level)).collect();
         assert_eq!(names, [("short", 0), ("long", 1)]);
 
         // `long  7 → 5 ticks`
         let old = [measured("long", [0, 5], 7)];
-        let spans = super::spans(Some(&old), &all[..1], &labels);
+        let spans = super::spans(Some(&old), &all[..1], (0, false), &labels);
         assert_eq!(spans[0].width(3), 17);
     }
 }

@@ -124,7 +124,12 @@ fn head(title: Option<&str>, short: &[(String, String)], view: &View, notes: &[S
     // The page has the legend already.
     let legend: Vec<String> = plot::legend(view).collect();
     let notes = notes.iter().filter(|note| !legend.contains(note));
+    let names = view
+        .names
+        .as_ref()
+        .map(|names| list(names.iter().map(|name| string(name))));
     Object::new()
+        .with("names", optional(names))
         .with("title", optional(title.map(string)))
         .with("legend", list([short, terms]))
         .with("notes", list(notes.map(|note| string(note))))
@@ -164,10 +169,10 @@ fn curves(picture: &Picture, view: &View) -> String {
     let (tick, digits) = labels.of_a_tick();
     // The rows of such signals say so.
     let says_so = |note: &String| {
-        let what = note
-            .strip_suffix(": added")
-            .or(note.strip_suffix(": removed"));
-        what.is_some_and(|path| visible.signals.contains(path))
+        let of = |is_old| note.strip_suffix(&format!(": {}", picture.sides.alone(is_old)));
+        of(true)
+            .or(of(false))
+            .is_some_and(|path| visible.signals.contains(path))
     };
     let mut notes = picture.notes(Some(&visible));
     notes.retain(|note| !says_so(note));
@@ -287,7 +292,7 @@ fn track(track: &Track) -> String {
     }
     if let Some((old, new, _)) = track.changed
         && axes.len() == 1
-        && plot::has_band(old, new)
+        && track.has_band()
     {
         out = out.with("band", band(old, new, &axes[0]));
     }
@@ -303,7 +308,7 @@ fn reference(track: &Track, target: &Track, axis: &YAxis) -> String {
             .with("fails", ranges(spans))
             .with("old", curve(old, axis, 0))
             .with("new", curve(new, axis, 0));
-        if plot::has_band(old, new) {
+        if track.has_band() {
             out = out.with("band", band(old, new, axis));
         }
         return out.end();

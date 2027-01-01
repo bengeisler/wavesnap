@@ -149,9 +149,18 @@ impl Marker {
                         .map(|stretch| Measure::new(stretch, to.is_none(), labels))
                         .collect(),
                 };
+                // Of two recordings with names, only what the tolerance doesn't allow is worth two of them.
+                let agrees = view.names_of_sides().are_named() && {
+                    let differs = |track: &Track| !track.fails().is_empty();
+                    let of = |path: &String| {
+                        let is_it = |track: &&Track| track.path == *path;
+                        tracks.iter().flat_map(Track::signals).find(is_it)
+                    };
+                    !paths.iter().filter_map(of).any(differs)
+                };
                 let gone = old.and_then(|old| stretches(old, from, to));
                 let runs = match (gone, stretches(new, from, to)) {
-                    (Some(old), Some(new)) if old != new => {
+                    (Some(old), Some(new)) if old != new && !agrees => {
                         let mut runs = [run(Tone::Gone, old), run(Tone::Fresh, new)];
                         mark_shared(&mut runs);
                         runs.into()

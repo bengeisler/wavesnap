@@ -16,6 +16,7 @@ use super::layout::Column;
 use super::log::{Entry, entries, that_fit};
 use super::markers::Marker;
 use super::names::Names;
+use super::sides::Sides;
 use super::summary::{Visible, summary, within_tolerance};
 use super::traffic::Extras;
 use super::x_axis::XAxis;
@@ -76,6 +77,7 @@ pub(super) struct Shown<'v> {
     /// What changes steadily between two values.
     steady: HashSet<&'v str>,
     names: Names<'v>,
+    sides: Sides,
 }
 
 impl<'v> Shown<'v> {
@@ -105,6 +107,7 @@ impl<'v> Shown<'v> {
                 .map(|decl| decl.path.as_str())
                 .collect(),
             names: Names::new(view, old.into_iter().chain([w]).collect()),
+            sides: Sides::of(view),
         }
     }
 
@@ -115,6 +118,11 @@ impl<'v> Shown<'v> {
 
     pub(super) fn annotations(&self) -> &[Annotation] {
         &self.curves.annotations
+    }
+
+    /// What the two recordings are called.
+    pub(super) fn names_of_sides(&self) -> &Sides {
+        &self.sides
     }
 
     /// Whether the view has a curve of this signal.
@@ -190,7 +198,7 @@ impl<'a> Side<'a> {
 
 /// Where the values of a changed signal are apart: in `spans`, where they differ, and also where they are
 /// within a tolerance but not the same.
-pub(super) fn spans_apart(old: Side, new: Side, spans: &[Range<Tick>]) -> Vec<Range<Tick>> {
+fn spans_apart(old: Side, new: Side, spans: &[Range<Tick>]) -> Vec<Range<Tick>> {
     let is_exact = new.decl().tolerance.is_zero() && Reach::new(old.w, new.w).is_none();
     if is_exact || !same_type(old.decl(), new.decl()) {
         return spans.to_vec();
@@ -229,8 +237,8 @@ fn allowed(
     Some([low, high].map(|units| Number { units, prec }))
 }
 
-/// Whether a changed signal has a band: numbers that aren't all the same, with a tolerance.
-pub(super) fn has_band(old: Side, new: Side) -> bool {
+/// Whether a changed signal may have a band: numbers that aren't all the same, with a tolerance.
+fn has_band(old: Side, new: Side) -> bool {
     // Whole numbers between two accepted ones aren't allowed, as they may be steps.
     let is_real = matches!(new.decl().kind, Kind::Real { .. });
     let is_within = |reach: Reach| is_real && reach.is_steady(old.id);
@@ -304,6 +312,8 @@ pub(super) struct Track<'a> {
     pub(super) usual: Option<(Value, String)>,
     /// Nothing is unusual, so it needs little room.
     pub(super) is_low: bool,
+    /// What the recordings are called.
+    pub(super) names: Sides,
 }
 
 impl<'a> Track<'a> {
@@ -318,6 +328,7 @@ impl<'a> Track<'a> {
             sub: None,
             usual: None,
             is_low: false,
+            names: view.sides.clone(),
         }
     }
 
@@ -338,6 +349,7 @@ impl<'a> Track<'a> {
             sub: None,
             usual: None,
             is_low: false,
+            names: Sides::default(),
         }
     }
 
@@ -356,6 +368,7 @@ impl<'a> Track<'a> {
             sub: None,
             usual: None,
             is_low: false,
+            names: self.names.clone(),
         }
     }
 
@@ -370,7 +383,37 @@ impl<'a> Track<'a> {
             sub: None,
             usual: None,
             is_low: false,
+            names: view.sides.clone(),
         }
+    }
+
+    /// A signal of two recordings with names, which agree within the tolerance. Curves show both, but states are one strip.
+    fn agreeing(old: Side<'a>, new: Side<'a>, view: &Shown) -> Self {
+        if new.category().has_states() {
+            Self::of(new, Role::Same, view)
+        } else {
+            Self::changed(old, new, &[], view)
+        }
+    }
+
+    /// Where the two sides of a changed signal are drawn in their own colors: where they aren't the same, or if they have
+    /// names, only where the tolerance doesn't allow it.
+    pub(super) fn apart(&self) -> Vec<Range<Tick>> {
+        match self.changed {
+            Some((_, _, spans)) if self.names.are_named() => spans.to_vec(),
+            Some((old, new, spans)) => spans_apart(old, new, spans),
+            None => Vec::new(),
+        }
+    }
+
+    /// Whether it shows what the tolerance allows. Around the time between messages, this would hide more than it tells.
+    pub(super) fn has_band(&self) -> bool {
+        self.usual.is_none() && self.changed.is_some_and(|(old, new, _)| has_band(old, new))
+    }
+
+    /// Whether both recordings have the signal, and the tolerance allows all that isn't the same.
+    pub(super) fn agrees(&self) -> bool {
+        self.names.are_named() && self.changed.is_some_and(|(_, _, spans)| spans.is_empty())
     }
 
     /// The track and its references.
@@ -480,7 +523,7 @@ impl<'a> Track<'a> {
             .collect();
         if let Some((old, new, _)) = self.changed {
             if old.category() == new.category() {
-                let limits = if for_image {
+                let limits = if for_image && self.has_band() {
                     allowed_values(old, new)
                 } else {
                     Vec::new()
@@ -595,6 +638,8 @@ pub(super) struct Picture<'a> {
     /// Lines below the drawing: what is not shown, messages, the legend. See [`notes`](Self::notes).
     details: Vec<String>,
     differences: Option<Differences<'a>>,
+    /// What the two recordings are called.
+    pub(super) sides: Sides,
 }
 
 /// Where the numbers of log entries stand: in as many rows as needed, so that none covers another.
@@ -715,8 +760,8 @@ impl<'a> Picture<'a> {
     }
 
     /// The log of these recordings.
-    pub(super) fn show_log(&mut self, old: Option<&Recording>, new: &Recording) {
-        (self.log, self.more_log) = that_fit(entries(old, new));
+    pub(super) fn show_log(&mut self, old: Option<(&Recording, &Diff)>, new: &Recording) {
+        (self.log, self.more_log) = that_fit(entries(old, new, &self.sides));
     }
 
     /// The signals of a recording that `view` shows.
@@ -741,8 +786,8 @@ impl<'a> Picture<'a> {
             .collect();
         let mut details = left_out(w, view.view, &shown);
         details.extend(message_lines(w, &labels));
-        details.extend(legend(view.view));
-        let (log, more_log) = that_fit(entries(None, w));
+        details.extend(last_lines(view.view));
+        let (log, more_log) = that_fit(entries(None, w, &view.sides));
         Picture {
             title: view.title.map(str::to_owned),
             short: view.names.legend(),
@@ -759,6 +804,7 @@ impl<'a> Picture<'a> {
             extras: None,
             details,
             differences: None,
+            sides: view.sides.clone(),
         }
     }
 
@@ -797,7 +843,10 @@ impl<'a> Picture<'a> {
         let mut within = Vec::new();
         let references =
             (new.ids()).filter(|id| !shown.contains(id) && view.shows(new.decl(*id).path.as_str()));
-        for id in shown.iter().copied().chain(references) {
+        let all: Vec<SignalId> = shown.iter().copied().chain(references).collect();
+        // If the recordings have names, such signals are like the others: they agree.
+        let are_named = view.sides.are_named();
+        for id in all.iter().copied().filter(|_| !are_named) {
             let n = Side::new(new, id, view);
             let path = n.decl().path.as_str();
             let Some(line) = within_tolerance(old, new, diff, id) else {
@@ -822,6 +871,17 @@ impl<'a> Picture<'a> {
         let others: Vec<SignalId> = (shown.iter().copied())
             .filter(|id| context || has_reference(id))
             .collect();
+        if are_named {
+            let agreeing = agreeing(old, new, view, &all, |id, path| {
+                let others_of = others.iter().map(|id| new.decl(*id).path.as_str());
+                let mut targets = tracks.iter().map(|(path, _)| &**path).chain(others_of);
+                let is_drawn = tracks.iter().any(|(other, _)| other == path);
+                let is_wanted =
+                    others.contains(&id) || targets.any(|t| is_reference_for(path, t, view));
+                is_wanted && !is_drawn
+            });
+            tracks.extend(agreeing);
+        }
         let mut tracks = in_order(old, new, view, &others, tracks);
         let rank: HashMap<&str, usize> = shown
             .iter()
@@ -836,19 +896,8 @@ impl<'a> Picture<'a> {
         let labels = TimeLabels::new(new.timebase(), old.end().max(new.end()))
             .with_zero(new.zero())
             .along(axis.clone());
-        let (log, more_log) = that_fit(entries(Some(old), new));
-        let focus = spans
-            .iter()
-            .map(|s| s.start)
-            .chain(
-                log.iter()
-                    .filter(|e| e.differs())
-                    .flat_map(|e| [e.old, e.new])
-                    .flatten(),
-            )
-            .min()
-            .or(diff.end.map(|(a, b)| a.min(b)))
-            .unwrap_or(Tick(0));
+        let (log, more_log) = that_fit(entries(Some((old, diff)), new, &view.sides));
+        let focus = first_difference(&spans, &log, diff);
         let full = Tick(0)..old.end().max(new.end());
         Picture {
             title: view.title.map(str::to_owned),
@@ -864,13 +913,14 @@ impl<'a> Picture<'a> {
             log,
             more_log,
             extras: None,
-            details: legend(view.view).collect(),
+            details: last_lines(view.view).collect(),
             differences: Some(Differences {
                 old,
                 new,
                 diff,
                 within,
             }),
+            sides: view.sides.clone(),
         }
     }
 
@@ -885,6 +935,7 @@ impl<'a> Picture<'a> {
                 d.diff,
                 visible.unwrap_or(&Visible::default()),
                 &self.log_labels(),
+                &self.sides,
             ));
             if visible.is_none() {
                 notes.extend(d.within.iter().cloned());
@@ -915,6 +966,31 @@ impl<'a> Picture<'a> {
         events.dedup();
         events
     }
+}
+
+/// The first tick where a shown signal or the log differs, or where one of the recordings ends.
+fn first_difference(spans: &[Range<Tick>], log: &[Entry], diff: &Diff) -> Tick {
+    let logged = log.iter().filter(|e| e.differs());
+    let logged = logged.flat_map(|e| [e.old, e.new]).flatten();
+    (spans.iter().map(|s| s.start).chain(logged).min())
+        .or(diff.end.map(|(a, b)| a.min(b)))
+        .unwrap_or(Tick(0))
+}
+
+/// Tracks for those of `ids` that both recordings have and that are wanted, unless they differ.
+fn agreeing<'a>(
+    old: &'a Recording,
+    new: &'a Recording,
+    view: &Shown,
+    ids: &[SignalId],
+    is_wanted: impl Fn(SignalId, &str) -> bool,
+) -> Vec<(String, Track<'a>)> {
+    let track = |id: SignalId| {
+        let path = new.decl(id).path.as_str();
+        let (o, n) = (Side::find(old, path, view)?, Side::new(new, id, view));
+        is_wanted(id, path).then(|| (path.to_owned(), Track::agreeing(o, n, view)))
+    };
+    ids.iter().copied().filter_map(track).collect()
 }
 
 /// The differing `tracks` merged with tracks for the other signals of `new` in `shown`, in `new`'s
@@ -979,6 +1055,16 @@ pub(super) fn left_out(w: &Recording, view: &View, shown: &HashSet<SignalId>) ->
         .filter(|(_, signals)| !signals.is_empty())
         .map(|(what, signals)| format!("{what}: {}", signals.join(", ")))
         .collect()
+}
+
+/// The last lines below a picture: what isn't compared, and the legend.
+pub(super) fn last_lines(view: &View) -> impl Iterator<Item = String> + '_ {
+    let what = (!view.not_compared.is_empty()).then(|| view.not_compared.join(", "));
+    let line = what.map(|what| {
+        let sides = Sides::of(view);
+        format!("not compared: {what} ({})", sides.alone(false))
+    });
+    line.into_iter().chain(legend(view))
 }
 
 /// The legend of a view, one line per entry.
