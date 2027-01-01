@@ -39,8 +39,10 @@ pub(super) const EXCEEDED: &str = " ✗";
 pub(super) const ASCII_EXCEEDED: &str = " !";
 /// The same time decides between rows that are otherwise equally similar, however many there are.
 const TIES: usize = 1_000_000;
-/// Rows shown before and after one that differs, in the terminal.
+/// Rows shown before and after one that differs.
 const CONTEXT: usize = 2;
+/// If there are fewer unchanged rows, it isn't worth it to leave them out.
+const LEAST_FOLDED: usize = 3;
 
 /// Marks the end of the recording in a table. Next to messages, the lines of their participants end.
 const END: &str = "■";
@@ -1244,16 +1246,6 @@ impl Grid {
         }
     }
 
-    pub(super) fn arrows(&self) -> impl Iterator<Item = &Arrow> {
-        self.lines.iter().filter_map(|line| line.arrow.as_ref())
-    }
-
-    /// How long the longest log entry is.
-    pub(super) fn longest_log(&self) -> usize {
-        let texts = self.lines.iter().filter_map(|line| line.log.as_ref());
-        texts.map(|text| text.chars().count()).max().unwrap_or(0)
-    }
-
     /// An image with the messages as arrows.
     pub(super) fn svg(&self) -> String {
         diagram::svg(self)
@@ -1366,20 +1358,43 @@ impl Grid {
     }
 
     /// The table of the page.
-    pub(super) fn html_table(&self) -> String {
-        let mut out = String::new();
-        // A sign in front, as in any diff: colors alone don't reach everyone.
-        let signs = self.has_signs();
-        out.push_str(if signs {
-            "<table>\n<tr><th></th>"
+    fn html_table(&self) -> String {
+        let mut out = format!("<table>\n{}", self.html_headings());
+        let rows = self.html_rows();
+        let mut next = 0;
+        for fold in self.folds() {
+            out.extend(rows[next..fold.start].iter().map(String::as_str));
+            let (count, what) = (fold.len(), self.what_is_in(&fold));
+            let columns = self.headings.len() + usize::from(self.has_signs());
+            let _ = writeln!(
+                out,
+                "<tr class=\"fold\"><td colspan=\"{columns}\">⋯ {count} {what}</td></tr>"
+            );
+            next = fold.end;
+        }
+        out.extend(rows[next..].iter().map(String::as_str));
+        out + "</table>\n"
+    }
+
+    /// The first row of the table.
+    pub(super) fn html_headings(&self) -> String {
+        // A sign in front of the others, as in any diff: colors alone don't reach everyone.
+        let mut out = String::from(if self.has_signs() {
+            "<tr><th></th>"
         } else {
-            "<table>\n<tr>"
+            "<tr>"
         });
         for heading in &self.headings {
             let _ = write!(out, "<th>{}</th>", html_text(heading));
         }
-        out.push_str("</tr>\n");
-        for line in &self.lines {
+        out + "</tr>\n"
+    }
+
+    /// The other rows, also those that are left out.
+    pub(super) fn html_rows(&self) -> Vec<String> {
+        let signs = self.has_signs();
+        let row = |line: &Line| {
+            let mut out = String::new();
             out.push_str(match line.mark {
                 Mark::Same => "<tr>",
                 Mark::Gone => "<tr class=\"gone\">",
@@ -1433,15 +1448,16 @@ impl Grid {
                     }
                 };
             }
-            out.push_str("</tr>\n");
-        }
-        out.push_str("</table>\n");
-        out
+            out + "</tr>\n"
+        };
+        self.lines.iter().map(row).collect()
     }
 
     /// For the terminal. In a table of differences, only rows near one that differs.
     pub(super) fn terminal(&self, opts: &TermOptions) -> Drawing {
-        let shown = self.shown_lines(opts.context);
+        let shown = self.shown_lines(opts.context, MAX_ROWS);
+        let folds = gaps(&shown);
+        let shown: Vec<usize> = (0..shown.len()).filter(|i| shown[*i]).collect();
         let mut rows: Vec<Vec<(usize, String)>> = vec![
             (self.headings.iter())
                 .map(|h| heading_text(h, opts))
@@ -1484,16 +1500,15 @@ impl Grid {
         let mut plots = Vec::new();
         // The line of each row that has its arrow.
         let mut arrow_lines = vec![None; self.lines.len()];
-        let mut next = 0;
-        let skipped = |out: &mut Vec<String>, from: usize, to: usize| {
-            if to > from {
-                let s = if to - from == 1 { "" } else { "s" };
-                out.push(format!("{gap} {} row{s}", to - from));
+        let mut folds = folds.into_iter().peekable();
+        let mut skipped = |out: &mut Vec<String>, before: usize| {
+            while let Some(fold) = folds.next_if(|fold| fold.start < before) {
+                let what = self.what_is_in(&fold);
+                out.push(format!("{gap} {} {what}", fold.len()));
             }
         };
         for &i in &shown {
-            skipped(&mut plots, next, i);
-            next = i + 1;
+            skipped(&mut plots, i);
             let row = rows.next().expect("one per shown line");
             let line = &self.lines[i];
             let mut start = format(&self.sign(line.mark), &row);
@@ -1516,7 +1531,7 @@ impl Grid {
                 start = " ".repeat(left);
             }
         }
-        skipped(&mut plots, next, self.lines.len());
+        skipped(&mut plots, self.lines.len());
         let brackets = brackets(&self.spans, &arrow_lines, plots.len(), opts);
         for (line, bracket) in plots.iter_mut().zip(brackets) {
             if !bracket.is_empty() {
@@ -1552,34 +1567,86 @@ impl Grid {
             .collect()
     }
 
-    /// The lines the terminal shows.
-    fn shown_lines(&self, all: bool) -> Vec<usize> {
-        let near = |i: usize| {
-            let from = i.saturating_sub(CONTEXT);
-            let to = (i + CONTEXT + 1).min(self.lines.len());
-            self.lines[from..to].iter().any(Line::differs)
+    /// The rows that a picture leaves out, as they are the same in both recordings. If nothing differs, the picture is complete.
+    pub(super) fn folds(&self) -> Vec<Range<usize>> {
+        let differs = self.lines.iter().any(Line::differs);
+        if !self.is_diff || !differs && self.changed_spans().next().is_none() {
+            return Vec::new();
+        }
+        gaps(&self.shown_lines(false, usize::MAX))
+    }
+
+    /// Says what is left out, without the number: `unchanged messages`.
+    pub(super) fn what_is_in(&self, fold: &Range<usize>) -> String {
+        let lines = &self.lines[fold.clone()];
+        let what = if lines.iter().all(|line| line.arrow.is_some()) {
+            "messages"
+        } else {
+            "rows"
         };
-        let mut shown: Vec<usize> = (0..self.lines.len())
-            .filter(|&i| all || !self.is_diff || near(i))
-            .take(if all { usize::MAX } else { MAX_ROWS })
-            .collect();
+        // The terminal leaves out more if there are very many.
+        if !self.is_diff || lines.iter().any(Line::differs) {
+            format!("more {what}")
+        } else if self.sides.are_named() {
+            format!("{what} agree")
+        } else {
+            format!("unchanged {what}")
+        }
+    }
+
+    fn changed_spans(&self) -> impl Iterator<Item = &Span> {
+        let spans = self.spans.iter();
+        spans.filter(|span| span.mark != Mark::Same || span.old.is_some())
+    }
+
+    /// Which lines are shown if it isn't complete: those near a difference, but only about so many.
+    fn shown_lines(&self, all: bool, most: usize) -> Vec<bool> {
+        let count = self.lines.len();
+        let mut shown = vec![all; count];
+        let mut free = most;
+        let mut show = |shown: &mut Vec<bool>, rows: Range<usize>| {
+            let rows = shown[rows.start..rows.end.min(count)].iter_mut();
+            for row in rows.filter(|row| !**row).take(free) {
+                *row = true;
+                free -= 1;
+            }
+        };
+        if !self.is_diff {
+            show(&mut shown, 0..count);
+        }
+        let rows_with = |is_it: fn(&Line) -> bool| {
+            let lines = self.lines.iter().enumerate();
+            lines.filter(move |(_, line)| is_it(line)).map(|(i, _)| i)
+        };
+        for i in rows_with(Line::differs) {
+            show(&mut shown, i.saturating_sub(CONTEXT)..i + CONTEXT + 1);
+        }
         // What the tolerance allows as well, but never in place of a difference.
-        let deviates =
-            |i: &usize| self.lines[*i].deviates() && !self.sides.are_named() && !shown.contains(i);
-        let free = MAX_ROWS.saturating_sub(shown.len());
-        let more: Vec<usize> = (0..self.lines.len()).filter(deviates).take(free).collect();
-        shown.extend(more);
-        // A bracket needs both of its ends.
-        let differ =
-            (self.spans.iter()).filter(|span| span.mark != Mark::Same || span.old.is_some());
-        shown.extend(differ.flat_map(|span| span.rows));
-        shown.sort_unstable();
-        shown.dedup();
-        // Always how far it goes.
-        let end = self.lines.iter().position(|line| line.is_end);
-        shown.extend(end.filter(|end| !shown.contains(end)));
+        for i in rows_with(Line::deviates).filter(|_| !self.sides.are_named()) {
+            show(&mut shown, i..i + 1);
+        }
+        // A bracket needs both of its ends. And always how far it goes.
+        for i in (self.changed_spans().flat_map(|span| span.rows)).chain(rows_with(|l| l.is_end)) {
+            shown[i] = true;
+        }
+        for gap in gaps(&shown).iter().filter(|gap| gap.len() < LEAST_FOLDED) {
+            shown[gap.clone()].fill(true);
+        }
         shown
     }
+}
+
+/// Where lines aren't shown.
+fn gaps(shown: &[bool]) -> Vec<Range<usize>> {
+    let mut next = 0;
+    let runs = shown.chunk_by(|a, b| a == b).map(|run| {
+        let rows = next..next + run.len();
+        next = rows.end;
+        (run[0], rows)
+    });
+    runs.filter(|(is_shown, _)| !is_shown)
+        .map(|(_, rows)| rows)
+        .collect()
 }
 
 /// ` (±0.05)` after two values as plain text. There is no gray there, so a sign says if it is exceeded.
@@ -1679,6 +1746,7 @@ ins{color:var(--ws-fresh);font-weight:600;text-decoration:none}\
 .gone{color:var(--ws-gone);background:color-mix(in srgb,var(--ws-gone) 12%,transparent)}\
 .fresh{color:var(--ws-fresh);background:color-mix(in srgb,var(--ws-fresh) 12%,transparent)}\
 tr.gone del,tr.fresh ins{padding:0;font-weight:400;text-decoration:none}\
+.fold td{color:var(--ws-muted);background:color-mix(in srgb,var(--ws-muted) 10%,transparent)}\
 .key>*{margin-right:16px}";
 
 /// In addition, for two recordings with names.
@@ -1937,7 +2005,7 @@ mod tests {
             lines.remove(0);
             lines
         };
-        assert_eq!(lines(4, 6), ["⋯ 2 rows", "10        ■"]);
+        assert_eq!(lines(4, 6).last().unwrap(), "10        ■");
         // A test that runs for a fixed time.
         assert_eq!(
             lines(5, 5),
@@ -2539,7 +2607,6 @@ mod tests {
         // A row that isn't the same is never folded.
         let folded = |position| terminal(&grid(&record(2.0, true, position), &view)).join("\n");
         assert!(folded(81).contains("position 80 → 81 % (±2)"));
-        assert!(folded(80).contains("⋯ 1 row") && !folded(80).contains("position"));
         let ascii =
             grid(&record(2.0, true, 83), &view).terminal(&TermOptions::default().ascii(true));
         assert!(
@@ -2599,19 +2666,19 @@ mod tests {
         let view = View::of(Table::of(["n", "x"]));
         let whole = terminal(&Grid::of_recording(&record(None), &view));
         assert_eq!(whole.len(), 1 + MAX_ROWS + 2);
-        assert_eq!(whole[whole.len() - 2..], ["⋯ 50 rows", "150       ■"]);
+        assert_eq!(whole[whole.len() - 2..], ["⋯ 50 more rows", "150       ■"]);
         let near = terminal(&grid(&record(None), &record(Some(70)), &view));
         assert_eq!(
             near,
             [
                 "@ [tick]  for [tick]  n   x",
-                "⋯ 68 rows",
+                "⋯ 68 unchanged rows",
                 "68        1           68  0",
                 "69        1           69  0",
                 "70        1           70  0 → 1",
                 "71        1           71  0",
                 "72        1           72  0",
-                "⋯ 77 rows",
+                "⋯ 77 unchanged rows",
                 "150       ■",
             ]
         );
@@ -2628,10 +2695,48 @@ mod tests {
             near[..3],
             [
                 "@ [tick]  for [tick]  n  x",
-                "⋯ 1 row",
+                "0         1           0  0",
                 "1         1           1  0"
-            ]
+            ],
+            "a single row isn't left out"
         );
+    }
+
+    /// Images and pages show the same rows as the terminal, as long as it has room for them.
+    #[test]
+    fn what_is_left_out() {
+        let record = |odd: &[u64], allowed: u8| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let (n, x) = (rec.int::<u64>("n"), rec.int::<u8>("x"));
+            rec.tolerance(x, allowed);
+            for t in 0..40_u64 {
+                rec.tick(t);
+                rec.set(n, t);
+                rec.set(x, u8::from(odd.contains(&t)));
+            }
+            rec.finish()
+        };
+        let view = View::of(Table::of(["n", "x"]));
+        let folds = |odd: &[u64], allowed, view: &View| {
+            let grid = grid(&record(&[], 0), &record(odd, allowed), view);
+            let what = grid.folds().iter().map(|f| grid.what_is_in(f)).next();
+            (grid.folds(), what.unwrap_or_default())
+        };
+        let unchanged = || "unchanged rows".to_owned();
+        assert_eq!(folds(&[10], 0, &view), (vec![0..8, 13..40], unchanged()));
+        // Two rows in between aren't worth it, but three are.
+        assert_eq!(folds(&[10, 17], 0, &view).0, [0..8, 20..40]);
+        assert_eq!(folds(&[10, 18], 0, &view).0, [0..8, 13..16, 21..40]);
+        // If nothing differs, one wants to see all of it.
+        assert_eq!(folds(&[], 0, &view).0, []);
+        assert_eq!(folds(&[10], 1, &view).0, []);
+        let named = view.clone().comparing(["a", "b"], Vec::new());
+        let agree = "rows agree".to_owned();
+        assert_eq!(folds(&[10], 0, &named), (vec![0..8, 13..40], agree));
+
+        let html = grid(&record(&[], 0), &record(&[10], 0), &view).html();
+        assert!(html.contains("<tr class=\"fold\"><td colspan=\"4\">⋯ 8 unchanged rows</td></tr>"));
+        assert_eq!(html.matches("<tr").count(), 1 + 5 + 1 + 2, "{html}");
     }
 
     #[test]
@@ -2751,6 +2856,11 @@ mod tests {
             let bars = |line: &str| line.replace("\\\\", "").replace("\\|", "").matches('|').count();
             let rows: Vec<&str> = markdown.lines().filter(|l| l.starts_with('|')).collect();
             prop_assert!(rows.iter().all(|r| bars(r) == bars(rows[0])), "{markdown}");
+            for fold in grid.folds() {
+                prop_assert!(fold.len() >= LEAST_FOLDED);
+                let lines = &grid.lines[fold];
+                prop_assert!(!lines.iter().any(|line| line.differs() || line.is_end));
+            }
             let html = grid.html();
             for tag in ["tr", "td", "del", "ins", "p"] {
                 let open = html.matches(&format!("<{tag}>")).count() + html.matches(&format!("<{tag} ")).count();

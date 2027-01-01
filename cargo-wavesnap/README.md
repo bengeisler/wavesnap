@@ -46,6 +46,9 @@ There are four ways to look at a difference. You can switch with these keys:
 | `3` | Split | both side by side |
 | `4` | Data | the changed lines of the `.wave` file, as in `git diff` |
 
+In a long diagram or table, a gray band stands for the rows without a difference. `↑ 10` shows the last ten of them, and `↓ 10` the
+first ten.
+
 `l` and `h` go to the next and the previous recording, `v` marks one as viewed, and `?` shows all keys.
 
 ## Review a branch

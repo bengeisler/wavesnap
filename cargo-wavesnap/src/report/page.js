@@ -163,7 +163,7 @@ class Snapshot {
   fillStill() {
     if (this.status === "R") this.body.append(element("p", "note", "Renamed without changes."));
     else if (this.picture) this.body.append(this.makeStills(this.picture.content));
-    else if (this.image) this.body.append(element("div", "still del", makeStill(this.image)));
+    else if (this.image) this.body.append(element("div", "still del", makeImage(this.image)));
     this.addPictureNotes();
   }
 
@@ -177,14 +177,12 @@ class Snapshot {
 
   /** A diagram or a table, twice for Split: once without what is new, and once without what is gone. */
   makeStills(content) {
-    const sides = ["old", "new"].map((side) => element("div", `still ${side}`, makeStill(content)));
+    const rows = new Rows(content);
+    const sides = ["old", "new"].map((side) => element("div", `still ${side}`, rows.makePicture()));
     const [old, now] = sides;
     old.addEventListener("scroll", () => (now.scrollLeft = old.scrollLeft));
     now.addEventListener("scroll", () => (old.scrollLeft = now.scrollLeft));
-    const both = element("div", "stills", ...sides);
-    // Positions in an image are known once it is on the page.
-    requestAnimationFrame(() => sides.forEach((side) => alignPairs($("svg", side))));
-    return both;
+    return element("div", "stills", ...sides);
   }
 
   // --- what is shown
@@ -267,11 +265,133 @@ function makeTerms(terms) {
 
 // --- diagrams and tables
 
-function makeStill(content) {
+function makeImage(content) {
   const holder = element("div");
   holder.innerHTML = content;
-  if ($("table", holder)) pairValues(holder);
   return holder;
+}
+
+const STEP = 10; // how many rows one click shows
+const LEAST_FOLDED = 3; // fewer rows are always shown
+
+/** The rows of a diagram or a table. Long stretches without a change are left out at first, and one can open them in steps. */
+class Rows {
+  constructor(content) {
+    Object.assign(this, content);
+    this.folds = content.folds.map(([from, to, what]) => ({ from, to, what }));
+    this.holders = [];
+  }
+
+  makePicture() {
+    const holder = element("div");
+    this.holders.push(holder);
+    const open = (event) => {
+      const step = event.target.closest(".step");
+      if (step) this.open(this.folds[step.dataset.fold], step.dataset.way, holder, event.type === "keydown");
+      return step;
+    };
+    holder.addEventListener("click", open);
+    holder.addEventListener("keydown", (event) => {
+      if (![" ", "Enter"].includes(event.key) || !open(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    this.fill(holder);
+    return holder;
+  }
+
+  /** Shows more rows, `up` before those below the gap, `down` after those above it. The gap stays under the mouse. */
+  open(fold, way, holder, hasKeys) {
+    const at = () => $(`[data-fold="${this.folds.indexOf(fold)}"]`, holder)?.getBoundingClientRect().top;
+    const before = at();
+    if (way === "up") fold.to -= STEP;
+    if (way === "down") fold.from += STEP;
+    if (way === "all") this.folds = this.folds.filter((other) => other !== fold);
+    for (const each of this.holders) this.fill(each);
+    if (way !== "all") scrollBy(0, at() - before);
+    if (hasKeys) $(`[data-fold="${this.folds.indexOf(fold)}"]`, holder)?.focus({ preventScroll: true });
+  }
+
+  /** What one can do with a gap: `[way, text, explanation]`. */
+  waysOf({ from, to }) {
+    if (to - from < STEP + LEAST_FOLDED) return [["all", "show all", "show these rows"]];
+    const up = ["up", `↑ ${STEP}`, `show the last ${STEP} of them`];
+    const down = ["down", `↓ ${STEP}`, `show the first ${STEP} of them`];
+    return [...(to < this.rows.length ? [up] : []), ...(from > 0 ? [down] : [])];
+  }
+
+  /** Calls `row` for each row that is shown, and `gap` for what is left out. */
+  walk(row, gap) {
+    let next = 0;
+    for (const [i, fold] of [...this.folds, { from: this.rows.length, to: this.rows.length }].entries()) {
+      for (; next < fold.from; next++) row(this.rows[next], next);
+      if (fold.to > fold.from) gap(fold, i, `⋯ ${fold.to - fold.from} ${fold.what}`);
+      next = fold.to;
+    }
+  }
+
+  fill(holder) {
+    if (this.headings) this.fillTable(holder);
+    else this.fillDiagram(holder);
+  }
+
+  fillTable(holder) {
+    const out = [this.headings];
+    const columns = this.headings.split("<th").length - 1;
+    const gap = (fold, i, text) => {
+      const buttons = this.waysOf(fold).map(
+        ([way, label, title]) => `<button class="step" data-fold="${i}" data-way="${way}" title="${title}">${label}</button>`,
+      );
+      out.push(`<tr class="fold"><td colspan="${columns}">${text}${buttons.join("")}</td></tr>`);
+    };
+    this.walk((row) => out.push(row), gap);
+    holder.innerHTML = `<table>${out.join("")}</table>`;
+    pairValues(holder);
+  }
+
+  /** The same as the image, but with rows that can move. */
+  fillDiagram(holder) {
+    const out = [];
+    const bases = [];
+    let y = this.top;
+    const row = ([height, base, svg], i) => {
+      out.push(`<g transform="translate(0 ${y})">${svg}</g>`);
+      bases[i] = y + base;
+      y += height;
+    };
+    const gap = (fold, i, text) => {
+      const top = y + 12;
+      for (const x of this.lanes) out.push(`<path class="lane" d="M${x} ${y}V${top}"/>`);
+      out.push(`<rect class="fold" x="4" y="${top}" width="${this.width - 8}" height="24"/>`);
+      out.push(`<text class="muted" x="12" y="${top + 16}">${text}</text>`);
+      let x = 12 + (text.length + 3) * 7.2;
+      for (const [way, label, title] of this.waysOf(fold)) {
+        const width = label.length * 7.2 + 12;
+        out.push(`<g class="step" role="button" tabindex="0" data-fold="${i}" data-way="${way}"><title>${title}</title>`);
+        out.push(`<rect x="${x}" y="${top + 3}" width="${width}" height="18" rx="4"/>`);
+        out.push(`<text x="${x + 6}" y="${top + 16}">${label}</text></g>`);
+        x += width + 6;
+      }
+      y = top + 24;
+    };
+    this.walk(row, gap);
+    for (const ruler of this.rulers) {
+      const [from, to] = ruler.rows.map((i) => bases[i]);
+      // Both of its ends have to be there.
+      if (from === undefined || to === undefined) continue;
+      const { x } = ruler;
+      ruler.reached.forEach((start, i) => out.push(`<path class="reach ${ruler.class}" d="M${start} ${[from, to][i]}H${x - 8}"/>`));
+      const last = ruler.whole ? `H${x - 6}` : `M${x - 4} ${to - 7}L${x} ${to}L${x + 4} ${to - 7}`;
+      out.push(`<path class="ruler ${ruler.class}" d="M${x - 6} ${from}H${x}V${to}${last}"/>`);
+      out.push(`<g transform="translate(0 ${(from + to) / 2 + 4})">${ruler.label}</g>`);
+    }
+    holder.innerHTML = this.shell;
+    const svg = $("svg", holder);
+    svg.insertAdjacentHTML("beforeend", out.join(""));
+    svg.setAttribute("height", y + 4);
+    svg.setAttribute("viewBox", `-0.5 -0.5 ${this.width} ${y + 4}`);
+    alignPairs(svg);
+  }
 }
 
 /** The old and the new value of a cell, which share a place if only one is shown. */
@@ -288,17 +408,15 @@ function pairValues(table) {
 
 /** The same for an image: how far a new value is from the old one next to it. */
 function alignPairs(svg) {
-  if (!svg) return;
   const number = (node, name) => Number(node.getAttribute(name));
-  const values = [...svg.querySelectorAll("rect.area")].filter((r) => number(r, "height") <= 16);
   for (const old of svg.querySelectorAll("text.struck")) {
     let now = old.nextElementSibling;
     while (now && !now.matches("text.fresh")) now = now.nextElementSibling;
     if (!now || now.getAttribute("y") !== old.getAttribute("y")) continue;
     const by = `${number(old, "x") - number(now, "x")}px`;
-    const area = values.find(
+    const area = [...old.parentNode.querySelectorAll("rect.area.fresh")].find(
       (r) =>
-        r.matches(".fresh") &&
+        number(r, "height") <= 16 &&
         number(r, "x") <= number(now, "x") &&
         number(r, "x") + number(r, "width") > number(now, "x") &&
         Math.abs(number(r, "y") + 11 - number(now, "y")) < 5,

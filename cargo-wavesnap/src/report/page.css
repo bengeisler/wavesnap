@@ -208,6 +208,16 @@ section.as-data > :is(.body, .terms, .line, .error) { display: none; }
 .still svg .without-gone { opacity: calc(1 - var(--is-old)); }
 .still svg .without-fresh { opacity: calc(1 - var(--is-new)); }
 .still .alone { display: none; }
+/* What is left out, and the buttons that show more of it. */
+.still .fold { --gap: color-mix(in srgb, var(--muted) 10%, transparent); fill: var(--gap); }
+.still tr.fold td { background: var(--gap); color: var(--muted); }
+.still .step { cursor: pointer; }
+.still g.step rect { fill: transparent; }
+.still g.step text { fill: var(--fg); }
+.still g.step:is(:hover, :focus-visible) { outline: none; }
+.still g.step:is(:hover, :focus-visible) rect { fill: color-mix(in srgb, var(--muted) 25%, transparent); }
+.still button.step { margin-left: 12px; padding: 0 6px; border-radius: 4px; color: var(--fg); }
+.still button.step:is(:hover, :focus-visible) { outline: none; background: color-mix(in srgb, var(--muted) 25%, transparent); }
 .still table { border-collapse: collapse; font: 13px/20px var(--mono); }
 .still :is(th, td) { text-align: left; padding: 3px 20px 3px 8px; border-bottom: 1px solid var(--marked); white-space: pre; }
 .still th { color: var(--muted); font-weight: 400; border-color: var(--muted); }

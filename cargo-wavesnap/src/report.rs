@@ -360,7 +360,7 @@ mod tests {
         dir.write("s/c.wave.new", &pump(3));
         dir.write("s/c.review", "from the future");
         let all = entries(&report(&find(&dir.0).unwrap()));
-        let table = all[0]["picture"]["content"].as_str().unwrap();
+        let table = all[0]["picture"]["content"]["rows"].to_string();
         assert!(table.contains("<del>2</del> <ins>3</ins>"), "{table}");
         assert_eq!(all[0]["remarks"], json!([]));
         assert_eq!(all[1]["picture"]["kind"], "curves");

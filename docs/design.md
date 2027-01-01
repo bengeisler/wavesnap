@@ -265,6 +265,11 @@ pictures are coarser, and because you can search and copy text.
 **Nothing is moved to make it fit.** Values are always compared at the same time, or at the same position. If something is late, you see two edges
 next to each other.
 
+**Diagrams and tables only show what is near a difference.** A test can send thousands of messages, and nobody would find the one
+that is wrong. So two rows stay before and after each difference, and a gray band stands for the others, as in `git diff`. It says
+how many there are. This isn't done for one or two rows, as it would save nothing. A recording that one accepts, or two recordings
+that agree, are always shown completely. On the web page, one can open the band in steps, because the cause is often further up.
+
 ## Reviewing
 
 **Everything a review needs is in files.** A failing test writes the new recording, its picture and a picture of the

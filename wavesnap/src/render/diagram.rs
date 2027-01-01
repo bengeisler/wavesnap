@@ -6,6 +6,7 @@
 //! gets cut: if there isn't enough room, the picture is wider.
 
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use super::TermOptions;
 use super::log::{RADIUS, number};
@@ -174,13 +175,16 @@ impl Layout {
     }
 
     pub(super) fn terminal(grid: &Grid, available: usize) -> Self {
-        Self::new(
-            &grid.lanes,
-            grid.arrows(),
-            grid.longest_log(),
-            available,
-            Medium::Terminal,
-        )
+        let lines: Vec<&Line> = grid.lines.iter().collect();
+        Self::of(&grid.lanes, &lines, available, Medium::Terminal)
+    }
+
+    /// With room for what stands in these lines.
+    fn of(names: &[String], lines: &[&Line], available: usize, medium: Medium) -> Self {
+        let arrows = lines.iter().filter_map(|line| line.arrow.as_ref());
+        let log = lines.iter().filter_map(|line| line.log.as_ref());
+        let longest = log.map(|text| text.chars().count()).max();
+        Self::new(names, arrows, longest.unwrap_or(0), available, medium)
     }
 
     /// `log`: how long the longest log entry is.
@@ -656,6 +660,9 @@ const CSS: &str = "\
 .wavesnap .ruler.gone{fill:none;stroke:var(--ws-gone);stroke-dasharray:4 3}.wavesnap .ruler.fresh{fill:none;stroke:var(--ws-fresh)}\
 .wavesnap .reach{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-dasharray:1 3}";
 
+/// Style of the band in place of rows that are left out. Most images have none.
+const FOLD_CSS: &str = ".wavesnap .fold{fill:var(--ws-muted);fill-opacity:.1}";
+
 /// Where the columns and the participants of a diagram are.
 struct Places {
     /// Where each column of cells starts, in characters.
@@ -665,28 +672,34 @@ struct Places {
     layout: Layout,
     /// Where each level of rulers starts, from the end of the layout, and the end of the last one.
     levels: Vec<usize>,
-    /// For a page that can hide what is gone or new: the lines of the participants go on behind it.
-    can_hide: bool,
+    /// The rows that are left out.
+    folds: Vec<Range<usize>>,
 }
 
 impl Places {
     /// `indent`: free on the left, in characters. `most`: how wide it should be at most.
-    fn new(grid: &Grid, indent: usize, most: usize) -> Self {
+    fn new(grid: &Grid, indent: usize, most: usize, folds: Vec<Range<usize>>) -> Self {
         let chars = |s: &str| s.chars().count();
+        let mut lines = Vec::new();
+        let mut next = 0;
+        for fold in &folds {
+            lines.extend(&grid.lines[next..fold.start]);
+            next = fold.end;
+        }
+        lines.extend(&grid.lines[next..]);
         let mut columns = Vec::new();
         // Rows that are gone or new have a sign in front, as in any diff.
         let sign = grid.sides.sign(Mark::Same).chars().count();
         let mut left = indent + if grid.has_signs() { sign } else { 0 };
         for (c, heading) in grid.headings.iter().enumerate() {
-            let widest = grid.lines.iter().map(|line| width_of(&line.cells[c])).max();
+            let widest = lines.iter().map(|line| width_of(&line.cells[c])).max();
             columns.push(left);
             left += chars(heading).max(widest.unwrap_or(0)) + 3;
         }
         let levels = levels(&grid.spans, SVG_SPAN.0, SVG_SPAN.1);
-        let layout = Layout::new(
+        let layout = Layout::of(
             &grid.lanes,
-            grid.arrows(),
-            grid.longest_log(),
+            &lines,
             most.saturating_sub(left + levels.last().copied().unwrap_or(0)),
             Medium::Svg,
         );
@@ -695,7 +708,7 @@ impl Places {
             left,
             layout,
             levels,
-            can_hide: false,
+            folds,
         }
     }
 
@@ -707,7 +720,7 @@ impl Places {
 /// The SVG image of a grid with messages.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 pub(super) fn svg(grid: &Grid) -> String {
-    let places = Places::new(grid, 0, SVG_CHARS);
+    let places = Places::new(grid, 0, SVG_CHARS, grid.folds());
     let legend = Columns::new(&grid.short, SVG_CHARS);
     // `0 accepted   1 new   0 1 fails`
     let key: usize = (grid.sides.names().iter())
@@ -741,26 +754,119 @@ pub(super) fn svg(grid: &Grid) -> String {
     for note in &grid.notes {
         y = wrapped(&mut body, MARGIN, y, width, 4.0, note);
     }
+    let mut styles = styles();
+    if !places.folds.is_empty() {
+        styles.push_str(FOLD_CSS);
+    }
     page(
         [width, y + MARGIN],
         &body,
-        &styles(),
+        &styles,
         grid.mark.as_deref(),
         &grid.sides,
     )
 }
 
-/// The same with nothing but the rows, for a page that has the rest.
+/// A diagram in pieces, for a page that can show more or fewer of its rows.
+pub(super) struct Pieces {
+    /// The image with the headings, but without rows.
+    pub(super) shell: String,
+    pub(super) width: f64,
+    /// Where the first row starts.
+    pub(super) top: f64,
+    /// Where the lines of the participants are.
+    pub(super) lanes: Vec<f64>,
+    pub(super) rows: Vec<Piece>,
+    pub(super) rulers: Vec<Ruler>,
+}
+
+/// A row that starts at y = 0.
+pub(super) struct Piece {
+    pub(super) height: f64,
+    /// Where its arrow is.
+    pub(super) base: f64,
+    pub(super) svg: String,
+}
+
+/// The bracket of a [`Span`], which the page draws from one row to another.
+pub(super) struct Ruler {
+    pub(super) rows: [usize; 2],
+    pub(super) is_whole: bool,
+    pub(super) class: &'static str,
+    /// Where the dotted lines start that go to it: from one of its rows, or from both.
+    pub(super) reached: Vec<f64>,
+    pub(super) x: f64,
+    /// Its text, as if it were at y = 0.
+    pub(super) label: String,
+}
+
+/// All rows of a diagram, without what the page writes itself.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
-pub(super) fn bare(grid: &Grid) -> String {
-    let places = Places {
-        can_hide: true,
-        ..Places::new(grid, 0, SVG_CHARS)
-    };
+pub(super) fn pieces(grid: &Grid) -> Pieces {
+    let places = Places::new(grid, 0, SVG_CHARS, Vec::new());
     let width = 2.0 * MARGIN + places.width() as f64 * CHAR;
     let mut body = String::new();
-    let y = rows(&mut body, grid, &places, 22.0, width);
-    page([width, y + 4.0], &body, &styles(), None, &grid.sides)
+    let lane_x = headings(&mut body, grid, &places, 22.0);
+    let end_of = |row: &usize| end_of(grid, &places, &lane_x, *row);
+    let ruler = |span: &Span| {
+        let x = ruler_x(&places, span);
+        let mut label = String::new();
+        ruler_label(&mut label, grid, span, [x, 0.0]);
+        Ruler {
+            rows: span.rows,
+            is_whole: span.is_whole,
+            class: ruler_class(span),
+            reached: reached(span).map(end_of).collect(),
+            x,
+            label,
+        }
+    };
+    let mut rows: Vec<Piece> = (grid.lines.iter())
+        .map(|line| {
+            let (mut svg, mut drawn) = (String::new(), vec![0.0; lane_x.len()]);
+            let at = (&lane_x[..], &mut drawn[..]);
+            let (base, height) = row(&mut svg, grid, line, &places, at, 0.0, width);
+            // If the page hides what is gone or new, the lines of the participants go on behind it.
+            let class = match line.mark {
+                Mark::Same => None,
+                Mark::Gone => Some("gone"),
+                Mark::New => Some("fresh"),
+            };
+            for (x, from) in lane_x.iter().zip(&drawn) {
+                if let Some(class) = class.filter(|_| *from > 0.0) {
+                    let (x, height) = (n(*x), n(height));
+                    let _ = write!(
+                        svg,
+                        r#"<path class="lane without-{class}" d="M{x} 0V{height}"/>"#
+                    );
+                }
+                lane(&mut svg, *x, *from, height);
+            }
+            Piece { height, base, svg }
+        })
+        .collect();
+    if let Some(last) = rows.last_mut() {
+        if grid.lines.last().is_some_and(|line| line.is_end) {
+            last.base = last.height;
+            for x in &lane_x {
+                end_of_lane(&mut last.svg, *x, last.height);
+            }
+            last.height += 8.0;
+        } else {
+            for x in &lane_x {
+                lane(&mut last.svg, *x, last.height, last.height + 12.0);
+            }
+            last.height += 12.0;
+        }
+    }
+    Pieces {
+        shell: page([width, 0.0], &body, &styles(), None, &grid.sides),
+        width,
+        top: 28.0,
+        rulers: grid.spans.iter().map(ruler).collect(),
+        rows,
+        lanes: lane_x,
+    }
 }
 
 pub(super) fn styles() -> String {
@@ -789,7 +895,7 @@ pub(super) fn parts<'a>(
     // Up to where a row is taken, and how low it reaches.
     let (mut x, mut bottom) = (0.0, y);
     for (letter, grid) in parts {
-        let places = Places::new(grid, INDENT, most);
+        let places = Places::new(grid, INDENT, most, Vec::new());
         let own = 2.0 * MARGIN + places.width() as f64 * CHAR;
         if x > 0.0 && x + own > width {
             (x, y) = (0.0, bottom);
@@ -811,21 +917,15 @@ pub(super) fn parts<'a>(
     (bottom, all)
 }
 
-/// The headings on the baseline `y`, and the rows below them, up to `width`. Returns the y below them.
+/// The headings on the baseline `y`. Returns where the lines of the participants are.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
-fn rows(body: &mut String, grid: &Grid, places: &Places, mut y: f64, width: f64) -> f64 {
-    let Places {
-        columns,
-        left,
-        layout,
-        can_hide,
-        ..
-    } = places;
+fn headings(body: &mut String, grid: &Grid, places: &Places, y: f64) -> Vec<f64> {
     let x_of = |chars: usize| MARGIN + chars as f64 * CHAR;
-    for (heading, x) in grid.headings.iter().zip(columns) {
+    for (heading, x) in grid.headings.iter().zip(&places.columns) {
         text(body, x_of(*x), y, "muted", heading);
     }
-    let lane_x: Vec<f64> = layout.lanes.iter().map(|x| x_of(left + x)).collect();
+    let lanes = places.layout.lanes.iter();
+    let lane_x: Vec<f64> = lanes.map(|x| x_of(places.left + x)).collect();
     for (name, x) in grid.lanes.iter().zip(&lane_x) {
         let half = name.chars().count() as f64 * CHAR / 2.0;
         let _ = write!(
@@ -837,77 +937,114 @@ fn rows(body: &mut String, grid: &Grid, places: &Places, mut y: f64, width: f64)
         );
         text(body, x - half, y, "", name);
     }
+    lane_x
+}
+
+/// The headings on the baseline `y`, and the rows below them, up to `width`. Returns the y below them.
+fn rows(body: &mut String, grid: &Grid, places: &Places, mut y: f64, width: f64) -> f64 {
+    let lane_x = headings(body, grid, places, y);
     y += 6.0;
     // Up to where the line of each participant is drawn. It leaves out labels.
     let mut drawn = vec![y; lane_x.len()];
     // The arrow of each row.
     let mut bases = Vec::new();
-    for line in &grid.lines {
-        let (top, before) = (y, drawn.clone());
-        let base;
-        (base, y) = row(
-            body, grid, line, layout, columns, &lane_x, &mut drawn, y, width,
-        );
-        bases.push(base);
-        let class = match line.mark {
-            Mark::Same => continue,
-            Mark::Gone => "gone",
-            Mark::New => "fresh",
-        };
-        let hidden = lane_x.iter().zip(before.iter().zip(&drawn));
-        for (x, _) in hidden.filter(|(_, (before, now))| *can_hide && before < now) {
-            let (x, top, y) = (n(*x), n(top), n(y));
-            let _ = write!(
-                body,
-                r#"<path class="lane without-{class}" d="M{x} {top}V{y}"/>"#
-            );
+    let mut folds = places.folds.iter().peekable();
+    for (i, line) in grid.lines.iter().enumerate() {
+        if let Some(fold) = folds.peek().filter(|fold| fold.contains(&i)) {
+            if fold.start == i {
+                let what = format!("⋯ {} {}", fold.len(), grid.what_is_in(fold));
+                y = fold_svg(body, &what, (&lane_x, &mut drawn), y, width);
+            }
+            bases.push(None);
+            if fold.end == i + 1 {
+                folds.next();
+            }
+            continue;
         }
+        let base;
+        (base, y) = row(body, grid, line, places, (&lane_x, &mut drawn), y, width);
+        bases.push(Some(base));
     }
-    let ends = grid.lines.last().is_some_and(|line| line.is_end);
-    if !ends {
+    let has_end = grid.lines.last().is_some_and(|line| line.is_end);
+    if !has_end {
         y += 12.0;
     }
-    if ends && let Some(base) = bases.last_mut() {
-        *base = y;
+    if has_end && let Some(base) = bases.last_mut() {
+        *base = Some(y);
     }
     spans_svg(body, grid, places, &lane_x, &bases);
     for (x, from) in lane_x.iter().zip(&drawn) {
         lane(body, *x, *from, y);
-        if ends {
-            let (left, right) = (n(x - 7.0), n(x + 7.0));
-            let _ = write!(body, r#"<path class="end" d="M{left} {}H{right}"/>"#, n(y));
+        if has_end {
+            end_of_lane(body, *x, y);
         }
     }
-    if ends { y + 8.0 } else { y }
+    if has_end { y + 8.0 } else { y }
 }
 
-/// The rulers to the right of the arrows, whose rows are at `bases`.
-#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
-fn spans_svg(body: &mut String, grid: &Grid, places: &Places, lane_x: &[f64], bases: &[f64]) {
-    let start = MARGIN + (places.left + places.layout.width) as f64 * CHAR;
+/// Where the recording ends, so do the lines of the participants.
+fn end_of_lane(body: &mut String, x: f64, y: f64) {
+    let (left, right) = (n(x - 7.0), n(x + 7.0));
+    let _ = write!(body, r#"<path class="end" d="M{left} {}H{right}"/>"#, n(y));
+}
+
+/// How high the band is that stands for rows that are left out, and the room above it.
+const FOLD_HEIGHT: f64 = 24.0;
+const ABOVE_FOLD: f64 = 12.0;
+
+/// The band in place of rows that are left out. Returns the y below it.
+fn fold_svg(
+    body: &mut String,
+    what: &str,
+    (lane_x, drawn): (&[f64], &mut [f64]),
+    y: f64,
+    width: f64,
+) -> f64 {
+    let top = y + ABOVE_FOLD;
+    let bottom = top + FOLD_HEIGHT;
+    for (x, from) in lane_x.iter().zip(drawn) {
+        lane(body, *x, *from, top);
+        *from = bottom;
+    }
+    let _ = write!(
+        body,
+        r#"<rect class="fold" x="4" y="{}" width="{}" height="{}"/>"#,
+        n(top),
+        n(width - 8.0),
+        n(FOLD_HEIGHT),
+    );
+    text(body, MARGIN, top + 16.0, "muted", what);
+    bottom
+}
+
+/// The rulers to the right of the arrows, whose rows are at `bases`. One with an end that isn't shown is left out.
+fn spans_svg(
+    body: &mut String,
+    grid: &Grid,
+    places: &Places,
+    lane_x: &[f64],
+    bases: &[Option<f64>],
+) {
     for span in &grid.spans {
-        let class = match span.mark {
-            Mark::Same => "",
-            Mark::Gone => " gone",
-            Mark::New => " fresh",
+        let [Some(from), Some(to)] = span.rows.map(|row| bases[row]) else {
+            continue;
         };
-        let x = start + places.levels[span.level] as f64 * CHAR + 20.0;
-        let [from, to] = span.rows.map(|row| bases[row]);
-        for row in span
-            .rows
-            .iter()
-            .filter(|row| span.is_whole || **row == span.rows[0])
-        {
-            let arrow = grid.lines[*row].arrow.as_ref();
-            let end = arrow.map_or(start, |arrow| lane_x[arrow.from.max(arrow.to)]);
+        let x = ruler_x(places, span);
+        for row in reached(span) {
+            let end = end_of(grid, places, lane_x, *row);
+            let y = if *row == span.rows[0] { from } else { to };
             let _ = write!(
                 body,
                 r#"<path class="reach" d="M{} {}H{}"/>"#,
-                n(end + 6.0),
-                n(bases[*row]),
+                n(end),
+                n(y),
                 n(x - 8.0),
             );
         }
+        let class = match ruler_class(span) {
+            "" => String::new(),
+            class => format!(" {class}"),
+        };
         // An open end has an arrow, as in curves.
         let last = if span.is_whole {
             format!("H{}", n(x - 6.0))
@@ -930,24 +1067,61 @@ fn spans_svg(body: &mut String, grid: &Grid, places: &Places, lane_x: &[f64], ba
             n(x),
             n(to),
         );
-        let y = f64::midpoint(from, to) + 4.0;
-        let chars = |text: &str| text.chars().count() as f64 * CHAR;
-        let _ = write!(
-            body,
-            r#"<rect class="explains" x="{}" y="{}" width="{}" height="19" rx="3"/>"#,
-            n(x + 8.0),
-            n(y - FONT - 1.0),
-            n(chars(&span.label) + 12.0),
-        );
-        text(body, x + 14.0, y, class.trim_start(), &span.label);
-        let x = x + 14.0 + chars(&span.label) + 16.0;
-        match &span.old {
-            Some(old) => {
-                let fails = Pair::of(span.fails, &grid.sides);
-                pair(body, [x, y], [old, &span.length], None, fails);
-            }
-            None => text(body, x, y, class.trim_start(), &span.length),
+        ruler_label(body, grid, span, [x, f64::midpoint(from, to) + 4.0]);
+    }
+}
+
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn ruler_x(places: &Places, span: &Span) -> f64 {
+    let chars = places.left + places.layout.width + places.levels[span.level];
+    MARGIN + chars as f64 * CHAR + 20.0
+}
+
+fn ruler_class(span: &Span) -> &'static str {
+    match span.mark {
+        Mark::Same => "",
+        Mark::Gone => "gone",
+        Mark::New => "fresh",
+    }
+}
+
+/// The rows from which a dotted line goes to the ruler.
+fn reached(span: &Span) -> impl Iterator<Item = &usize> {
+    (span.rows.iter()).filter(|row| span.is_whole || **row == span.rows[0])
+}
+
+/// Where a dotted line to a ruler can start in a row.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn end_of(grid: &Grid, places: &Places, lane_x: &[f64], row: usize) -> f64 {
+    let arrow = grid.lines[row].arrow.as_ref();
+    let end = arrow.map_or_else(
+        || MARGIN + (places.left + places.layout.width) as f64 * CHAR,
+        |arrow| lane_x[arrow.from.max(arrow.to)],
+    );
+    end + 6.0
+}
+
+/// What stands next to the ruler at `x`.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn ruler_label(body: &mut String, grid: &Grid, span: &Span, [x, y]: [f64; 2]) {
+    let class = ruler_class(span);
+    let chars = |text: &str| text.chars().count() as f64 * CHAR;
+    let _ = write!(
+        body,
+        r#"<rect class="{}" x="{}" y="{}" width="{}" height="19" rx="3"/>"#,
+        format!("explains {class}").trim_end(),
+        n(x + 8.0),
+        n(y - FONT - 1.0),
+        n(chars(&span.label) + 12.0),
+    );
+    text(body, x + 14.0, y, class, &span.label);
+    let x = x + 14.0 + chars(&span.label) + 16.0;
+    match &span.old {
+        Some(old) => {
+            let fails = Pair::of(span.fails, &grid.sides);
+            pair(body, [x, y], [old, &span.length], None, fails);
         }
+        None => text(body, x, y, class, &span.length),
     }
 }
 
@@ -1224,22 +1398,17 @@ fn log_svg(
 }
 
 /// A row at `y`; returns the y of its arrow, and the y below it.
-#[allow(
-    clippy::cast_precision_loss,
-    clippy::too_many_arguments,
-    reason = "pixel positions, and where everything is"
-)]
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 fn row(
     body: &mut String,
     grid: &Grid,
     line: &Line,
-    layout: &Layout,
-    columns: &[usize],
-    lane_x: &[f64],
-    drawn: &mut [f64],
+    places: &Places,
+    (lane_x, drawn): (&[f64], &mut [f64]),
     y: f64,
     width: f64,
 ) -> (f64, f64) {
+    let (layout, columns) = (&places.layout, &places.columns);
     let x_of = |chars: usize| MARGIN + chars as f64 * CHAR;
     let labels = line.arrow.as_ref().map(|arrow| layout.label(arrow));
     let log = line.log.as_ref().map(|text| layout.log_label(text));
@@ -1468,6 +1637,32 @@ mod tests {
                 "                   |---------------->|",
             ]
         );
+    }
+
+    /// Only what is near a difference, and the page gets the rest as well.
+    #[test]
+    fn unchanged_messages_are_left_out() {
+        let record = |odd: Option<u32>| {
+            let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
+            for part in 0..20_u32 {
+                let target = 100 + part + u32::from(odd == Some(part)) * 50;
+                rec.tick(u64::from(part) * 20);
+                rec.message_with("plc", "drive", "move", &target, |s, mm| {
+                    s.field("target", *mm).unit("mm");
+                });
+                rec.tick(u64::from(part) * 20 + 15);
+                rec.message("drive", "plc", "in_position");
+            }
+            rec.finish()
+        };
+        let sequence = SequenceDiagram::all().ruler("positioning", "move", "in_position");
+        let (old, new, view) = (record(None), record(Some(8)), View::of(sequence));
+        let grid = Grid::of_diff(&old, &new, &diff(&old, &new), &view);
+        assert_eq!(grid.folds(), [0..14, 19..40]);
+        insta::assert_snapshot!("unchanged_messages.svg", grid.svg());
+        let pieces = pieces(&grid);
+        assert_eq!((pieces.rows.len(), pieces.rulers.len()), (41, 20));
+        assert!(pieces.rows[0].svg.contains(">100 mm</text>"));
     }
 
     #[test]

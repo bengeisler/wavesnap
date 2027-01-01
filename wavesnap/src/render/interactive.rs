@@ -195,12 +195,56 @@ fn grid(grid: &Grid, kind: Kind, view: &View) -> String {
     });
     let notes: Vec<String> = log.chain(grid.notes.iter().cloned()).collect();
     let (name, content) = match kind {
-        Kind::Text => ("table", grid.html_table()),
-        _ => ("diagram", diagram::bare(grid)),
+        Kind::Text => ("table", table(grid)),
+        _ => ("diagram", diagram(grid)),
     };
     head(grid.title.as_deref(), &grid.short, view, &notes)
         .with("kind", string(name))
-        .with("content", string(&content))
+        .with("content", content)
+        .end()
+}
+
+/// What the picture leaves out, which the page can show in steps: from one row to another.
+fn folds(grid: &Grid) -> String {
+    list(grid.folds().iter().map(|fold| {
+        let what = string(&grid.what_is_in(fold));
+        format!("[{},{},{what}]", fold.start, fold.end)
+    }))
+}
+
+fn table(grid: &Grid) -> String {
+    Object::new()
+        .with("headings", string(&grid.html_headings()))
+        .with("rows", list(grid.html_rows().iter().map(|row| string(row))))
+        .with("folds", folds(grid))
+        .end()
+}
+
+/// Each row starts at y = 0, and the page puts it where it belongs.
+fn diagram(grid: &Grid) -> String {
+    let pieces = diagram::pieces(grid);
+    let rows = pieces.rows.iter().map(|row| {
+        let (height, base) = (number(row.height), number(row.base));
+        format!("[{height},{base},{}]", string(&row.svg))
+    });
+    let rulers = pieces.rulers.iter().map(|ruler| {
+        Object::new()
+            .with("rows", format!("[{},{}]", ruler.rows[0], ruler.rows[1]))
+            .with("whole", ruler.is_whole.to_string())
+            .with("class", string(ruler.class))
+            .with("reached", numbers(ruler.reached.iter().map(|x| Some(*x))))
+            .with("x", number(ruler.x))
+            .with("label", string(&ruler.label))
+            .end()
+    });
+    Object::new()
+        .with("shell", string(&pieces.shell))
+        .with("width", number(pieces.width))
+        .with("top", number(pieces.top))
+        .with("lanes", numbers(pieces.lanes.iter().map(|x| Some(*x))))
+        .with("rows", list(rows))
+        .with("rulers", list(rulers))
+        .with("folds", folds(grid))
         .end()
 }
 
@@ -261,7 +305,7 @@ fn curves(picture: &Picture, view: &View) -> String {
                     let labels = picture.log_labels();
                     Object::new()
                         .with("title", string(&labels.stretch(&part.ticks)))
-                        .with("content", string(&diagram::bare(&part.grid)))
+                        .with("content", diagram(&part.grid))
                         .end()
                 }))
             })),
@@ -671,7 +715,7 @@ mod tests {
             (&json!("diagram"), &json!("Opening"))
         );
         assert_eq!(json["legend"][0], json!([["V1", "valve"]]));
-        let svg = json["content"].as_str().unwrap();
+        let svg = json["content"].to_string();
         assert!(svg.contains(">open</text>") && svg.contains("arrow gone"));
         // The page has all this for every kind of picture.
         for once in ["Opening", ">valve<", "accepted"] {
@@ -683,11 +727,11 @@ mod tests {
             &View::of(Table::of(["on"])),
         );
         assert_eq!(json["kind"], "table");
-        let table = json["content"].as_str().unwrap();
-        assert!(
-            table.starts_with("<table>") && table.ends_with("</table>\n"),
-            "{table}"
-        );
+        let table = &json["content"];
+        let headings = table["headings"].as_str().unwrap();
+        assert!(headings.ends_with("<th>on</th></tr>\n"), "{headings}");
+        assert_eq!(table["folds"], json!([]));
+        assert!(table["rows"][0].as_str().unwrap().starts_with("<tr>"));
         assert!(
             json["notes"]
                 .as_array()

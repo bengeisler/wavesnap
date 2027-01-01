@@ -1267,7 +1267,7 @@ mod tests {
             "│10        1 ",
             "1 → 0",
             "0 → 1",
-            "⋯ 8 rows",
+            "⋯ 8 unchanged rows",
         ] {
             assert!(text.contains(part), "{part}\n{text}");
         }
