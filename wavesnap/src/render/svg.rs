@@ -2669,7 +2669,138 @@ mod tests {
         assert_eq!(escape(r#"a<b & "c""#), "a&lt;b &amp; &quot;c&quot;");
     }
 
+    /// The corners of the lines in the `d` of a path.
+    fn corners(d: &str) -> Vec<Vec<Point>> {
+        let mut lines: Vec<Vec<Point>> = Vec::new();
+        let starts = d.match_indices(['M', 'L', 'H', 'V']).map(|(i, _)| i);
+        let starts: Vec<usize> = starts.chain([d.len()]).collect();
+        for part in starts.windows(2).map(|ends| &d[ends[0]..ends[1]]) {
+            let numbers: Vec<f64> = part[1..].split(' ').map(|n| n.parse().unwrap()).collect();
+            let last = lines.last().and_then(|line| line.last()).copied();
+            let (x, y) = last.unwrap_or_default();
+            match &part[..1] {
+                "M" => lines.push(vec![(numbers[0], numbers[1])]),
+                "L" => lines.last_mut().unwrap().push((numbers[0], numbers[1])),
+                "H" => lines.last_mut().unwrap().push((numbers[0], y)),
+                _ => lines.last_mut().unwrap().push((x, numbers[0])),
+            }
+        }
+        lines
+    }
+
+    /// How far the red and the green curve of a plot are apart at most, in pixels. If there is only one of them at some
+    /// place, that is easy to see.
+    fn distance(svg: &str) -> f64 {
+        let height = |lines: &[Vec<Point>], x: f64| {
+            let pieces = lines.iter().flat_map(|line| line.windows(2));
+            let mut over = pieces.filter(|p| p[0].0 < x && x < p[1].0);
+            let (a, b) = over.next().map(|p| (p[0], p[1]))?;
+            Some(a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0))
+        };
+        let mut most = 0.0_f64;
+        let mut gone: Option<Vec<Vec<Point>>> = None;
+        // The legend comes first, with a line of each color.
+        let Some((_, plots)) = svg.split_once(">unchanged</text>") else {
+            return f64::INFINITY;
+        };
+        for path in plots.split("<path class=\"").skip(1) {
+            let (class, rest) = path.split_once('"').unwrap();
+            let d = || {
+                corners(
+                    rest.split_once("d=\"")
+                        .unwrap()
+                        .1
+                        .split_once('"')
+                        .unwrap()
+                        .0,
+                )
+            };
+            if class.starts_with("gone-line") {
+                gone = Some(d());
+            } else if class.starts_with("fresh-line") {
+                let (old, new) = (gone.take().unwrap_or_default(), d());
+                let all = old.iter().chain(&new).flatten();
+                let mut xs: Vec<f64> = all.map(|(x, _)| *x).collect();
+                xs.sort_by(f64::total_cmp);
+                // Sloped lines can be far apart at one end and meet at the other.
+                let pieces = xs.windows(2).filter(|pair| pair[1] - pair[0] > 0.2);
+                for x in pieces.flat_map(|pair| [pair[0] + 0.05, pair[1] - 0.05]) {
+                    most = most.max(match (height(&old, x), height(&new, x)) {
+                        (Some(a), Some(b)) => (a - b).abs(),
+                        (None, None) => 0.0,
+                        _ => f64::INFINITY,
+                    });
+                }
+            }
+        }
+        // One of them has no values there.
+        if gone.is_some() { f64::INFINITY } else { most }
+    }
+
+    /// Whether an image shows that the signal differs: its name and a place that is marked, wide enough, and where the
+    /// curves are far enough apart to see it. Or a line of text. This only looks at the finished image.
+    fn shows(svg: &str, path: &str, short: &str, has_states: bool) -> bool {
+        let texts: Vec<String> = texts(svg).into_iter().map(|(.., text)| text).collect();
+        let is_named = |name: &str| {
+            let name = escape(name);
+            (texts.iter()).any(|t| *t == name || t.starts_with(&format!("{name} [")))
+        };
+        let widths = svg.split("<rect class=\"").skip(1).filter_map(|rect| {
+            let (class, rest) = rect.split_once('"')?;
+            let is_colored = class.split(' ').any(|c| c == "differs" || c == "area");
+            is_colored.then(|| {
+                rest.split_once("width=\"")?
+                    .1
+                    .split_once('"')?
+                    .0
+                    .parse::<f64>()
+                    .ok()
+            })?
+        });
+        // The legend has such an area as well.
+        let is_marked = widths.skip(1).any(|width| width >= MIN_VISIBLE - 0.1);
+        let is_apart = has_states || distance(svg) >= MIN_VISIBLE - 0.2;
+        (is_marked && is_apart && (is_named(path) || is_named(short)))
+            || texts
+                .iter()
+                .any(|t| t.starts_with(&escape(&format!("{path}: differs "))))
+    }
+
     proptest! {
+        /// Whatever the view: if one value changes, the image shows it. And a view alone never makes a difference.
+        #[test]
+        fn a_changed_value_is_always_seen(
+            (old, view) in arbitrary::recording_and_view(),
+            (signal, change, pick) in any::<(prop::sample::Index, prop::sample::Index, prop::sample::Index)>(),
+        ) {
+            prop_assert!(compute_diff(&old, &old).is_empty());
+            if old.signals().is_empty() {
+                return Ok(());
+            }
+            let id = old.ids().nth(signal.index(old.signals().len())).unwrap();
+            let changes = old.trace(id).changes();
+            if changes.is_empty() {
+                return Ok(());
+            }
+            let at = change.index(changes.len());
+            // Another value than the ones before and after it, or there would be no change.
+            let near = &changes[at.saturating_sub(1)..(at + 2).min(changes.len())];
+            let mut values = arbitrary::domain(&old.decl(id).kind);
+            values.retain(|value| !near.iter().any(|(_, v)| v == value));
+            values.retain(|value| at > 0 || *value != crate::Value::Undefined);
+            if values.is_empty() {
+                return Ok(());
+            }
+            let new = arbitrary::replace_value(&old, id, at, pick.get(&values).clone());
+            let d = compute_diff(&old, &new);
+            let svg = crate::render::document_diff(&old, &new, &d, &view).text;
+            let has_states = matches!(old.decl(id).kind, crate::Kind::Enum { .. } | crate::Kind::Text);
+            for signal in &d.signals {
+                let path = signal.path.as_str();
+                prop_assert!(shows(&svg, path, "s", has_states), "{path} {}: {svg}", distance(&svg));
+            }
+        }
+
         /// Any recording and diff renders to a well-formed, finite SVG.
         #[test]
         fn renders_anything((a, view) in arbitrary::recording_and_view(), b in arbitrary::recording()) {

@@ -261,7 +261,9 @@ simple implementation to compare with.
   wouldn't change.
 - **The file format:** whatever is written can be read again. The parser never panics, even on damaged files. In
   `wavesnap/tests/format` there is a file for each kind of mistake, and the files of each released version.
-- **Pictures:** if one value changes, the picture changes, or the signal is listed below it. Everything else stays in place.
+- **Pictures:** one value changes in a random recording with a random view. The test then measures in the finished image
+  whether the two curves are far enough apart to see it. If not, there has to be a line below that names the signal.
+  Everything else stays in place.
 - **Documentation:** all examples are tests, and the pictures in them are their results.
 
 There is also a fuzz test for the parser. It needs nightly Rust, so it isn't part of the workspace:

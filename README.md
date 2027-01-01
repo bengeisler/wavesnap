@@ -1,15 +1,59 @@
 # wavesnap
 
-wavesnap tests how a system behaves over time, for example a motor, a valve or a protocol.
+wavesnap tests how a system behaves over time, for example a motor, a valve or a protocol. It compares the data, and it shows
+you a picture of what has changed.
 
-A test runs the system cycle by cycle and records some of its signals. The first time, you look at the picture and accept
-it. After that, the test compares every new recording with the accepted one. If something has changed, it fails and draws
-both.
+## Why wavesnap
 
-Here, the brake of a servo axis opens before the motor holds the load. The accepted recording is red, the new one is
-green, and you can see how the axis sags:
+A vertical axis is switched on. Its brake must not open before the motor holds the load. Now somebody changes the code, and
+the brake opens 40 ms too early. Would your tests notice?
+
+**With assertions**, you only find what you have thought of. 100 ms later, the brake is open, the motor holds the load, and the
+position is almost right again. A test that only looks at the end passes.
+
+**A snapshot test** compares everything with an accepted result, so it does notice. But most tools show you text. Here, 64 of
+100 lines are different, and they look like this:
+
+```diff
+-Cycle { t: 52, state: SwitchedOn, brake_opens: false, torque: 13.0, position: 0.0 }
+-Cycle { t: 53, state: SwitchedOn, brake_opens: false, torque: 14.0, position: 0.0 }
++Cycle { t: 52, state: SwitchedOn, brake_opens: true, torque: 15.0, position: -0.02 }
++Cycle { t: 53, state: SwitchedOn, brake_opens: true, torque: 18.0, position: -0.03 }
+```
+
+Do you see what happens to the axis? It is easy to accept this without really reading it.
+
+**wavesnap** shows you the same change like this. What was accepted is red, and what is new is green:
 
 ![](examples/servo/changes/power_on.svg)
+
+The brake opens too early, the axis sags by 0.26 mm, and the motor catches it.
+
+### What makes it different
+
+Most snapshot tools compare what they show you, a text or an image. If you change how it looks, the tests fail, although the
+system does the same as before. And if you can't make out a change, you accept it without knowing.
+
+wavesnap keeps the two apart. It compares the recorded data, and the picture is only there for you. You can rely on two things:
+
+> **If only the picture changes, no test fails.** You can choose another view, a better title or another order at any time.
+>
+> **If the data changes, you always see it.** The change is drawn in the picture, and if it is too small to see, it is drawn
+> again, but larger. What can't be drawn is written below, such as another unit. This is also true for signals that you have
+> left out of the picture.
+
+So if you approve the picture, you approve the data. wavesnap's own tests check this: they change single values in random
+recordings, and then measure in the finished image whether you can see it.
+
+| | finds what you didn't think of | shows what has happened | can look different without failing |
+|---|---|---|---|
+| Assertions | no | no | – |
+| Snapshots of text | yes | hardly, if there are many values | no |
+| Comparing images | only what is visible | yes | no |
+| **wavesnap** | **yes** | **yes** | **yes** |
+
+If you test single values and not what happens over time, you don't need wavesnap. [`insta`](https://insta.rs) is a good choice
+for that.
 
 ## A test
 
@@ -40,17 +84,10 @@ fn keeps_the_water_warm() {
 The boiler itself is in the [documentation](https://docs.rs/wavesnap), where you can also read how to record something that
 isn't a struct.
 
-## Data and pictures
+## One recording, different pictures
 
-A computer compares data, but a person looks at a picture. wavesnap keeps the two apart, and this is the idea behind
-everything else:
-
-- **The recording is the data.** It alone decides whether a test passes. It is a text file, so you can also read its changes
-  in a pull request.
-- **The view is a picture of the data.** You choose the one that explains best what happens. It can never make a test fail.
-
-The boiler above is drawn as curves. This is the same recording as a table, with `View::of(Table::of(["heater"]))`. You don't
-see the temperature any more, but you can read how long the heater is on and off:
+You choose the picture that explains best what happens. The boiler above is drawn as curves. This is the same recording as a
+table, with `View::of(Table::of(["heater"]))`. Now you can read how long the heater is on and off:
 
 | @ \[s\] | for \[s\] | heater |
 |---|---|---|
@@ -64,18 +101,11 @@ see the temperature any more, but you can read how long the heater is on and off
 
 not shown: temperature
 
-For this to work, you have to be able to rely on the picture:
+Curves and the table belong to the same data, so you can switch between them without a new review. wavesnap also says what is
+missing in the picture, here the temperature. If it changes, the test fails all the same and says so.
 
-> If you approve the picture, you approve the data.
-
-So a view can't hide anything. What it leaves out is listed below the picture, here the temperature. If such a signal
-changes, the test fails all the same and says so. You can even write your own view: it only names the signals, and wavesnap
-fills in the values and marks what has changed.
-
-For you, this means:
-
-- **Record what matters, and leave out the rest.** Everything you record can make the test fail.
-- **Improve a picture whenever you like.** A better title or another order of the signals doesn't need a new review.
+There are also sequence diagrams, and you can write a view of your own. It can't show anything wrong, because it only names
+the signals. wavesnap fills in the values and marks what has changed.
 
 ## Other decisions
 

@@ -4,8 +4,14 @@
 //! picture and accept it. After that, the test compares every new recording with the accepted one. If
 //! something has changed, it fails and draws both, so you can see what is different and when.
 //!
-//! What you record decides whether the test passes. How you show it, such as the title or the order of the
-//! signals, never does.
+//! Most snapshot tools compare what they show you, a text or an image. wavesnap keeps the two apart: it compares
+//! the recorded data, and the picture is only there for you. So you can rely on two things:
+//!
+//! - **If only the picture changes, no test fails.** You can choose another view or a better title at any time.
+//! - **If the data changes, you always see it.** The change is drawn, enlarged if it is too small, or written below
+//!   the picture.
+//!
+//! So if you approve the picture, you approve the data.
 //!
 //! # Example
 //!
