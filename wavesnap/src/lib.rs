@@ -1,122 +1,102 @@
-//! Snapshot testing for what a system does over time.
+//! wavesnap tests how a system behaves over time, for example a motor, a valve or a protocol.
 //!
-//! A test records signals into a [`Recording`]. It is compared with an accepted snapshot; on a
-//! mismatch the test shows what changed, and `cargo wavesnap` lets you review and accept it.
+//! A test runs the system cycle by cycle and records some of its signals. The first time, you look at the
+//! picture and accept it. After that, the test compares every new recording with the accepted one. If
+//! something has changed, it fails and draws both, so you can see what is different and when.
 //!
-//! **The recording decides whether a test passes, a [`View`] only how it is shown.** So what you give
-//! the recorder can fail the test, and what you give the view can't.
+//! What you record decides whether the test passes. How you show it, such as the title or the order of the
+//! signals, never does.
 //!
 //! # Example
 //!
-//! A pump that starts at tick 3 and builds up pressure:
+//! A boiler keeps its water between 60 and 65 °C. The heater turns on when the water is too cold, and
+//! off when it is warm enough. This is the picture of the test below:
+//!
+#![cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__boiler.svg"))]
 //!
 //! ```
 //! use std::time::Duration;
-//! use wavesnap::{Recorder, Tick, Timebase, Value};
+//! use wavesnap::{Recorder, Timebase, View, assert_snapshot, sample};
 //!
-//! let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
-//! let on = rec.bool("pump.on");
-//! let pressure = rec.real("pump.pressure", 2); // 2 decimal places
-//! let state = rec.enumeration("pump.state", ["Idle", "Run"]);
-//!
-//! for t in 0..8 {
-//!     rec.tick(t);
-//!     let running = t >= 3;
-//!     rec.set(on, running);
-//!     rec.set(state, if running { "Run" } else { "Idle" });
-//!     rec.set(pressure, if running { 1.5 } else { 0.0 });
-//! }
-//! let recording = rec.finish();
-//!
-//! // Only changes are stored: `on` changed at tick 0 (to false) and tick 3 (to true).
-//! let on_trace = recording.trace(on.id());
-//! assert_eq!(on_trace.changes().len(), 2);
-//! assert_eq!(recording.value_at(on.id(), Tick(2)), &Value::Bool(false));
-//! assert_eq!(recording.value_at(on.id(), Tick(5)), &Value::Bool(true));
-//!
-//! // Reals are fixed point: 1.5 with 2 decimal places is stored as 150.
-//! assert_eq!(recording.value_at(pressure.id(), Tick(5)), &Value::Real(150));
-//!
-//! // The recording covers ticks 0..8.
-//! assert_eq!(recording.end(), Tick(8));
-//! ```
-//!
-//! # Concepts
-//!
-//! - **Time** is discrete: [`Tick`]s, starting at 0. A [`Timebase`] says what a tick means in
-//!   real time.
-//! - **Signals** have a name ([`SignalPath`], dots form groups), a [`Kind`], and if you like a
-//!   unit and a tolerance, bundled in a [`SignalDecl`].
-//! - **Values** ([`Value`]) are stored as change points only (sample-and-hold). Every signal
-//!   starts [`Value::Undefined`] at tick 0.
-//! - **Reals** are fixed-point numbers. Floats are rounded once, when recorded (half to even,
-//!   based on the exact binary value), so comparisons and files are exact and platform-independent.
-//! - A [`Recording`] is immutable and always **canonical**: the same signal history always has
-//!   exactly one representation. [`diff()`] compares two recordings the way a snapshot test does.
-//! - A [`View`] says how a recording is shown: as curves ([`Plot`]), as a [`Table`] with a row per
-//!   change, as a [`Sequence`] of messages, or by a [`Representation`] of your own.
-//!
-//! # Recording
-//!
-//! [`Recorder`] is the only way to build a recording from code. Misuse such as time going
-//! backwards panics, because it is a bug in the test. Two ways to feed it:
-//!
-//! - **Typed handles:** declare each signal, get a [`Signal`] handle, [`Recorder::set`] values.
-//! - **State structs:** describe once how a struct maps to signals, then sample it every tick with
-//!   [`Recorder::sample_with`]. The mapping lives in test code, production types stay untouched.
-//!   The [`sample!`] macro derives names from field names and kinds from field types:
-//!
-//! ```
-//! use wavesnap::{Recorder, Sampler, Timebase, sample};
-//!
-//! #[derive(Debug)]
-//! enum State { Idle, Run }
-//! struct Pump { on: bool, pressure: f64, state: State }
-//!
-//! fn sample_pump(s: &mut Sampler, p: &Pump) {
-//!     sample!(s, p => { on, pressure: prec(2).unit("bar").tolerance(0.05), state });
+//! struct Boiler {
+//!     heater: bool,
+//!     temperature: f64,
 //! }
 //!
-//! let mut rec = Recorder::new(Timebase::ticks());
-//! let mut pump = Pump { on: false, pressure: 0.0, state: State::Idle };
-//! for t in 0..10 {
-//!     rec.tick(t);
-//!     if t == 3 {
-//!         pump = Pump { on: true, pressure: 1.5, state: State::Run };
+//! impl Boiler {
+//!     /// One cycle of a second.
+//!     fn cycle(&mut self) {
+//!         if self.temperature < 60.0 {
+//!             self.heater = true;
+//!         } else if self.temperature > 65.0 {
+//!             self.heater = false;
+//!         }
+//!         self.temperature += if self.heater { 0.2 } else { -0.1 };
 //!     }
-//!     rec.sample_with("pump", &pump, sample_pump);
 //! }
-//! let recording = rec.finish();
-//! assert_eq!(recording.signals().len(), 3);
-//! ```
 //!
-//! # Snapshot tests
-//!
-//! [`assert_snapshot`] compares a recording with the accepted snapshot of that name, stored next
-//! to the test in `snapshots/<test file>__<name>.wave`:
-//!
-//! ```no_run
-//! use wavesnap::{Recorder, Timebase, View, assert_snapshot};
-//!
-//! let mut rec = Recorder::new(Timebase::ticks());
-//! let on = rec.bool("pump.on");
-//! for t in 0..8 {
+//! let mut boiler = Boiler { heater: false, temperature: 62.0 };
+//! let mut rec = Recorder::new(Timebase::cycles(Duration::from_secs(1)));
+//! for t in 0..180 {
+//!     boiler.cycle();
 //!     rec.tick(t);
-//!     rec.set(on, t >= 3);
+//!     rec.sample_with("", &boiler, |s, boiler| {
+//!         sample!(s, boiler => { heater, temperature: prec(1).unit("°C") });
+//!     });
 //! }
-//! assert_snapshot("startup", &rec.finish(), &View::default());
+//!
+//! let view = View::default().title("The heater keeps the water between 60 and 65 °C");
+//! assert_snapshot("boiler", &rec.finish(), &view);
 //! ```
 //!
-//! The first run fails and writes `startup.wave.new` for review. `cargo wavesnap review` shows
-//! each pending snapshot and accepts or rejects it (see the `cargo-wavesnap` crate);
-//! `WAVESNAP_UPDATE=always` accepts all instead. From then on, a difference fails the test with
-//! a drawing of the accepted and the new recording. Every accepted snapshot has a picture
-//! next to it (`startup.svg`, or `startup.md` for a table), and a failing one also writes a picture
-//! of the differences (`startup.diff.svg` or `startup.diff.html`).
+//! The [servo axis](https://github.com/bengeisler/wavesnap/tree/main/examples/servo) is a larger example.
+//! It goes through all of the topics below, and shows what the pictures look like when something goes
+//! wrong. The [small examples](examples) are timers, a PID controller, SPI and more.
 //!
-//! # Reading the internals
+//! # Record signals
 //!
-//! Crate-private parts (the builder that owns all recording invariants) are documented too:
+//! A [`Recorder`] collects what happens. [`tick`](Recorder::tick) says which cycle it is, and a
+//! [`Timebase`] how long a cycle takes. There are two ways to record a signal:
+//!
+//! - [`sample!`] reads the fields of a struct, as above. The struct itself doesn't have to know wavesnap.
+//! - If there is no struct, declare each signal, for example with [`Recorder::bool`], and
+//!   [`set`](Recorder::set) its values.
+//!
+//! Not everything that happens is a signal. This table helps you choose:
+//!
+//! | What happens | For example | Record it with |
+//! |---|---|---|
+//! | something has a value all the time | a temperature, a state, "fault is active" | a signal |
+//! | one participant sends something to another | a command and its answer | [`Recorder::message`] |
+//! | the system reports something once | "recipe loaded", an error code | [`Recorder::log`] |
+//!
+//! # Accept and compare
+//!
+//! [`assert_snapshot`] compares the recording with the accepted one, which is a text file next to the
+//! test. When you run a test for the first time, there is no such file yet, so the test fails. Look at the
+//! picture with `cargo wavesnap review`, accept it, and commit the files. When a later change makes the test
+//! fail, you review it in the same way: either it is a mistake, or you accept the new recording.
+//!
+//! `cargo wavesnap` is a program of its own, which you get with `cargo install cargo-wavesnap`.
+//!
+//! # Allow small differences
+//!
+//! Measured or calculated values may differ a little each time. With a
+//! [tolerance](Field::tolerance), the test only fails if a value is further away than that.
+//!
+//! # Choose how to show it
+//!
+//! Without further settings, wavesnap draws all signals as curves. A [`View`] changes that:
+//!
+//! - [`Plot`] draws curves. You can choose the signals, draw a setpoint into the plot of the actual value, and
+//!   measure the time between two events.
+//! - [`Table`] has a row for each change, which suits step sequences.
+//! - [`Sequence`] draws messages as arrows between the participants.
+//! - If none of them fits, write your own [`Representation`].
+//!
+//! # Work on wavesnap itself
+//!
+//! The private parts have documentation too. Build it with
 //! `cargo doc -p wavesnap --document-private-items --open`.
 #![warn(missing_docs)]
 
