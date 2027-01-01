@@ -319,7 +319,7 @@ const OF_SIGN = {
 /** Part of a recording: all its rows from one tick to another. */
 class Plot {
   /**
-   * `mode`: a function that tells the view, `Overlay`, `Unified` or `Split`. `onZoom` is called with whether only a
+   * `mode`: a function that tells the view, `Overlay`, `Stacked` or `Split`. `onZoom` is called with whether only a
    * part is shown.
    */
   constructor(recording, [from, to], columns, mode, onZoom) {
@@ -432,7 +432,7 @@ class Plot {
   rowsOf(track) {
     const isShown = ([from, to]) => from < this.all[1] && to > this.all[0];
     const isChanged = track.signals().some((signal) => signal.diff.some(isShown));
-    const signs = isChanged && track.old && track.new && (track.apart || this.mode() === "Unified") ? ["-", "+"] : null;
+    const signs = isChanged && track.old && track.new && (track.apart || this.mode() === "Stacked") ? ["-", "+"] : null;
     const sign = track.both ? " " : !track.old ? "+" : !track.new ? "-" : "both";
     return (signs ?? [sign]).map((sign) => {
       const axis = track.apart && sign === "+" ? 1 : 0;

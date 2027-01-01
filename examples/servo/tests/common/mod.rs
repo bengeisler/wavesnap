@@ -3,7 +3,8 @@ use std::time::Duration;
 use std::{env, fs};
 
 use servo::{Axis, Buttons, Setup, Step};
-use wavesnap::{Recorder, Recording, Sampler, Timebase, View, diff, render};
+use wavesnap::record::Sampler;
+use wavesnap::{Recorder, Recording, Timebase, View, diff, render};
 
 /// Samples an axis in these cycles, counted from the start of a step. The operator stops the axis when it has been in
 /// position for 200 ms.

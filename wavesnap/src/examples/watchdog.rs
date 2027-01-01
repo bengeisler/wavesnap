@@ -11,7 +11,7 @@
 //!
 //! ```
 //! use std::time::Duration;
-//! use wavesnap::{Recorder, Sequence, Timebase, View, assert_snapshot, sample};
+//! use wavesnap::{Recorder, SequenceDiagram, Timebase, View, assert_snapshot, sample};
 //!
 //! /// Cycles between two telegrams.
 //! const UPDATE: u64 = 4;
@@ -82,6 +82,6 @@
 //!     }
 //! }
 //!
-//! let view = View::of(Sequence::all()).title("Three missing telegrams stop the drive");
+//! let view = View::of(SequenceDiagram::all()).title("Three missing telegrams stop the drive");
 //! assert_snapshot("watchdog", &rec.finish(), &view);
 //! ```

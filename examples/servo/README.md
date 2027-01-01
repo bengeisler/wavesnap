@@ -90,7 +90,7 @@ s.nest_with("controller", &axis.controller, |s, controller| {
 
 ### Messages
 
-A message goes from one participant to another, and can have fields with values. `Sequence` draws messages as arrows, from top
+A message goes from one participant to another, and can have fields with values. `SequenceDiagram` draws messages as arrows, from top
 to bottom. Three options make them easier to read:
 
 - `explain` writes the meaning next to a value.
@@ -100,7 +100,7 @@ to bottom. Three options make them easier to read:
 Here the controller switches the drive on step by step, and the drive confirms each step:
 
 ```rust
-let sequence = Sequence::of(["plc", "drive"])
+let sequence = SequenceDiagram::of(["plc", "drive"])
     .explain("controlword.value", 0x06, "Shut down")
     .explain("controlword.value", 0x07, "Switch on")
     .explain("controlword.value", 0x0F, "Enable operation")

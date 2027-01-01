@@ -491,7 +491,9 @@ mod tests {
 
     use crate::diff::tests::pair;
     use crate::render::interactive;
-    use crate::{Edge, Plot, Radix, Recorder, Recording, Scale, Sequence, Table, Timebase, View};
+    use crate::{
+        Edge, Plot, Radix, Recorder, Recording, Scale, SequenceDiagram, Table, Timebase, View,
+    };
 
     fn parse(old: Option<&Recording>, new: &Recording, view: &View) -> Json {
         let text = interactive(old, new, view);
@@ -521,7 +523,7 @@ mod tests {
         let view = View::of(Plot::all().ruler("full", Edge::rise("on"), Edge::fall("on")))
             .title("A \"tank\"")
             .abbreviate("tank.level", "L")
-            .legend("0", "closed");
+            .explain("0", "closed");
         let json = parse(Some(&tank(2, 0.5)), &tank(4, 0.5), &view);
         assert_eq!(json["title"], "A \"tank\"");
         assert_eq!(
@@ -602,7 +604,7 @@ mod tests {
             }
             rec.finish()
         };
-        let view = View::of(Sequence::all())
+        let view = View::of(SequenceDiagram::all())
             .title("Opening")
             .abbreviate("valve", "V1");
         let json = parse(Some(&record(true)), &record(false), &view);
@@ -640,7 +642,7 @@ mod tests {
     proptest! {
         #[test]
         fn always_valid((old, new) in pair()) {
-            for view in [View::default(), View::of(Table::of(new.signals().iter().map(|s| s.path.as_str()))), View::of(Sequence::all())] {
+            for view in [View::default(), View::of(Table::of(new.signals().iter().map(|s| s.path.as_str()))), View::of(SequenceDiagram::all())] {
                 parse(Some(&old), &new, &view);
                 parse(None, &new, &view);
             }

@@ -16,7 +16,7 @@ pub const MAX_PREC: u8 = 9;
 /// is in the group `pump.motor`, which is in the group `pump`. The elements of a list have numbers, such as `valves.0`.
 ///
 /// ```
-/// use wavesnap::{PathError, SignalPath};
+/// use wavesnap::data::{PathError, SignalPath};
 ///
 /// let path = SignalPath::new("pump.motor.on")?;
 /// assert_eq!(path.segments().collect::<Vec<_>>(), ["pump", "motor", "on"]);
@@ -131,10 +131,11 @@ impl std::error::Error for PathError {}
 /// | `Real` | `Value::Real` (fixed point) | [`Recorder::real`](crate::Recorder::real) |
 /// | `Text` | `Value::Text` | [`Recorder::text`](crate::Recorder::text) |
 ///
-/// Each of them can also be [undefined](crate::Value::Undefined).
+/// Each of them can also be [undefined](crate::data::Value::Undefined).
 ///
 /// ```
-/// use wavesnap::{Kind, Recorder, Timebase};
+/// use wavesnap::data::Kind;
+/// use wavesnap::{Recorder, Timebase};
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// let level = rec.int::<u8>("tank.level");
@@ -345,12 +346,12 @@ impl Tolerance {
 /// [`Recording::signals`](crate::Recording::signals) or [`Recording::decl`](crate::Recording::decl).
 ///
 /// ```
-/// use wavesnap::{Kind, SignalDecl, SignalPath};
+/// use wavesnap::data::{Kind, SignalDecl, SignalPath};
 ///
 /// let decl = SignalDecl::new(SignalPath::new("pump.on")?, Kind::Bool);
 /// assert_eq!(decl.path.as_str(), "pump.on");
 /// assert!(decl.unit.is_none() && decl.tolerance.is_zero());
-/// # Ok::<(), wavesnap::PathError>(())
+/// # Ok::<(), wavesnap::data::PathError>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -410,7 +411,7 @@ impl SignalDecl {
     /// assert_eq!(w.decl(id).format_value(w.value_at(id, Tick(0))), "1.50");
     /// ```
     #[must_use]
-    pub fn format_value(&self, value: &crate::Value) -> String {
+    pub fn format_value(&self, value: &crate::data::Value) -> String {
         if self.kind.validate().is_err() || value.check_fits(&self.kind).is_err() {
             return format!("{value:?}");
         }
@@ -419,7 +420,7 @@ impl SignalDecl {
 }
 
 /// Stands for a signal in a recording, so that you can ask for its values. You get it from
-/// [`Signal::id`](crate::Signal::id) or [`Recording::lookup`](crate::Recording::lookup). It is only valid for this
+/// [`Signal::id`](crate::record::Signal::id) or [`Recording::lookup`](crate::Recording::lookup). It is only valid for this
 /// recording.
 ///
 /// ```

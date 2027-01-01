@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use wavesnap::format::Snapshot;
-use wavesnap::{Recorder, Sequence, Timebase, View, assert_snapshot};
+use wavesnap::{Recorder, SequenceDiagram, Timebase, View, assert_snapshot};
 
 /// A fresh directory per test, removed on drop.
 struct TempDir(PathBuf);
@@ -231,7 +231,7 @@ fn tests_of_a_project() {
     if is_before {
         let mut rec = Recorder::new(Timebase::ticks());
         rec.message("plc", "valve", "open");
-        assert_snapshot("dropped", &rec.finish(), &View::of(Sequence::all()));
+        assert_snapshot("dropped", &rec.finish(), &View::of(SequenceDiagram::all()));
         assert_snapshot("old_name", &pump(4, 0.0, 1.0), &view);
     } else {
         assert_snapshot("new_name", &pump(4, 0.0, 1.0), &view);

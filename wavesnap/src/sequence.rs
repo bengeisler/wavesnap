@@ -1,4 +1,4 @@
-//! [`Sequence`]: a representation with an arrow per message.
+//! [`SequenceDiagram`]: a representation with an arrow per message.
 
 use std::fmt;
 
@@ -16,7 +16,7 @@ use crate::view::one_line;
 ///
 /// ```
 /// use std::time::Duration;
-/// use wavesnap::{Recorder, Sequence, Timebase, View, assert_snapshot};
+/// use wavesnap::{Recorder, SequenceDiagram, Timebase, View, assert_snapshot};
 ///
 /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
 /// rec.tick(30);
@@ -29,7 +29,7 @@ use crate::view::one_line;
 /// rec.message("valve", "plc", "opened");
 /// rec.tick(100);
 ///
-/// let view = View::of(Sequence::of(["plc", "valve"]));
+/// let view = View::of(SequenceDiagram::of(["plc", "valve"]));
 /// assert_snapshot("sequence", &rec.finish(), &view);
 /// ```
 ///
@@ -54,7 +54,7 @@ use crate::view::one_line;
 ///
 /// The test panics if you name a participant that never sends or receives a message.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Sequence {
+pub struct SequenceDiagram {
     /// In order; `None`: all.
     participants: Option<Vec<Box<str>>>,
     explanations: Vec<Explanation>,
@@ -76,7 +76,7 @@ struct Explanation {
     text: Box<str>,
 }
 
-impl Sequence {
+impl SequenceDiagram {
     /// Shows all participants, in the order in which they first appear.
     #[must_use]
     pub fn all() -> Self {
@@ -104,7 +104,7 @@ impl Sequence {
     #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__explain.svg"))]
     ///
     /// ```
-    /// use wavesnap::{Recorder, Sequence, Timebase, View, assert_snapshot};
+    /// use wavesnap::{Recorder, SequenceDiagram, Timebase, View, assert_snapshot};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// rec.message("plc", "drive", "start");
@@ -113,7 +113,7 @@ impl Sequence {
     ///     s.field("reason", *reason);
     /// });
     ///
-    /// let sequence = Sequence::all().explain("refused.reason", 7, "The guard door is open");
+    /// let sequence = SequenceDiagram::all().explain("refused.reason", 7, "The guard door is open");
     /// assert_snapshot("explain", &rec.finish(), &View::of(sequence));
     /// ```
     ///
@@ -141,7 +141,7 @@ impl Sequence {
     ///
     /// ```
     /// use std::time::Duration;
-    /// use wavesnap::{Recorder, Sequence, Timebase, View, assert_snapshot};
+    /// use wavesnap::{Recorder, SequenceDiagram, Timebase, View, assert_snapshot};
     ///
     /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
     /// rec.message("plc", "safety", "request");
@@ -150,7 +150,7 @@ impl Sequence {
     /// rec.tick(13);
     /// rec.message("safety", "plc", "granted");
     ///
-    /// let sequence = Sequence::all().ruler("response", "request", "granted");
+    /// let sequence = SequenceDiagram::all().ruler("response", "request", "granted");
     /// assert_snapshot("response", &rec.finish(), &View::of(sequence));
     /// ```
     ///
@@ -222,7 +222,7 @@ impl Sequence {
     }
 }
 
-impl Representation for Sequence {
+impl Representation for SequenceDiagram {
     fn output(&self) -> Output {
         Output::Drawing
     }

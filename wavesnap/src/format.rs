@@ -234,7 +234,8 @@ impl fmt::Display for Snapshot {
 ///
 /// ```
 /// use wavesnap::format::Snapshot;
-/// use wavesnap::{Tick, Value};
+/// use wavesnap::data::Value;
+/// use wavesnap::Tick;
 ///
 /// let text = "\
 /// ---

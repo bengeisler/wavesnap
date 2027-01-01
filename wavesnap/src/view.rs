@@ -74,7 +74,7 @@ pub enum Interpolation {
 ///
 /// let view = View::of(Plot::of(["button", "lamp"]))
 ///     .title("Each press of the button switches the lamp")
-///     .legend("lamp", "the one above the door");
+///     .explain("lamp", "the one above the door");
 /// assert_snapshot("view", &rec.finish(), &view);
 /// ```
 #[derive(Debug, Clone)]
@@ -97,7 +97,7 @@ impl Default for View {
 
 impl View {
     /// Shows a recording as `representation` says: a [`Plot`], a [`Table`](crate::Table), a
-    /// [`Sequence`](crate::Sequence), or one of your own.
+    /// [`SequenceDiagram`](crate::SequenceDiagram), or one of your own.
     #[must_use]
     pub fn of(representation: impl Representation + 'static) -> Self {
         Self {
@@ -131,7 +131,7 @@ impl View {
     /// If `term` or `text` contains a line break or another control character.
     #[must_use]
     #[track_caller]
-    pub fn legend(mut self, term: &str, text: &str) -> Self {
+    pub fn explain(mut self, term: &str, text: &str) -> Self {
         let entry = (one_line("legend", term), one_line("legend", text));
         self.legend.push(entry);
         self
@@ -728,7 +728,7 @@ mod tests {
             }
         }
         let check = |output, draw: Draw| View::of(Custom(output, draw)).check(&recording());
-        let text = |draw| check(Output::Text, draw);
+        let text = |draw| check(Output::Table, draw);
         let drawing = |draw| check(Output::Drawing, draw);
         let missing = Err("there is no signal `nope`".to_owned());
         assert_eq!(text(|row| row.value("nope")), missing);
@@ -872,7 +872,7 @@ mod tests {
             "radix needs an int signal, `ramp.up` is real"
         );
         assert_eq!(
-            error(View::of(crate::Sequence::of(["plc", "pump"]))),
+            error(View::of(crate::SequenceDiagram::of(["plc", "pump"]))),
             "there is no message from or to `pump`"
         );
     }

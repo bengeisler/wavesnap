@@ -76,7 +76,7 @@ fn view() -> View {
     View::of(plot)
         .title("A pump starts and builds up pressure")
         .radix("plc.status", Radix::Hex)
-        .legend("plc.status", "bit 0: ready, bit 15: running")
+        .explain("plc.status", "bit 0: ready, bit 15: running")
 }
 
 fn main() {

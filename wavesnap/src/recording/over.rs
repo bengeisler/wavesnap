@@ -776,9 +776,10 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::diff::{Change, Note};
     use crate::format::Snapshot;
     use crate::render::{TermOptions, document_diff, interactive, terminal_diff};
-    use crate::{Change, Note, Recorder, Table, View, diff};
+    use crate::{Recorder, Table, View, diff};
 
     /// Points with a position and values: a real with one decimal, and a number that is no number on a line.
     type Points = Vec<(i64, i64, u8)>;
@@ -841,13 +842,13 @@ mod tests {
         let d = diff(&old, &new);
         assert!(d.signals.is_empty() && d.end.is_none());
         let over = SignalPath::new("x").unwrap();
-        let (removed, added) = (0, 1);
+        let (missing, extra) = (0, 1);
         assert_eq!(
             d.notes,
             [Note::Points {
                 over,
-                removed,
-                added
+                missing,
+                extra
             }]
         );
     }
@@ -1112,8 +1113,8 @@ mod tests {
             matches!(
                 &d.notes[..],
                 [Note::Over {
-                    old: None,
-                    new: Some(_)
+                    expected: None,
+                    actual: Some(_)
                 }]
             ),
             "{d:?}"

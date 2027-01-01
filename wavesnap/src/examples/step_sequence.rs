@@ -22,14 +22,14 @@
 //! }
 //!
 //! /// The outputs follow from the step.
-//! struct Sequence {
+//! struct SequenceDiagram {
 //!     step: Step,
 //!     inlet: bool,
 //!     heater: bool,
 //!     outlet: bool,
 //! }
 //!
-//! impl Sequence {
+//! impl SequenceDiagram {
 //!     /// One cycle.
 //!     fn call(&mut self, start: bool, level: f64, temp: f64) {
 //!         self.step = match self.step {
@@ -45,7 +45,7 @@
 //!     }
 //! }
 //!
-//! let mut sequence = Sequence { step: Step::Idle, inlet: false, heater: false, outlet: false };
+//! let mut sequence = SequenceDiagram { step: Step::Idle, inlet: false, heater: false, outlet: false };
 //! // The tank: level in liters, temperature in °C.
 //! let (mut level, mut temp) = (0.0, 20.0);
 //! let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(100)));
@@ -70,4 +70,4 @@
 //! ```
 //!
 //! The test also records the level and the temperature. To see them as curves, use a [`Plot`](crate::Plot). For a table with
-//! other columns, write your own [`Representation`](crate::Representation).
+//! other columns, write your own [`Representation`](crate::representation::Representation).

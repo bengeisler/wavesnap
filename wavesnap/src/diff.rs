@@ -1,4 +1,7 @@
-//! Comparing two recordings: [`diff`]. The rules are documented on [`diff`].
+//! The result of comparing two recordings with [`diff`](crate::diff()).
+//!
+//! Two words say on which side something is: what is [missing](Change::Missing) is only in the expected recording, and what is
+//! [extra](Change::Extra) is only in the actual one.
 
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
@@ -10,7 +13,8 @@ use crate::signal::{Kind, SignalDecl, SignalId, SignalPath, Tolerance};
 use crate::time::{Tick, Timebase};
 use crate::value::{UNDEFINED, Value};
 
-/// Compares an accepted recording (`old`) with a new one. [`assert_snapshot`](crate::assert_snapshot) does this for you,
+/// Compares a recording (`actual`) with the one that it should be like (`expected`). In a snapshot test, this is the accepted
+/// one, and the other one is new. [`assert_snapshot`](crate::assert_snapshot) does this for you,
 /// so you only need it to draw or check something yourself.
 ///
 /// # What counts as a difference
@@ -20,7 +24,7 @@ use crate::value::{UNDEFINED, Value};
 /// | a signal has other values | [`Change::Changed`], with the [`spans`](Change::Changed::spans) in which they differ |
 /// | a signal has another type (`u8` and `u16`, or 2 and 3 decimal places) | [`Change::Changed`] with [`kind`](Change::Changed::kind) |
 /// | a signal has another unit | [`Change::Changed`] with [`unit`](Change::Changed::unit) |
-/// | a signal is only in one of the recordings | [`Change::Added`], [`Change::Removed`] |
+/// | a signal is only in one of the recordings | [`Change::Missing`], [`Change::Extra`] |
 /// | one recording is longer | [`Diff::end`] |
 /// | a message is missing, was sent at another time, or has other values | [`Diff::messages`] |
 /// | a field of a message has another type or unit | [`Diff::fields`] |
@@ -30,7 +34,7 @@ use crate::value::{UNDEFINED, Value};
 ///
 /// # What doesn't count
 ///
-/// - Numbers that are within their tolerance. The tolerance of the `new` recording counts, because it comes from the test.
+/// - Numbers that are within their tolerance. The tolerance of `actual` counts, because it comes from the test.
 /// - Values that are within the [tolerance along the axis](crate::Recorder::over).
 /// - The order of the signals, states that never occur, and the tolerances themselves.
 /// - Everything that belongs to the [`View`](crate::View).
@@ -49,7 +53,8 @@ use crate::value::{UNDEFINED, Value};
 /// # Example
 ///
 /// ```
-/// use wavesnap::{Change, Recorder, Tick, Timebase, diff};
+/// use wavesnap::diff::Change;
+/// use wavesnap::{Recorder, Tick, Timebase, diff};
 ///
 /// fn record(start: u64) -> wavesnap::Recording {
 ///     let mut rec = Recorder::new(Timebase::ticks());
@@ -73,42 +78,42 @@ use crate::value::{UNDEFINED, Value};
 /// assert_eq!(*spans, [Tick(3)..Tick(5)]);
 /// ```
 #[must_use]
-pub fn diff(old: &Recording, new: &Recording) -> Diff {
-    let (old, new) = align_points(old, new);
-    let (old, new) = (&*old, &*new);
-    let reach = Reach::new(old, new);
-    let old_ids = ids_by_path(old);
-    let new_ids = ids_by_path(new);
-    let limit = old.end().min(new.end());
+pub fn diff(expected: &Recording, actual: &Recording) -> Diff {
+    let (expected, actual) = align_points(expected, actual);
+    let (expected, actual) = (&*expected, &*actual);
+    let reach = Reach::new(expected, actual);
+    let old_ids = ids_by_path(expected);
+    let new_ids = ids_by_path(actual);
+    let limit = expected.end().min(actual.end());
 
-    // Removed signals keep their old position: each goes right after the last preceding old
-    // signal that still exists (slot = that signal's new index + 1; slot 0 = before all).
-    let mut removed: Vec<Vec<SignalDiff>> = vec![Vec::new(); new.signals().len() + 1];
+    // Missing signals keep their position: each goes right after the last preceding expected
+    // signal that still exists (slot = that signal's actual index + 1; slot 0 = before all).
+    let mut removed: Vec<Vec<SignalDiff>> = vec![Vec::new(); actual.signals().len() + 1];
     let mut slot = 0;
-    for decl in old.signals() {
+    for decl in expected.signals() {
         match new_ids.get(decl.path.as_str()) {
             Some(id) => slot = id.index() + 1,
             None => removed[slot].push(SignalDiff {
                 path: decl.path.clone(),
-                change: Change::Removed,
+                change: Change::Missing,
             }),
         }
     }
 
     let mut signals = std::mem::take(&mut removed[0]);
-    for new_id in new.ids() {
-        let nd = new.decl(new_id);
+    for new_id in actual.ids() {
+        let nd = actual.decl(new_id);
         match old_ids.get(nd.path.as_str()) {
             None => signals.push(SignalDiff {
                 path: nd.path.clone(),
-                change: Change::Added,
+                change: Change::Extra,
             }),
             Some(&old_id) => {
-                let od = old.decl(old_id);
+                let od = expected.decl(old_id);
                 let (kind, unit) = declaration(od, nd);
-                let traces = (old.trace(old_id), new.trace(new_id));
+                let traces = (expected.trace(old_id), actual.trace(new_id));
                 // The tolerance of the position itself has decided already which points belong together.
-                let reach = reach.as_ref().filter(|_| new.over() != Some(new_id));
+                let reach = reach.as_ref().filter(|_| actual.over() != Some(new_id));
                 let reach = reach.map(|reach| (reach, old_id));
                 let spans = spans(traces.0, od, traces.1, nd, &nd.tolerance, reach, limit);
                 if kind.is_some() || unit.is_some() || !spans.is_empty() {
@@ -123,62 +128,62 @@ pub fn diff(old: &Recording, new: &Recording) -> Diff {
     }
 
     let mut notes = Vec::new();
-    if old.timebase() != new.timebase() {
+    if expected.timebase() != actual.timebase() {
         notes.push(Note::Timebase {
-            old: old.timebase(),
-            new: new.timebase(),
+            expected: expected.timebase(),
+            actual: actual.timebase(),
         });
     }
     let over = |w: &Recording| w.over().map(|id| w.decl(id).path.clone());
-    if over(old) != over(new) {
+    if over(expected) != over(actual) {
         notes.push(Note::Over {
-            old: over(old),
-            new: over(new),
+            expected: over(expected),
+            actual: over(actual),
         });
     }
-    let (removed, added) = (new.missing_points(), old.missing_points());
-    if let Some(over) = over(new).filter(|_| removed + added > 0) {
+    let (missing, extra) = (actual.missing_points(), expected.missing_points());
+    if let Some(over) = over(actual).filter(|_| missing + extra > 0) {
         notes.push(Note::Points {
             over,
-            removed,
-            added,
+            missing,
+            extra,
         });
     }
-    let log: Vec<LogDiff> = (log_pairs(old, new).into_iter())
+    let log: Vec<LogDiff> = (log_pairs(expected, actual).into_iter())
         .filter_map(|pair| match pair {
-            Pair::Gone(i) => Some(LogDiff::Removed(i)),
-            Pair::New(j) => Some(LogDiff::Added(j)),
+            Pair::Gone(i) => Some(LogDiff::Missing(i)),
+            Pair::New(j) => Some(LogDiff::Extra(j)),
             Pair::Both(old_at, new_at) => {
-                let moved = old.log()[old_at].tick != new.log()[new_at].tick;
+                let moved = expected.log()[old_at].tick != actual.log()[new_at].tick;
                 moved.then_some(LogDiff::Moved {
-                    old: old_at,
-                    new: new_at,
+                    expected: old_at,
+                    actual: new_at,
                 })
             }
         })
         .collect();
-    if log.is_empty() && old.log() != new.log() {
+    if log.is_empty() && expected.log() != actual.log() {
         notes.push(Note::LogOrder);
     }
-    let messages = messages(old, new);
+    let messages = messages(expected, actual);
     let order =
         |w: &Recording| -> Vec<usize> { w.messages().iter().map(|m| m.log_before).collect() };
-    let same_log = old.log() == new.log();
-    if same_log && messages.is_empty() && order(old) != order(new) {
+    let same_log = expected.log() == actual.log();
+    if same_log && messages.is_empty() && order(expected) != order(actual) {
         notes.push(Note::EventOrder);
     }
     Diff {
         signals,
         messages,
-        fields: declared(old.fields(), new.fields()),
-        end: (old.end() != new.end()).then_some((old.end(), new.end())),
+        fields: declared(expected.fields(), actual.fields()),
+        end: (expected.end() != actual.end()).then_some((expected.end(), actual.end())),
         log,
         notes,
     }
 }
 
 /// How the declarations of fields differ. Their values belong to the messages.
-fn declared(old: &[SignalDecl], new: &[SignalDecl]) -> Vec<SignalDiff> {
+fn declared(expected: &[SignalDecl], actual: &[SignalDecl]) -> Vec<SignalDiff> {
     let find = |decls: &[SignalDecl], path: &SignalPath| decls.iter().position(|d| d.path == *path);
     let only = |decls: &[SignalDecl], others: &[SignalDecl], change: &Change| -> Vec<SignalDiff> {
         (decls.iter().filter(|d| find(others, &d.path).is_none()))
@@ -188,10 +193,10 @@ fn declared(old: &[SignalDecl], new: &[SignalDecl]) -> Vec<SignalDiff> {
             })
             .collect()
     };
-    let mut fields = only(old, new, &Change::Removed);
-    fields.extend(only(new, old, &Change::Added));
-    for nd in new {
-        let Some(od) = find(old, &nd.path).map(|i| &old[i]) else {
+    let mut fields = only(expected, actual, &Change::Missing);
+    fields.extend(only(actual, expected, &Change::Extra));
+    for nd in actual {
+        let Some(od) = find(expected, &nd.path).map(|i| &expected[i]) else {
             continue;
         };
         let (kind, unit) = declaration(od, nd);
@@ -206,7 +211,7 @@ fn declared(old: &[SignalDecl], new: &[SignalDecl]) -> Vec<SignalDiff> {
     fields
 }
 
-/// `(old, new)` of kind and unit, where they differ.
+/// `(expected, actual)` of kind and unit, where they differ.
 #[allow(clippy::type_complexity, reason = "as in `Change`")]
 fn declaration(
     od: &SignalDecl,
@@ -221,13 +226,13 @@ fn declaration(
 }
 
 /// The messages that differ.
-fn messages(old: &Recording, new: &Recording) -> Vec<MessageDiff> {
+fn messages(expected: &Recording, actual: &Recording) -> Vec<MessageDiff> {
     type Fields<'a> = Vec<(&'a SignalDecl, &'a Value)>;
-    let old_fields: Vec<Fields> = (0..old.messages().len())
-        .map(|i| old.message_fields(i))
+    let old_fields: Vec<Fields> = (0..expected.messages().len())
+        .map(|i| expected.message_fields(i))
         .collect();
-    let new_fields: Vec<Fields> = (0..new.messages().len())
-        .map(|i| new.message_fields(i))
+    let new_fields: Vec<Fields> = (0..actual.messages().len())
+        .map(|i| actual.message_fields(i))
         .collect();
     // The names of the fields that differ, and how many don't.
     let compare = |i: usize, j: usize| -> (Vec<Box<str>>, usize) {
@@ -250,7 +255,7 @@ fn messages(old: &Recording, new: &Recording) -> Vec<MessageDiff> {
         (differ, equal)
     };
     let who = |m: &Message| (m.from.clone(), m.to.clone(), m.name.clone());
-    let (a, b) = (old.messages(), new.messages());
+    let (a, b) = (expected.messages(), actual.messages());
     // What is equal at the start needs no matching.
     let same = |i: usize, j: usize| {
         a[i].tick == b[j].tick && who(&a[i]) == who(&b[j]) && compare(i, j).0.is_empty()
@@ -288,16 +293,18 @@ fn messages(old: &Recording, new: &Recording) -> Vec<MessageDiff> {
     pairs
         .into_iter()
         .filter_map(|pair| match pair {
-            Pair::Gone(i) => Some(MessageDiff::Removed(i + start)),
-            Pair::New(j) => Some(MessageDiff::Added(j + start)),
+            Pair::Gone(i) => Some(MessageDiff::Missing(i + start)),
+            Pair::New(j) => Some(MessageDiff::Extra(j + start)),
             Pair::Both(i, j) => {
-                let (old, new) = (i + start, j + start);
-                let fields = compare(old, new).0;
-                (!fields.is_empty() || a[old].tick != b[new].tick).then_some(MessageDiff::Changed {
-                    old,
-                    new,
-                    fields,
-                })
+                let (expected, actual) = (i + start, j + start);
+                let fields = compare(expected, actual).0;
+                (!fields.is_empty() || a[expected].tick != b[actual].tick).then_some(
+                    MessageDiff::Changed {
+                        expected,
+                        actual,
+                        fields,
+                    },
+                )
             }
         })
         .collect()
@@ -310,12 +317,12 @@ pub(crate) fn field_tolerance(decl: &SignalDecl, index: usize) -> i64 {
 
 /// Where the values of a number differ at all, even if the tolerance allows it.
 pub(crate) fn deviations(
-    old: (&Recording, SignalId),
-    new: (&Recording, SignalId),
+    expected: (&Recording, SignalId),
+    actual: (&Recording, SignalId),
 ) -> Vec<Range<Tick>> {
-    let limit = old.0.end().min(new.0.end());
-    let (od, nd) = (old.0.decl(old.1), new.0.decl(new.1));
-    let traces = (old.0.trace(old.1), new.0.trace(new.1));
+    let limit = expected.0.end().min(actual.0.end());
+    let (od, nd) = (expected.0.decl(expected.1), actual.0.decl(actual.1));
+    let traces = (expected.0.trace(expected.1), actual.0.trace(actual.1));
     spans(
         traces.0,
         od,
@@ -335,8 +342,8 @@ pub(crate) fn field_name(decl: &SignalDecl) -> &str {
 
 /// Which log entries of two recordings belong together, in the order of their ticks: first those that are the
 /// same, then of what is left, those with the same text in their order.
-pub(crate) fn log_pairs(old: &Recording, new: &Recording) -> Vec<Pair> {
-    let (a, b) = (old.log(), new.log());
+pub(crate) fn log_pairs(expected: &Recording, actual: &Recording) -> Vec<Pair> {
+    let (a, b) = (expected.log(), actual.log());
     // Few are left, however long the logs are.
     let mut free: HashMap<&LogEntry, VecDeque<usize>> = HashMap::new();
     for (j, entry) in b.iter().enumerate() {
@@ -372,13 +379,13 @@ pub(crate) fn log_pairs(old: &Recording, new: &Recording) -> Vec<Pair> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Diff {
-    /// The signals that differ, in the order of the new recording.
+    /// The signals that differ, in the order of the actual recording.
     pub signals: Vec<SignalDiff>,
     /// The messages that differ.
     pub messages: Vec<MessageDiff>,
     /// The fields of messages that have another type or unit, or that are only in one of the recordings.
     pub fields: Vec<SignalDiff>,
-    /// The ends of the accepted and the new recording, if they differ.
+    /// The ends of the expected and the actual recording, if they differ.
     pub end: Option<(Tick, Tick)>,
     /// Log entries that differ, in the order of their ticks. If they only changed their order within a tick, that is a
     /// [`Note::LogOrder`].
@@ -397,15 +404,15 @@ impl Diff {
     /// let level = rec.real("tank.level", 2);
     /// rec.tolerance(level, 0.05);
     /// rec.set(level, 1.00);
-    /// let old = rec.finish();
+    /// let expected = rec.finish();
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let level = rec.real("tank.level", 2);
     /// rec.tolerance(level, 0.05);
     /// rec.set(level, 1.04); // within tolerance
-    /// let new = rec.finish();
+    /// let actual = rec.finish();
     ///
-    /// assert!(diff(&old, &new).is_empty());
+    /// assert!(diff(&expected, &actual).is_empty());
     /// ```
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -431,40 +438,42 @@ pub struct SignalDiff {
 /// What changed about a signal.
 ///
 /// ```
-/// use wavesnap::{Change, Kind, Recorder, Timebase, diff};
+/// use wavesnap::data::Kind;
+/// use wavesnap::diff::Change;
+/// use wavesnap::{Recorder, Timebase, diff};
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// let level = rec.int::<u8>("level");
 /// rec.set(level, 7);
-/// let old = rec.finish();
+/// let expected = rec.finish();
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// let level = rec.int::<u16>("level"); // wider, same value
 /// rec.set(level, 7);
 /// rec.bool("on");
-/// let new = rec.finish();
+/// let actual = rec.finish();
 ///
-/// let d = diff(&old, &new);
+/// let d = diff(&expected, &actual);
 /// let [level, on] = d.signals.as_slice() else { panic!() };
 /// let Change::Changed { kind, spans, .. } = &level.change else { panic!() };
 /// let u = |bits| Kind::Int { signed: false, bits };
 /// assert_eq!(*kind, Some((u(8), u(16))));
 /// assert!(spans.is_empty());
-/// assert_eq!((on.path.as_str(), &on.change), ("on", &Change::Added));
+/// assert_eq!((on.path.as_str(), &on.change), ("on", &Change::Extra));
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Change {
     /// The signal is only in the new recording.
-    Added,
+    Extra,
     /// The signal is only in the accepted recording.
-    Removed,
+    Missing,
     /// The signal is in both, with another type, unit or other values.
     #[non_exhaustive]
     Changed {
-        /// The accepted and the new type, if they differ.
+        /// The expected and the actual type, if they differ.
         kind: Option<(Kind, Kind)>,
-        /// The accepted and the new unit, if they differ.
+        /// The expected and the actual unit, if they differ.
         #[allow(clippy::type_complexity, reason = "a pair of optional texts")]
         unit: Option<(Option<Box<str>>, Option<Box<str>>)>,
         /// When the values differ.
@@ -476,17 +485,17 @@ pub enum Change {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MessageDiff {
-    /// Only in the old recording, at this position.
-    Removed(usize),
-    /// Only in the new recording, at this position.
-    Added(usize),
+    /// Only in the expected recording, at this position.
+    Missing(usize),
+    /// Only in the actual recording, at this position.
+    Extra(usize),
     /// In both, at another tick or with other fields.
     #[non_exhaustive]
     Changed {
-        /// The position in the old recording.
-        old: usize,
-        /// The position in the new recording.
-        new: usize,
+        /// The position in the expected recording.
+        expected: usize,
+        /// The position in the actual recording.
+        actual: usize,
         /// The fields whose values differ, or that only one of them has.
         fields: Vec<Box<str>>,
     },
@@ -496,17 +505,17 @@ pub enum MessageDiff {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LogDiff {
-    /// Only in the old recording, at this position.
-    Removed(usize),
-    /// Only in the new recording, at this position.
-    Added(usize),
+    /// Only in the expected recording, at this position.
+    Missing(usize),
+    /// Only in the actual recording, at this position.
+    Extra(usize),
     /// In both, at another tick.
     #[non_exhaustive]
     Moved {
-        /// The position in the old recording.
-        old: usize,
-        /// The position in the new recording.
-        new: usize,
+        /// The position in the expected recording.
+        expected: usize,
+        /// The position in the actual recording.
+        actual: usize,
     },
 }
 
@@ -517,18 +526,18 @@ pub enum Note {
     /// The timebase changed.
     #[non_exhaustive]
     Timebase {
-        /// Before.
-        old: Timebase,
-        /// After.
-        new: Timebase,
+        /// The expected one.
+        expected: Timebase,
+        /// The actual one.
+        actual: Timebase,
     },
     /// They were recorded [over](crate::Recorder::over) something else. `None` stands for the time.
     #[non_exhaustive]
     Over {
-        /// Before.
-        old: Option<SignalPath>,
-        /// After.
-        new: Option<SignalPath>,
+        /// The expected one.
+        expected: Option<SignalPath>,
+        /// The actual one.
+        actual: Option<SignalPath>,
     },
     /// Recorded [over](crate::Recorder::over) the same signal, but not at the same points. Points after the end of a
     /// recording aren't among them, see [`Diff::end`].
@@ -536,10 +545,10 @@ pub enum Note {
     Points {
         /// The signal.
         over: SignalPath,
-        /// How many points only the old recording has.
-        removed: usize,
-        /// How many points only the new recording has.
-        added: usize,
+        /// How many points only the expected recording has.
+        missing: usize,
+        /// How many points only the actual recording has.
+        extra: usize,
     },
     /// The same log entries, in another order within a tick.
     LogOrder,
@@ -552,23 +561,23 @@ fn ids_by_path(w: &Recording) -> HashMap<&str, SignalId> {
 }
 
 /// Kinds are the same if equal, ignoring enum label lists.
-fn same_kind(old: &Kind, new: &Kind) -> bool {
-    matches!((old, new), (Kind::Enum { .. }, Kind::Enum { .. })) || old == new
+fn same_kind(expected: &Kind, actual: &Kind) -> bool {
+    matches!((expected, actual), (Kind::Enum { .. }, Kind::Enum { .. })) || expected == actual
 }
 
 /// Merges the change points of both traces and of the tolerance, and collects the stretches before `limit`
 /// where the values differ by more. Between two consecutive change points all three are constant, so one
 /// comparison per stretch suffices. With a tolerance along the axis, its points are change points as well.
 fn spans(
-    old: &Trace,
+    expected: &Trace,
     od: &SignalDecl,
-    new: &Trace,
+    actual: &Trace,
     nd: &SignalDecl,
     tolerance: &Tolerance,
     reach: Option<(&Reach, SignalId)>,
     limit: Tick,
 ) -> Vec<Range<Tick>> {
-    let (old_changes, new_changes) = (old.changes(), new.changes());
+    let (old_changes, new_changes) = (expected.changes(), actual.changes());
     let (mut oi, mut ni, mut ti) = (0, 0, 0);
     let mut allowed = 0;
     let (mut old_value, mut new_value) = (&UNDEFINED, &UNDEFINED);
@@ -620,7 +629,9 @@ fn is_within_reach(
     let (Value::Real(x), Kind::Real { prec: pa }, Kind::Real { prec: pb }) =
         (value, &od.kind, &nd.kind)
     else {
-        return reach.any(id, tick, |old| same_value(old, od, value, nd, tolerance));
+        return reach.any(id, tick, |expected| {
+            same_value(expected, od, value, nd, tolerance)
+        });
     };
     let p = *pa.max(pb);
     let scale = |units: i128, from: u8| units * 10_i128.pow(u32::from(p - from));
@@ -632,13 +643,13 @@ fn is_within_reach(
 
 /// Value equality as described on [`diff`], with a tolerance in units of `nd`.
 pub(crate) fn same_value(
-    old: &Value,
+    expected: &Value,
     od: &SignalDecl,
-    new: &Value,
+    actual: &Value,
     nd: &SignalDecl,
     tolerance: i64,
 ) -> bool {
-    match (old, new) {
+    match (expected, actual) {
         (Value::Undefined, Value::Undefined) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
         (Value::Int(a), Value::Int(b)) => a.abs_diff(*b) <= u128::from(tolerance.unsigned_abs()),
@@ -693,12 +704,12 @@ pub(crate) mod tests {
         for path in ["a", "b", "c", "d"] {
             rec.bool(path);
         }
-        let old = rec.finish();
+        let expected = rec.finish();
         let mut rec = Recorder::new(Timebase::ticks());
         rec.bool("x");
         rec.bool("c");
-        let new = rec.finish();
-        let d = diff(&old, &new);
+        let actual = rec.finish();
+        let d = diff(&expected, &actual);
         let order: Vec<_> = d
             .signals
             .iter()
@@ -707,10 +718,10 @@ pub(crate) mod tests {
         assert_eq!(
             order,
             [
-                ("a", Change::Removed),
-                ("b", Change::Removed),
-                ("x", Change::Added),
-                ("d", Change::Removed), // after `c`, its old predecessor (unchanged, not listed)
+                ("a", Change::Missing),
+                ("b", Change::Missing),
+                ("x", Change::Extra),
+                ("d", Change::Missing), // after `c`, its old predecessor (unchanged, not listed)
             ]
         );
     }
@@ -725,9 +736,9 @@ pub(crate) mod tests {
             rec.finish()
         };
         let cycles = |ms| Timebase::cycles(std::time::Duration::from_millis(ms));
-        let old = record(cycles(1), ["a", "b"]);
-        assert!(diff(&old, &record(cycles(1), ["b", "a"])).is_empty());
-        let d = diff(&old, &record(cycles(2), ["b", "a"]));
+        let expected = record(cycles(1), ["a", "b"]);
+        assert!(diff(&expected, &record(cycles(1), ["b", "a"])).is_empty());
+        let d = diff(&expected, &record(cycles(2), ["b", "a"]));
         assert_eq!(d.signals, []);
         assert!(matches!(d.notes.as_slice(), [Note::Timebase { .. }]));
     }
@@ -760,14 +771,14 @@ pub(crate) mod tests {
         rec.tick(2);
         rec.set(s, true);
         rec.tick(5);
-        let old = rec.finish();
+        let expected = rec.finish();
         let mut rec = Recorder::new(Timebase::ticks());
         let s = rec.text("s");
         rec.tick(2);
         rec.set(s, "1");
         rec.tick(5);
-        let new = rec.finish();
-        let d = diff(&old, &new);
+        let actual = rec.finish();
+        let d = diff(&expected, &actual);
         let Change::Changed { kind, spans, .. } = &d.signals[0].change else {
             panic!("{d:?}")
         };
@@ -780,12 +791,12 @@ pub(crate) mod tests {
         let mut rec = Recorder::new(Timebase::ticks());
         let s = rec.enumeration("s", ["Idle", "Run"]);
         rec.set(s, "Run");
-        let old = rec.finish();
+        let expected = rec.finish();
         let mut rec = Recorder::new(Timebase::ticks());
         let s = rec.enumeration("s", ["Run", "Fault", "Idle"]);
         rec.set(s, "Run");
-        let new = rec.finish();
-        assert!(diff(&old, &new).is_empty());
+        let actual = rec.finish();
+        assert!(diff(&expected, &actual).is_empty());
     }
 
     #[test]
@@ -794,14 +805,14 @@ pub(crate) mod tests {
         let on = rec.bool("on");
         rec.set(on, true);
         rec.tick(9);
-        let old = rec.finish();
+        let expected = rec.finish();
         let mut rec = Recorder::new(Timebase::ticks());
         let on = rec.bool("on");
         rec.set(on, true);
         rec.tick(4);
         rec.set(on, false);
-        let new = rec.finish();
-        let d = diff(&old, &new);
+        let actual = rec.finish();
+        let d = diff(&expected, &actual);
         assert_eq!(d.end, Some((Tick(10), Tick(5))));
         let Change::Changed { spans, .. } = &d.signals[0].change else {
             panic!("{d:?}")
@@ -837,14 +848,14 @@ pub(crate) mod tests {
     }
 
     /// Value at `t` by brute force, for the reference implementation.
-    fn values_differ(old: &Recording, new: &Recording, path: &str, t: Tick) -> bool {
-        let (o, n) = (old.lookup(path).unwrap(), new.lookup(path).unwrap());
+    fn values_differ(expected: &Recording, actual: &Recording, path: &str, t: Tick) -> bool {
+        let (o, n) = (expected.lookup(path).unwrap(), actual.lookup(path).unwrap());
         !same_value(
-            old.value_at(o, t),
-            old.decl(o),
-            new.value_at(n, t),
-            new.decl(n),
-            new.decl(n).tolerance.at(t),
+            expected.value_at(o, t),
+            expected.decl(o),
+            actual.value_at(n, t),
+            actual.decl(n),
+            actual.decl(n).tolerance.at(t),
         )
     }
 
@@ -951,12 +962,15 @@ pub(crate) mod tests {
 
     #[test]
     fn log_entries_differ_by_tick_text_and_count() {
-        let old = logged(&[(1, "a"), (2, "b"), (2, "b"), (3, "c")]);
-        assert!(diff(&old, &old).is_empty());
-        let new = logged(&[(1, "a"), (2, "b"), (4, "c"), (5, "d")]);
-        let d = diff(&old, &new);
-        let moved = LogDiff::Moved { old: 3, new: 2 };
-        assert_eq!(d.log, [LogDiff::Removed(2), moved, LogDiff::Added(3)]);
+        let expected = logged(&[(1, "a"), (2, "b"), (2, "b"), (3, "c")]);
+        assert!(diff(&expected, &expected).is_empty());
+        let actual = logged(&[(1, "a"), (2, "b"), (4, "c"), (5, "d")]);
+        let d = diff(&expected, &actual);
+        let moved = LogDiff::Moved {
+            expected: 3,
+            actual: 2,
+        };
+        assert_eq!(d.log, [LogDiff::Missing(2), moved, LogDiff::Extra(3)]);
         assert!(d.signals.is_empty() && d.notes.is_empty() && !d.is_empty());
     }
 
@@ -992,9 +1006,9 @@ pub(crate) mod tests {
             rec.tick(9);
             rec.finish()
         };
-        let old = record(1.0, &[]);
-        let new = record(1.1, &[(0, 0.05), (2, 0.1), (4, 0.09), (6, 0.2)]);
-        let d = diff(&old, &new);
+        let expected = record(1.0, &[]);
+        let actual = record(1.1, &[(0, 0.05), (2, 0.1), (4, 0.09), (6, 0.2)]);
+        let d = diff(&expected, &actual);
         let [signal] = d.signals.as_slice() else {
             panic!("{d:?}")
         };
@@ -1003,10 +1017,13 @@ pub(crate) mod tests {
         };
         assert_eq!(*spans, [Tick(0)..Tick(2), Tick(4)..Tick(6)]);
         // The accepted one has none.
-        assert_eq!(diff(&new, &old).signals.len(), 1);
+        assert_eq!(diff(&actual, &expected).signals.len(), 1);
         let id = SignalId::from_index(0);
-        assert_eq!(deviations((&old, id), (&new, id)), [Tick(0)..Tick(10)]);
-        assert_eq!(deviations((&old, id), (&old, id)), []);
+        assert_eq!(
+            deviations((&expected, id), (&actual, id)),
+            [Tick(0)..Tick(10)]
+        );
+        assert_eq!(deviations((&expected, id), (&expected, id)), []);
     }
 
     /// The tolerance of a field is that of the message.
@@ -1022,7 +1039,12 @@ pub(crate) mod tests {
             rec.finish()
         };
         let d = diff(&record(80), &record(82));
-        let [MessageDiff::Changed { new: 1, fields, .. }] = d.messages.as_slice() else {
+        let [
+            MessageDiff::Changed {
+                actual: 1, fields, ..
+            },
+        ] = d.messages.as_slice()
+        else {
             panic!("{d:?}")
         };
         assert_eq!(**fields, ["position".into()]);
@@ -1037,7 +1059,9 @@ pub(crate) mod tests {
             rec.set(raw, value);
             rec.finish()
         };
-        let equal = |old, new, tolerance| diff(&raw(old, 0), &raw(new, tolerance)).is_empty();
+        let equal = |expected, actual, tolerance| {
+            diff(&raw(expected, 0), &raw(actual, tolerance)).is_empty()
+        };
         assert!(equal(1000, 1050, 50) && equal(1000, 950, 50) && equal(-20, 30, 50));
         assert!(!equal(1000, 1051, 50) && !equal(1000, 949, 50));
         assert!(!equal(1000, 1001, 0));
@@ -1062,14 +1086,14 @@ pub(crate) mod tests {
 
     #[test]
     fn messages_are_matched_in_their_order() {
-        use MessageDiff::{Added, Removed};
-        let old = opened(&[(1, 80), (3, 50), (5, 20)]);
-        assert!(diff(&old, &old).is_empty());
-        assert!(diff(&old, &opened(&[(1, 82), (3, 50), (5, 20)])).is_empty());
-        let messages = |new: &Recording| diff(&old, new).messages;
-        let changed = |old, new, fields: &[&str]| MessageDiff::Changed {
-            old,
-            new,
+        use MessageDiff::{Extra, Missing};
+        let expected = opened(&[(1, 80), (3, 50), (5, 20)]);
+        assert!(diff(&expected, &expected).is_empty());
+        assert!(diff(&expected, &opened(&[(1, 82), (3, 50), (5, 20)])).is_empty());
+        let messages = |actual: &Recording| diff(&expected, actual).messages;
+        let changed = |expected, actual, fields: &[&str]| MessageDiff::Changed {
+            expected,
+            actual,
             fields: fields.iter().map(|f| (*f).into()).collect(),
         };
         assert_eq!(
@@ -1083,11 +1107,11 @@ pub(crate) mod tests {
         );
         assert_eq!(
             messages(&opened(&[(1, 80), (5, 20)])),
-            [Removed(2), Removed(3)]
+            [Missing(2), Missing(3)]
         );
         assert_eq!(
             messages(&opened(&[(1, 80), (3, 50), (4, 7), (5, 20)])),
-            [Added(4), Added(5)]
+            [Extra(4), Extra(5)]
         );
     }
 
@@ -1106,14 +1130,14 @@ pub(crate) mod tests {
             rec.finish()
         };
         let d = diff(&polled(&[]), &polled(&[100, 4000]));
-        let removed = [200, 201, 8000, 8001].map(MessageDiff::Removed);
+        let removed = [200, 201, 8000, 8001].map(MessageDiff::Missing);
         assert_eq!(d.messages, removed);
         let d = diff(&polled(&[100]), &polled(&[4000]));
         let expected = [
-            MessageDiff::Added(200),
-            MessageDiff::Added(201),
-            MessageDiff::Removed(7998),
-            MessageDiff::Removed(7999),
+            MessageDiff::Extra(200),
+            MessageDiff::Extra(201),
+            MessageDiff::Missing(7998),
+            MessageDiff::Missing(7999),
         ];
         assert_eq!(d.messages, expected);
     }
@@ -1134,19 +1158,19 @@ pub(crate) mod tests {
             rec.tick(9);
             rec.finish()
         };
-        let messages = |old, new| diff(&opens(old), &opens(new)).messages;
-        let moved = |old, new| MessageDiff::Changed {
-            old,
-            new,
+        let messages = |expected, actual| diff(&opens(expected), &opens(actual)).messages;
+        let moved = |expected, actual| MessageDiff::Changed {
+            expected,
+            actual,
             fields: Vec::new(),
         };
         assert_eq!(
             messages(&[(1, 80), (3, 50)], &[(2, 50)]),
-            [MessageDiff::Removed(0), moved(1, 0)]
+            [MessageDiff::Missing(0), moved(1, 0)]
         );
         assert_eq!(
             messages(&[(1, 80), (3, 80)], &[(3, 80)]),
-            [MessageDiff::Removed(0)]
+            [MessageDiff::Missing(0)]
         );
         // The first one is only late.
         assert_eq!(messages(&[(1, 80)], &[(2, 80)]), [moved(0, 0)]);
@@ -1167,9 +1191,9 @@ pub(crate) mod tests {
             });
             rec.finish()
         };
-        let old = record(None, false);
-        for new in [record(Some("%"), false), record(None, true)] {
-            let d = diff(&old, &new);
+        let expected = record(None, false);
+        for actual in [record(Some("%"), false), record(None, true)] {
+            let d = diff(&expected, &actual);
             assert!(d.messages.is_empty() && !d.is_empty());
             assert_eq!(d.fields.len(), 1);
             assert_eq!(d.fields[0].path.as_str(), "m.x");
@@ -1205,7 +1229,7 @@ pub(crate) mod tests {
         assert!(!d.is_empty());
         let removed = diff(&logged(&[(1, "a")]), &logged(&[]));
         assert!(
-            matches!(removed.log.as_slice(), [LogDiff::Removed(_)]),
+            matches!(removed.log.as_slice(), [LogDiff::Missing(_)]),
             "{:?}",
             removed.log
         );
@@ -1226,8 +1250,8 @@ pub(crate) mod tests {
             let ab = diff(&a, &b);
             let ba = diff(&b, &a);
             let flip = |c: &Change| match c {
-                Change::Added => Change::Removed,
-                Change::Removed => Change::Added,
+                Change::Extra => Change::Missing,
+                Change::Missing => Change::Extra,
                 Change::Changed { kind, unit, spans } => Change::Changed {
                     kind: kind.clone().map(|(o, n)| (n, o)),
                     unit: unit.clone().map(|(o, n)| (n, o)),

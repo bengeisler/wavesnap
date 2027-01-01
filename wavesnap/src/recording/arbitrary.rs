@@ -14,7 +14,7 @@ use super::builder::{RecordingBuilder, SetOutcome};
 use super::{Event, Recording};
 use crate::annotation::Edge;
 use crate::format::{Header, Snapshot};
-use crate::sequence::Sequence;
+use crate::sequence::SequenceDiagram;
 use crate::signal::{Kind, SignalDecl, SignalId, SignalPath, Tolerance};
 use crate::time::{Tick, Timebase};
 use crate::value::Value;
@@ -438,10 +438,10 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
             }
             // One in four shows the messages instead.
             let view = match (w.messages().len() + w.signals().len()) % 4 {
-                3 => View::of(Sequence::all()),
+                3 => View::of(SequenceDiagram::all()),
                 _ => View::of(plot),
             };
-            let mut view = view.legend("sig0", "the first signal");
+            let mut view = view.explain("sig0", "the first signal");
             if let Some(decl) = w.signals().first() {
                 view = view.abbreviate(decl.path.as_str(), "s");
             }

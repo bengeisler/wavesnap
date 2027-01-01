@@ -515,7 +515,7 @@ impl<'a> Side<'a> {
         let is_time = |c: &Column| matches!(c, Column::Start | Column::After);
         let symbol = (columns.iter().position(|c| *c == Column::Duration))
             .or_else(|| columns.iter().position(|c| !is_time(c)))
-            .filter(|_| self.view.output() == Output::Text);
+            .filter(|_| self.view.output() == Output::Table);
         columns
             .iter()
             .enumerate()
@@ -940,9 +940,13 @@ fn visible<'a>(
     let timed = a.has_after() && b.has_after() && differs;
     let messages = (diff.messages.iter().enumerate())
         .filter(|(_, m)| match m {
-            MessageDiff::Removed(i) => in_a.contains(i),
-            MessageDiff::Added(j) => in_b.contains(j),
-            MessageDiff::Changed { old: i, new: j, .. } => {
+            MessageDiff::Missing(i) => in_a.contains(i),
+            MessageDiff::Extra(j) => in_b.contains(j),
+            MessageDiff::Changed {
+                expected: i,
+                actual: j,
+                ..
+            } => {
                 let same_time = a.w.messages()[*i].tick == b.w.messages()[*j].tick;
                 in_a.contains(i) && in_b.contains(j) && (same_time || timed)
             }
@@ -962,9 +966,12 @@ fn hidden_log(a: &Side, b: &Side, diff: &Diff, differs: bool) -> Vec<Entry> {
     let timed = a.has_after() && b.has_after() && differs;
     (diff.log.iter())
         .filter(|entry| match entry {
-            LogDiff::Removed(i) => !in_a.contains(i),
-            LogDiff::Added(j) => !in_b.contains(j),
-            LogDiff::Moved { old, new } => !(in_a.contains(old) && in_b.contains(new) && timed),
+            LogDiff::Missing(i) => !in_a.contains(i),
+            LogDiff::Extra(j) => !in_b.contains(j),
+            LogDiff::Moved {
+                expected: old,
+                actual: new,
+            } => !(in_a.contains(old) && in_b.contains(new) && timed),
         })
         .map(|entry| Entry::of_diff(a.w, b.w, entry))
         .collect()
@@ -1718,7 +1725,8 @@ mod tests {
 
     use super::*;
     use crate::diff::tests::pair;
-    use crate::{Cut, Recorder, Representation, Row, Section, Table, Timebase, diff};
+    use crate::representation::{Cut, Representation, Row, Section};
+    use crate::{Recorder, Table, Timebase, diff};
 
     /// A tank fills, heats and drains, 100 ms per cycle. `fill` in cycles; `stuck`: the heater stays
     /// on while it drains.
@@ -1910,7 +1918,7 @@ mod tests {
             }
             rec.finish()
         };
-        let view = View::of(crate::Sequence::all());
+        let view = View::of(crate::SequenceDiagram::all());
         let pauses = |times: &[u64]| {
             let (old, new) = (record(1, times), record(2, times));
             let count = |grid: &Grid| {
@@ -1957,7 +1965,7 @@ mod tests {
 
     #[test]
     fn a_recording_as_markdown() {
-        let view = view().legend("heater", "only on *below* the limit | see `docs`");
+        let view = view().explain("heater", "only on *below* the limit | see `docs`");
         insta::assert_snapshot!(
             "tank.md",
             Grid::of_recording(&tank(8, false), &view).markdown()
@@ -2147,7 +2155,11 @@ mod tests {
             rec.finish()
         };
         let marks = |old: &[u8], new: &[u8]| -> Vec<Mark> {
-            let grid = grid(&sent(old), &sent(new), &View::of(crate::Sequence::all()));
+            let grid = grid(
+                &sent(old),
+                &sent(new),
+                &View::of(crate::SequenceDiagram::all()),
+            );
             let arrows = grid.lines.iter().filter(|line| !line.is_end);
             arrows.map(|line| line.mark).collect()
         };
@@ -2366,7 +2378,7 @@ mod tests {
                 .any(Line::differs)
         );
         // The same for the fields of messages.
-        let view = View::of(crate::Sequence::all());
+        let view = View::of(crate::SequenceDiagram::all());
         let all = TermOptions::default().context(true);
         let texts = |position| {
             let grid = grid(&record(2.0, true, position), &view);
@@ -2562,7 +2574,7 @@ mod tests {
             if !d.is_empty() {
                 prop_assert!(marked || !grid.notes.is_empty() || !grid.log.is_empty());
             }
-            if view.output() == Output::Text {
+            if view.output() == Output::Table {
                 prop_assert_eq!(grid.log.len(), d.log.len());
             }
             if d.end.is_some() {

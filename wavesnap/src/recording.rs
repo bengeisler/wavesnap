@@ -20,7 +20,7 @@ use crate::value::{UNDEFINED, Value};
 /// [`Recorder::finish`](crate::Recorder::finish), or by reading a [`.wave` file](crate::format).
 ///
 /// For a normal test, you only pass it on to [`assert_snapshot`](crate::assert_snapshot). But you can also read it, for
-/// example to check something yourself or to write a [`Representation`](crate::Representation).
+/// example to check something yourself or to write a [`Representation`](crate::representation::Representation).
 ///
 /// A recording goes from tick 0 to its [`end`](Self::end). For each signal, it has a description ([`SignalDecl`]) and the
 /// changes of its value ([`Trace`]).
@@ -31,7 +31,7 @@ use crate::value::{UNDEFINED, Value};
 /// recording follows these rules:
 ///
 /// - signal paths are unique, and no path is also a group of another (`a` and `a.b`)
-/// - kinds are valid ([`Kind`] limits, [`MAX_PREC`](crate::MAX_PREC))
+/// - kinds are valid ([`Kind`] limits, [`MAX_PREC`](crate::data::MAX_PREC))
 /// - per trace: ticks strictly increasing, all before `end`
 /// - per trace: no value equals its predecessor; the first change is not `Undefined`
 ///   (every signal implicitly starts [`Value::Undefined`] at tick 0)
@@ -43,7 +43,8 @@ use crate::value::{UNDEFINED, Value};
 /// a snapshot test compares, see [`diff()`](crate::diff()).
 ///
 /// ```
-/// use wavesnap::{Recorder, Tick, Timebase, Value};
+/// use wavesnap::data::Value;
+/// use wavesnap::{Recorder, Tick, Timebase};
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// let on = rec.bool("pump.on");
@@ -128,7 +129,8 @@ pub struct LogEntry {
 /// first one, it is [undefined](Value::Undefined).
 ///
 /// ```
-/// use wavesnap::{Recorder, Tick, Timebase, Value};
+/// use wavesnap::data::Value;
+/// use wavesnap::{Recorder, Tick, Timebase};
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// let level = rec.int::<u8>("tank.level");
@@ -212,7 +214,8 @@ impl Recording {
     /// [`message_with`](crate::Recorder::message_with). There can be several at the same tick.
     ///
     /// ```
-    /// use wavesnap::{Recorder, Tick, Timebase, Value};
+    /// use wavesnap::data::Value;
+    /// use wavesnap::{Recorder, Tick, Timebase};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// rec.tick(3);

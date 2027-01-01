@@ -5,7 +5,7 @@ use std::time::Duration;
 use std::{env, fs};
 
 use wavesnap::render::document_diff;
-use wavesnap::{Recorder, Recording, Sequence, Timebase, View, diff, sample};
+use wavesnap::{Recorder, Recording, SequenceDiagram, Timebase, View, diff, sample};
 
 fn draw(name: &str, accepted: &Recording, new: &Recording, view: &View) {
     let diff = diff(accepted, new);
@@ -90,6 +90,6 @@ fn sequence() {
         "sequence",
         &run(50, false),
         &run(80, true),
-        &View::of(Sequence::all()),
+        &View::of(SequenceDiagram::all()),
     );
 }

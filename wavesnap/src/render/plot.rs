@@ -81,7 +81,7 @@ impl<'v> Shown<'v> {
     pub(super) fn new(view: &'v View, w: &'v Recording, old: Option<&'v Recording>) -> Self {
         let rows = match view.output() {
             Output::Drawing => view.lay_out(w),
-            Output::Text => Vec::new(),
+            Output::Table => Vec::new(),
         };
         let has_curves =
             |rows: &[Laid]| rows.iter().flat_map(|r| &r.blocks).any(|b| !b.is_diagram());
@@ -757,8 +757,8 @@ impl<'a> Picture<'a> {
                 Side::find(old, path, view),
                 Side::find(new, path, view),
             ) {
-                (Change::Removed, Some(o), _) => Track::of(o, Role::Removed, view),
-                (Change::Added, _, Some(n)) => Track::of(n, Role::Added, view),
+                (Change::Missing, Some(o), _) => Track::of(o, Role::Removed, view),
+                (Change::Extra, _, Some(n)) => Track::of(n, Role::Added, view),
                 (Change::Changed { spans: s, .. }, Some(o), Some(n)) => {
                     spans.extend(s.iter().cloned());
                     Track::changed(o, n, s, view)
@@ -1959,7 +1959,7 @@ mod tests {
         assert_eq!(details(&View::default()), [] as [&str; 0]);
         let view = View::of(Plot::of(["b"]))
             .radix("n", Radix::Hex)
-            .legend("b", "the button");
+            .explain("b", "the button");
         assert_eq!(
             details(&view),
             [
@@ -2345,7 +2345,7 @@ mod tests {
     /// The axis of an int signal with these values, labels bottom to top.
     fn int_axis<T>(values: &[T], radix: Radix) -> (YAxis, Vec<String>)
     where
-        T: crate::IntType + Copy + for<'a> crate::SignalType<Arg<'a> = T>,
+        T: crate::record::IntType + Copy + for<'a> crate::record::SignalType<Arg<'a> = T>,
     {
         let mut rec = Recorder::new(Timebase::ticks());
         let id = rec.int::<T>("n");

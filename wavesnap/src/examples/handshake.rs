@@ -7,7 +7,7 @@
 //!
 //! ```
 //! use std::time::Duration;
-//! use wavesnap::{Recorder, Sequence, Timebase, View, assert_snapshot, sample};
+//! use wavesnap::{Recorder, SequenceDiagram, Timebase, View, assert_snapshot, sample};
 //!
 //! /// What the controller sends.
 //! struct Open {
@@ -51,7 +51,7 @@
 //!     }
 //! }
 //!
-//! let sequence = Sequence::of(["plc", "valve"])
+//! let sequence = SequenceDiagram::of(["plc", "valve"])
 //!     .ruler("opens", "open", "arrived")
 //!     .ruler("closes", "close", "arrived");
 //! let view = View::of(sequence).title("Open and close the valve");

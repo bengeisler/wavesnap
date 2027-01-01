@@ -618,9 +618,13 @@ fn changed(differences: &[MessageDiff]) -> [HashSet<usize>; 2] {
     let mut changed = [HashSet::new(), HashSet::new()];
     for difference in differences {
         let (old, new) = match difference {
-            MessageDiff::Removed(old) => (Some(*old), None),
-            MessageDiff::Added(new) => (None, Some(*new)),
-            MessageDiff::Changed { old, new, .. } => (Some(*old), Some(*new)),
+            MessageDiff::Missing(old) => (Some(*old), None),
+            MessageDiff::Extra(new) => (None, Some(*new)),
+            MessageDiff::Changed {
+                expected: old,
+                actual: new,
+                ..
+            } => (Some(*old), Some(*new)),
         };
         changed[0].extend(old);
         changed[1].extend(new);
@@ -637,18 +641,25 @@ fn differences(old: &Recording, new: &Recording, diff: &Diff) -> Vec<(u64, Optio
     let mut out = Vec::new();
     for difference in &diff.messages {
         match difference {
-            MessageDiff::Removed(i) => out.push(message(old, *i)),
-            MessageDiff::Added(j) => out.push(message(new, *j)),
-            MessageDiff::Changed { old: i, new: j, .. } => {
+            MessageDiff::Missing(i) => out.push(message(old, *i)),
+            MessageDiff::Extra(j) => out.push(message(new, *j)),
+            MessageDiff::Changed {
+                expected: i,
+                actual: j,
+                ..
+            } => {
                 out.extend([message(old, *i), message(new, *j)]);
             }
         }
     }
     for difference in &diff.log {
         let ticks = match *difference {
-            LogDiff::Removed(i) => [Some(old.log()[i].tick), None],
-            LogDiff::Added(j) => [None, Some(new.log()[j].tick)],
-            LogDiff::Moved { old: i, new: j } => [Some(old.log()[i].tick), Some(new.log()[j].tick)],
+            LogDiff::Missing(i) => [Some(old.log()[i].tick), None],
+            LogDiff::Extra(j) => [None, Some(new.log()[j].tick)],
+            LogDiff::Moved {
+                expected: i,
+                actual: j,
+            } => [Some(old.log()[i].tick), Some(new.log()[j].tick)],
         };
         out.extend(ticks.into_iter().flatten().map(|tick| (tick.0, None)));
     }
@@ -873,7 +884,7 @@ mod tests {
 
     use super::*;
     use crate::render::{document, document_diff, terminal, terminal_diff};
-    use crate::{Recorder, Sequence, Timebase};
+    use crate::{Recorder, SequenceDiagram, Timebase};
 
     /// A controller asks every 10 ticks, and gets an answer 2 ticks later: the next number, in tens.
     fn polled(count: u64, is_lost: impl Fn(u64) -> bool, drives: u64) -> Recording {
@@ -900,7 +911,7 @@ mod tests {
     }
 
     fn view() -> View {
-        View::of(Sequence::all())
+        View::of(SequenceDiagram::all())
     }
 
     fn text(w: &Recording, view: &View) -> String {
@@ -1014,7 +1025,7 @@ mod tests {
         );
         assert!(part.lines().count() < 14, "{part}");
         // Those that aren't in the view aren't unusual either.
-        let few = View::of(Sequence::of(["plc", "drive1"]));
+        let few = View::of(SequenceDiagram::of(["plc", "drive1"]));
         let text = terminal(&w, &few, &TermOptions::default());
         assert!(text.contains("not shown: 232 messages"), "{text}");
         assert!(

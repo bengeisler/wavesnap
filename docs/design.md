@@ -25,7 +25,7 @@ every new one with it. This is called snapshot testing. For single values, [`ins
 
 A computer compares the data, but a person looks at a picture. This only works if the two always agree:
 
-> **If you approve the picture, you approve the data.**
+> **If you accept the picture, you accept the data.**
 
 Most of the design follows from this sentence:
 
@@ -39,8 +39,8 @@ Most of the design follows from this sentence:
 Three more decisions come from practice:
 
 - The accepted recordings are text, because people read them in pull requests.
-- The same test gives the same files on every computer. So there are no dates in them, and nothing depends on how a processor
-  rounds.
+- The same test gives the same files on every computer. So there are no dates in them, and
+  numbers are rounded once, when they are recorded.
 - The code under test doesn't have to know wavesnap, and the library has no dependencies.
 
 ## How it fits together
@@ -66,7 +66,7 @@ depends on its input.
 | `diff` | compares two recordings |
 | `align` | finds out which rows of two tables, or which messages, belong together |
 | `representation` | the interface for your own representations |
-| `view`, `table`, `sequence` | `View`, and the representations `Plot`, `Table` and `Sequence` |
+| `view`, `table`, `sequence` | `View`, and the representations `Plot`, `Table` and `SequenceDiagram` |
 | `annotation` | finds the places for markers and rulers |
 | `render` | draws everything, see [Pictures](#pictures) |
 | `runtime` | `assert_snapshot` and its files |
@@ -147,7 +147,7 @@ Inside, such a recording is like any other one, and its points are numbered. Bef
 gives the points of both recordings the same numbers if they have the same position. Everything else doesn't have to know
 about it. The tolerance of the position says how far to the left and right an accepted value may be.
 
-**There is no tolerance in time.** If something happens one cycle later, the test fails. In control engineering, this is
+**Cycles are compared exactly.** If something happens one cycle later, the test fails. In control engineering, this is
 often exactly what matters.
 
 **Messages are compared like the lines of a text.** wavesnap matches those with the same participants and name, so that as many as
@@ -156,7 +156,7 @@ new.
 
 ## Representations
 
-`Plot`, `Table` and `Sequence` use the same interface as a representation that you write yourself. It answers two questions:
+`Plot`, `Table` and `SequenceDiagram` use the same interface as a representation that you write yourself. It answers two questions:
 where does a new row start, and what does the row show?
 
 A representation only names the signals and messages. wavesnap reads the values and writes them, marks what has changed, and

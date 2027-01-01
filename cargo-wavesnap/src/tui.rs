@@ -31,8 +31,9 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
+use wavesnap::diff::{Diff, MessageDiff};
 use wavesnap::render::{Drawing, TermOptions, draw, draw_diff};
-use wavesnap::{Diff, MessageDiff, Recording, Tick, View};
+use wavesnap::{Recording, Tick, View};
 
 use crate::pending::{Pending, Problem, load, parse, read};
 use crate::review::Summary;
@@ -250,7 +251,7 @@ impl App {
             .signals
             .iter()
             .filter_map(|s| match &s.change {
-                wavesnap::Change::Changed { spans, .. } => Some(spans.clone()),
+                wavesnap::diff::Change::Changed { spans, .. } => Some(spans.clone()),
                 _ => None,
             })
             .flatten()
@@ -539,9 +540,13 @@ impl App {
 fn message_spans(old: &Recording, new: &Recording, diff: &Diff) -> Vec<Range<Tick>> {
     let mut ticks: Vec<Tick> = (diff.messages.iter())
         .flat_map(|m| match m {
-            MessageDiff::Removed(i) => vec![old.messages()[*i].tick],
-            MessageDiff::Added(j) => vec![new.messages()[*j].tick],
-            MessageDiff::Changed { old: i, new: j, .. } => {
+            MessageDiff::Missing(i) => vec![old.messages()[*i].tick],
+            MessageDiff::Extra(j) => vec![new.messages()[*j].tick],
+            MessageDiff::Changed {
+                expected: i,
+                actual: j,
+                ..
+            } => {
                 vec![old.messages()[*i].tick, new.messages()[*j].tick]
             }
             _ => Vec::new(),
@@ -1220,7 +1225,7 @@ mod tests {
             rec.finish()
         };
         let (old, new) = (polled(&[]), polled(&[500, 1500]));
-        let view = View::of(wavesnap::Sequence::all());
+        let view = View::of(wavesnap::SequenceDiagram::all());
         let dir = TempDir::new("tui-messages");
         dir.write("s/a.wave", &Snapshot::new(old.clone()).to_string());
         dir.write("s/a.wave.new", &Snapshot::new(new.clone()).to_string());

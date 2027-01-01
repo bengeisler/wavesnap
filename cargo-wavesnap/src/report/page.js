@@ -1,7 +1,7 @@
 // The page around the plots: the list, the head, diagrams and tables, and the keys. `ENTRIES` has the snapshots.
 "use strict";
 
-const VIEWS = ["Overlay", "Unified", "Split", "Data"];
+const VIEWS = ["Overlay", "Stacked", "Split", "Data"];
 const STATUS = { M: "changed", A: "new", D: "no longer checked", R: "renamed" };
 
 const $ = (selector, within = document) => within.querySelector(selector);

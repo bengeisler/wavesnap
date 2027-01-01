@@ -26,7 +26,7 @@ impl fmt::Display for Tick {
 /// What a tick is called, see [`Timebase`].
 ///
 /// ```
-/// use wavesnap::TimeUnit;
+/// use wavesnap::data::TimeUnit;
 ///
 /// assert_eq!(TimeUnit::Cycle.as_str(), "cycle");
 /// ```
@@ -57,7 +57,8 @@ impl TimeUnit {
 ///
 /// ```
 /// use std::time::Duration;
-/// use wavesnap::{Timebase, TimeUnit};
+/// use wavesnap::data::TimeUnit;
+/// use wavesnap::Timebase;
 ///
 /// // A PLC with a cycle of 10 ms:
 /// let timebase = Timebase::cycles(Duration::from_millis(10));

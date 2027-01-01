@@ -20,7 +20,7 @@ Data and picture are separate, and this gives you two guarantees:
 > **If the data changes, you always see it.** The change is drawn in the picture, enlarged if it is too small. What can't be
 > drawn is written below it, also for signals that the picture leaves out.
 
-So if you approve the picture, you approve the data.
+So if you accept the picture, you accept the data.
 
 ## Compared with other tools
 

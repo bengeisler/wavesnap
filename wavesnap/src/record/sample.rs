@@ -21,7 +21,8 @@ use crate::value::{Value, quantize};
 /// Most of the time, you use it through the [`sample!`](crate::sample!) macro. Without the macro, it looks like this:
 ///
 /// ```
-/// use wavesnap::{Recorder, Sampler, Timebase};
+/// use wavesnap::record::Sampler;
+/// use wavesnap::{Recorder, Timebase};
 ///
 /// #[derive(Debug)]
 /// enum State { Idle, Run }
@@ -108,7 +109,8 @@ impl Recorder {
     /// such as `valve.open`. With an empty prefix, they are only the names of the fields.
     ///
     /// ```
-    /// use wavesnap::{Recorder, Tick, Timebase, Value, sample};
+    /// use wavesnap::data::Value;
+    /// use wavesnap::{Recorder, Tick, Timebase, sample};
     ///
     /// struct Valve { open: bool }
     ///
@@ -161,7 +163,9 @@ impl<'r> Sampler<'r> {
     /// places, the unit and a tolerance:
     ///
     /// ```
-    /// use wavesnap::{Recorder, Sampler, Tick, Timebase, Value};
+    /// use wavesnap::data::Value;
+    /// use wavesnap::record::Sampler;
+    /// use wavesnap::{Recorder, Tick, Timebase};
     ///
     /// struct Tank {
     ///     level: u8,
@@ -216,7 +220,8 @@ impl<'r> Sampler<'r> {
     ///
     /// ```
     /// use std::fmt;
-    /// use wavesnap::{Kind, Recorder, Timebase};
+    /// use wavesnap::data::Kind;
+    /// use wavesnap::{Recorder, Timebase};
     ///
     /// enum Mode { Auto, Manual }
     /// impl fmt::Display for Mode {
@@ -248,7 +253,8 @@ impl<'r> Sampler<'r> {
     /// its own, such as `Fault(3)`.
     ///
     /// ```
-    /// use wavesnap::{Kind, Recorder, Timebase};
+    /// use wavesnap::data::Kind;
+    /// use wavesnap::{Recorder, Timebase};
     ///
     /// #[derive(Debug)]
     /// enum State { Idle, Fault(u8) }
@@ -301,7 +307,8 @@ impl<'r> Sampler<'r> {
     /// Records a struct inside a struct as a group. Its function can be the same wherever the struct is used:
     ///
     /// ```
-    /// use wavesnap::{Recorder, Sampler, Timebase, sample};
+    /// use wavesnap::record::Sampler;
+    /// use wavesnap::{Recorder, Timebase, sample};
     ///
     /// struct Motor { on: bool }
     /// struct Pump { motor: Motor }
@@ -750,7 +757,8 @@ mod sealed {
 /// this trait yourself.
 ///
 /// ```
-/// use wavesnap::{Recorder, Tick, Timebase, Value};
+/// use wavesnap::data::Value;
+/// use wavesnap::{Recorder, Tick, Timebase};
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// rec.sample_with("", &vec![1u8, 2, 3], |s, v| { s.field("v", v); });
@@ -943,7 +951,8 @@ impl sealed::Sealed for Duration {}
 ///
 /// ```
 /// use std::time::Duration;
-/// use wavesnap::{Recorder, Tick, Timebase, Value};
+/// use wavesnap::data::Value;
+/// use wavesnap::{Recorder, Tick, Timebase};
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// for (tick, ms) in [(0, 1500), (1, 20)] {
@@ -1115,7 +1124,8 @@ pub mod autoref {
 /// Records fields of a struct. You only name them, and the macro finds out from their types how to record them.
 ///
 /// ```
-/// use wavesnap::{Recorder, Sampler, Timebase, sample};
+/// use wavesnap::record::Sampler;
+/// use wavesnap::{Recorder, Timebase, sample};
 ///
 /// #[derive(Debug, Clone, Copy)]
 /// enum State { Idle, Run }
@@ -1149,12 +1159,12 @@ pub mod autoref {
 ///
 /// | | |
 /// |---|---|
-/// | `prec(2)`, `unit("bar")`, `tolerance(0.05)` | the options of [`Field`](crate::Field), one after the other with dots |
-/// | `nest(f)` | a struct inside the struct, see [`Sampler::nest_with`](crate::Sampler::nest_with) |
+/// | `prec(2)`, `unit("bar")`, `tolerance(0.05)` | the options of [`Field`](crate::record::Field), one after the other with dots |
+/// | `nest(f)` | a struct inside the struct, see [`Sampler::nest_with`](crate::record::Sampler::nest_with) |
 /// | `debug`, `label` | an enum with the names from `Debug` or `Display`. Without it, `Display` comes first |
 ///
 /// The signals have the names of the fields. For another name, or a value that isn't a field, use
-/// [`Sampler::field`](crate::Sampler::field) next to the macro.
+/// [`Sampler::field`](crate::record::Sampler::field) next to the macro.
 #[macro_export]
 macro_rules! sample {
     (@field $s:ident, $p:ident; $f:ident) => {{
@@ -1180,7 +1190,7 @@ macro_rules! sample {
     ($s:expr, $p:expr => {
         $($f:ident $(: $m:ident $(( $($a:tt)* ))? $(. $n:ident ( $($b:tt)* ))*)?),* $(,)?
     }) => {{
-        let __wavesnap_s: &mut $crate::Sampler<'_> = $s;
+        let __wavesnap_s: &mut $crate::record::Sampler<'_> = $s;
         let __wavesnap_p = &$p;
         $(
             $crate::sample!(
@@ -1197,7 +1207,9 @@ mod tests {
 
     use std::time::Duration;
 
-    use crate::{Kind, Recorder, Recording, Sampler, Tick, Timebase, Value};
+    use crate::data::{Kind, Value};
+    use crate::record::Sampler;
+    use crate::{Recorder, Recording, Tick, Timebase};
 
     #[test]
     fn a_label_is_written_even_if_the_slot_has_it() {
@@ -1711,7 +1723,8 @@ mod tests {
         use proptest::collection::vec;
         use proptest::prelude::*;
 
-        use crate::{Enum, Real, Recorder, Recording, Sampler, Signal, Text, Timebase};
+        use crate::record::{Enum, Real, Sampler, Signal, Text};
+        use crate::{Recorder, Recording, Timebase};
 
         #[derive(Debug, Clone)]
         enum Mode {

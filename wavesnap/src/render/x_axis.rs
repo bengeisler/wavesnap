@@ -194,9 +194,8 @@ fn rounds(numbers: &[(Tick, i128)]) -> Vec<Vec<Tick>> {
 mod tests {
     use super::*;
     use crate::render::{TermOptions, document, document_diff, terminal, terminal_diff};
-    use crate::{
-        Edge, Interpolation, Output, Recorder, Representation, Row, Section, Timebase, View, diff,
-    };
+    use crate::representation::{Output, Representation, Row, Section};
+    use crate::{Edge, Interpolation, Recorder, Timebase, View, diff};
 
     /// `y` over `x`, and how long `y` is above 5.
     #[derive(Debug)]
@@ -313,9 +312,9 @@ mod tests {
         let new = recording(&[(1.0, 0), (3.0, 8), (5.0, 9)]);
         let diff = diff(&old, &new);
         let svg = document_diff(&old, &new, &diff, &View::of(Over)).text;
-        assert!(svg.contains("points of x: 1 gone, 1 new"), "{svg}");
+        assert!(svg.contains("x: 1 point missing, 1 point extra"), "{svg}");
         let text = terminal_diff(&old, &new, &diff, &View::of(Over), &TermOptions::default());
-        assert!(text.contains("points of x: 1 gone, 1 new"), "{text}");
+        assert!(text.contains("x: 1 point missing, 1 point extra"), "{text}");
         let axis = text
             .lines()
             .find(|line| line.starts_with("x [Hz]"))

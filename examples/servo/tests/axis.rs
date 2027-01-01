@@ -8,9 +8,10 @@ use std::time::Duration;
 use common::{change, each_cycle, record};
 use servo::{Axis, Buttons, Setup, Step};
 use wavesnap::render::{TermOptions, terminal_diff};
+use wavesnap::representation::{Cut, Representation, Row, Section};
 use wavesnap::{
-    Cut, Edge, Interpolation, Plot, Radix, Recorder, Recording, Representation, Row, Section,
-    Sequence, Table, Timebase, View, assert_snapshot, diff, sample,
+    Edge, Interpolation, Plot, Radix, Recorder, Recording, SequenceDiagram, Table, Timebase, View,
+    assert_snapshot, diff, sample,
 };
 
 const README: &str = include_str!("../README.md");
@@ -145,7 +146,7 @@ fn commands() {
             }
         })
     };
-    let sequence = Sequence::of(["plc", "drive"])
+    let sequence = SequenceDiagram::of(["plc", "drive"])
         .explain("controlword.value", 0x06, "Shut down")
         .explain("controlword.value", 0x07, "Switch on")
         .explain("controlword.value", 0x0F, "Enable operation")
@@ -345,7 +346,7 @@ fn telegrams() {
             t += 1;
         })
     };
-    let view = View::of(Sequence::all());
+    let view = View::of(SequenceDiagram::all());
     let accepted = run(0..0);
     assert_snapshot("telegrams", &accepted, &view);
     change("telegrams", &accepted, &run(300..305), &view);

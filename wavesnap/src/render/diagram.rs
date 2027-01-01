@@ -1312,7 +1312,7 @@ mod tests {
 
     use super::*;
     use crate::diff::tests::pair;
-    use crate::{Radix, Recorder, Recording, Sequence, Timebase, View, diff};
+    use crate::{Radix, Recorder, Recording, SequenceDiagram, Timebase, View, diff};
 
     /// A valve that is opened: `ramp` in ms, `opened` in cycles of 10 ms.
     fn valve(ramp: u16, opened: u64, last: &str) -> Recording {
@@ -1338,7 +1338,7 @@ mod tests {
     #[test]
     fn a_change_in_the_terminal() {
         let (old, new) = (valve(500, 90, "closed"), valve(700, 110, "fault"));
-        let view = View::of(Sequence::of(["plc", "valve"]));
+        let view = View::of(SequenceDiagram::of(["plc", "valve"]));
         let opts = TermOptions::default().width(80);
         let text = crate::render::terminal_diff(&old, &new, &diff(&old, &new), &view, &opts);
         assert_eq!(
@@ -1367,9 +1367,9 @@ mod tests {
         }
         let w = rec.finish();
         let text = |view: View| crate::render::terminal(&w, &view, &TermOptions::default());
-        let both = text(View::of(Sequence::all()).radix("word", Radix::Hex));
+        let both = text(View::of(SequenceDiagram::all()).radix("word", Radix::Hex));
         assert_eq!(both.matches("word 0xff").count(), 2, "{both}");
-        let one = View::of(Sequence::all())
+        let one = View::of(SequenceDiagram::all())
             .radix("word", Radix::Hex)
             .radix("b.word", Radix::Bin);
         let one = text(one);
@@ -1388,7 +1388,7 @@ mod tests {
             rec.finish()
         };
         let (old, new) = (ends_at(3), ends_at(5));
-        let view = View::of(Sequence::all());
+        let view = View::of(SequenceDiagram::all());
         let opts = TermOptions::default();
         let text = crate::render::terminal_diff(&old, &new, &diff(&old, &new), &view, &opts);
         assert_eq!(text, "end: 4 ticks → 6 ticks\n");
@@ -1396,7 +1396,7 @@ mod tests {
 
     #[test]
     fn a_narrow_terminal_breaks_labels() {
-        let view = View::of(Sequence::all());
+        let view = View::of(SequenceDiagram::all());
         let opts = TermOptions::default().width(40).ascii(true).color(true);
         let text = crate::render::terminal(&valve(500, 90, "closed"), &view, &opts);
         let plain = text.replace("\x1b[2m", "").replace("\x1b[0m", "");
@@ -1415,7 +1415,7 @@ mod tests {
     #[test]
     fn a_change_as_an_image() {
         let (old, new) = (valve(500, 90, "closed"), valve(700, 110, "fault"));
-        let view = View::of(Sequence::all())
+        let view = View::of(SequenceDiagram::all())
             .title("Open the valve")
             .abbreviate("position", "s");
         let picture = crate::render::document_diff(&old, &new, &diff(&old, &new), &view);
@@ -1498,7 +1498,7 @@ mod tests {
         assert_eq!(widths(item(&[Tone::Field, Tone::Old])), (5, 5));
         assert_eq!(widths(item(&[Tone::Field, Tone::New])), (5, 5));
         let (old, new) = (valve(500, 90, "closed"), valve(700, 90, "closed"));
-        let view = View::of(Sequence::all());
+        let view = View::of(SequenceDiagram::all());
         let opts = TermOptions::default().ascii(true);
         let text = crate::render::terminal_diff(&old, &new, &diff(&old, &new), &view, &opts);
         assert!(text.contains("ramp 500 > 700 ms"), "{text}");
@@ -1550,18 +1550,23 @@ mod tests {
 
     /// Two values, the tolerance after them, and a background behind the values if it is exceeded.
     #[test]
+    #[allow(clippy::too_many_lines, reason = "one picture with everything in it")]
     fn values_and_their_tolerance_are_next_to_each_other() {
         /// The level next to the messages.
         #[derive(Debug)]
         struct WithLevel;
-        impl crate::Representation for WithLevel {
-            fn output(&self) -> crate::Output {
-                crate::Output::Drawing
+        impl crate::representation::Representation for WithLevel {
+            fn output(&self) -> crate::representation::Output {
+                crate::representation::Output::Drawing
             }
-            fn sections(&self, recording: &Recording) -> Vec<crate::Cut> {
+            fn sections(&self, recording: &Recording) -> Vec<crate::representation::Cut> {
                 recording.cuts_at_messages()
             }
-            fn draw(&self, section: &crate::Section, row: &mut crate::Row) {
+            fn draw(
+                &self,
+                section: &crate::representation::Section,
+                row: &mut crate::representation::Row,
+            ) {
                 row.value("level");
                 row.value("on");
                 for (index, _) in section.messages() {
@@ -1657,7 +1662,8 @@ mod tests {
     #[test]
     fn images_have_a_mark() {
         let svg =
-            crate::render::document(&valve(500, 90, "closed"), &View::of(Sequence::all())).text;
+            crate::render::document(&valve(500, 90, "closed"), &View::of(SequenceDiagram::all()))
+                .text;
         assert!(svg.contains(">data "), "{svg}");
     }
 
@@ -1677,7 +1683,7 @@ mod tests {
             });
             rec.finish()
         };
-        let sequence = Sequence::of(["a", "b", "c"])
+        let sequence = SequenceDiagram::of(["a", "b", "c"])
             .explain(
                 "refused.reason",
                 7,
@@ -1743,7 +1749,7 @@ mod tests {
     #[test]
     fn rulers_between_messages() {
         let view = View::of(
-            Sequence::all()
+            SequenceDiagram::all()
                 .ruler("enable", "request", "granted")
                 .ruler("stop", "stop", "stopped"),
         );
@@ -1798,14 +1804,14 @@ mod tests {
         }
         rec.message("b", "c", "tell");
         let w = rec.finish();
-        let lengths = |sequence: Sequence| {
+        let lengths = |sequence: SequenceDiagram| {
             let text = crate::render::terminal(&w, &View::of(sequence), &TermOptions::default());
             let texts = text.lines().filter_map(|line| line.split_once("it  "));
             texts
                 .map(|(_, length)| length.trim_end_matches(['│', ' ']).to_owned())
                 .collect::<Vec<_>>()
         };
-        let all = Sequence::all;
+        let all = SequenceDiagram::all;
         assert_eq!(
             lengths(all().ruler("it", "ask", "tell")),
             ["3 ticks", "20 ticks"]
@@ -1820,7 +1826,7 @@ mod tests {
             ["at least 12 ticks"]
         );
         // Messages of others don't count.
-        let of = Sequence::of(["b", "c"]);
+        let of = SequenceDiagram::of(["b", "c"]);
         assert_eq!(lengths(of.clone().ruler("it", "ask", "tell")), [""; 0]);
         assert_eq!(lengths(of.ruler("it", "tell", "end")), ["at least 1 tick"]);
     }
@@ -1829,11 +1835,15 @@ mod tests {
     fn spans_need_a_message() {
         #[derive(Debug)]
         struct Measured(usize, Option<usize>);
-        impl crate::Representation for Measured {
-            fn output(&self) -> crate::Output {
-                crate::Output::Drawing
+        impl crate::representation::Representation for Measured {
+            fn output(&self) -> crate::representation::Output {
+                crate::representation::Output::Drawing
             }
-            fn draw(&self, section: &crate::Section, row: &mut crate::Row) {
+            fn draw(
+                &self,
+                section: &crate::representation::Section,
+                row: &mut crate::representation::Row,
+            ) {
                 for (i, _) in section.messages() {
                     row.arrow(i);
                 }
@@ -1855,7 +1865,7 @@ mod tests {
     fn explanations_need_a_field() {
         let w = valve(500, 90, "closed");
         let error = |field: &str, value: &str| {
-            View::of(Sequence::all().explain(field, value, "why")).check(&w)
+            View::of(SequenceDiagram::all().explain(field, value, "why")).check(&w)
         };
         assert_eq!(error("open.position", "80"), Ok(()));
         assert_eq!(error("open.position", "81"), Ok(()), "never");
@@ -1869,11 +1879,15 @@ mod tests {
         let row = |i: usize| {
             #[derive(Debug)]
             struct Explained(usize);
-            impl crate::Representation for Explained {
-                fn output(&self) -> crate::Output {
-                    crate::Output::Drawing
+            impl crate::representation::Representation for Explained {
+                fn output(&self) -> crate::representation::Output {
+                    crate::representation::Output::Drawing
                 }
-                fn draw(&self, _: &crate::Section, row: &mut crate::Row) {
+                fn draw(
+                    &self,
+                    _: &crate::representation::Section,
+                    row: &mut crate::representation::Row,
+                ) {
                     row.explain(self.0, "why");
                 }
             }
@@ -1893,7 +1907,7 @@ mod tests {
         });
         rec.message("a", "b", "stop");
         let long = "many words ".repeat(20);
-        let view = View::of(Sequence::all().explain("refused.reason", 7, long.trim_end()));
+        let view = View::of(SequenceDiagram::all().explain("refused.reason", 7, long.trim_end()));
         let svg = crate::render::document(&rec.finish(), &view).text;
         let element = svg.split("<rect class=\"explains\"").nth(1).unwrap();
         let [x, y, width, height] =
@@ -1928,7 +1942,7 @@ mod tests {
         rec.log("short");
         rec.message("b", "c", "m");
         rec.log("many words ".repeat(20).trim_end());
-        let svg = crate::render::document(&rec.finish(), &View::of(Sequence::all())).text;
+        let svg = crate::render::document(&rec.finish(), &View::of(SequenceDiagram::all())).text;
         let boxes = svg.split("<rect class=\"box\"").skip(1);
         let lanes: Vec<f64> = boxes
             .map(|b| attribute(b, "x") + attribute(b, "width") / 2.0)
@@ -2008,7 +2022,7 @@ mod tests {
         names.sort();
         names.dedup();
         let why = "an explanation of some length ".repeat(1 + lens.len());
-        let mut sequence = Sequence::all();
+        let mut sequence = SequenceDiagram::all();
         for (i, (.., fields)) in lens.iter().enumerate().filter(|(_, l)| l.2 % 3 == 1) {
             let value = 1000 * (fields - 1);
             let field = format!("message_{i}.quite_a_long_field_{}", fields - 1);
@@ -2093,7 +2107,7 @@ mod tests {
         /// Of random messages, no difference goes unnoticed: it has a line below, or is an arrow.
         #[test]
         fn no_difference_is_hidden((old, new) in pair(), all in any::<bool>()) {
-            let view = View::of(if all { Sequence::all() } else { Sequence::of(["plc", "valve"]) });
+            let view = View::of(if all { SequenceDiagram::all() } else { SequenceDiagram::of(["plc", "valve"]) });
             let d = diff(&old, &new);
             let grid = Grid::of_diff(&old, &new, &d, &view);
             let marked = grid.lines.iter().any(Line::differs);
@@ -2103,8 +2117,8 @@ mod tests {
             };
             for m in &d.messages {
                 let shown = match m {
-                    crate::MessageDiff::Removed(i) => visible(&old, *i),
-                    crate::MessageDiff::Added(j) | crate::MessageDiff::Changed { new: j, .. } => {
+                    diff::MessageDiff::Missing(i) => visible(&old, *i),
+                    diff::MessageDiff::Extra(j) | diff::MessageDiff::Changed { actual: j, .. } => {
                         visible(&new, *j)
                     }
                 };

@@ -39,7 +39,7 @@ There are four ways to look at a difference. You can switch with these keys:
 | Key | View | |
 |---|---|---|
 | `1` | Overlay | both recordings in one plot. `f` flips between them, and with the slider one of them fades |
-| `2` | Unified | the accepted one above the new one |
+| `2` | Stacked | the accepted one above the new one |
 | `3` | Split | both side by side |
 | `4` | Data | the changed lines of the `.wave` file, as in `git diff` |
 

@@ -2789,14 +2789,14 @@ mod tests {
             let near = &changes[at.saturating_sub(1)..(at + 2).min(changes.len())];
             let mut values = arbitrary::domain(&old.decl(id).kind);
             values.retain(|value| !near.iter().any(|(_, v)| v == value));
-            values.retain(|value| at > 0 || *value != crate::Value::Undefined);
+            values.retain(|value| at > 0 || *value != crate::data::Value::Undefined);
             if values.is_empty() {
                 return Ok(());
             }
             let new = arbitrary::replace_value(&old, id, at, pick.get(&values).clone());
             let d = compute_diff(&old, &new);
             let svg = crate::render::document_diff(&old, &new, &d, &view).text;
-            let has_states = matches!(old.decl(id).kind, crate::Kind::Enum { .. } | crate::Kind::Text);
+            let has_states = matches!(old.decl(id).kind, crate::data::Kind::Enum { .. } | crate::data::Kind::Text);
             for signal in &d.signals {
                 let path = signal.path.as_str();
                 prop_assert!(shows(&svg, path, "s", has_states), "{path} {}: {svg}", distance(&svg));

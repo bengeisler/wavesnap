@@ -47,8 +47,8 @@ pub(super) fn summary(
     for signal in &diff.signals {
         let path = signal.path.as_str();
         match &signal.change {
-            Change::Added => lines.push(format!("{path}: added")),
-            Change::Removed => lines.push(format!("{path}: removed")),
+            Change::Extra => lines.push(format!("{path}: added")),
+            Change::Missing => lines.push(format!("{path}: removed")),
             Change::Changed { kind, unit, spans } => {
                 lines.extend(declaration(path, kind.as_ref(), unit.as_ref()));
                 if !spans.is_empty() && !visible.signals.contains(path) {
@@ -76,10 +76,10 @@ pub(super) fn summary(
         let name = field.path.as_str();
         let path = format!("field {name}");
         match &field.change {
-            Change::Added if in_messages(new, name) => {}
-            Change::Removed if in_messages(old, name) => {}
-            Change::Added => lines.push(format!("{path}: added")),
-            Change::Removed => lines.push(format!("{path}: removed")),
+            Change::Extra if in_messages(new, name) => {}
+            Change::Missing if in_messages(old, name) => {}
+            Change::Extra => lines.push(format!("{path}: added")),
+            Change::Missing => lines.push(format!("{path}: removed")),
             Change::Changed { kind, unit, .. } => {
                 lines.extend(declaration(&path, kind.as_ref(), unit.as_ref()));
             }
@@ -123,11 +123,11 @@ fn message(old: &Recording, new: &Recording, diff: &MessageDiff, labels: &TimeLa
     let line =
         |w: &Recording, i: usize| log_line(labels, w.messages()[i].tick, &message_text(w, i));
     match diff {
-        MessageDiff::Removed(i) => format!("message - {}", line(old, *i)),
-        MessageDiff::Added(j) => format!("message + {}", line(new, *j)),
+        MessageDiff::Missing(i) => format!("message - {}", line(old, *i)),
+        MessageDiff::Extra(j) => format!("message + {}", line(new, *j)),
         MessageDiff::Changed {
-            old: i,
-            new: j,
+            expected: i,
+            actual: j,
             fields,
         } => {
             let (before, now) = (&old.messages()[*i], &new.messages()[*j]);
@@ -251,11 +251,17 @@ pub(crate) fn largest_difference(
 
 fn note_text(note: &Note) -> String {
     match note {
-        Note::Timebase { old, new } => {
+        Note::Timebase {
+            expected: old,
+            actual: new,
+        } => {
             let text = |t: &Timebase| timebase_text(*t);
             format!("timebase: {} → {}", text(old), text(new))
         }
-        Note::Over { old, new } => {
+        Note::Over {
+            expected: old,
+            actual: new,
+        } => {
             let text = |path: &Option<SignalPath>| {
                 path.as_ref()
                     .map_or_else(|| "time".to_owned(), ToString::to_string)
@@ -264,15 +270,16 @@ fn note_text(note: &Note) -> String {
         }
         Note::Points {
             over,
-            removed,
-            added,
+            missing,
+            extra,
         } => {
-            let count = |n: &usize, what| (*n > 0).then(|| format!("{n} {what}"));
-            let plural = if removed + added == 1 { "" } else { "s" };
-            let counts: Vec<String> = (count(removed, "gone").into_iter())
-                .chain(count(added, "new"))
-                .collect();
-            format!("point{plural} of {over}: {}", counts.join(", "))
+            let count = |n: &usize, what| {
+                let points = if *n == 1 { "point" } else { "points" };
+                (*n > 0).then(|| format!("{n} {points} {what}"))
+            };
+            let counts = [count(missing, "missing"), count(extra, "extra")];
+            let counts: Vec<String> = counts.into_iter().flatten().collect();
+            format!("{over}: {}", counts.join(", "))
         }
         Note::LogOrder => "log entries reordered".to_owned(),
         Note::EventOrder => "messages and log entries reordered".to_owned(),

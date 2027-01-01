@@ -87,7 +87,7 @@
 //!
 //! # Sequence diagrams
 //!
-//! [`Sequence`](crate::Sequence) explains them, also those with thousands of messages.
+//! [`SequenceDiagram`](crate::SequenceDiagram) explains them, also those with thousands of messages.
 //!
 //! # Special characters
 //!
@@ -135,7 +135,7 @@ enum Kind {
 
 impl Kind {
     fn of(view: &View, recordings: &[&Recording]) -> Self {
-        if view.output() == Output::Text {
+        if view.output() == Output::Table {
             return Self::Text;
         }
         let rows = recordings.iter().flat_map(|w| view.lay_out(w));
@@ -344,8 +344,8 @@ pub fn terminal(recording: &Recording, view: &View, opts: &TermOptions) -> Strin
     draw(recording, view, opts).to_string()
 }
 
-/// Draws the differences between an accepted recording (`old`) and a new one in the terminal. `diff` has to be the result
-/// of [`diff(old, new)`](crate::diff()). The [page above](self#differences) explains how to read it.
+/// Draws the differences between two recordings in the terminal. `diff` has to be the result of
+/// [`diff(expected, actual)`](crate::diff()). The [page above](self#differences) explains how to read it.
 ///
 /// ```
 /// use wavesnap::render::{TermOptions, terminal_diff};
@@ -395,13 +395,13 @@ pub fn terminal(recording: &Recording, view: &View, opts: &TermOptions) -> Strin
 /// ```
 #[must_use]
 pub fn terminal_diff(
-    old: &Recording,
-    new: &Recording,
+    expected: &Recording,
+    actual: &Recording,
     diff: &Diff,
     view: &View,
     opts: &TermOptions,
 ) -> String {
-    draw_diff(old, new, diff, view, opts).to_string()
+    draw_diff(expected, actual, diff, view, opts).to_string()
 }
 
 /// The same as [`terminal`] or [`terminal_diff`], but in parts. This is for programs that scroll through the plots or have a
@@ -530,20 +530,20 @@ pub fn draw(recording: &Recording, view: &View, opts: &TermOptions) -> Drawing {
 /// ```
 #[must_use]
 pub fn draw_diff(
-    old: &Recording,
-    new: &Recording,
+    expected: &Recording,
+    actual: &Recording,
     diff: &Diff,
     view: &View,
     opts: &TermOptions,
 ) -> Drawing {
-    if let Some(traffic) = Traffic::of(Some((old, diff)), new, view) {
+    if let Some(traffic) = Traffic::of(Some((expected, diff)), actual, view) {
         return traffic.terminal(opts);
     }
-    match Kind::of(view, &[old, new]) {
+    match Kind::of(view, &[expected, actual]) {
         Kind::Text | Kind::Diagram => {
-            Grid::of_diff(old.original(), new.original(), diff, view).terminal(opts)
+            Grid::of_diff(expected.original(), actual.original(), diff, view).terminal(opts)
         }
-        Kind::Curves => term::diff(old, new, diff, view, opts),
+        Kind::Curves => term::diff(expected, actual, diff, view, opts),
     }
 }
 
@@ -618,8 +618,8 @@ pub(crate) fn shows_another(image: &str, recording: &Recording) -> bool {
     svg::mark_of(image).is_some_and(|mark| mark != crate::review::mark(recording))
 }
 
-/// Draws the differences between an accepted recording (`old`) and a new one for a file: an SVG image of curves and sequence
-/// diagrams, or a web page of a table. `diff` has to be the result of [`diff(old, new)`](crate::diff()).
+/// Draws the differences between two recordings for a file: an SVG image of curves and sequence diagrams, or a web page of a
+/// table. `diff` has to be the result of [`diff(expected, actual)`](crate::diff()).
 ///
 /// ```
 /// use wavesnap::render::document_diff;
@@ -646,20 +646,25 @@ pub(crate) fn shows_another(image: &str, recording: &Recording) -> bool {
 /// assert!(page.text.contains("<del>3</del> <ins>5</ins>"));
 /// ```
 #[must_use]
-pub fn document_diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> Document {
-    if let Some(traffic) = Traffic::of(Some((old, diff)), new, view) {
+pub fn document_diff(
+    expected: &Recording,
+    actual: &Recording,
+    diff: &Diff,
+    view: &View,
+) -> Document {
+    if let Some(traffic) = Traffic::of(Some((expected, diff)), actual, view) {
         return traffic.image();
     }
-    match Kind::of(view, &[old, new]) {
+    match Kind::of(view, &[expected, actual]) {
         Kind::Text => Document::new(
             "html",
-            Grid::of_diff(old.original(), new.original(), diff, view).html(),
+            Grid::of_diff(expected.original(), actual.original(), diff, view).html(),
         ),
         Kind::Diagram => Document::new(
             "svg",
-            Grid::of_diff(old.original(), new.original(), diff, view).svg(),
+            Grid::of_diff(expected.original(), actual.original(), diff, view).svg(),
         ),
-        Kind::Curves => Document::new("svg", svg::diff(old, new, diff, view)),
+        Kind::Curves => Document::new("svg", svg::diff(expected, actual, diff, view)),
     }
 }
 
@@ -677,9 +682,9 @@ pub fn document_diff(old: &Recording, new: &Recording, diff: &Diff, view: &View)
 /// assert!(json.contains(r#""name":"pump.on""#));
 /// ```
 #[must_use]
-pub fn interactive(old: Option<&Recording>, new: &Recording, view: &View) -> String {
-    match old {
-        Some(old) => interactive::diff(old, new, &crate::diff(old, new), view),
-        None => interactive::recording(new, view),
+pub fn interactive(expected: Option<&Recording>, actual: &Recording, view: &View) -> String {
+    match expected {
+        Some(expected) => interactive::diff(expected, actual, &crate::diff(expected, actual), view),
+        None => interactive::recording(actual, view),
     }
 }

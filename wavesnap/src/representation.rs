@@ -1,5 +1,6 @@
-//! The interface for representations: [`Representation`] and what it works with. The included ones
-//! ([`Plot`](crate::Plot), [`Table`](crate::Table)) use nothing else.
+//! Your own way to draw a recording. You implement [`Representation`], and its page explains how.
+//!
+//! [`Plot`](crate::Plot), [`Table`](crate::Table) and [`SequenceDiagram`](crate::SequenceDiagram) use nothing else.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -12,7 +13,7 @@ use crate::signal::{Kind, SignalId};
 use crate::time::Tick;
 use crate::view::{Interpolation, Look, Radix, Scale, one_line};
 
-/// How a recording is shown. [`Plot`](crate::Plot), [`Table`](crate::Table) and [`Sequence`](crate::Sequence) are
+/// How a recording is shown. [`Plot`](crate::Plot), [`Table`](crate::Table) and [`SequenceDiagram`](crate::SequenceDiagram) are
 /// representations, and you can write your own if none of them fits.
 ///
 /// You answer two questions: where does a new row start, and what does it show? This table has a row for each step, and shows
@@ -21,9 +22,8 @@ use crate::view::{Interpolation, Look, Radix, Scale, one_line};
 #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__representation.md"))]
 ///
 /// ```
-/// use wavesnap::{
-///     Cut, Recorder, Recording, Representation, Row, Section, Timebase, View, assert_snapshot,
-/// };
+/// use wavesnap::representation::{Cut, Representation, Row, Section};
+/// use wavesnap::{Recorder, Recording, Timebase, View, assert_snapshot};
 ///
 /// #[derive(Debug)]
 /// struct Steps;
@@ -66,7 +66,7 @@ pub trait Representation: fmt::Debug + Send + Sync {
     /// Whether it is a table or a drawing. By default, it is a table. Always return the same, because the type of the file
     /// depends on it.
     fn output(&self) -> Output {
-        Output::Text
+        Output::Table
     }
 
     /// Where a new row starts. A row goes on until the next one starts, and the first one always starts at tick 0. By
@@ -97,7 +97,7 @@ pub trait Representation: fmt::Debug + Send + Sync {
 pub enum Output {
     /// A table. Its cells are times ([`start`](Row::start), [`after`](Row::after), [`duration`](Row::duration)), values
     /// ([`value`](Row::value), [`last`](Row::last), [`bar`](Row::bar)) and your own texts ([`note`](Row::note)).
-    Text,
+    Table,
     /// An image. It shows one of these:
     ///
     /// - Curves, with [`curve`](Row::curve), [`marker`](Row::marker) and [`ruler`](Row::ruler). They always show the whole
@@ -131,7 +131,8 @@ impl Recording {
     /// value of the first signal that has no [tolerance](crate::Recorder::tolerance).
     ///
     /// ```
-    /// use wavesnap::{Cut, Recorder, Tick, Timebase};
+    /// use wavesnap::representation::Cut;
+    /// use wavesnap::{Recorder, Tick, Timebase};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let step = rec.enumeration("step", ["Idle", "Fill"]);
@@ -173,7 +174,8 @@ impl Recording {
     /// message. This sequence diagram also shows the step in which each message is sent:
     ///
     /// ```
-    /// use wavesnap::{Cut, Output, Recording, Representation, Row, Section};
+    /// use wavesnap::representation::{Cut, Output, Representation, Row, Section};
+    /// use wavesnap::Recording;
     ///
     /// /// The step in which each message is sent.
     /// #[derive(Debug)]
@@ -351,7 +353,7 @@ impl Row {
     /// The plot of a signal. You can add options to it, as in a [`Plot`](crate::Plot):
     ///
     /// ```
-    /// # use wavesnap::Row;
+    /// # use wavesnap::representation::Row;
     /// # let row = &mut Row::default();
     /// row.curve("tank.level").reference("tank.limit");
     /// ```
@@ -383,7 +385,7 @@ impl Row {
             .push(Block::Explanation(message, one_line("explanation", text)));
     }
 
-    /// A bracket with the time from one message to another, as in [`Sequence::ruler`](crate::Sequence::ruler). Both need an
+    /// A bracket with the time from one message to another, as in [`SequenceDiagram::ruler`](crate::SequenceDiagram::ruler). Both need an
     /// [arrow](Self::arrow). Without the second message, the bracket goes on to the end of the recording.
     ///
     /// # Panics
@@ -593,7 +595,7 @@ pub(crate) fn check(
     let has_curves = (rows.iter().flat_map(|row| &row.blocks)).any(|b| !b.is_diagram());
     for block in rows.iter().flat_map(|row| &row.blocks) {
         let (name, place) = block.describe();
-        if output == Output::Text && place != Place::Cell {
+        if output == Output::Table && place != Place::Cell {
             return Err(format!(
                 "a {name} needs `Output::Drawing`, this representation is a text"
             ));

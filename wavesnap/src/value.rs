@@ -10,7 +10,8 @@ use crate::signal::Kind;
 /// The value of a signal at some time. Which variant it has depends on the [`Kind`] of the signal.
 ///
 /// ```
-/// use wavesnap::{Recorder, Tick, Timebase, Value};
+/// use wavesnap::data::Value;
+/// use wavesnap::{Recorder, Tick, Timebase};
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// let pressure = rec.real("pump.pressure", 2);

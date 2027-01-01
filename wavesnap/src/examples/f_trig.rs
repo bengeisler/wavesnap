@@ -37,6 +37,6 @@
 //!
 //! let view = View::default()
 //!     .title("q is on for one cycle when clk turns off")
-//!     .legend("cycle 0", "q is on, as clk is off in the first cycle");
+//!     .explain("cycle 0", "q is on, as clk is off in the first cycle");
 //! assert_snapshot("f_trig", &rec.finish(), &view);
 //! ```

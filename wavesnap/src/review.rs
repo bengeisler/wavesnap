@@ -103,7 +103,7 @@ pub fn write(view: &View, old: Option<&Recording>, new: &Recording) -> String {
         out.line(&fields);
     }
     out.line(&match view.output() {
-        Output::Text => ["output", "text"],
+        Output::Table => ["output", "text"],
         Output::Drawing => ["output", "drawing"],
     });
     for recording in old.into_iter().chain([new]) {
@@ -120,7 +120,7 @@ pub fn write(view: &View, old: Option<&Recording>, new: &Recording) -> String {
 }
 
 /// With the same ticks for the same points, if both were recorded [over](crate::Recorder::over) the same signal. So they
-/// match the ticks of a [`Diff`](crate::Diff) and of a picture. Draw and compare them as if they were the original ones.
+/// match the ticks of a [`Diff`](crate::diff::Diff) and of a picture. Draw and compare them as if they were the original ones.
 #[must_use]
 pub fn align(old: &Recording, new: &Recording) -> (Recording, Recording) {
     let (old, new) = crate::recording::over::align(old, new);
@@ -265,7 +265,7 @@ pub fn read(text: &str, old: Option<&Recording>, new: &Recording) -> Option<Revi
                 signals.push(decl(path, labels)?);
             }
             ["field", path, ref labels @ ..] => message_fields.push(decl(path, labels)?),
-            ["output", "text"] => replay.output = Some(Output::Text),
+            ["output", "text"] => replay.output = Some(Output::Table),
             ["output", "drawing"] => replay.output = Some(Output::Drawing),
             ["recording", hash] => replay.recordings.push((hash.parse().ok()?, Vec::new())),
             ["section", from, to, key] => {
@@ -389,7 +389,8 @@ mod tests {
     use crate::diff::tests::pair;
     use crate::recording::arbitrary;
     use crate::render::{TermOptions, document, document_diff, terminal_diff};
-    use crate::{Recorder, Representation, Row, Section, Sequence, Table, Timebase, diff};
+    use crate::representation::{Representation, Row, Section};
+    use crate::{Recorder, SequenceDiagram, Table, Timebase, diff};
 
     /// The recording as the tool reads it from the file.
     fn from_file(w: &Recording) -> Recording {
@@ -440,7 +441,7 @@ mod tests {
     fn a_file_for_each_block() {
         let view = View::of(Custom)
             .title("it's a title")
-            .legend("a", "b")
+            .explain("a", "b")
             .radix("a", Radix::Hex);
         let text = write(&view, None, &small(1));
         let lines: Vec<&str> = text
@@ -478,7 +479,7 @@ mod tests {
             rec.message("a", "b", name);
         }
         let w = rec.finish();
-        let sequence = Sequence::all()
+        let sequence = SequenceDiagram::all()
             .ruler("answer", "ask", "tell")
             .ruler("none", "x", "y");
         let view = View::of(sequence);

@@ -11,7 +11,7 @@
 //! # Signals
 //!
 //! A signal has one value at each tick. It keeps this value until it gets another one. Each signal has a name and a
-//! [type](Kind), and a number can also have a unit and decimal places.
+//! [type](data::Kind), and a number can also have a unit and decimal places.
 //!
 //! Two things happen in a system that aren't signals, because they have no value in between:
 //!
@@ -52,8 +52,8 @@
 //!
 //! - [`Plot`] draws signals as curves. This is the default.
 //! - [`Table`] has a row for each change. It suits step sequences.
-//! - [`Sequence`] draws messages as arrows between the participants.
-//! - With [`Representation`], you can write your own.
+//! - [`SequenceDiagram`] draws messages as arrows between the participants.
+//! - With [`Representation`](representation::Representation), you can write your own.
 //!
 //! The picture is made from the data, and isn't compared. This gives you two guarantees:
 //!
@@ -61,7 +61,7 @@
 //! - **If the data changes, you always see it.** The change is drawn in the picture, enlarged if it is too small. What can't
 //!   be drawn is written below it, also for signals that the picture leaves out.
 //!
-//! So if you approve the picture, you approve the data.
+//! So if you accept the picture, you accept the data.
 //!
 //! # Example
 //!
@@ -153,14 +153,14 @@
 
 mod align;
 mod annotation;
-mod diff;
+pub mod diff;
 #[cfg(any(doc, doctest))]
 pub mod examples;
 pub mod format;
-mod record;
+pub mod record;
 mod recording;
 pub mod render;
-mod representation;
+pub mod representation;
 #[doc(hidden)]
 pub mod review;
 mod runtime;
@@ -171,20 +171,27 @@ mod time;
 mod value;
 mod view;
 
+/// What a [`Recording`] consists of. You need it to read a recording yourself, for example in your own
+/// [representation].
+pub mod data {
+    pub use crate::recording::{LogEntry, Message, Trace};
+    pub use crate::signal::{
+        Kind, MAX_PREC, PathError, SignalDecl, SignalId, SignalPath, Tolerance,
+    };
+    pub use crate::time::TimeUnit;
+    pub use crate::value::Value;
+}
+
 pub use annotation::Edge;
-pub use diff::{Change, Diff, LogDiff, MessageDiff, Note, SignalDiff, diff};
+#[doc(inline)]
+pub use diff::diff;
+#[doc(inline)]
+pub use record::Recorder;
 #[doc(hidden)]
 pub use record::autoref as __private;
-pub use record::{
-    Enum, Field, IntType, Numeric, Over, Real, Recorder, SampleValue, Sampler, Signal, SignalType,
-    Text,
-};
-pub use recording::{LogEntry, Message, Recording, Trace};
-pub use representation::{Curve, Cut, Output, Representation, Row, Section};
-pub use runtime::{Outcome, assert_snapshot, check};
-pub use sequence::Sequence;
-pub use signal::{Kind, MAX_PREC, PathError, SignalDecl, SignalId, SignalPath, Tolerance};
+pub use recording::Recording;
+pub use runtime::{Outcome, assert_snapshot, check_snapshot};
+pub use sequence::SequenceDiagram;
 pub use table::Table;
-pub use time::{Tick, TimeUnit, Timebase};
-pub use value::Value;
+pub use time::{Tick, Timebase};
 pub use view::{Interpolation, Plot, Radix, Scale, View};

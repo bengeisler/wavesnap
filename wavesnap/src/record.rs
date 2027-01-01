@@ -1,8 +1,4 @@
-//! Recording from test code.
-//!
-//! [`Recorder`] wraps the crate-private builder with a typed API: declaring a signal returns a
-//! [`Signal<T>`] handle, and [`Recorder::set`] only accepts values of the matching Rust type.
-//! Everything the builder rejects becomes a panic at the caller's location.
+//! What you need to record the fields of a struct, and the types behind [`Recorder`].
 
 mod sample;
 
@@ -162,7 +158,8 @@ impl<T> Signal<T> {
     /// With this, you can read the values of the signal from the finished recording.
     ///
     /// ```
-    /// use wavesnap::{Recorder, Tick, Timebase, Value};
+    /// use wavesnap::data::Value;
+    /// use wavesnap::{Recorder, Tick, Timebase};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let on = rec.bool("pump.on");
@@ -440,7 +437,8 @@ impl Recorder {
     /// Declares a signal that is on or off.
     ///
     /// ```
-    /// use wavesnap::{Recorder, Tick, Timebase, Value};
+    /// use wavesnap::data::Value;
+    /// use wavesnap::{Recorder, Tick, Timebase};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let on = rec.bool("pump.on");
@@ -449,7 +447,7 @@ impl Recorder {
     /// ```
     ///
     /// # Panics
-    /// If the name isn't valid (see [`SignalPath`](crate::SignalPath)), or if there is such a signal or group already.
+    /// If the name isn't valid (see [`SignalPath`]), or if there is such a signal or group already.
     #[track_caller]
     pub fn bool(&mut self, path: &str) -> Signal<bool> {
         self.declare(path, Kind::Bool)
@@ -458,7 +456,8 @@ impl Recorder {
     /// Declares a signal with whole numbers. Its type is part of the recording: if an `u8` becomes an `u16`, the test fails.
     ///
     /// ```
-    /// use wavesnap::{Kind, Recorder, Tick, Timebase, Value};
+    /// use wavesnap::data::{Kind, Value};
+    /// use wavesnap::{Recorder, Tick, Timebase};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let level = rec.int::<u8>("tank.level");
@@ -472,7 +471,7 @@ impl Recorder {
     /// ```
     ///
     /// # Panics
-    /// If the name isn't valid (see [`SignalPath`](crate::SignalPath)), or if there is such a signal or group already.
+    /// If the name isn't valid (see [`SignalPath`]), or if there is such a signal or group already.
     #[track_caller]
     pub fn int<T: IntType>(&mut self, path: &str) -> Signal<T> {
         self.declare(
@@ -486,11 +485,13 @@ impl Recorder {
 
     /// Declares a signal with decimal numbers. `prec` is the number of decimal places, at most 9.
     ///
-    /// Each value is rounded when you set it. So tiny differences between two computers don't make the test fail, and you see
+    /// Each value is rounded when you set it. This hides most tiny differences between two computers, but not
+    /// those exactly where it rounds up or down. So give a calculated value a [tolerance](Self::tolerance). You also see
     /// in the recording exactly what is compared.
     ///
     /// ```
-    /// use wavesnap::{Recorder, Tick, Timebase, Value};
+    /// use wavesnap::data::Value;
+    /// use wavesnap::{Recorder, Tick, Timebase};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let pressure = rec.real("pump.pressure", 2);
@@ -505,7 +506,7 @@ impl Recorder {
     /// ```
     ///
     /// # Panics
-    /// If `prec` is more than 9, if the name isn't valid (see [`SignalPath`](crate::SignalPath)), or if there is such a signal
+    /// If `prec` is more than 9, if the name isn't valid (see [`SignalPath`]), or if there is such a signal
     /// or group already.
     #[track_caller]
     pub fn real(&mut self, path: &str, prec: u8) -> Signal<Real> {
@@ -516,7 +517,8 @@ impl Recorder {
     /// a better choice, and for states, [`enumeration`](Self::enumeration).
     ///
     /// ```
-    /// use wavesnap::{Recorder, Tick, Timebase, Value};
+    /// use wavesnap::data::Value;
+    /// use wavesnap::{Recorder, Tick, Timebase};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let display = rec.text("display");
@@ -527,7 +529,7 @@ impl Recorder {
     /// ```
     ///
     /// # Panics
-    /// If the name isn't valid (see [`SignalPath`](crate::SignalPath)), or if there is such a signal or group already.
+    /// If the name isn't valid (see [`SignalPath`]), or if there is such a signal or group already.
     #[track_caller]
     pub fn text(&mut self, path: &str) -> Signal<Text> {
         self.declare(path, Kind::Text)
@@ -535,11 +537,12 @@ impl Recorder {
 
     /// Declares a signal with states, such as those of a state machine. You set it with the name of a state.
     ///
-    /// `seed` has the names that you know already, in the order in which you want to see them. Other names are added when they
+    /// `states` has the names that you know already, in the order in which you want to see them. Other names are added when they
     /// first occur. You can also pass an empty list: `[] as [&str; 0]`.
     ///
     /// ```
-    /// use wavesnap::{Kind, Recorder, Tick, Timebase, Value};
+    /// use wavesnap::data::{Kind, Value};
+    /// use wavesnap::{Recorder, Tick, Timebase};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let state = rec.enumeration("pump.state", ["Idle", "Run"]);
@@ -555,15 +558,15 @@ impl Recorder {
     /// ```
     ///
     /// # Panics
-    /// If `seed` has an empty name or the same name twice, if the name of the signal isn't valid (see
-    /// [`SignalPath`](crate::SignalPath)), or if there is such a signal or group already.
+    /// If `states` has an empty name or the same name twice, if the name of the signal isn't valid (see
+    /// [`SignalPath`]), or if there is such a signal or group already.
     #[track_caller]
     pub fn enumeration<S: AsRef<str>>(
         &mut self,
         path: &str,
-        seed: impl IntoIterator<Item = S>,
+        states: impl IntoIterator<Item = S>,
     ) -> Signal<Enum> {
-        let variants = seed.into_iter().map(|s| s.as_ref().into()).collect();
+        let variants = states.into_iter().map(|s| s.as_ref().into()).collect();
         self.declare(path, Kind::Enum { variants })
     }
 
@@ -723,7 +726,8 @@ impl Recorder {
     /// Goes to tick `t`. What you record after this happens at this tick. You can skip ticks: the signals keep their values.
     ///
     /// ```
-    /// use wavesnap::{Recorder, Tick, Timebase, Value};
+    /// use wavesnap::data::Value;
+    /// use wavesnap::{Recorder, Tick, Timebase};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let on = rec.bool("pump.on");
@@ -747,7 +751,8 @@ impl Recorder {
     /// You can call it in every cycle, because only changes are stored. Within a tick, only the last value counts:
     ///
     /// ```
-    /// use wavesnap::{Recorder, Tick, Timebase, Value};
+    /// use wavesnap::data::Value;
+    /// use wavesnap::{Recorder, Tick, Timebase};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let on = rec.bool("pump.on");
@@ -790,7 +795,8 @@ impl Recorder {
     /// there.
     ///
     /// ```
-    /// use wavesnap::{Recorder, Tick, Timebase, Value};
+    /// use wavesnap::data::Value;
+    /// use wavesnap::{Recorder, Tick, Timebase};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let temperature = rec.real("temperature", 1);
@@ -851,7 +857,7 @@ impl Recorder {
     }
 
     /// Records that `from` sends the message `name` to `to`, for example a telegram or a command. Use a
-    /// [`Sequence`](crate::Sequence) to draw it.
+    /// [`SequenceDiagram`](crate::SequenceDiagram) to draw it.
     ///
     /// ```
     /// use wavesnap::{Recorder, Timebase};
@@ -872,7 +878,7 @@ impl Recorder {
     #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__sequence.svg"))]
     ///
     /// # Panics
-    /// If one of the names isn't valid. The rules are those of [`SignalPath`](crate::SignalPath), and `name` can't have a dot.
+    /// If one of the names isn't valid. The rules are those of [`SignalPath`], and `name` can't have a dot.
     #[track_caller]
     pub fn message(&mut self, from: &str, to: &str, name: &str) {
         self.message_with(from, to, name, &(), |_, ()| {});

@@ -31,9 +31,12 @@ impl Entry {
     /// One that differs.
     pub(super) fn of_diff(old: &Recording, new: &Recording, diff: &LogDiff) -> Self {
         match *diff {
-            LogDiff::Removed(i) => Self::of(Some(&old.log()[i]), None),
-            LogDiff::Added(j) => Self::of(None, Some(&new.log()[j])),
-            LogDiff::Moved { old: i, new: j } => Self::of(Some(&old.log()[i]), Some(&new.log()[j])),
+            LogDiff::Missing(i) => Self::of(Some(&old.log()[i]), None),
+            LogDiff::Extra(j) => Self::of(None, Some(&new.log()[j])),
+            LogDiff::Moved {
+                expected: i,
+                actual: j,
+            } => Self::of(Some(&old.log()[i]), Some(&new.log()[j])),
         }
     }
 
@@ -207,7 +210,7 @@ pub(super) fn number(body: &mut String, class: &str, x: f64, y: f64, number: imp
 mod tests {
     use super::*;
     use crate::render::{document, document_diff, terminal, terminal_diff};
-    use crate::{Recorder, Sequence, Table, Timebase, View, diff};
+    use crate::{Recorder, SequenceDiagram, Table, Timebase, View, diff};
 
     /// A signal and `entries` in 30 cycles of 100 ms.
     fn record(entries: &[(u64, &str)]) -> Recording {
@@ -318,7 +321,7 @@ mod tests {
     #[test]
     fn a_sequence_diagram_has_a_row_for_each() {
         let (old, new) = changed();
-        let view = View::of(Sequence::all());
+        let view = View::of(SequenceDiagram::all());
         let opts = TermOptions::default();
         assert_eq!(
             lines(&terminal(&old, &view, &opts)),
@@ -381,14 +384,18 @@ mod tests {
     fn only_alarms() {
         #[derive(Debug)]
         struct Alarms;
-        impl crate::Representation for Alarms {
-            fn output(&self) -> crate::Output {
-                crate::Output::Drawing
+        impl crate::representation::Representation for Alarms {
+            fn output(&self) -> crate::representation::Output {
+                crate::representation::Output::Drawing
             }
-            fn sections(&self, _: &Recording) -> Vec<crate::Cut> {
-                vec![crate::Cut::new(Tick(10), "later")]
+            fn sections(&self, _: &Recording) -> Vec<crate::representation::Cut> {
+                vec![crate::representation::Cut::new(Tick(10), "later")]
             }
-            fn draw(&self, section: &crate::Section, row: &mut crate::Row) {
+            fn draw(
+                &self,
+                section: &crate::representation::Section,
+                row: &mut crate::representation::Row,
+            ) {
                 for (index, entry) in section.log().filter(|(_, e)| e.text.contains("alarm")) {
                     assert_eq!(entry, &section.recording().log()[index]);
                     row.start();
@@ -453,7 +460,7 @@ mod tests {
         rec.message("plc", "plc", "m");
         rec.log("started");
         let w = rec.finish();
-        let (view, opts) = (View::of(Sequence::all()), TermOptions::default());
+        let (view, opts) = (View::of(SequenceDiagram::all()), TermOptions::default());
         assert_eq!(
             lines(&terminal(&w, &view, &opts)),
             [
