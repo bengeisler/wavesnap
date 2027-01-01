@@ -64,7 +64,7 @@ pub use agree::{assert_agree, document_pair};
 /// | `pump__startup.wave` | the accepted recording |
 /// | `pump__startup.svg` or `.md` | its picture, or a table, see [`render::document`] |
 /// | `pump__startup.wave.new`, `.svg.new` or `.md.new` | a new recording that waits for your review |
-/// | `pump__startup.diff.svg` or `.diff.html` | a picture of the differences |
+/// | `pump__startup.diff.svg` | a picture of the differences |
 /// | `pump__startup.review` | how `cargo wavesnap` shows them |
 ///
 /// In a doctest, the files are in `src/snapshots`, and their names start with `doc__`. So use each name only once in the
@@ -465,9 +465,7 @@ impl SnapshotFiles {
         for extension in ["svg", "md"] {
             remove(&self.pending_picture(extension));
         }
-        for extension in ["svg", "html"] {
-            remove(&self.diff_picture(extension));
-        }
+        remove(&self.diff_picture());
     }
 
     /// The picture next to the accepted snapshot: `<name>.svg` or `<name>.md`.
@@ -490,9 +488,9 @@ impl SnapshotFiles {
         self.accepted.with_extension("review")
     }
 
-    /// The picture of the differences, while pending: `<name>.diff.svg` or `<name>.diff.html`.
-    fn diff_picture(&self, extension: &str) -> PathBuf {
-        self.accepted.with_extension(format!("diff.{extension}"))
+    /// The picture of the differences, while pending: `<name>.diff.svg`.
+    fn diff_picture(&self) -> PathBuf {
+        self.accepted.with_extension("diff.svg")
     }
 }
 
@@ -646,7 +644,7 @@ fn write_pending(
     write(&files.pending_picture(picture.extension), &picture.text);
     let expected = expected?;
     let picture = render::document_diff(expected, actual, &diff(expected, actual), view);
-    write(&files.diff_picture(picture.extension), &picture.text);
+    write(&files.diff_picture(), &picture.text);
     let extension = format!("diff.{}", picture.extension);
     Some(files.accepted_shown.with_extension(extension))
 }
@@ -1039,10 +1037,10 @@ mod tests {
         let outcome = run(5, &table);
         assert_eq!(
             there(),
-            ["diff.html", "md", "md.new", "review", "wave", "wave.new"]
+            ["diff.svg", "md", "md.new", "review", "wave", "wave.new"]
         );
         let report = outcome.report(&TermOptions::default());
-        assert!(report.contains("  picture:  tests/snapshots/pump__startup.diff.html\n"));
+        assert!(report.contains("  picture:  tests/snapshots/pump__startup.diff.svg\n"));
         assert!(report.contains("0       3 → 5"), "{report}");
 
         assert!(run(3, &View::default()).passed());
@@ -1184,7 +1182,7 @@ mod tests {
 
         // New, pending: the image of the new snapshot, no diff image.
         run(&files, &pump(3), UpdateMode::New);
-        assert!(exists(files.pending_picture("svg")) && !exists(files.diff_picture("svg")));
+        assert!(exists(files.pending_picture("svg")) && !exists(files.diff_picture()));
         assert!(!exists(files.picture("svg")));
 
         // Accepted: image next to it, pending images gone.
@@ -1202,12 +1200,12 @@ mod tests {
             diff_picture.as_deref(),
             Some(Path::new("tests/snapshots/pump__startup.diff.svg"))
         );
-        assert!(exists(files.pending_picture("svg")) && exists(files.diff_picture("svg")));
+        assert!(exists(files.pending_picture("svg")) && exists(files.diff_picture()));
         assert_eq!(fs::read_to_string(files.picture("svg")).unwrap(), image);
 
         // Match again: pending files and images cleaned up.
         run(&files, &pump(3), UpdateMode::New);
-        assert!(!exists(files.pending_picture("svg")) && !exists(files.diff_picture("svg")));
+        assert!(!exists(files.pending_picture("svg")) && !exists(files.diff_picture()));
 
         // A snapshot without image gets one on match, except with WAVESNAP_UPDATE=no.
         fs::remove_file(files.picture("svg")).unwrap();

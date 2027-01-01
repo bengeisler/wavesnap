@@ -183,8 +183,8 @@ A representation only names the signals and messages. wavesnap reads the values 
 lists what isn't shown. So a bad representation can be confusing, but it can't be wrong.
 
 **It is either a table or a drawing**, and never changes between the two, because the type of the file depends on it. A table
-is a Markdown file: GitHub shows it well, and you can read its changes. Its differences are a web page, because Markdown has no
-colors. This page only exists while a recording waits for a review.
+is a Markdown file: GitHub shows it well, and you can read its changes. Its differences are an image like all others, because
+Markdown has no colors.
 
 **To compare two tables, wavesnap needs to know which rows belong together.** For this, each row has a key, such as the name of its
 step. If a step takes longer, all later rows start later. They aren't marked, because only the one step is the cause.

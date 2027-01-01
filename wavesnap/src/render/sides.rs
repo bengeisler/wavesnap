@@ -308,9 +308,17 @@ mod tests {
                 "   400                ■",
             ]
         );
-        let page = document_diff(&old, &new, &d, &view).text;
-        assert!(page.contains("<td class=\"n agrees\"><del>100</del> <ins>110</ins>"));
-        assert!(page.contains("<span class=\"fails\"><del>100</del> <ins>140</ins> "));
+        let svg = document_diff(&old, &new, &d, &view).text;
+        // What agrees has the same color in both.
+        assert!(
+            svg.contains(">100</text>") && svg.contains(">110</text>"),
+            "{svg}"
+        );
+        assert_eq!(svg.matches("<text class=\"blue\"").count(), 4, "{svg}");
+        assert!(
+            svg.contains(">140</text>") && svg.contains("class=\"gone struck\""),
+            "{svg}"
+        );
         let (good, d) = (motor(101, 1), diff(&old, &motor(101, 1)));
         let markdown = document_agreeing(&old, &good, &d, &view);
         assert_eq!(markdown.extension, "md");

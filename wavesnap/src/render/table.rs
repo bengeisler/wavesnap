@@ -1,6 +1,8 @@
 //! Drawing representations made of rows: cells, as Markdown, HTML and for the terminal, and messages as
 //! arrows, see [`diagram`](super::diagram). See the [render docs](super).
 
+mod svg;
+
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::ops::Range;
@@ -13,7 +15,6 @@ use super::plot::{TimeLabels, last_lines, left_out, one_line, same_type, value_t
 use super::sides::Sides;
 use super::spans::{Measured, Place, Span, in_lines, spans};
 use super::summary::{Visible, not_in_picture, summary, within_tolerance};
-use super::svg::{DARK, LIGHT, NAMED_DARK, NAMED_LIGHT};
 use super::way::{self, Way, ends};
 use super::x_axis::XAxis;
 use super::{Drawing, TermOptions};
@@ -1798,84 +1799,9 @@ impl Grid {
         }
     }
 
-    /// A complete HTML page.
-    pub(super) fn html(&self) -> String {
-        let named = if self.sides.are_named() {
-            format!(
-                ":root{{{NAMED_LIGHT}}}@media (prefers-color-scheme:dark){{:root{{{NAMED_DARK}}}}}{NAMED}"
-            )
-        } else {
-            String::new()
-        };
-        let beside = if self.beside.is_empty() { "" } else { BESIDE };
-        let mut out = format!(
-            "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>{}</title>\
-             <style>:root{{{LIGHT}}}@media (prefers-color-scheme:dark){{:root{{{DARK}}}}}{CSS}{beside}{named}</style></head><body>\n",
-            html_text(self.title.as_deref().unwrap_or("wavesnap")),
-        );
-        if let Some(title) = &self.title {
-            let _ = writeln!(out, "<p>{}</p>", html_text(title));
-        }
-        for (short, meaning) in &self.short {
-            let (short, meaning) = (html_text(short), html_text(meaning));
-            let _ = writeln!(out, "<p class=\"muted\">{short} = {meaning}</p>");
-        }
-        if self.is_diff {
-            let [old, new] = self.sides.names().map(html_text);
-            let _ = write!(
-                out,
-                "<p class=\"muted key\"><span><del>0</del> {old}</span><span><ins>1</ins> {new}</span>"
-            );
-            if self.has_failures() {
-                let fails = self.sides.fails();
-                let _ = write!(
-                    out,
-                    "<span><span class=\"fails\"><del>0</del> <ins>1</ins></span> {fails}</span>"
-                );
-            }
-            out.push_str("</p>\n");
-        }
-        out.push_str(&self.html_table());
-        for note in &self.notes {
-            let _ = writeln!(out, "<p class=\"muted\">{}</p>", html_text(note));
-        }
-        out.push_str("</body></html>\n");
-        out
-    }
-
-    /// The table of the page.
-    fn html_table(&self) -> String {
-        let columns = self.width() + usize::from(self.has_signs());
-        let mut rows: Vec<String> = Vec::new();
-        // Where each line is, if it is shown.
-        let mut places = vec![None; self.lines.len()];
-        let folds = self.folds();
-        for (i, row) in self.html_rows().into_iter().enumerate() {
-            if let Some(fold) = folds.iter().find(|fold| fold.contains(&i)) {
-                if fold.start == i {
-                    let (count, what) = (fold.len(), self.what_is_in(fold));
-                    rows.push(format!(
-                        "<tr class=\"fold\"><td colspan=\"{columns}\">⋯ {count} {what}</td></tr>\n"
-                    ));
-                }
-                continue;
-            }
-            places[i] = Some(rows.len());
-            // Nobody knows what is above it.
-            let is_after_gap = folds.iter().any(|fold| fold.end == i);
-            rows.push(if is_after_gap {
-                row.replacen("<tr", "<tr data-full", 1)
-            } else {
-                row
-            });
-        }
-        let beside = beside::html(&self.beside, &places, rows.len());
-        let mut out = format!("<table>\n{}", self.html_headings());
-        for (row, beside) in rows.iter().zip(beside) {
-            let cells = row.strip_suffix("</tr>\n").unwrap_or(row);
-            let _ = writeln!(out, "{cells}{beside}</tr>");
-        }
-        out + "</table>\n"
+    /// The differences of a table as an image.
+    pub(super) fn table_svg(&self) -> String {
+        svg::draw(self)
     }
 
     /// The first row of the table.
@@ -2442,44 +2368,6 @@ fn heading_text(heading: &str, opts: &TermOptions) -> String {
 /// The first line of a Markdown file, by which wavesnap knows that it wrote it.
 pub(super) const MARKDOWN_START: &str = "<!-- written by wavesnap -->";
 
-const CSS: &str = "\
-body{margin:12px;background:var(--ws-bg);color:var(--ws-fg);font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}\
-p{margin:4px 0}.muted,th{color:var(--ws-muted);font-weight:400}\
-table{border-collapse:collapse;margin:8px 0}th,td{text-align:left;padding:3px 20px 3px 8px;border-top:1px solid var(--ws-grid);white-space:pre;vertical-align:top}\
-.log div{width:max-content;padding:0 4px;margin-left:-4px}\
-table{border-bottom:1px solid var(--ws-grid)}th{border-top:0;border-bottom:1px solid var(--ws-muted)}.n{text-align:right}\
-tr:not([data-full])>.repeated{border-top-color:transparent;color:transparent}\
-.way{padding:0}td:has(+.way){padding-right:10px}.way svg{display:block}.way path{fill:none;stroke:var(--ws-same);stroke-width:1.5}\
-.way .gone{stroke:var(--ws-gone);stroke-dasharray:3 2}.way .fresh{stroke:var(--ws-fresh)}\
-del,ins{padding:1px 4px;border-radius:3px}del{color:var(--ws-gone)}\
-ins{color:var(--ws-fresh);font-weight:600;text-decoration:none}\
-.fails del{background:color-mix(in srgb,var(--ws-gone) 12%,transparent)}.fails ins{background:color-mix(in srgb,var(--ws-fresh) 12%,transparent)}\
-.gone{color:var(--ws-gone);background:color-mix(in srgb,var(--ws-gone) 12%,transparent)}\
-.fresh{color:var(--ws-fresh);background:color-mix(in srgb,var(--ws-fresh) 12%,transparent)}\
-tr.gone del,tr.fresh ins{padding:0;font-weight:400;text-decoration:none}\
-.fold td{color:var(--ws-muted);background:color-mix(in srgb,var(--ws-muted) 10%,transparent)}\
-.key>*{margin-right:16px}";
-
-/// In addition, for what stands next to the rows.
-const BESIDE: &str = "\
-table{position:relative;isolation:isolate;border:0}tr:last-child td:not(.beside){border-bottom:1px solid var(--ws-grid)}\
-tr>.beside{padding:0 0 0 14px;border:0;background:var(--ws-bg);vertical-align:middle}\
-.beside div{position:relative;z-index:1;margin-left:20px;width:max-content;background:var(--ws-bg)}.beside:not(.gone,.fresh){color:var(--ws-fg)}\
-.beside b{font-weight:400;padding:2px 6px;margin-right:4px;border-radius:3px;background:color-mix(in srgb,var(--ws-blue) 10%,transparent)}\
-.beside.gone b{background:color-mix(in srgb,var(--ws-gone) 12%,transparent)}.beside.fresh b{background:color-mix(in srgb,var(--ws-fresh) 12%,transparent)}\
-.ruler{position:relative}.ruler i{position:absolute;left:14px;top:4px;bottom:4px;width:8px;border:1.5px solid;border-left:0}\
-.starts-within i{top:12px}.ends-within i{bottom:12px}[rowspan='1'].starts-within.ends-within i{top:8px;bottom:8px}\
-.open-start i{border-top:0}.open-end i{border-bottom:0}.ruler i::after{position:absolute;right:-5px;font:10px/10px sans-serif}\
-.open-start i::after{content:'▲';top:-4px}.open-end i::after{content:'▼';bottom:-4px}\
-tr>.marker{vertical-align:top;padding-top:3px}.marker i{position:absolute;left:0;width:100%;margin-top:-4px;border-top:1.5px solid var(--ws-blue)}\
-.marker.starts-within i{display:none}.marker div{margin-left:0}.marker div::before{content:'◂ ';color:var(--ws-blue)}.marker:not(.gone,.fresh) b{background:none;padding:0}";
-
-/// In addition, for two recordings with names.
-const NAMED: &str = "\
-.way .gone{stroke-dasharray:none}\
-del{text-decoration:none}.fails del,.fails ins,.gone,.fresh{background:var(--ws-outside)}\
-.agrees del,.agrees ins{color:var(--ws-same);font-weight:400}";
-
 /// Compares the cells of matched rows.
 struct Compare<'a> {
     old: &'a Recording,
@@ -2854,6 +2742,11 @@ mod tests {
         View::of(Table::of(["step", "valve", "heater"])).title("Fill, heat, drain")
     }
 
+    /// What the page of `cargo wavesnap report` gets.
+    fn rows_of(grid: &Grid) -> String {
+        grid.html_headings() + &grid.html_rows().concat()
+    }
+
     fn grid(old: &Recording, new: &Recording, view: &View) -> Grid {
         Grid::of_diff(old, new, &diff(old, new), view)
     }
@@ -2881,7 +2774,7 @@ mod tests {
                 "also differs, not in this picture: level",
             ]
         );
-        insta::assert_snapshot!("tank_diff.html", grid.html());
+        insta::assert_snapshot!("tank_diff.svg", grid.table_svg());
     }
 
     /// The end is compared like everything else: when it is, and how long the last row lasts.
@@ -3095,7 +2988,7 @@ mod tests {
                 "         3           ■",
             ]
         );
-        let html = grid.html();
+        let html = rows_of(&grid);
         assert!(html.contains("<tr class=\"gone\"><td>-</td><td class=\"n\"><del>1</del></td>"));
         assert!(html.contains("<tr class=\"fresh\"><td>+</td><td class=\"n\"><ins>1</ins></td>"));
         let colors = grid.terminal(&TermOptions::default().color(true));
@@ -3404,19 +3297,21 @@ mod tests {
         assert!(terminal(&failing)[1].contains("2.00 → 2.06 (±0.05) ✗  1"));
         let ascii = failing.terminal(&TermOptions::default().ascii(true)).plots;
         assert!(ascii[0].contains("2.00 -> 2.06 (+-0.05) !  1"), "{ascii:?}");
-        let html = failing.html();
+        let html = rows_of(&failing);
         let cell = "<td class=\"n\"><span class=\"fails\"><del>2.00</del> <ins>2.06</ins> \
                     <span class=\"muted\">(±0.05)</span></span></td>";
+        assert!(html.contains(cell), "{html}");
+        let svg = failing.table_svg();
         assert!(
-            html.contains(cell) && html.contains("</span> fails</span></p>"),
-            "{html}"
+            svg.contains(">fails</text>") && svg.contains(">(±0.05)</text>"),
+            "{svg}"
         );
         assert!(failing.markdown().contains("~~2.00~~ **2.06** (±0.05) ✗ |"));
         // Without a tolerance, nothing else could be meant.
-        let html = grid(2.0, false).html();
+        let html = rows_of(&grid(2.0, false));
         assert!(html.contains("<span class=\"fails\"><del>1</del> <ins>0</ins></span>"));
         assert!(terminal(&grid(2.0, false))[1].ends_with("1 → 0"));
-        let html = grid(2.05, true).html();
+        let html = rows_of(&grid(2.05, true));
         assert!(html.contains("<ins>2.05</ins>") && !html.contains("class=\"fails\""));
     }
 
@@ -3458,7 +3353,7 @@ mod tests {
         let ascii = TermOptions::default().ascii(true);
         let text = grid(&new, &view).terminal(&ascii).plots.join("\n");
         assert!(text.contains("2.00 -> 2.04 (+-0.05)  1 -> 0"), "{text}");
-        let html = grid(&new, &view).html();
+        let html = rows_of(&grid(&new, &view));
         let cell = "<del>2.00</del> <ins>2.04</ins> <span class=\"muted\">(±0.05)</span>";
         assert!(html.contains(cell), "{html}");
         let markdown = grid(&new, &view).markdown();
@@ -3757,9 +3652,9 @@ mod tests {
         let agree = "rows agree".to_owned();
         assert_eq!(folds(&[10], 0, &named), (vec![0..8, 13..40], agree));
 
-        let html = grid(&record(&[], 0), &record(&[10], 0), &view).html();
-        assert!(html.contains("<tr class=\"fold\"><td colspan=\"4\">⋯ 8 unchanged rows</td></tr>"));
-        assert_eq!(html.matches("<tr").count(), 1 + 5 + 1 + 2, "{html}");
+        let svg = grid(&record(&[], 0), &record(&[10], 0), &view).table_svg();
+        assert!(svg.contains(">⋯ 8 unchanged rows</text>"), "{svg}");
+        assert_eq!(svg.matches("class=\"fold\"").count(), 2, "{svg}");
     }
 
     #[test]
@@ -3934,12 +3829,28 @@ mod tests {
                 let lines = &grid.lines[fold];
                 prop_assert!(!lines.iter().any(|line| line.differs() || line.is_end));
             }
-            let html = grid.html();
+            let html = rows_of(&grid);
             for tag in ["tr", "td", "del", "ins", "p"] {
                 let open = html.matches(&format!("<{tag}>")).count() + html.matches(&format!("<{tag} ")).count();
                 prop_assert_eq!(open, html.matches(&format!("</{tag}>")).count(), "{}", tag);
             }
             let _ = grid.terminal(&TermOptions::default().color(color)).to_string();
+            // Every text of a cell is there, and inside of the image.
+            let svg = grid.table_svg();
+            prop_assert!(!svg.contains("NaN"), "{svg}");
+            let (_, width) = svg.split_once("width=\"").unwrap();
+            let width: f64 = width.split('"').next().unwrap().parse().unwrap();
+            for element in svg.split("<text").skip(1) {
+                let (_, x) = element.split_once(" x=\"").unwrap();
+                let x: f64 = x.split('"').next().unwrap().parse().unwrap();
+                let (_, text) = element.split_once('>').unwrap();
+                let (text, _) = text.split_once('<').unwrap();
+                // `&lt;` is one character.
+                let count = text.split('&').count() - 1;
+                let count = text.chars().count().saturating_sub(4 * count);
+                let count = f64::from(u32::try_from(count).unwrap());
+                prop_assert!(x >= 0.0 && x + count * 7.2 <= width + 1.0, "{text} at {x} of {width}");
+            }
         }
     }
 }

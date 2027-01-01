@@ -312,22 +312,12 @@ impl Representation for Steps {
 }
 ```
 
-If the axis looks for its reference switch more slowly, the terminal shows this:
+If the axis looks for its reference switch more slowly, the difference looks like this:
 
-```text
-step          for [ms]                                             position [mm]
-SwitchOn            96                                                       0.0
-FindSwitch   562 → 839                     0.0  ⢤⣀⣀⣀⣀⣀⣀⣀  -41.8 → -40.7 (±0.5) ✗
-LeaveSwitch   172 → 69  -41.8 → -40.7 (±0.5) ✗  ⣀⣀⣀⣀⣀⣀⣀⣀                   -40.0
-Move               695                     0.0  ⠤⠤⠤⠖⠒⠚⠉⠉                   200.1
-InPosition         200                   200.1  ⠉⠉⠉⠉⠉⠉⠉⠉                   200.0
-Stopped      275 → 101
-                     ■
-position: differs 150–1676 ms (by at most 71.2 mm)
-```
+![](changes/steps.svg)
 
-A value that changes during a step has a small curve between its value at the start and the one at the end. `✗` marks a value
-that is off by more than its tolerance.
+A value that changes during a step has a small curve between its value at the start and the one at the end. `(±0.5)` is its
+tolerance.
 
 ### Long recordings
 

@@ -89,7 +89,7 @@
 //! - If one step takes longer, all later rows start later. That isn't marked, because it isn't the cause.
 //! - The terminal shows at most 100 rows, and of differences only the rows near them. It says how many it leaves out.
 //!
-//! As a file, a table is Markdown, and its differences are a web page, because Markdown has no colors.
+//! As a file, a table is Markdown, and its differences are an image, because Markdown has no colors.
 //!
 //! # Sequence diagrams
 //!
@@ -572,7 +572,7 @@ pub fn draw_diff(
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Document {
-    /// What the name of the file should end with: `svg`, `md` or `html`.
+    /// What the name of the file should end with: `svg` or `md`.
     pub extension: &'static str,
     /// What should be in the file.
     pub text: String,
@@ -639,8 +639,8 @@ pub(crate) fn shows_another(image: &str, recording: &Recording) -> bool {
     svg::mark_of(image).is_some_and(|mark| mark != crate::review::mark(recording))
 }
 
-/// Draws the differences between two recordings for a file: an SVG image of curves and sequence diagrams, or a web page of a
-/// table. `diff` has to be the result of [`diff(expected, actual)`](crate::diff()).
+/// Draws the differences between two recordings for a file. This is always an SVG image, also for a table. `diff` has to be the
+/// result of [`diff(expected, actual)`](crate::diff()).
 ///
 /// ```
 /// use wavesnap::render::document_diff;
@@ -662,9 +662,9 @@ pub(crate) fn shows_another(image: &str, recording: &Recording) -> bool {
 /// assert_eq!(image.extension, "svg");
 /// assert!(image.text.contains(r#"class="differs""#));
 ///
-/// let page = document_diff(&old, &new, &d, &View::of(Table::of(["pump.on"])));
-/// assert_eq!(page.extension, "html");
-/// assert!(page.text.contains("<del>3</del> <ins>5</ins>"));
+/// let table = document_diff(&old, &new, &d, &View::of(Table::of(["pump.on"])));
+/// assert_eq!(table.extension, "svg");
+/// assert!(table.text.contains("struck"));
 /// ```
 #[must_use]
 pub fn document_diff(
@@ -678,8 +678,8 @@ pub fn document_diff(
     }
     match Kind::of(view, &[expected, actual]) {
         Kind::Text => Document::new(
-            "html",
-            Grid::of_diff(expected.original(), actual.original(), diff, view).html(),
+            "svg",
+            Grid::of_diff(expected.original(), actual.original(), diff, view).table_svg(),
         ),
         Kind::Diagram => Document::new(
             "svg",

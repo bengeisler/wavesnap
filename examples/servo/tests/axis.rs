@@ -231,10 +231,7 @@ fn steps() {
         homing_speed: 50.0,
         ..Setup::default()
     };
-    let new = run(setup);
-    let options = TermOptions::default().context(true);
-    let text = terminal_diff(&accepted, &new, &diff(&accepted, &new), &view, &options);
-    assert!(README.contains(text.trim_end()), "{text}");
+    change("steps", &accepted, &run(setup), &view);
 }
 
 #[test]

@@ -91,7 +91,7 @@ use crate::view::View;
 /// |---|---|
 /// | `plant__tank.agree` | the signals and their tolerances, so that a pull request shows if they change |
 /// | `plant__tank.agree.svg` or `.md` | the picture from the last time when they agreed |
-/// | `plant__tank.agree.diff.svg` or `.html` | the picture if the test fails |
+/// | `plant__tank.agree.diff.svg` | the picture if the test fails |
 /// | `plant__tank.agree.new` | the same for `cargo wavesnap` |
 ///
 /// # Panics
@@ -296,7 +296,7 @@ impl<'a> Pair<'a> {
         let text = review::write_pair(&self.view, self.expected, &self.actual, source);
         write(&pending_of(&files.rule), &text);
         let picture = render::document_diff(self.expected, &self.actual, &self.diff, &self.view);
-        write(&files.diff_picture(picture.extension), &picture.text);
+        write(&files.diff_picture(), &picture.text);
         files
             .shown
             .with_extension(format!("agree.diff.{}", picture.extension))
@@ -405,16 +405,14 @@ impl AgreeFiles {
         self.rule.with_extension(format!("agree.{extension}"))
     }
 
-    fn diff_picture(&self, extension: &str) -> PathBuf {
-        self.rule.with_extension(format!("agree.diff.{extension}"))
+    fn diff_picture(&self) -> PathBuf {
+        self.rule.with_extension("agree.diff.svg")
     }
 
     /// Removes everything that only exists while the test fails.
     fn remove_pending(&self) {
         remove(&pending_of(&self.rule));
-        for extension in ["svg", "html"] {
-            remove(&self.diff_picture(extension));
-        }
+        remove(&self.diff_picture());
     }
 }
 

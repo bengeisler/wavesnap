@@ -146,10 +146,9 @@ impl Pending {
         ["svg", "md"].map(|e| (self.with(&format!("{e}.new")), self.with(e)))
     }
 
-    /// The pictures of the differences there may be while pending: `<name>.diff.svg` or
-    /// `<name>.diff.html`.
-    pub(crate) fn diff_pictures(&self) -> [PathBuf; 2] {
-        ["svg", "html"].map(|e| self.with(&format!("diff.{e}")))
+    /// The picture of the differences while pending: `<name>.diff.svg`.
+    pub(crate) fn diff_picture(&self) -> PathBuf {
+        self.with("diff.svg")
     }
 
     /// The file that says how the test shows it (`<name>.review`), while pending.
@@ -194,9 +193,7 @@ impl Pending {
             return Err(Problem::Changed);
         }
         parse(&text, &self.shown_new()).map_err(Problem::Invalid)?;
-        for picture in self.diff_pictures() {
-            remove_if_exists(&picture).map_err(Problem::Io)?;
-        }
+        remove_if_exists(&self.diff_picture()).map_err(Problem::Io)?;
         remove_if_exists(&self.review()).map_err(Problem::Io)?;
         for (new, accepted) in self.pending_pictures() {
             if !new.exists() {
@@ -219,8 +216,7 @@ impl Pending {
             return Ok(());
         }
         let pending = self.pending_pictures().map(|(new, _)| new);
-        let review = [self.review()];
-        for file in self.diff_pictures().iter().chain(&pending).chain(&review) {
+        for file in [self.diff_picture(), self.review()].iter().chain(&pending) {
             remove_if_exists(file).map_err(Problem::Io)?;
         }
         Ok(fs::remove_file(&self.new)?)
@@ -278,10 +274,9 @@ impl Pending {
         if let Some(note) = self.tolerance_note() {
             writeln!(out, "{note}").expect("writing to a String");
         }
-        let pictures = self.diff_pictures();
-        // Those of a comparison are in `target`.
-        let is_here = |picture: &&PathBuf| self.compared.is_none() && picture.exists();
-        for picture in pictures.iter().filter(is_here) {
+        let picture = self.diff_picture();
+        // That of a comparison is in `target`.
+        if self.compared.is_none() && picture.exists() {
             let shown =
                 Path::new(&self.shown).with_file_name(picture.file_name().unwrap_or_default());
             writeln!(out, "picture: {}", shown.display()).expect("writing to a String");
@@ -702,7 +697,7 @@ pub(crate) mod tests {
         let ours = |view| wavesnap::render::document(&recording, view).text;
         for name in ["a", "b", "c"] {
             dir.write(&format!("s/{name}.wave.new"), &snapshot(1));
-            dir.write(&format!("s/{name}.diff.html"), "differences");
+            dir.write(&format!("s/{name}.diff.svg"), "differences");
             dir.write(&format!("s/{name}.review"), "how to show it");
         }
         dir.write("s/a.md.new", &ours(&table));

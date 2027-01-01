@@ -364,9 +364,10 @@ mod tests {
             ],
             "the last one is later only because its row is"
         );
-        let html = document_diff(&old, &new, &d, &view).text;
-        let cell = "<td class=\"log\"><div class=\"gone\">- bottle 2 filled</div><div class=\"fresh\">+ too light</div>";
-        assert!(html.contains(cell), "{html}");
+        let svg = document_diff(&old, &new, &d, &view).text;
+        for entry in [">- bottle 2 filled<", ">+ too light<"] {
+            assert!(svg.contains(entry), "{entry}: {svg}");
+        }
 
         let late = bottles(false, 2);
         let text = terminal_diff(&old, &late, &diff(&old, &late), &view, &opts);

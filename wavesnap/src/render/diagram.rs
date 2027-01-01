@@ -765,11 +765,11 @@ impl Places {
 pub(super) fn svg(grid: &Grid) -> String {
     let places = Places::new(grid, 0, SVG_CHARS, grid.folds());
     let legend = Columns::new(&grid.short, SVG_CHARS);
-    // `0 accepted   1 new   0 1 fails`
-    let key: usize = (grid.sides.names().iter())
-        .map(|name| name.chars().count() + 5)
-        .sum();
-    let key = if grid.is_diff { key + 12 } else { 0 };
+    let key = if grid.is_diff {
+        key_width(&grid.sides)
+    } else {
+        0
+    };
     let width_chars = places.width().max(legend.width).max(key).max(60);
     let width = 2.0 * MARGIN + width_chars as f64 * CHAR;
 
@@ -1300,9 +1300,19 @@ pub(super) fn wash(body: &mut String, class: &str, x: f64, y: f64, count: usize)
     );
 }
 
+/// How many characters [`colors`] needs: `0 accepted   1 new   0 1 fails`.
+pub(super) fn key_width(sides: &Sides) -> usize {
+    let names = sides.names();
+    names
+        .iter()
+        .map(|name| name.chars().count() + 5)
+        .sum::<usize>()
+        + 12
+}
+
 /// What the colors mean, on the baseline `y`.
 #[allow(clippy::cast_precision_loss, reason = "short words")]
-fn colors(body: &mut String, y: f64, something_fails: bool, sides: &Sides) {
+pub(super) fn colors(body: &mut String, y: f64, something_fails: bool, sides: &Sides) {
     let mut x = MARGIN;
     let [old, new] = sides.names();
     for (class, sample, meaning) in [("gone struck", "0", old), ("fresh strong", "1", new)] {
@@ -1317,7 +1327,7 @@ fn colors(body: &mut String, y: f64, something_fails: bool, sides: &Sides) {
 }
 
 /// How many characters a cell needs.
-fn width_of(cell: &Shown) -> usize {
+pub(super) fn width_of(cell: &Shown) -> usize {
     let chars = |s: &str| s.chars().count();
     match cell {
         // The log has rows of its own here.
@@ -1348,7 +1358,7 @@ pub(super) enum Pair {
 }
 
 impl Pair {
-    fn of(fails: bool, sides: &Sides) -> Self {
+    pub(super) fn of(fails: bool, sides: &Sides) -> Self {
         match (fails, sides.are_named()) {
             (true, _) => Self::Fails,
             (false, false) => Self::Differs,

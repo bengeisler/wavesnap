@@ -91,7 +91,6 @@ Recordings that wait for a review don't belong into the repository. Add this to 
 *.svg.new
 *.md.new
 *.diff.svg
-*.diff.html
 *.review
 *.agree.new
 ```

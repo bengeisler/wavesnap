@@ -4,9 +4,10 @@
 use std::fmt::Write as _;
 
 use super::TermOptions;
-use super::diagram::Canvas;
+use super::diagram::{Canvas, Pair, pair};
 use super::plot::TimeLabels;
 use super::sides::Sides;
+use super::svg::{CHAR, FONT, MARGIN, n, text};
 use super::table::{Mark, html_text, markdown_text};
 use crate::annotation::{Annotation, AnnotationKind, Edge, Stretch, measure, occurrences, resolve};
 use crate::recording::Recording;
@@ -345,6 +346,94 @@ impl Beside {
         out + "</div></td>"
     }
 
+    fn class(&self) -> &'static str {
+        match self.mark {
+            Mark::Same => "",
+            Mark::Gone => "gone",
+            Mark::New => "fresh",
+        }
+    }
+
+    /// How wide it is in an image.
+    fn svg_width(&self) -> f64 {
+        let time = if self.time.is_empty() {
+            0.0
+        } else {
+            let old = self.old.as_ref().map_or(0.0, |old| chars(old) + CHAR);
+            BETWEEN + old + chars(&self.time)
+        };
+        BRACKET[0] + BRACKET[2] + chars(&self.label) + time + 6.0
+    }
+
+    /// Draws it at `x`, between the top of its first row and the bottom of its last one.
+    fn svg(&self, body: &mut String, x: f64, [top, bottom]: [f64; 2], sides: &Sides) {
+        // The text of a row stands here.
+        const BASE: f64 = 17.0;
+        let class = self.class();
+        if self.is_point {
+            let sign = format!("moment {class}");
+            text(body, x, top + BASE, sign.trim_end(), "◂");
+            text(body, x + 14.0, top + BASE, class, &self.label);
+            return;
+        }
+        let is_one = self.rows[0] == self.rows[1];
+        let inset = if is_one && self.within == [true; 2] {
+            8.0
+        } else {
+            12.0
+        };
+        let y = [
+            top + if self.within[0] { inset } else { 4.0 },
+            bottom - if self.within[1] { inset } else { 4.0 },
+        ];
+        let right = x + BRACKET[1];
+        let [x_text, from, to] = [n(x), n(y[0]), n(y[1])];
+        // An open end has an arrow, as in curves.
+        let arrow = |y: f64, by: f64| {
+            let (left, far, base) = (n(right - 4.0), n(right + 4.0), n(y + by));
+            format!("M{left} {base}L{} {}L{far} {base}", n(right), n(y))
+        };
+        let start = if self.is_open[0] {
+            format!("{}M{} {from}", arrow(y[0], 7.0), n(right))
+        } else {
+            format!("M{x_text} {from}H{}", n(right))
+        };
+        let end = if self.is_open[1] {
+            arrow(y[1], -7.0)
+        } else {
+            format!("H{x_text}")
+        };
+        let ruler = format!("ruler {class}");
+        let ruler = ruler.trim_end();
+        let _ = write!(body, r#"<path class="{ruler}" d="{start}V{to}{end}"/>"#);
+        let base = f64::midpoint(top, bottom) + FONT * 0.35;
+        let x = x + BRACKET[2];
+        // The line of a marker can go through here.
+        let width = self.svg_width() - BRACKET[0] - BRACKET[2] + 12.0;
+        for (class, width) in [
+            ("behind".to_owned(), width),
+            (
+                format!("explains beside {class}"),
+                chars(&self.label) + 12.0,
+            ),
+        ] {
+            let (x, y, width, class) = (n(x), n(base - 14.0), n(width), class.trim_end());
+            let _ = write!(
+                body,
+                r#"<rect class="{class}" x="{x}" y="{y}" width="{width}" height="19" rx="3"/>"#
+            );
+        }
+        text(body, x + 6.0, base, class, &self.label);
+        let x = x + 6.0 + chars(&self.label) + BETWEEN;
+        match &self.old {
+            Some(old) => {
+                let how = Pair::of(self.fails, sides);
+                pair(body, [x, base], [old, &self.time], None, how);
+            }
+            None => text(body, x, base, class, &self.time),
+        }
+    }
+
     fn markdown(&self, sides: &Sides) -> String {
         let label = markdown_text(&self.label);
         let time = markdown_text(&self.time);
@@ -379,24 +468,63 @@ pub(super) fn markdown(all: &[Beside], rows: usize, sides: &Sides) -> Vec<Vec<St
     cells
 }
 
-/// More cells for `count` rows of an HTML table. `places`: the one of each line, if it is shown. Only what has both of its ends
-/// there is shown.
-pub(super) fn html(all: &[Beside], places: &[Option<usize>], count: usize) -> Vec<String> {
-    let mut cells =
-        vec![vec![Some(String::from("<td class=\"beside\"></td>")); levels(all)]; count];
-    for beside in all {
-        let [Some(first), Some(last)] = beside.rows.map(|row| places[row]) else {
-            continue;
-        };
-        for row in &mut cells[first..=last] {
-            row[beside.level] = None;
-        }
-        let rows = format!("<td rowspan=\"{}\"", last + 1 - first);
-        cells[first][beside.level] = Some(beside.html().replacen("<td", &rows, 1));
+/// Between the table and a bracket, how wide that one is, and from there to its text.
+const BRACKET: [f64; 3] = [14.0, 8.0, 18.0];
+/// Between two levels.
+const BETWEEN: f64 = 16.0;
+
+#[allow(clippy::cast_precision_loss, reason = "a few characters")]
+fn chars(text: &str) -> f64 {
+    text.chars().count() as f64 * CHAR
+}
+
+/// Where each level starts in an image, from the end of the table, and the end of the last one.
+fn starts(all: &[Beside]) -> Vec<f64> {
+    let mut starts = vec![0.0];
+    for level in 0..levels(all) {
+        let on_level = all.iter().filter(|beside| beside.level == level);
+        let widest = on_level.map(Beside::svg_width).fold(0.0, f64::max);
+        starts.push(starts[level] + widest + BETWEEN);
     }
-    (cells.into_iter())
-        .map(|row| row.into_iter().flatten().collect())
-        .collect()
+    starts
+}
+
+/// How much room all of them need next to a table in an image.
+pub(super) fn svg_width(all: &[Beside]) -> f64 {
+    starts(all).last().copied().unwrap_or(0.0)
+}
+
+/// Draws them next to a table that ends at `left`. `heights`: the top and the bottom of each line, if it is shown. Only what has
+/// both of its ends there is shown.
+pub(super) fn svg(
+    body: &mut String,
+    all: &[Beside],
+    heights: &[Option<[f64; 2]>],
+    left: f64,
+    sides: &Sides,
+) {
+    let starts = starts(all);
+    let places = |beside: &Beside| {
+        let [first, last] = beside.rows.map(|row| heights[row]);
+        Some((left + starts[beside.level], [first?[0], last?[1]]))
+    };
+    // Below all texts.
+    for beside in all
+        .iter()
+        .filter(|beside| beside.is_point && !beside.within[0])
+    {
+        if let Some((x, [top, _])) = places(beside) {
+            let class = format!("moment {}", beside.class());
+            let (class, top) = (class.trim_end(), n(top));
+            let (from, to) = (n(MARGIN), n(x + BRACKET[0]));
+            let _ = write!(body, r#"<path class="{class}" d="M{from} {top}H{to}"/>"#);
+        }
+    }
+    for beside in all {
+        if let Some((x, ends)) = places(beside) {
+            beside.svg(body, x + BRACKET[0], ends, sides);
+        }
+    }
 }
 
 /// What stands to the right of `count` lines in the terminal. `lines`: the first and the last one of each row, if it is shown.
@@ -477,7 +605,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::render::{document, document_diff, terminal, terminal_diff};
+    use crate::render::{document, document_diff, interactive, terminal, terminal_diff};
     use crate::{Edge, Recorder, Table, Timebase, View, diff};
 
     /// An axis that finds its zero position, in cycles of 1 ms. A lamp isn't in the table, and blinks while it moves.
@@ -551,13 +679,22 @@ mod tests {
         let text = terminal_diff(&old, &new, &d, &view, &TermOptions::default());
         assert!(text.contains("find     ┐ homing  80 → 100 ms\n"), "{text}");
         assert!(text.contains("◂ at zero\n"), "the same event: {text}");
-        let html = document_diff(&old, &new, &d, &view).text;
-        let bracket = "<td rowspan=\"2\" class=\"beside ruler\"><i></i><div><b>homing</b> \
-            <span class=\"fails\"><del>80</del> <ins>100 ms</ins></span></div></td></tr>";
-        assert!(html.contains(bracket), "{html}");
-        // A page without any looks as before.
-        let plain = document_diff(&old, &new, &d, &View::of(Table::of(["step"]))).text;
-        assert!(!plain.contains("beside"), "{plain}");
+        let svg = document_diff(&old, &new, &d, &view).text;
+        for part in [
+            "class=\"ruler\"",
+            ">homing<",
+            "class=\"gone struck\"",
+            ">80<",
+            ">100 ms<",
+            "<path class=\"moment\"",
+        ] {
+            assert!(svg.contains(part), "{part}: {svg}");
+        }
+        // The page has the same.
+        let json = interactive(Some(&old), &new, &view);
+        let bracket =
+            "<b>homing</b> <span class=\\\"fails\\\"><del>80</del> <ins>100 ms</ins></span>";
+        assert!(json.contains(bracket), "{json}");
     }
 
     /// Without colors, one still sees which recording has it.
@@ -690,11 +827,9 @@ mod tests {
         };
         let d = diff(&old, &new);
         assert!(d.is_empty());
-        let html = document_diff(&old, &new, &d, &view()).text;
-        assert!(
-            html.contains("<b>rest</b> <span><del>29</del> <ins>32 ticks</ins></span>"),
-            "{html}"
-        );
+        let svg = document_diff(&old, &new, &d, &view()).text;
+        assert!(svg.contains(">29<") && svg.contains(">32 ticks<"), "{svg}");
+        assert!(!svg.contains("class=\"area"), "nothing fails: {svg}");
         let pair = view().comparing(["simulated", "measured"], Vec::new());
         let text = terminal_diff(&old, &new, &d, &pair, &TermOptions::default());
         assert!(text.contains("rest  32 ticks"), "{text}");
