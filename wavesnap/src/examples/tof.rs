@@ -1,7 +1,10 @@
 //! # TOF, the off-delay timer
 //!
-//! `q` turns on together with `in`, and off once `in` has been off for the time `pt`. If `in` comes back
-//! before that, `q` stays on.
+//! A TOF lets something run on for a while, for example a fan after the lamp is off. `q` turns on at once together with `in`,
+//! and it turns off when `in` has been off for the time `pt`.
+//!
+//! In the picture, `in` is off for a short time first. It comes back before `pt` is over, so `q` stays on. After the second
+//! time, `q` turns off 50 ms later:
 //!
 #![cfg_attr(all(doc, not(doctest)), doc = include_str!("../snapshots/doc__tof.svg"))]
 //!
@@ -43,6 +46,6 @@
 //! }
 //!
 //! let view = View::of(Plot::all().ruler("pt", Edge::fall("in"), Edge::fall("q")))
-//!     .title("q stays on for pt after in");
+//!     .title("q stays on for pt after in has turned off");
 //! assert_snapshot("tof", &rec.finish(), &view);
 //! ```

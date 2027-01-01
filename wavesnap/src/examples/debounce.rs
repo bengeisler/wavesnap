@@ -1,7 +1,10 @@
 //! # Debouncing a button
 //!
-//! The contact of a button bounces for some milliseconds. `pressed` follows once the contact has been stable for
-//! 10 ms.
+//! When you press a button, its contact opens and closes several times within a few milliseconds. A program would count each
+//! time as a press. So it has to wait until the contact has been stable for 10 ms.
+//!
+//! In the picture, `contact` bounces when the button is pressed and when it is released, but `pressed` changes only once each
+//! time. The rulers start at the last bounce:
 //!
 #![cfg_attr(all(doc, not(doctest)), doc = include_str!("../snapshots/doc__debounce.svg"))]
 //!

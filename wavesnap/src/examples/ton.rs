@@ -1,7 +1,10 @@
 //! # TON, the on-delay timer
 //!
-//! `q` turns on once `in` has been on for the time `pt`. `et` is the time elapsed. If `in` turns off
-//! before that, nothing happens.
+//! A TON switches something on with a delay, for example a motor that may only start after a warning. `q` turns on when `in`
+//! has been on for the time `pt`. `et` counts how long that has been so far.
+//!
+//! In the picture, the first pulse of `in` is too short, so nothing happens. The second one is long enough, and the ruler
+//! shows that the delay is 50 ms:
 //!
 #![cfg_attr(all(doc, not(doctest)), doc = include_str!("../snapshots/doc__ton.svg"))]
 //!
@@ -38,6 +41,6 @@
 //! }
 //!
 //! let view = View::of(Plot::all().ruler("pt", Edge::rise("in"), Edge::rise("q")))
-//!     .title("q follows in after pt");
+//!     .title("q turns on when in has been on for pt");
 //! assert_snapshot("ton", &rec.finish(), &view);
 //! ```

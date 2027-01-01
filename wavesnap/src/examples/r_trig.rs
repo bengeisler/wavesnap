@@ -1,6 +1,7 @@
 //! # R_TRIG, the rising edge
 //!
-//! `q` is on for one cycle when `clk` turns on.
+//! Programs that run in cycles often need to know when a signal *turns* on, not whether it *is* on. Otherwise a button that is
+//! held down would count once per cycle. `q` is on for one cycle when `clk` turns on:
 //!
 #![cfg_attr(all(doc, not(doctest)), doc = include_str!("../snapshots/doc__r_trig.svg"))]
 //!

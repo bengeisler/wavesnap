@@ -1,7 +1,11 @@
 //! # A trapezoidal motion profile
 //!
-//! An axis accelerates, runs at its speed and brakes. If the way is too short to reach the speed, it brakes right
-//! after accelerating: the trapezoid becomes a triangle.
+//! An axis moves by 100 mm: it accelerates, runs at a constant speed, and brakes. The curve of its speed is a trapezoid. Then it
+//! moves by 16 mm. This is too short to reach the full speed, so it brakes right after accelerating, and the trapezoid
+//! becomes a triangle.
+//!
+//! The speed and the position change steadily. So they are drawn with sloped lines instead of steps, see
+//! [`Plot::interpolation`](crate::Plot::interpolation):
 //!
 #![cfg_attr(all(doc, not(doctest)), doc = include_str!("../snapshots/doc__motion_profile.svg"))]
 //!

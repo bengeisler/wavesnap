@@ -1,7 +1,8 @@
 //! # A step sequence
 //!
-//! A tank fills until it is full, heats its content to 60 °C and drains. The table has a row for every
-//! change of the step or an output, so it reads like the specification of the sequence.
+//! A tank is filled, its content is heated to 60 °C, and then it is drained. What matters here is the order of the steps, and
+//! which outputs are on in each of them. A [`Table`](crate::Table) shows this better than curves. You can compare it with the
+//! specification line by line:
 //!
 #![cfg_attr(
     all(doc, not(doctest)),
@@ -68,5 +69,5 @@
 //! assert_snapshot("step_sequence", &rec.finish(), &view);
 //! ```
 //!
-//! To see the level and the temperature as curves, use a [`Plot`](crate::Plot) instead, or your own
-//! [`Representation`](crate::Representation).
+//! The test also records the level and the temperature. To see them as curves, use a [`Plot`](crate::Plot). For a table with
+//! other columns, write your own [`Representation`](crate::Representation).

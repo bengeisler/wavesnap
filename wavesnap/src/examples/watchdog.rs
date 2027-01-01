@@ -1,8 +1,11 @@
 //! # A watchdog for cyclic telegrams
 //!
-//! A controller and a drive exchange data every 4 ms. If three telegrams are missing, the drive stops by itself,
-//! as with the default watchdog factor of PROFINET. Here, one telegram is lost at 300 ms, which doesn't matter,
-//! and the cable is off from 600 to 640 ms.
+//! A controller and a drive exchange data every 4 ms. If three telegrams in a row are missing, the drive stops by itself. This
+//! is what PROFINET devices do by default.
+//!
+//! The test loses one telegram at 300 ms, which doesn't matter yet. From 600 to 640 ms the cable is unplugged, and the drive
+//! stops. An arrow for each of the 480 messages would fill many pages. So wavesnap draws how long ago the last telegram was, and
+//! below it only the messages at the two gaps:
 //!
 #![cfg_attr(all(doc, not(doctest)), doc = include_str!("../snapshots/doc__watchdog.svg"))]
 //!

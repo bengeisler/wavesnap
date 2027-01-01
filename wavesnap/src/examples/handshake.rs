@@ -1,7 +1,7 @@
 //! # A handshake
 //!
-//! A controller opens a valve and closes it again. The valve answers at once that it has understood, and
-//! again when it is done.
+//! A controller opens a valve and closes it again. The valve answers twice: at once, to say that it has understood the command
+//! (`ack`), and later, when it has arrived. The rulers measure how long the valve takes to move:
 //!
 #![cfg_attr(all(doc, not(doctest)), doc = include_str!("../snapshots/doc__handshake.svg"))]
 //!
@@ -58,4 +58,4 @@
 //! assert_snapshot("handshake", &rec.finish(), &view);
 //! ```
 //!
-//! With long names, [`View::abbreviate`](crate::View::abbreviate) saves space.
+//! If your names are long, [`View::abbreviate`](crate::View::abbreviate) makes the diagram narrower.

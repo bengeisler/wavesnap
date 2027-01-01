@@ -1,8 +1,11 @@
 //! # Starting an EtherCAT device
 //!
-//! The master takes a device from Init to PreOp, SafeOp and Op, by writing the state it wants to the register AL
-//! Control (`0x0120`). In AL Status (`0x0130`) it reads the state of the device. If the device refuses, bit 4 is
-//! set, and AL Status Code (`0x0134`) says why.
+//! Before an EtherCAT device exchanges data, the master takes it through the states Init, PreOp, SafeOp and Op. It writes the
+//! state it wants to the register AL Control (`0x0120`), and reads from AL Status (`0x0130`) whether the device is there.
+//!
+//! Here, the device refuses to go to SafeOp, because its inputs are configured wrongly. It sets bit 4 in AL Status, and AL Status
+//! Code (`0x0134`) says why. The master corrects the configuration, acknowledges the error and tries again. The explanations
+//! below the arrows come from [`Sequence::explain`](crate::Sequence::explain):
 //!
 #![cfg_attr(all(doc, not(doctest)), doc = include_str!("../snapshots/doc__ethercat.svg"))]
 //!

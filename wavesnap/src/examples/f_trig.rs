@@ -1,13 +1,12 @@
 //! # F_TRIG, the falling edge
 //!
-//! `q` is on for one cycle when `clk` turns off.
+//! This is the counterpart of [`R_TRIG`](super::r_trig): `q` is on for one cycle when `clk` turns off.
 //!
 #![cfg_attr(all(doc, not(doctest)), doc = include_str!("../snapshots/doc__f_trig.svg"))]
 //!
-//! **Mind the first cycle:** if `clk` is off when the program starts, `q` is on, although nothing has
-//! fallen. This follows from the code in IEC 61131-3, `Q := NOT CLK AND NOT M; M := NOT CLK;`, as `M` is
-//! off at first. Some manufacturers deviate from it. In the code it is easy to miss, in the picture it
-//! isn't.
+//! Look at the first cycle: `q` is on, although `clk` hasn't turned off. This isn't a mistake in the example. The standard
+//! IEC 61131-3 defines the block as `Q := NOT CLK AND NOT M; M := NOT CLK;`, and `M` is off at the beginning. Some
+//! manufacturers do it differently. It is easy to miss this in the code, but not in the picture.
 //!
 //! ```
 //! use wavesnap::{Recorder, Timebase, View, assert_snapshot, sample};

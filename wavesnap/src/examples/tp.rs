@@ -1,7 +1,9 @@
 //! # TP, the pulse timer
 //!
-//! A rising edge of `in` turns `q` on for exactly the time `pt`, however long `in` stays on. During the
-//! pulse, `in` has no effect.
+//! A TP makes a pulse that always has the same length, for example to open a valve for a fixed time. When `in` turns on, `q`
+//! is on for exactly the time `pt`, no matter how long `in` stays on.
+//!
+//! In the picture, `in` is shorter than the pulse the first time, and longer the second time. Both pulses are 50 ms long:
 //!
 #![cfg_attr(all(doc, not(doctest)), doc = include_str!("../snapshots/doc__tp.svg"))]
 //!
@@ -44,6 +46,6 @@
 //! }
 //!
 //! let view = View::of(Plot::all().ruler("pt", Edge::rise("q"), Edge::fall("q")))
-//!     .title("Every rising edge of in gives a pulse of the same length");
+//!     .title("Each time that in turns on, there is a pulse of the same length");
 //! assert_snapshot("tp", &rec.finish(), &view);
 //! ```

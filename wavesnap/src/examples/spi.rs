@@ -1,8 +1,11 @@
 //! # An SPI transfer
 //!
-//! A controller reads the JEDEC ID of a flash memory, in mode 0: both sides sample at the rising edge of the
-//! clock and change their output at the falling edge. The command is `9F`, the answer of a W25Q128 is
-//! `EF 40 18`.
+//! A controller asks a flash memory which chip it is. It sends the command `9F`, and the memory (a W25Q128) answers with
+//! `EF 40 18`. Both sides change their line when the clock `sck` falls, and read the other one when it rises. This is
+//! called mode 0.
+//!
+//! `received` is a text that shows which byte the controller has read last. So you can check the bits and the bytes in the same
+//! picture:
 //!
 #![cfg_attr(all(doc, not(doctest)), doc = include_str!("../snapshots/doc__spi.svg"))]
 //!

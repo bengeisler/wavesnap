@@ -1,7 +1,11 @@
 //! # A PID controller with anti-windup
 //!
-//! A heater has 100 % at most. With back-calculation, what exceeds the limit is taken off the integral of the
-//! controller again.
+//! A controller heats something from 20 to 80 °C. At first it wants more power than the heater has, so the heater is at its
+//! limit of 100 %. Meanwhile, the integral of the controller goes on growing. Without a countermeasure, it becomes much too
+//! large, and the temperature overshoots. This is called windup.
+//!
+//! The test runs the same controller twice, without and with a countermeasure: whatever goes beyond 100 % is taken off the
+//! integral again. The thin line is the setpoint:
 //!
 #![cfg_attr(all(doc, not(doctest)), doc = include_str!("../snapshots/doc__pid.svg"))]
 //!

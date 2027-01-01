@@ -1,36 +1,46 @@
-//! Textbook examples: the timers and the edge detection of IEC 61131-3, sequences and handshakes, control
-//! engineering, motion, embedded systems and a fieldbus.
+//! Small examples from textbooks: the timers and edges of IEC 61131-3, sequences, control engineering, motion, embedded
+//! systems and a fieldbus.
 //!
-//! Each page has the code, its test, and the picture that belongs to the accepted snapshot. The tests
-//! are doctests, so the pictures can't be out of date.
+//! Each page shows a picture and the complete test that has made it. The tests run with all others, so the pictures always
+//! show what the code does.
 //!
-//! | | |
-//! |---|---|
-//! | [TON](ton) | on-delay timer |
-//! | [TOF](tof) | off-delay timer |
-//! | [TP](tp) | pulse timer |
-//! | [`R_TRIG`](r_trig) | rising edge |
-//! | [`F_TRIG`](f_trig) | falling edge |
-//! | [Step sequence](step_sequence) | fill, heat, drain; as a table |
-//! | [Handshake](handshake) | commands to a valve and its answers; as a sequence diagram |
-//! | [PID](pid) | a controller at its limit, with and without anti-windup |
-//! | [Motion profile](motion_profile) | acceleration, speed and position of an axis |
-//! | [SPI](spi) | reading the ID of a flash memory |
-//! | [Debounce](debounce) | a button that bounces |
-//! | [EtherCAT](ethercat) | starting a device that is configured wrongly at first; as a sequence diagram |
-//! | [Watchdog](watchdog) | a drive stops if cyclic telegrams are missing; as an overview of 480 messages |
+//! | Example | What it does | What you can see of wavesnap |
+//! |---|---|---|
+//! | [TON](ton) | turns something on with a delay | measuring a time |
+//! | [TOF](tof) | turns something off with a delay | measuring a time |
+//! | [TP](tp) | makes a pulse of a fixed length | a ruler that occurs twice |
+//! | [`R_TRIG`](r_trig) | finds the moment in which a signal turns on | the simplest test |
+//! | [`F_TRIG`](f_trig) | finds the moment in which a signal turns off | a legend |
+//! | [Debounce](debounce) | ignores the bouncing of a button | two rulers between two signals |
+//! | [Step sequence](step_sequence) | fills, heats and drains a tank | a table |
+//! | [Handshake](handshake) | opens and closes a valve | a sequence diagram with rulers |
+//! | [PID](pid) | heats something, without and with anti-windup | groups, and a setpoint in the plot |
+//! | [Motion profile](motion_profile) | moves an axis | sloped lines |
+//! | [SPI](spi) | reads the ID of a flash memory | bits and bytes in one picture |
+//! | [EtherCAT](ethercat) | starts a device that is configured wrongly at first | explanations, hexadecimal numbers |
+//! | [Watchdog](watchdog) | stops a drive when telegrams are missing | an overview of 480 messages |
+//!
+//! A larger example is the
+//! [servo axis](https://github.com/bengeisler/wavesnap/tree/main/examples/servo). It also shows what you see when something goes
+//! wrong.
 //!
 //! # Pictures in your own documentation
 //!
-//! Use [`assert_snapshot`](crate::assert_snapshot) in a doctest, and include the picture above it:
+//! You can do the same in your crate. Use [`assert_snapshot`](crate::assert_snapshot) in a doctest, and include its picture
+//! above the code:
 //!
 //! ```text
 //! #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__ton.svg"))]
 //! ```
 //!
-//! With this condition, the test also runs when there is no picture yet, and normal builds don't need
-//! it. The picture is part of the page, so it works on docs.rs and follows the light or dark theme.
-//! It is an image (`.svg`) or a table (`.md`), depending on the view.
+//! With this condition, the picture is only needed when you build the documentation. So the test can run for the first time,
+//! when there is no picture yet.
+//!
+//! The picture becomes a part of the page. It works on docs.rs, and it is light or dark like the page. For a table, include the
+//! `.md` file instead.
+//!
+//! Pictures of normal tests work in the same way: include the file from `tests/snapshots`. If you publish the crate, make sure
+//! that this folder is part of the package.
 
 pub mod debounce;
 pub mod ethercat;
