@@ -1,8 +1,10 @@
 # cargo-wavesnap
 
-With this tool you review the recordings of [`wavesnap`](https://crates.io/crates/wavesnap), which tests how a system
-behaves over time. When such a test fails, it writes the new recording next to the accepted one. `cargo wavesnap review`
-shows you both, and you accept or reject the new one:
+The review tool for [`wavesnap`](https://crates.io/crates/wavesnap), which makes snapshot tests for systems that change over time.
+
+A test compares a new recording with the accepted one. If they differ, it fails, and the new recording waits for a review. There
+are two ways out: you accept it, and it replaces the accepted one, or you reject it, and it is deleted. `cargo wavesnap review`
+shows you both recordings and lets you decide:
 
 ![](../docs/media/review.gif)
 
@@ -45,8 +47,9 @@ There are four ways to look at a difference. You can switch with these keys:
 
 ## Review a branch
 
-If a colleague or an agent has changed the code, they have usually accepted the new recordings already. The tests pass, and
-nothing waits for your review. In this case, compare their branch with `main`:
+With `--base`, the recordings of a branch are compared with those of another one, even if they are accepted already. You need
+this to review the work of a colleague or an agent: they have usually accepted their recordings, so the tests pass and nothing
+waits for a review.
 
 ```sh
 cargo wavesnap review --base main

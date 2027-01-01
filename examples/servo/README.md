@@ -1,30 +1,27 @@
-# wavesnap by example: a servo axis
+# A servo axis: everything that wavesnap can do
 
-This example goes through what wavesnap can do, with the tests of a vertical servo axis. The axis has a holding brake. It is
-switched on, finds its zero position, moves 200 mm up and stops. The controller and the drive are simulated in
-[`src`](src), and all tests are in [`tests/axis.rs`](tests/axis.rs).
+This page goes through all features, in the order in which you need them. Each section first says what the feature is for, and
+then shows it with the same machine. The [concepts](https://docs.rs/wavesnap) behind them are explained in the documentation.
 
-- [Record signals](#record-signals)
-- [See what changed](#see-what-changed)
-- [Choose what to show](#choose-what-to-show)
-- [Compare with a setpoint](#compare-with-a-setpoint)
-- [Measure times](#measure-times)
-- [Allow small differences](#allow-small-differences)
-- [Show messages](#show-messages)
-- [Write a log](#write-a-log)
-- [Show a table](#show-a-table)
-- [Make your own table](#make-your-own-table)
-- [Find small differences in long recordings](#find-small-differences-in-long-recordings)
-- [Check thousands of messages](#check-thousands-of-messages)
-- [Stay in the terminal](#stay-in-the-terminal)
-- [Review changes](#review-changes)
-- [Check a branch in CI](#check-a-branch-in-ci)
-- [Put pictures into your documentation](#put-pictures-into-your-documentation)
+The machine is a vertical servo axis with a holding brake. The axis is switched on, finds its zero position, moves 200 mm up
+and stops. Controller and drive are simulated in [`src`](src), and all tests are in [`tests/axis.rs`](tests/axis.rs).
 
-## Record signals
+| | |
+|---|---|
+| **Record** | [Signals](#signals), [Groups](#groups), [Messages](#messages), [Log entries](#log-entries) |
+| **Compare** | [What makes a test fail](#what-makes-a-test-fail), [Tolerances](#tolerances) |
+| **Show** | [Choose the signals](#choose-the-signals), [References](#references), [Rulers and markers](#rulers-and-markers), [Tables](#tables), [Your own table](#your-own-table), [Long recordings](#long-recordings), [Thousands of messages](#thousands-of-messages) |
+| **Review** | [In the terminal or in the browser](#in-the-terminal-or-in-the-browser), [A branch](#a-branch), [In CI](#in-ci) |
+| **Document** | [Pictures in your documentation](#pictures-in-your-documentation) |
 
-A test runs the system cycle by cycle, and records the signals that matter. This one switches the axis on and records the
-first 100 ms. `sample!` reads the fields of a struct, so the code of the drive doesn't have to know wavesnap:
+## Record
+
+### Signals
+
+A signal has one value in each cycle. `tick` says which cycle it is, and `sample!` records the fields of a struct. Numbers with
+decimals need their number of decimal places (`prec`), because they are rounded when they are recorded.
+
+This test switches the axis on and records the first 100 ms:
 
 ```rust
 fn switch_on(setup: Setup) -> Recording {
@@ -52,13 +49,11 @@ fn power_on() {
 }
 ```
 
-wavesnap draws what it has recorded. States such as those of the drive are boxes with their names, numbers and bools are
-curves:
+States are drawn as boxes with their names, and numbers and bools as curves:
 
 ![](tests/snapshots/axis__power_on.svg)
 
-If the picture is right, you accept it. From then on, the test compares every new recording with this one. It is stored as a
-text file that only contains changes, so you can also read it in a pull request:
+The recording is stored as text. It only contains changes, so you can also read it in a pull request:
 
 ```text
 signal brake_opens bool
@@ -77,20 +72,10 @@ signal torque real prec=0 unit=%
   state=ReadyToSwitchOn
 ```
 
-## See what changed
+### Groups
 
-When the axis is switched on, the motor has to hold the load before the brake opens. Now somebody changes the drive, and the
-brake opens too early. The test fails and draws both recordings on top of each other, the accepted one in red and the new
-one in green:
-
-![](changes/power_on.svg)
-
-You can see what happened: for a moment, the load pulls the axis down by 0.26 mm, until the motor catches it.
-
-## Choose what to show
-
-Real systems have more signals than fit into one picture. Record all that matter, and choose which ones to show. This test
-records the controller and the drive, each as a group of its own:
+Signals with a common prefix form a group, such as `controller.setpoint` and `controller.speed`. You can use the name of a
+group wherever a list of signals is expected. `nest_with` puts the fields of a struct into a group:
 
 ```rust
 s.nest_with("controller", &axis.controller, |s, controller| {
@@ -103,40 +88,114 @@ s.nest_with("controller", &axis.controller, |s, controller| {
 });
 ```
 
-The names of the signals then start with the group, such as `controller.setpoint`. `Plot::of` picks three signals of the
-drive, in this order:
+### Messages
+
+A message goes from one participant to another, and can have fields with values. `Sequence` draws messages as arrows, from top
+to bottom. Three options make them easier to read:
+
+- `explain` writes the meaning next to a value.
+- `ruler` measures the time from one message to the next.
+- `Radix::Hex` writes numbers in hexadecimal, as in the manual of a device.
+
+Here the controller switches the drive on step by step, and the drive confirms each step:
+
+```rust
+let sequence = Sequence::of(["plc", "drive"])
+    .explain("controlword.value", 0x06, "Shut down")
+    .explain("controlword.value", 0x07, "Switch on")
+    .explain("controlword.value", 0x0F, "Enable operation")
+    .ruler("response", "controlword", "statusword");
+let view = View::of(sequence).radix("value", Radix::Hex);
+```
+
+![](tests/snapshots/axis__commands.svg)
+
+If the drive has no voltage, it never confirms `Switch on`:
+
+![](changes/commands.svg)
+
+### Log entries
+
+A log entry is a text at one moment. Use it for what the system reports itself, such as an error or a loaded recipe. The test
+fails if an entry is missing, comes at another time or says something else. So don't use it to explain the test. A
+[marker](#rulers-and-markers) is made for that.
+
+In this test, something blocks the axis at 120 mm. The motor pushes with all it has, until the drive reports an error:
+
+```rust
+rec.log(&format!("fault {error:#06x}"));
+```
+
+The numbered line shows when that was, across all signals:
+
+![](tests/snapshots/axis__blocked.svg)
+
+## Compare
+
+### What makes a test fail
+
+A test fails if any recorded value differs from the accepted one in the same cycle. The picture then shows both recordings: red
+is gone, green is new, and gray is unchanged. The coloured background is where the test fails.
+
+When the axis is switched on, the motor has to hold the load before the brake opens. Here the brake opens too early:
+
+![](changes/power_on.svg)
+
+For a moment, the load pulls the axis down by 0.26 mm, until the motor catches it.
+
+### Tolerances
+
+With a tolerance, a number may differ from the accepted one by this much. Without one, it has to be the same. The tolerance can
+change during the recording.
+
+While the axis moves, it is always a bit behind its setpoint. The test allows ±0.15 mm more or less during the movement, and
+±0.05 mm after it:
+
+```rust
+sample!(s, drive => {
+    position: prec(1).unit("mm").tolerance(1.0),
+    following_error: prec(3).unit("mm").tolerance(if is_moving { 0.15 } else { 0.05 }),
+});
+```
+
+The blue band shows what is allowed. With a lower gain, the axis falls behind too far, and leaves the band:
+
+![](changes/moving.svg)
+
+## Show
+
+Nothing in this part can make a test fail, or hide a difference.
+
+### Choose the signals
+
+`Plot::of` draws only some of the recorded signals, in this order. The others are still compared, and listed below the picture:
 
 ```rust
 let view = View::of(Plot::of(["drive.state", "drive.torque", "drive.position"]));
 ```
 
-In this test, something blocks the axis at 120 mm. The motor pushes with all it has, until the drive reports an error:
-
 ![](tests/snapshots/axis__signals.svg)
 
-The test still compares the signals that aren't shown. If one of them changes, the test fails and draws it as well.
+### References
 
-## Compare with a setpoint
-
-Whether a position is right often depends on another signal, such as the setpoint. A reference is drawn as a thin line in
-the plot of the signal you compare it with:
+A reference is a signal that you compare another one with, such as a setpoint or a limit. It is drawn as a thin line in the
+same plot:
 
 ```rust
 let view = View::of(Plot::of(["position"]).reference("setpoint", "position"));
 ```
 
-Here the axis is blocked at 120 mm again. The setpoint is gray because it is the same as before. The axis used to follow
-it closely (red), but now it stays behind (green):
+Here the setpoint hasn't changed, so it is gray. The axis used to follow it (red), but now it is blocked and stays behind
+(green):
 
 ![](changes/setpoint.svg)
 
-If the setpoint itself changes, you see the accepted and the new one, like for any other signal. A limit can be a
-reference too, such as the highest speed of the axis. With several axes, you can draw the same limit in the plot of each.
+### Rulers and markers
 
-## Measure times
+A ruler measures the time from one event to another. A marker shows a single event and says what it means. An event is a
+change of a signal, for example `Edge::fall("brake_opens")`. So both stay at the right place if the recording changes.
 
-A ruler measures the time between two events. When the axis stops, the motor has to hold the load until the brake is closed,
-so this ruler starts when the brake is told to close, and ends when the torque is gone:
+When the axis stops, the motor has to hold the load until the brake is closed. This ruler measures for how long it does:
 
 ```rust
 let view = View::of(Plot::all().ruler(
@@ -150,9 +209,8 @@ Here the motor lets go at once instead of after 40 ms, and the axis drops by 4.6
 
 ![](changes/stopping.svg)
 
-If you only want to show when something happens, and why, use a marker. This one explains where the zero position comes
-from. The speed changes steadily, so `Interpolation::Linear` draws it with sloped lines instead of
-steps:
+This marker explains where the zero position comes from. `Interpolation::Linear` connects the values with sloped lines instead
+of steps, because the speed changes steadily:
 
 ```rust
 let plot = Plot::all()
@@ -162,73 +220,14 @@ let plot = Plot::all()
 
 ![](tests/snapshots/axis__homing.svg)
 
-## Allow small differences
+### Tables
 
-Measured values are rarely the same twice, so a signal can have a tolerance. While the axis is moving, it is always a bit
-behind its setpoint. The test allows ±0.15 mm more or less, but only ±0.05 mm once the axis has arrived:
-
-```rust
-sample!(s, drive => {
-    position: prec(1).unit("mm").tolerance(1.0),
-    following_error: prec(3).unit("mm").tolerance(if is_moving { 0.15 } else { 0.05 }),
-});
-```
-
-The blue band in the picture shows what is allowed. With a lower gain, the axis falls behind too far, and the test fails
-where the green line leaves the band:
-
-![](changes/moving.svg)
-
-## Show messages
-
-wavesnap also records messages, and draws them as a sequence diagram. The controller switches the drive on step by step,
-and the drive confirms each step. `explain` writes the meaning next to a value, so nobody has to look up `0x06`. `ruler`
-measures how long the drive takes to answer, and `Radix::Hex` shows the values in hexadecimal, as in the manual of a drive:
-
-```rust
-let sequence = Sequence::of(["plc", "drive"])
-    .explain("controlword.value", 0x06, "Shut down")
-    .explain("controlword.value", 0x07, "Switch on")
-    .explain("controlword.value", 0x0F, "Enable operation")
-    .ruler("response", "controlword", "statusword");
-let view = View::of(sequence).radix("value", Radix::Hex);
-```
-
-![](tests/snapshots/axis__commands.svg)
-
-Here the drive has no voltage. It never confirms `Switch on`, so the controller can't go on:
-
-![](changes/commands.svg)
-
-## Write a log
-
-Some things happen at one moment and aren't a signal: the program reports an error, loads a recipe, or an operator
-acknowledges an alarm. If your code already writes a log, you can record its lines. The test then fails if a line is
-missing, comes later or says something else.
-
-In this test, the axis is blocked again. The motor pushes with all it has until the drive reports an error and closes the
-brake. The test logs the error code:
-
-```rust
-rec.log(&format!("fault {error:#06x}"));
-```
-
-The numbered line shows when that was, across all signals:
-
-![](tests/snapshots/axis__blocked.svg)
-
-Don't use the log to explain the test. The test would fail as soon as you reword the explanation. Use a marker for that.
-
-## Show a table
-
-For a sequence of steps, a table is often easier to read than curves. `Table` starts a new row whenever one of its signals
-changes:
+A table has a row for each change of its signals. This suits sequences of steps, where the order and the duration matter more
+than the course of a curve. `@` is when a row starts, `for` is how long it lasts, and `■` is the end of the recording:
 
 ```rust
 let view = View::of(Table::of(["step", "state", "brake_opens"]));
 ```
-
-The first two columns say when the row starts and how long it lasts, and `■` is the end of the recording:
 
 | @ \[ms\] | for \[ms\] | step | state | brake_opens |
 |---|---|---|---|---|
@@ -245,10 +244,12 @@ The first two columns say when the row starts and how long it lasts, and `■` i
 | 1726 | 274 | Stopped | ReadyToSwitchOn | 0 |
 | 2000 | ■ |  |  |  |
 
-## Make your own table
+### Your own table
 
-If you need other rows or columns, you can write your own table in a few lines. wavesnap takes care of the values and the
-differences. This one has a row for each step of the controller, with how long it took and where the axis was at its end:
+If `Table` doesn't have the rows or columns that you need, implement `Representation`. `sections` says where a row starts, and
+`draw` what it shows. You only name the signals. wavesnap fills in the values and marks the differences.
+
+This table has a row for each step of the controller, with its duration and where the axis was at its end:
 
 ```rust
 impl Representation for Steps {
@@ -264,7 +265,7 @@ impl Representation for Steps {
 }
 ```
 
-If the axis looks for the reference switch more slowly, the test shows this in the terminal:
+If the axis looks for its reference switch more slowly, the terminal shows this:
 
 ```text
 step         for [ms]   position [mm]
@@ -278,28 +279,31 @@ Stopped      275 → 101  200.0
 position: differs 150–1676 ms (by at most 71.2 mm)
 ```
 
-The `✗` marks a position that is off by more than the tolerance. An `…` in front of a position means that it was still
-changing during the step.
+`✗` marks a value that is off by more than its tolerance. `…` means that a value was still changing during the step.
 
-## Find small differences in long recordings
+### Long recordings
 
-This test records everything from power-on to standstill. The brake opens too early again, but next to a movement of
-200 mm, you would hardly see that the axis sags by 0.3 mm. So wavesnap draws this part a second time, larger:
+If a difference is too small to see, wavesnap draws its place a second time, larger.
+
+This test records everything from power-on to standstill. Again, the brake opens too early. Next to a movement of 200 mm, you
+would hardly see that the axis sags by 0.3 mm:
 
 ![](changes/whole_cycle.svg)
 
-## Check thousands of messages
+### Thousands of messages
 
-While the axis is moving, the controller sends a new setpoint every 4 ms, and the drive answers with its position. An arrow
-for each of them would fill many pages. Instead, a curve shows how long ago the last message was, and has a peak where one
-is missing. Below it, wavesnap draws only the messages around that peak. In this recording, two of 400 are lost:
+If there are very many cyclic messages, wavesnap draws a curve instead of arrows. It shows how long ago the last message was,
+and has a peak where one is missing. Only the messages around such a place are drawn as arrows.
+
+The controller sends a new setpoint every 4 ms. In this recording, two of 400 messages are lost:
 
 ![](changes/telegrams.svg)
 
-## Stay in the terminal
+## Review
 
-You don't have to open a picture to see what went wrong. A failing test draws the differences in the terminal too. This is
-the [blocked axis](#compare-with-a-setpoint) from above, without colors:
+### In the terminal or in the browser
+
+A failing test prints the differences in the terminal. This is the blocked axis [from above](#references), without colors:
 
 ```text
 position [mm]  accepted 125.4 ┤                             ⡀⡀⣀⣄⣄⡤⠦⠖⠓⠓ setpoint
@@ -316,46 +320,42 @@ ms (1ms/cycle)                 0    5    10   15   20   25   30   35
 position: differs 27–39 ms (by at most 4.7 mm)
 ```
 
-The dotted line is the setpoint, and the bar at the bottom marks the time in which the test fails. If your terminal has
-colors, both recordings are drawn in one plot, in red and green. That also works for tables and sequence diagrams.
+The dotted line is the setpoint, and the bar at the bottom marks where the test fails.
 
-## Review changes
+`cargo wavesnap review` goes through all differences. You can move through time, zoom in, and accept or reject each one:
 
-To try it, change a value in `Setup::default()` in [`src/lib.rs`](src/lib.rs) and run the tests:
+![](../../docs/media/review.gif)
+
+`cargo wavesnap report` writes the same as a web page:
+
+![](../../docs/media/report.gif)
+
+To try it, change a value in `Setup::default()` in [`src/lib.rs`](src/lib.rs):
 
 ```sh
 cargo test -p servo
 cargo wavesnap review
 ```
 
-`cargo wavesnap review` goes through all differences. You can move through time, zoom in, and accept or reject each of
-them. Here the brake opens too early, and the motor lets go too early:
+### A branch
 
-![](../../docs/media/review.gif)
-
-If you prefer a browser, `cargo wavesnap report` writes the same as a web page. The mouse shows the values at a time, and
-`f` flips between the accepted and the new recording:
-
-![](../../docs/media/report.gif)
-
-If a colleague or an agent has already accepted their changes, nothing is left to review. In this case, compare their branch
-with `main`. This also tells you if they have allowed larger tolerances or removed tests:
+If the author of a change has already accepted the new recordings, all tests pass and nothing waits for a review. With
+`--base`, you review the branch compared with another one:
 
 ```sh
 cargo wavesnap review --base main
 ```
 
-## Check a branch in CI
+### In CI
 
-Tests only help as long as nobody weakens them. Say someone lowers the gain, and widens the tolerance of the following error
-from ±0.15 to ±0.5 mm. All tests pass, but the axis is now further behind than you once allowed. With `--strict`, the
-command fails if a branch checks less than `main`:
+A test can also pass because it checks less than before: a tolerance is larger, or a signal is no longer recorded. With
+`--strict`, the command fails in this case:
 
 ```sh
 cargo wavesnap report --base origin/main --strict
 ```
 
-It says what has been weakened, and what you would have missed:
+Here somebody has lowered the gain, and widened the tolerance of the following error from ±0.15 to ±0.5 mm:
 
 ```text
 checked less than before:
@@ -363,13 +363,15 @@ checked less than before:
     tolerance of following_error: ±0.150 → ±0.500 mm, which hides a difference of 0.351 mm
 ```
 
-It also writes the web page, which CI can attach to the pull request. The README of `cargo-wavesnap` has
+The command also writes the web page, which CI can attach to the pull request. The README of `cargo-wavesnap` has
 [workflows for GitHub and Bitbucket](../../cargo-wavesnap/README.md#in-a-pull-request).
 
-## Put pictures into your documentation
+## Document
 
-The pictures of accepted snapshots are files, so you can include them in `cargo doc`. They always show what the code
-really does, because the test fails otherwise. This is how the drive of this example documents itself:
+### Pictures in your documentation
+
+The picture of an accepted recording is a file, so you can include it in `cargo doc`. It always shows what the code really does,
+because the test fails otherwise. Images and tables work in the same way:
 
 ```rust
 /// A drive with its motor, the load and the holding brake. This is how it switches on:
@@ -378,7 +380,5 @@ really does, because the test fails otherwise. This is how the drive of this exa
 #[derive(Debug)]
 pub struct Drive {
 ```
-
-`cargo doc -p servo --open` shows it. Tables work in the same way, as they are Markdown files:
 
 ![](../../docs/media/rustdoc.png)

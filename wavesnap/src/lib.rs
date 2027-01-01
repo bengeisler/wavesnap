@@ -1,24 +1,71 @@
-//! wavesnap tests how a system behaves over time, for example a motor, a valve or a protocol.
+//! Snapshot tests for systems that change over time, such as controllers, drives and protocols.
 //!
-//! A test runs the system cycle by cycle and records some of its signals. The first time, you look at the
-//! picture and accept it. After that, the test compares every new recording with the accepted one. If
-//! something has changed, it fails and draws both, so you can see what is different and when.
+//! This page explains the concepts one after the other. Each one only needs those before it. At the end, a complete
+//! [example](#example) puts them together.
 //!
-//! Most snapshot tools compare what they show you, a text or an image. wavesnap keeps the two apart: it compares
-//! the recorded data, and the picture is only there for you. So you can rely on two things:
+//! # Time
 //!
-//! - **If only the picture changes, no test fails.** You can choose another view or a better title at any time.
-//! - **If the data changes, you always see it.** The change is drawn, enlarged if it is too small, or written below
-//!   the picture.
+//! wavesnap counts time in ticks. A [tick](Tick) is the smallest step of your system, such as a cycle of a PLC. A
+//! [`Timebase`] says how long it takes, so that pictures can show ms or s.
+//!
+//! # Signals
+//!
+//! A signal has one value at each tick. It keeps this value until it gets another one. Each signal has a name and a
+//! [type](Kind), and a number can also have a unit and decimal places.
+//!
+//! Two things happen in a system that aren't signals, because they have no value in between:
+//!
+//! | | For example | Method |
+//! |---|---|---|
+//! | A message goes from one participant to another | a command and its answer | [`Recorder::message`] |
+//! | The system reports something | "recipe loaded", an error code | [`Recorder::log`] |
+//!
+//! # Recording
+//!
+//! A [`Recording`] contains all signals, messages and log entries from the first tick to the last one. This is the data,
+//! and nothing else is ever compared.
+//!
+//! A [`Recorder`] makes it. In each cycle, you call [`tick`](Recorder::tick) and then record the values. If they are fields of
+//! a struct, [`sample!`] reads them. Otherwise, declare each signal, for example with [`Recorder::bool`], and
+//! [`set`](Recorder::set) it.
+//!
+//! # Comparing
+//!
+//! Two recordings are the same if all values are the same at each tick. If something happens one tick later, they differ.
+//! [`diff()`] lists all rules. You can loosen them in two ways:
+//!
+//! - **With a [tolerance](Recorder::tolerance)**, a number may differ a little. This is for measured and calculated values.
+//! - **Over another signal than the time.** A press has to have the right force at the right position, no matter when it gets
+//!   there. [`Recorder::over`] compares where a signal has the same value, instead of at the same tick.
+//!
+//! # Accepting
+//!
+//! The first recording can't be compared with anything, so a person has to look at it and accept it. It is then stored as a
+//! text file next to the test. [`assert_snapshot`] compares each new recording with this file, and fails the test if they
+//! differ. Then a person decides again: either it is a mistake, or the new recording becomes the accepted one.
+//!
+//! The program for this is `cargo wavesnap review`. You get it with `cargo install cargo-wavesnap`.
+//!
+//! # Pictures
+//!
+//! A [`View`] says how to draw a recording:
+//!
+//! - [`Plot`] draws signals as curves. This is the default.
+//! - [`Table`] has a row for each change. It suits step sequences.
+//! - [`Sequence`] draws messages as arrows between the participants.
+//! - With [`Representation`], you can write your own.
+//!
+//! The picture is made from the data, and isn't compared. This gives you two guarantees:
+//!
+//! - **If only the picture changes, no test fails.** You can choose another view at any time.
+//! - **If the data changes, you always see it.** The change is drawn in the picture, enlarged if it is too small. What can't
+//!   be drawn is written below it, also for signals that the picture leaves out.
 //!
 //! So if you approve the picture, you approve the data.
 //!
 //! # Example
 //!
-//! A boiler keeps its water between 60 and 65 °C. The heater turns on when the water is too cold, and
-//! off when it is warm enough. This is the picture of the test below:
-//!
-#![cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__boiler.svg"))]
+//! A boiler keeps its water between 60 and 65 °C. A tick is one second, and the signals are its two fields:
 //!
 //! ```
 //! use std::time::Duration;
@@ -55,57 +102,17 @@
 //! assert_snapshot("boiler", &rec.finish(), &view);
 //! ```
 //!
-//! Now somebody changes the boiler, and the heater turns off at 67 instead of 65 °C. The test fails and draws the
-//! accepted recording in red and the new one in green:
+//! This is the picture that you review and accept:
+//!
+#![cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__boiler.svg"))]
+//!
+//! Now somebody changes the boiler, and the heater turns off at 67 instead of 65 °C. The test fails, and draws the accepted
+//! recording in red and the new one in green:
 //!
 #![cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__boiler.svg"))]
 //!
-//! The [servo axis](https://github.com/bengeisler/wavesnap/tree/main/examples/servo) is a larger example.
-//! It goes through all of the topics below, and shows many more pictures. The [small examples](examples) show
-//! one thing each, such as timers, a PID controller or SPI.
-//!
-//! By default, wavesnap compares what happened at the same time. With [`over`](Recorder::over), it compares a press at
-//! the same position, a cam at the same angle, or a Bode plot at the same frequency. There is
-//! [an example for these](https://github.com/bengeisler/wavesnap/tree/main/examples/over) as well.
-//!
-//! # Record signals
-//!
-//! A [`Recorder`] collects what happens. [`tick`](Recorder::tick) says which cycle it is, and a
-//! [`Timebase`] how long a cycle takes. There are two ways to record a signal:
-//!
-//! - [`sample!`] reads the fields of a struct, as above. The struct itself doesn't have to know wavesnap.
-//! - If there is no struct, declare each signal, for example with [`Recorder::bool`], and
-//!   [`set`](Recorder::set) its values.
-//!
-//! Not everything that happens is a signal. This table helps you choose:
-//!
-//! | What happens | For example | Record it with |
-//! |---|---|---|
-//! | something has a value all the time | a temperature, a state, "fault is active" | a signal |
-//! | one participant sends something to another | a command and its answer | [`Recorder::message`] |
-//! | the system reports something once | "recipe loaded", an error code | [`Recorder::log`] |
-//!
-//! # Accept and compare
-//!
-//! [`assert_snapshot`] compares the recording with the accepted one, which is a text file next to the
-//! test. When you run a test for the first time, there is no such file yet, so the test fails. Look at the
-//! picture with `cargo wavesnap review`, accept it, and commit the files. When a later change makes the test
-//! fail, you review it in the same way: either it is a mistake, or you accept the new recording.
-//!
-//! `cargo wavesnap` is a program of its own, which you get with `cargo install cargo-wavesnap`.
-//!
-//! # Allow small differences
-//!
-//! Measured or calculated values may differ a little each time. With a
-//! [tolerance](Field::tolerance), the test only fails if a value is further away than that.
-//!
-//! # Choose how to show it
-//!
-//! The recording is the data, and a [`View`] is a picture of it. Without further settings, wavesnap draws all signals as
-//! curves. The same recording of the boiler can also be a table. Now you don't see the temperature, but how long the
-//! heater is on and off:
-//!
-#![cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__boiler_table.md"))]
+//! The same recording can also be a table, which shows how long the heater is on and off. It leaves out the temperature, and
+//! says so:
 //!
 //! ```
 //! # use std::time::Duration;
@@ -128,14 +135,15 @@
 //! assert_snapshot("boiler_table", &recording, &view);
 //! ```
 //!
-//! A view can't make a test fail, so you can change it at any time. It can't hide anything either: what it leaves out is
-//! listed below, and if the temperature changes, the test still fails and says so.
+#![cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__boiler_table.md"))]
 //!
-//! - [`Plot`] draws curves. You can choose the signals, draw a setpoint into the plot of the actual value, and
-//!   measure the time between two events.
-//! - [`Table`] has a row for each change, which suits step sequences.
-//! - [`Sequence`] draws messages as arrows between the participants.
-//! - If none of them fits, write your own [`Representation`].
+//! # More examples
+//!
+//! - [Small ones](examples), such as timers, a PID controller or SPI
+//! - [A servo axis](https://github.com/bengeisler/wavesnap/tree/main/examples/servo), which uses everything that wavesnap
+//!   can do
+//! - [A press, a cam and a Bode plot](https://github.com/bengeisler/wavesnap/tree/main/examples/over), which are compared over
+//!   a position, an angle and a frequency
 //!
 //! # Work on wavesnap itself
 //!

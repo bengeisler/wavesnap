@@ -633,11 +633,33 @@ impl Recorder {
         ok(self.apply_tolerance(signal.id, tolerance.into()));
     }
 
-    /// Compares over the values of a signal instead of over time.
+    /// Compares where `signal` has the same value, instead of at the same tick.
     ///
-    /// By default, wavesnap compares what happened at the same time. Often something else has to be the same: the angle of the
-    /// master for a cam, the position for a press, or the frequency for a Bode plot. `signal` is the name of this signal, and it
-    /// has to be a number. All pictures then have it along their x-axis.
+    /// Use this if it doesn't matter when something happens, but where: for a press at which position, for a cam at which angle
+    /// of the master, for a Bode plot at which frequency. The signal has to be a number. All pictures then have it along their
+    /// x-axis.
+    ///
+    /// The recording then consists of points instead of ticks. There are two ways to get them:
+    ///
+    /// - [`every`](Over::every) takes a point each time that the signal passes a multiple of a step. You go on recording over
+    ///   time.
+    /// - Without it, each tick is a point. This is for measurements that aren't made over time, such as one frequency after
+    ///   the other.
+    ///
+    /// # Which points are compared
+    ///
+    /// Points with the same value are compared with each other, no matter which tick they have. If the signal goes up and down
+    /// again, the way up is compared with the way up, and the way down with the way down.
+    ///
+    /// If only one of the recordings has a point, the test fails. In the picture, the curve of the other one goes on straight
+    /// between its own points, and has a gap where it never was.
+    ///
+    /// # A tolerance along the axis
+    ///
+    /// The signal itself can have a [tolerance](Self::tolerance). A value is then fine if it fits the accepted curve somewhere
+    /// within this distance. This helps where a curve is steep, because a small shift there already makes a large difference.
+    ///
+    /// # Example
     ///
     /// This press goes 50 mm down and up again. There is a point every 0.5 mm:
     ///
@@ -673,22 +695,6 @@ impl Recorder {
     /// assert!(diff(&accepted, &press(700, 38.0)).is_empty());
     /// assert!(!diff(&accepted, &press(700, 36.0)).is_empty());
     /// ```
-    ///
-    /// Without [`every`](Over::every), each tick is a point. Use this if you don't record over time at all, but measure at one
-    /// frequency after the other, for example.
-    ///
-    /// # Which points are compared
-    ///
-    /// Points with the same value are compared with each other, no matter which tick they have. If the signal goes up and down
-    /// again, the way up is compared with the way up, and the way down with the way down.
-    ///
-    /// If only one of the recordings has a point, the test fails. In the picture, the curve of the other one goes on straight
-    /// between its own points, and has a gap where it never was.
-    ///
-    /// # A tolerance along the axis
-    ///
-    /// Where a force rises steeply, a part that is 0.1 mm higher already makes a large difference. Give the signal itself a
-    /// tolerance: `rec.tolerance(position, 0.2)`. A value then only has to fit the accepted curve somewhere within ±0.2 mm.
     ///
     /// # Panics
     /// If `signal` isn't a valid name, or already has values.

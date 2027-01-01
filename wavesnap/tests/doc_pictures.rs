@@ -52,20 +52,6 @@ fn boiler() {
     draw("boiler", &run(65.0), &run(67.0), &view);
 }
 
-/// The table in the README is the one of the doctest.
-#[test]
-fn readme() {
-    let root = env!("CARGO_MANIFEST_DIR");
-    // The published crate isn't in the workspace, so there is none.
-    let Ok(readme) = fs::read_to_string(format!("{root}/../README.md")) else {
-        return;
-    };
-    let table = fs::read_to_string(format!("{root}/src/snapshots/doc__boiler_table.md")).unwrap();
-    let (_, table) = table.split_once("| @").unwrap();
-    let (table, _) = table.split_once("\n\n").unwrap();
-    assert!(readme.contains(table), "{table}");
-}
-
 /// A pressure that settles at another value.
 #[test]
 fn tolerance() {

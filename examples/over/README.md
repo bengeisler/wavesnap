@@ -1,46 +1,53 @@
-# Compare over position, angle or frequency
+# Compare over something other than time
 
-wavesnap usually compares what happened at the same time. For some machines, the time isn't what matters: a press has to reach
-its force at the right position, no matter how fast it gets there. In this case, tell the recorder over which signal to
-compare. This example shows it with three simulated machines:
+## The concept
 
-- [A press: over the position](#a-press-over-the-position)
-- [Allow small differences in the position](#allow-small-differences-in-the-position)
-- [A cam: over the angle of the master](#a-cam-over-the-angle-of-the-master)
-- [A Bode plot: over the frequency](#a-bode-plot-over-the-frequency)
-- [Good to know](#good-to-know)
+**A test compares two recordings where something is the same.** By default, this is the time: the value after 300 ms is compared
+with the accepted value after 300 ms. This is right if it matters *when* something happens.
 
-The machines are in [`src`](src), and the tests are in [`tests`](tests).
+**For many machines, something else has to be the same.** If such a machine runs faster, everything happens earlier, and a
+comparison over time fails everywhere, although nothing is wrong.
 
-## A press: over the position
+| | What has to be the same |
+|---|---|
+| Press | the position |
+| Cam | the angle of the master |
+| Frequency response (Bode plot) | the frequency |
 
-A press goes 50 mm down and up again, and bends a part on its way. Somebody makes the press faster, and at the same time, the
-part is 2 mm too high. This is the difference if the test compares over time:
+**`over` tells the recorder which signal this is.** The recording then consists of points, and each one belongs to a value of
+this signal. There are two ways to get them:
 
-![](changes/press_time.svg)
+| | A point is | Use it if |
+|---|---|---|
+| `rec.over("position").every(0.5)` | every 0.5 mm | the test records over time. wavesnap calculates the values at the points |
+| `rec.over("frequency")` | every tick | the test doesn't measure over time at all |
 
-Everything differs, because the press is faster. That the part is too high is hidden in there. What matters is the force at
-each position, so the test says this to the recorder:
+**Points with the same value are compared with each other.** If the signal goes up and down again, the way up is compared with the
+way up, and the way down with the way down. If one of the recordings lacks a point, the test fails.
+
+**The signal can have a tolerance as well.** A value is then fine if it fits the accepted curve somewhere within this distance.
+This helps where a curve is steep, because a small shift there already makes a large difference.
+
+### Limits
+
+- **What happens between two points isn't recorded**, also not while the signal stands still. Record this over time, in a test of
+  its own.
+- **Only numbers with decimals are calculated** at a point. States, bools and whole numbers keep the value of the cycle before.
+- **An angle has to go on beyond 360°.** If it jumps back to 0°, this looks as if the machine turned backwards.
+- **All points are equally far apart in the picture.** The axis is logarithmic if each value is larger than the last by the same
+  factor.
+
+The three examples below are simulated in [`src`](src), and their tests are in [`tests`](tests).
+
+## Example: a press, over the position
+
+A press goes 50 mm down and up again, and bends a part on its way. The test records position and force in every cycle, and
+compares them over the position. Both have a tolerance:
 
 ```rust
 let mut rec = Recorder::new(Timebase::cycles(MS));
 rec.over("position").every(0.5);
 ```
-
-The rest stays the same. The test still records the position and the force in every cycle. wavesnap then works out the force
-at every 0.5 mm, and compares it at the same position:
-
-![](changes/press.svg)
-
-Now only the part is left: the force begins at 36 instead of 38 mm. If the press is only faster, the test passes.
-
-The axis goes to 50 mm and back to 0, because the press does. The way down is compared with the way down, and the way up with
-the way up.
-
-## Allow small differences in the position
-
-No two parts are exactly the same. If one is 0.2 mm higher, the force begins 0.2 mm earlier. Because it rises steeply, it is
-then quickly off by more than the tolerance of ±0.5 kN. So the position has a tolerance as well:
 
 ```rust
 sample!(s, press => {
@@ -49,52 +56,42 @@ sample!(s, press => {
 });
 ```
 
-A force is now fine if it fits the accepted curve somewhere within ±0.2 mm. In the picture above, this makes the blue band
-wider where the force rises. Where the force stays the same, it makes no difference.
+Now the press runs faster, and the part is 2 mm too high. Compared over the position, only the part is left: the force begins
+at 36 instead of 38 mm. The blue band is wider where the force rises, because of the ±0.2 mm:
 
-## A cam: over the angle of the master
+![](changes/press.svg)
 
-A pusher follows a cam. Its position depends on the angle of the machine, which is called the master. The setpoint takes 5 ms
-to the pusher, so it is always a bit behind the cam. The test takes a point every 2°:
+Compared over time, the same change looks like this:
+
+![](changes/press_time.svg)
+
+## Example: a cam, over the angle of the master
+
+A pusher follows a cam: its position depends on the angle of the machine, which is the master. The setpoint takes 5 ms to the
+pusher, so it is always a bit behind the cam.
 
 ```rust
 let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
 rec.over("master").every(2.0);
 ```
 
-Now the machine runs at 120 instead of 60 rpm, and the setpoint even takes 10 ms. The thin line is the cam:
+Now the machine runs at 120 instead of 60 rpm, and the setpoint takes 10 ms. The speed of the machine doesn't matter for the
+comparison, but the pusher is too far behind the cam (thin line):
 
 ![](changes/pusher.svg)
 
-The pusher is now too far behind. That the machine is twice as fast doesn't matter for the comparison. So you can use one
-accepted recording for all speeds.
+## Example: a Bode plot, over the frequency
 
-## A Bode plot: over the frequency
+A Bode plot shows how a control loop reacts to vibrations. For each frequency, it has two values:
 
-A motor moves a load with a toothed belt, and a controller keeps the speed of the motor at its setpoint. The belt is a bit
-elastic, so motor and load can vibrate against each other, 80 times per second. To prevent this, the controller has a filter
-that weakens this frequency.
+- The **gain** is how strong a vibration is after it has gone through the loop once. At 0 dB, it is as strong as before.
+- The **phase** is how late it is. At -180°, it is late by half a period, so the controller makes it stronger.
 
-Until now, the controller ran every 2 ms. Somebody changes this to 1 ms, so that it reacts faster. This is what the speed does
-when the setpoint jumps from 0 to 10 rad/s, before (red) and after the change (green):
+The loop is stable if the gain is below 0 dB where the phase falls below -180°. The further below, the better.
 
-![](changes/step.svg)
-
-The axis now vibrates. But this picture doesn't say where the vibration comes from, and it fades away, so you may think that
-it does no harm. A Bode plot answers two more questions: which frequencies are to blame, and how close is the axis to a
-vibration that never ends?
-
-For this, the test sends vibrations of 1 to 200 Hz through the controller and the axis, one after the other. For each
-frequency, it measures two values:
-
-- The **gain** says how strong the vibration is when it comes out. At 0 dB, it is as strong as before.
-- The **phase** says how late it comes out. At -180°, it is late by half a period.
-
-The speed goes back into the controller. If a vibration is late by half a period, the controller pushes at just the wrong
-moment and makes it stronger. So where the phase falls below -180°, the gain has to be well below 0 dB. Otherwise the
-vibration never ends.
-
-Here, the test doesn't record over time at all. Each tick is one of the frequencies, so `every` isn't needed:
+This loop controls the speed of a motor that moves a load with a toothed belt. The belt is elastic, so motor and load can vibrate against each other with 80 Hz. The
+controller has a filter that weakens this frequency. The test measures one frequency after the other, and records the two
+limits as signals:
 
 ```rust
 let mut rec = Recorder::new(Timebase::ticks());
@@ -113,7 +110,7 @@ for (t, response) in (0..).zip(&responses) {
 }
 ```
 
-The view adds the two limits as thin lines, and marks where the curves fall below them:
+The view draws the limits as references, and marks where the curves fall below them:
 
 ```rust
 fn bode_plot() -> View {
@@ -130,25 +127,16 @@ fn bode_plot() -> View {
 
 ![](tests/snapshots/bode__bode.svg)
 
-The phase falls below -180° at 112 Hz. There, the gain is about -13 dB, so this axis is far from a vibration that never ends.
-The dip at 45 Hz belongs to the belt, and the filter keeps the gain low at 80 Hz.
-
-This is the change from 2 to 1 ms:
+Now the controller runs every 1 ms instead of every 2 ms, but the filter still calculates with 2 ms. So it weakens 160 instead
+of 80 Hz. At 80 Hz, the gain has a peak, and where the phase falls below -180°, it is only 3 dB below its limit:
 
 ![](changes/bode.svg)
 
-Now you can see both answers:
+Over time, you only see that the speed vibrates after a new setpoint, but neither why nor how close the loop is to its limit:
 
-- **Which frequency is to blame?** At 80 Hz, the gain now has a peak above 0 dB, and there is a new dip at 160 Hz. So the
-  filter weakens the wrong frequency. It still calculates with a cycle of 2 ms, but is called twice as often, so it works at
-  twice the frequency.
-- **How close is it?** Where the phase falls below -180°, at 90 Hz, the gain is only 3 dB below its limit. This is a factor of
-  1.4. With a controller that is set a bit sharper, the vibration would never end.
+![](changes/step.svg)
 
-The filter has to know the new cycle as well. Then the gain is 17 dB below the limit, and the faster controller is better than
-the old one.
-
-The same plot is also in the terminal, in `cargo wavesnap review` and on the web page of `cargo wavesnap report`:
+The plot of the accepted recording in the terminal:
 
 ```text
 gain [dB]                26.0 ┤⠉⠙⠒⠲⠤⠤⢤⣀⣀⣀
@@ -164,21 +152,4 @@ phase [°]                 -47 ┤                                 ⢀⡏⠙⠲�
 phase falls below -180°                                                 │
                               └┬─────┬───────┬─────┬─────┬───────┬─────┬──────
 frequency [Hz]                 1     2       5     10    20      50    100
-```
-
-## Good to know
-
-- **Only what happens at the points is recorded.** If the press stands still and the force drops in the meantime, you don't see
-  it. Record such a part over time, in a test of its own.
-- **Points are equally far apart in the picture.** The axis of the Bode plot is logarithmic because the test measures at such
-  frequencies.
-- **An angle has to go on beyond 360°.** If it jumps back to 0°, this looks as if the machine turned backwards.
-- **Numbers between two cycles are calculated** if they have decimals. States, bools and whole numbers keep the value of the
-  cycle before.
-
-To try it, change a number in one of the tests, and look at the difference:
-
-```sh
-cargo test -p over
-cargo wavesnap review
 ```
