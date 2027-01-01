@@ -109,6 +109,7 @@ opt-level = 3
 | | |
 |---|---|
 | [Concepts and API](https://docs.rs/wavesnap) | from a signal to a review, step by step |
+| [CiA 402 tutorial](examples/cia402) | ten chapters teaching both CiA 402 and every feature of wavesnap |
 | [Servo axis](examples/servo) | everything that wavesnap can do, with the tests of one machine |
 | [Press, cam, gantry and Bode plot](examples/over) | comparing over a position, an angle, a path or a frequency instead of over time |
 | [Motor and its simulation](examples/simulation) | comparing two recordings with each other, such as a measurement from a CSV file and a simulation |
