@@ -35,8 +35,9 @@ pub(super) fn parse(text: &str) -> Result<Snapshot, ParseError> {
     if first.text != "---" {
         return Err(first.error(first.whole(), ErrorKind::Expected(START)));
     }
-    let (header, timebase, over, step) = header(&mut lines)?;
+    let (header, timebase, zero, over, step) = header(&mut lines)?;
     let mut builder = RecordingBuilder::new(timebase);
+    builder.set_zero(zero);
     // Their ticks are the positions of the messages, see `Recording`.
     let mut fields = RecordingBuilder::new(Timebase::ticks());
     declarations(&mut lines, &mut builder, &mut fields)?;
@@ -139,7 +140,7 @@ type Every<'a> = (Line<'a>, Span, String);
 #[allow(clippy::type_complexity, reason = "used once")]
 fn header<'a>(
     lines: &mut Lines<'a>,
-) -> Result<(Header, Timebase, Option<Over<'a>>, Option<Every<'a>>), ParseError> {
+) -> Result<(Header, Timebase, Tick, Option<Over<'a>>, Option<Every<'a>>), ParseError> {
     let line = lines.next().ok_or_else(|| lines.eof("`version: 1`"))?;
     let version = match header_line(line.text) {
         Ok(kv) if kv.key == "version" => kv.value,
@@ -156,14 +157,14 @@ fn header<'a>(
 
     let mut header = Header::default();
     let mut timebase = Timebase::ticks();
-    let (mut over, mut every) = (None, None);
+    let (mut zero, mut over, mut every) = (Tick(0), None, None);
     let mut seen = HashSet::from(["version"]);
     loop {
         let line = lines
             .next()
             .ok_or_else(|| lines.eof("`---` ending the header"))?;
         if line.text == "---" {
-            return Ok((header, timebase, over, every));
+            return Ok((header, timebase, zero, over, every));
         }
         let kv = header_line(line.text).map_err(|e| line.err(e))?;
         if !seen.insert(kv.key) {
@@ -187,6 +188,10 @@ fn header<'a>(
             "over" => match SignalPath::new(&text) {
                 Ok(path) => over = Some((line, span, path)),
                 Err(e) => return Err(line.error(span, ErrorKind::InvalidPath(e))),
+            },
+            "zero" => match text.parse() {
+                Ok(tick) => zero = Tick(tick),
+                Err(_) => return Err(line.error(span, ErrorKind::InvalidZero(text))),
             },
             "every" => every = Some((line, span, text)),
             key => header

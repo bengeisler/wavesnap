@@ -159,6 +159,10 @@ the one of a position.
 a press. So a measurement is a recording like any other, and nothing else has to know about time stamps. They are only used as
 distances to the first one. So the date isn't in the file, and two clocks don't have to agree.
 
+**A trigger gives two recordings a common start.** A machine never needs exactly the same time to get ready, so the time before
+an event often says nothing. The test names this event, and wavesnap doesn't look for the best match itself: it would also
+match a reaction that comes too late, and hide the mistake.
+
 **wavesnap doesn't read other formats.** It takes an iterator of rows and a function that records one of them. Names and units
 are different in every project, so a reader for CSV files couldn't know them anyway.
 
@@ -332,7 +336,6 @@ different.
 - XY plots, such as the path of a gantry, or the torque of a motor over its speed in all four quadrants. They don't show when
   something happened, so if only the time differs, x and y have to be drawn over time as well.
 - An x-axis to scale, if points aren't equally far apart
-- Angles that start again at 0° after each turn
 - When accepting everything at once, say how many of the recordings nobody has looked at
 - An extension for VS Code
 - Read and write VCD or CSV files

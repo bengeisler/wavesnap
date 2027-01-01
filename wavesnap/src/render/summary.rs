@@ -95,7 +95,7 @@ pub(super) fn summary(
         let (from, to) = (labels.whole(from), labels.whole(to));
         lines.push(format!("end: {from} → {to}"));
     }
-    lines.extend(diff.notes.iter().map(note_text));
+    lines.extend(diff.notes.iter().map(|note| note_text(note, labels)));
     lines
 }
 
@@ -249,7 +249,7 @@ pub(crate) fn largest_difference(
     })
 }
 
-fn note_text(note: &Note) -> String {
+fn note_text(note: &Note, labels: &TimeLabels) -> String {
     match note {
         Note::Timebase {
             expected: old,
@@ -257,6 +257,10 @@ fn note_text(note: &Note) -> String {
         } => {
             let text = |t: &Timebase| timebase_text(*t);
             format!("timebase: {} → {}", text(old), text(new))
+        }
+        Note::Zero { expected, actual } => {
+            let (was, is) = (labels.length(expected.0), labels.length(actual.0));
+            format!("time before the trigger: {was} → {is}")
         }
         Note::Over {
             expected: old,

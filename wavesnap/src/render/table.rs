@@ -323,6 +323,7 @@ impl<'a> Side<'a> {
             w,
             view,
             labels: TimeLabels::new(w.timebase(), end)
+                .with_zero(w.zero())
                 .along(XAxis::of(None, w, |decl| decl.path.to_string()).map(Rc::new)),
             lengths: TimeLabels::new(w.timebase(), end),
             with_unit: false,
@@ -569,7 +570,7 @@ impl<'a> Side<'a> {
                     data: Data::After,
                 },
                 Some(after) if !self.with_unit => Cell {
-                    text: self.lengths.label(Tick(after)),
+                    text: self.lengths.amount(after),
                     data: Data::After,
                 },
                 Some(after) => Cell {
@@ -629,7 +630,7 @@ impl<'a> Side<'a> {
         if self.with_unit {
             self.labels.length(ticks)
         } else {
-            self.labels.label(Tick(ticks))
+            self.labels.amount(ticks)
         }
     }
 

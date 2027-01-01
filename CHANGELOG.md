@@ -11,5 +11,6 @@ The first release.
 - `wavesnap` records signals, messages and log entries over time, and compares them with an accepted recording. It shows them,
   and what has changed, as curves, as a table, as a sequence diagram, or in a way that you define yourself. The pictures can
   also be part of your documentation. Instead of over time, it can also compare over a signal, such as the position of a press.
+  Measurements with time stamps can be recorded as well, and a trigger says where a recording starts.
 - `cargo-wavesnap` reviews new recordings in the terminal or as a web page. It can also review a branch whose recordings are
   already accepted, and shows where it checks less than before.

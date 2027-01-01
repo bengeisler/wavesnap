@@ -35,6 +35,9 @@
 //! The data can also come from somewhere else, such as a file with a measurement. [`Recorder::sample_rows`] records it row by
 //! row, and wavesnap doesn't need to know the format.
 //!
+//! A recording can also start when something happens, for example when a motor gets its command. This event is its
+//! [trigger](Recorder::trigger), and the time counts from there.
+//!
 //! # Comparing
 //!
 //! Two recordings are the same if all values are the same at each tick. If something happens one tick later, they differ.

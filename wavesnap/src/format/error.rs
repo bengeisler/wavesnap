@@ -207,6 +207,7 @@ pub(crate) enum ErrorKind {
     InvalidTimeUnit(String),
     InvalidPeriod(String),
     InvalidEvery(String),
+    InvalidZero(String),
     InvalidPath(PathError),
     UnknownKind(String),
     UnknownParam(String),
@@ -260,6 +261,7 @@ impl ErrorKind {
             ErrorKind::InvalidTimeUnit(_) => "invalid-time-unit",
             ErrorKind::InvalidPeriod(_) => "invalid-period",
             ErrorKind::InvalidEvery(_) => "invalid-every",
+            ErrorKind::InvalidZero(_) => "invalid-zero",
             ErrorKind::InvalidPath(_) => "invalid-path",
             ErrorKind::UnknownKind(_) => "unknown-kind",
             ErrorKind::UnknownParam(_) => "unknown-param",
@@ -384,6 +386,12 @@ impl fmt::Display for ErrorKind {
                 f,
                 "invalid distance `{text}`, expected a positive number with the decimal places of the signal"
             ),
+            ErrorKind::InvalidZero(text) => {
+                write!(
+                    f,
+                    "invalid tick `{text}` of the trigger, expected a whole number"
+                )
+            }
             ErrorKind::InvalidPath(e) => write!(f, "invalid signal path: {e}"),
             ErrorKind::UnknownKind(kind) => write!(
                 f,

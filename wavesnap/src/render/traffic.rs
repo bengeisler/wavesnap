@@ -280,7 +280,7 @@ impl<'a> Traffic<'a> {
                     track.sub = Some(who);
                     let usual = usual.unwrap_or(1);
                     let length = usual.max(self.step);
-                    track.usual = Some((unit.value(length), unit.labels.label(Tick(length))));
+                    track.usual = Some((unit.value(length), unit.labels.amount(length)));
                     let width = track.label.chars().count()
                         + 1
                         + track.sub.iter().map(|s| s.chars().count()).sum::<usize>();
@@ -542,7 +542,8 @@ impl<'a> Traffic<'a> {
                 messages: (0..diff.messages.len()).collect(),
                 ..Visible::default()
             };
-            let labels = TimeLabels::new(self.new.timebase(), self.end());
+            let labels =
+                TimeLabels::new(self.new.timebase(), self.end()).with_zero(self.new.zero());
             notes.extend(summary(old, self.new, diff, &visible, &labels));
             notes.extend(self.narrow_places(old, diff));
         } else {
@@ -581,7 +582,7 @@ impl<'a> Traffic<'a> {
         };
         let runs = ticks.chunk_by(|a, b| b - a <= 2 * usual).filter(is_narrow);
         let (count, last) = runs.fold((0, 0), |(count, _), run| (count + 1, run[0]));
-        let labels = TimeLabels::new(self.new.timebase(), self.end());
+        let labels = TimeLabels::new(self.new.timebase(), self.end()).with_zero(self.new.zero());
         let at = labels.point(Tick(last));
         match count {
             0 => None,
@@ -751,7 +752,7 @@ fn lengths(w: &Recording, flows: &[Flow]) -> Lengths {
         .unwrap_or(1);
     // A unit has to fit ten times.
     let labels = TimeLabels::new(w.timebase(), Tick(shortest.saturating_mul(10)));
-    let one = labels.label(Tick(1));
+    let one = labels.amount(1);
     let decimals = one
         .split_once('.')
         .map_or(0, |(_, decimals)| decimals.len());

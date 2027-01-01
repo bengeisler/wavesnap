@@ -1404,7 +1404,7 @@ pub(super) fn time_axis(
         .filter(|label| label.to - CHAR <= right)
         .collect();
     let round = labels.axis.as_ref().and_then(|axis| axis.labels(&ticks));
-    for label in round.unwrap_or_else(|| time_labels(&ticks, &piece_starts, step)) {
+    for label in round.unwrap_or_else(|| time_labels(&ticks, &piece_starts, step, labels)) {
         let _ = write!(
             body,
             r#"<line class="axis" x1="{x}" y1="{}" x2="{x}" y2="{}"/>"#,
@@ -1486,7 +1486,12 @@ pub(super) struct Label {
 
 /// The labels of the time axis: every `step` ticks, and where time goes on after a fold. If there isn't
 /// enough room for the latter, round numbers instead, as many as fit well.
-pub(super) fn time_labels(ticks: &[Label], starts: &[Tick], step: u64) -> Vec<Label> {
+pub(super) fn time_labels(
+    ticks: &[Label],
+    starts: &[Tick],
+    step: u64,
+    labels: &TimeLabels,
+) -> Vec<Label> {
     let is_free = |shown: &[Label], label: &Label, gap: f64| {
         (shown.iter()).all(|other| label.to + gap <= other.from || other.to + gap <= label.from)
     };
@@ -1502,7 +1507,9 @@ pub(super) fn time_labels(ticks: &[Label], starts: &[Tick], step: u64) -> Vec<La
     add(&mut shown, 0.0, &is_start);
     let all = ticks.iter().filter(|label| is_start(label.tick.0)).count();
     if shown.len() == all {
-        add(&mut shown, 0.0, &|tick| tick.is_multiple_of(step));
+        add(&mut shown, 0.0, &|tick| {
+            labels.distance(Tick(tick)).is_multiple_of(step)
+        });
     } else {
         shown.clear();
         // The roundest first, then finer ones where there is a lot of room, but no odd ones.
@@ -1513,7 +1520,9 @@ pub(super) fn time_labels(ticks: &[Label], starts: &[Tick], step: u64) -> Vec<La
             } else {
                 MIN_TIME_GAP / 2.0
             };
-            add(&mut shown, gap, &|tick| tick.is_multiple_of(round));
+            add(&mut shown, gap, &|tick| {
+                labels.distance(Tick(tick)).is_multiple_of(round)
+            });
             // 100, 50, 20, 10, …
             let is_five = round.to_string().starts_with('5');
             round = if is_five { round / 5 * 2 } else { round / 2 };
@@ -2123,7 +2132,8 @@ mod tests {
         };
         let ticks: Vec<Label> = ticks.iter().map(label).collect();
         let starts: Vec<Tick> = starts.iter().map(|t| Tick(*t)).collect();
-        (time_labels(&ticks, &starts, step).into_iter())
+        let labels = TimeLabels::new(Timebase::ticks(), Tick(0));
+        (time_labels(&ticks, &starts, step, &labels).into_iter())
             .map(|label| label.tick.0)
             .collect()
     }

@@ -433,6 +433,7 @@ impl<'a> Placed<'a> {
             over: w.over.clone(),
             step: w.step,
             time_tolerance: w.time_tolerance,
+            zero: w.zero,
             end: w
                 .end
                 .0
@@ -921,22 +922,25 @@ fn needed(
     needed
 }
 
-/// The values of `w` after each period of `timebase`, if its ticks are at these `times`, counted from the first one.
+/// The values of `w` after each `period` from `start` on, if its ticks are at these `times`. The first one may be before.
+/// `count` is how many of them, if it doesn't go on to the end.
 ///
 /// Between two ticks, reals change steadily. Everything else stays as it is until the next tick.
 pub(crate) fn even(
     w: &Recording,
     times: &[Duration],
     period: Duration,
+    start: Duration,
+    count: Option<u64>,
 ) -> Result<Recording, String> {
-    let start = times.first().copied().unwrap_or_default();
     #[allow(
         clippy::cast_precision_loss,
         reason = "a float has enough digits for years in ns"
     )]
     let periods = |time: Duration| {
-        let multiple = time.saturating_sub(start).as_nanos() as f64 / period.as_nanos() as f64;
-        snapped(multiple)
+        let (after, before) = (time.saturating_sub(start), start.saturating_sub(time));
+        let nanos = after.as_nanos() as f64 - before.as_nanos() as f64;
+        snapped(nanos / period.as_nanos() as f64)
     };
     let positions: Vec<(Tick, Option<f64>)> = (0..)
         .map(Tick)
@@ -953,7 +957,11 @@ pub(crate) fn even(
             part: 1.0,
         });
     }
-    let peaks = peaks(w, &points, &positions);
+    let is_cut = count.is_some_and(|count| points.len() as u64 > count);
+    if let Some(count) = count.and_then(|count| usize::try_from(count).ok()) {
+        points.truncate(count);
+    }
+    let peaks = peaks(w, &points, &positions, is_cut);
     resampled(w, &points, None, &peaks)
 }
 
@@ -962,10 +970,15 @@ fn peaks(
     w: &Recording,
     points: &[Passed],
     positions: &[(Tick, Option<f64>)],
+    is_cut: bool,
 ) -> BTreeMap<(usize, SignalId), Value> {
     let mut peaks: BTreeMap<(usize, SignalId), (i128, Value)> = BTreeMap::new();
     for (i, point) in points.iter().enumerate() {
         let next = points.get(i + 1);
+        if next.is_none() && is_cut {
+            // What comes then isn't part of the recording.
+            break;
+        }
         let start = if point.part < 1.0 {
             point.tick
         } else {
@@ -1063,6 +1076,7 @@ fn resampled(
         b.set_step(step);
     } else {
         b.set_time_tolerance(w.time_tolerance);
+        b.set_zero(w.zero);
     }
     b.finish(Tick(passed.len() as u64)).map_err(text)
 }
@@ -1212,6 +1226,11 @@ impl RecordingBuilder {
     /// Says how far apart its points are, in units of the last decimal of that signal.
     pub(crate) fn set_step(&mut self, step: i64) {
         self.step = Some(step);
+    }
+
+    /// Says at which tick its time is 0.
+    pub(crate) fn set_zero(&mut self, zero: Tick) {
+        self.zero = zero;
     }
 
     /// Says by how many ticks something may be earlier or later.
@@ -1845,7 +1864,7 @@ mod tests {
         assert!(text.contains("time-unit: tick\nover: \"x\"\n---"), "{text}");
         let read = text.parse::<Snapshot>().unwrap().recording;
         // How values change isn't in the file.
-        assert_eq!(read.arranged_like(&w).with_steady(&["y"]), w);
+        assert_eq!(read.arranged_like(&w), w);
         let mut rec = Recorder::new(Timebase::ticks());
         let x = rec.int::<i64>("x");
         rec.set(x, 1);

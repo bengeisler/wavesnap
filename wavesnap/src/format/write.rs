@@ -30,16 +30,7 @@ pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::
             write_kv(out, key, value)?;
         }
     }
-    write_kv(out, "time-unit", w.timebase().unit.as_str())?;
-    if let Some(period) = w.timebase().period {
-        write_kv(out, "period", &format_duration(period))?;
-    }
-    if let Some(over) = w.over() {
-        write_kv(out, "over", w.decl(over).path.as_str())?;
-        if let Some(step) = w.step_text() {
-            write_kv(out, "every", &step)?;
-        }
-    }
+    write_axis(out, w)?;
     for (key, value) in header.extra() {
         write_kv(out, key, value)?;
     }
@@ -118,6 +109,24 @@ pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::
                 write!(out, " {}", format_fixed(*units, decimals))?;
             }
             out.write_char('\n')?;
+        }
+    }
+    Ok(())
+}
+
+/// What its ticks stand for.
+fn write_axis(out: &mut impl Write, w: &Recording) -> fmt::Result {
+    write_kv(out, "time-unit", w.timebase().unit.as_str())?;
+    if let Some(period) = w.timebase().period {
+        write_kv(out, "period", &format_duration(period))?;
+    }
+    if w.zero() > Tick(0) {
+        write_kv(out, "zero", &w.zero().0.to_string())?;
+    }
+    if let Some(over) = w.over() {
+        write_kv(out, "over", w.decl(over).path.as_str())?;
+        if let Some(step) = w.step_text() {
+            write_kv(out, "every", &step)?;
         }
     }
     Ok(())

@@ -1383,7 +1383,10 @@ fn plot_rows(
 fn time_axis(frame: &Frame, axis: &Axis, labels: &TimeLabels) -> Vec<Line> {
     let g = frame.glyphs;
     let columns = &frame.columns;
-    let digits = labels.label(axis.full.end).len() as u64;
+    let digits = labels
+        .label(axis.full.end)
+        .len()
+        .max(labels.label(axis.full.start).len()) as u64;
     // Ticks per cell can be more or less than one.
     let (count, cells) = (columns.len() as u64, frame.cells.max(1) as u64);
     let step = nice_step(
@@ -1440,7 +1443,8 @@ fn time_axis(frame: &Frame, axis: &Axis, labels: &TimeLabels) -> Vec<Line> {
             Column::Tick { tick, first: true }
                 if !is_placed
                     && i >= free
-                    && (tick.0 % step == 0 || piece_starts.contains(tick)) =>
+                    && (labels.distance(*tick).is_multiple_of(step)
+                        || piece_starts.contains(tick)) =>
             {
                 let text = labels.label(*tick);
                 if i + text.len() > columns.len() {
@@ -1491,7 +1495,7 @@ fn overview_labels(
         .collect();
     let round = labels.axis.as_ref().and_then(|axis| axis.labels(&ticks));
     round
-        .unwrap_or_else(|| time_labels(&ticks, starts, step))
+        .unwrap_or_else(|| time_labels(&ticks, starts, step, labels))
         .into_iter()
         .map(|label| ((label.from / CHAR).round() as usize, label.tick))
         .collect()

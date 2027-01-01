@@ -8,7 +8,7 @@ and stops. Controller and drive are simulated in [`src`](src), and all tests are
 
 | | |
 |---|---|
-| **Record** | [Signals](#signals), [Groups](#groups), [Messages](#messages), [Log entries](#log-entries) |
+| **Record** | [Signals](#signals), [Groups](#groups), [Messages](#messages), [Log entries](#log-entries), [Trigger](#trigger) |
 | **Compare** | [What makes a test fail](#what-makes-a-test-fail), [Tolerances](#tolerances) |
 | **Show** | [Choose the signals](#choose-the-signals), [References](#references), [Rulers and markers](#rulers-and-markers), [Tables](#tables), [Your own table](#your-own-table), [Long recordings](#long-recordings), [Thousands of messages](#thousands-of-messages) |
 | **Review** | [In the terminal or in the browser](#in-the-terminal-or-in-the-browser), [A branch](#a-branch), [In CI](#in-ci) |
@@ -129,6 +129,25 @@ rec.log(&format!("fault {error:#06x}"));
 The numbered line shows when that was, across all signals:
 
 ![](tests/snapshots/axis__blocked.svg)
+
+### Trigger
+
+With a trigger, the recording starts when something happens, as on an oscilloscope. This event is at 0 ms. `before` and `after`
+say how many cycles are recorded around it. Without them, the recording goes from the trigger to the last cycle.
+
+Use it if the time until the event can change, but doesn't matter for the test. Here we only want to see how the axis stops. How
+long it has needed to find its zero position before, is another question:
+
+```rust
+rec.trigger(Edge::becomes("step", "Stopped"))
+    .before(20)
+    .after(80);
+```
+
+![](tests/snapshots/axis__stopping.svg)
+
+Trigger on the cause, such as the stop, and not on its effect, such as the brake. wavesnap doesn't compare when the trigger
+comes. So if you trigger on the brake, the test doesn't notice if the brake closes too late.
 
 ## Compare
 

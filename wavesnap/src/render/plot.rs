@@ -584,6 +584,7 @@ pub(super) struct Picture<'a> {
     /// Where a window starts (minus context): the first difference.
     pub(super) focus: Tick,
     pub(super) timebase: Timebase,
+    zero: Tick,
     /// What is along the x-axis, if it isn't the time.
     axis: Option<Rc<XAxis>>,
     /// Log entries, and a line about those there is no room for.
@@ -654,8 +655,14 @@ impl<'a> Picture<'a> {
         let step = self.step();
         let end = Tick(self.full.end.0.saturating_mul(step));
         TimeLabels::new(self.timebase, end)
+            .with_zero(self.zero)
             .in_steps(step)
             .along(self.axis.clone())
+    }
+
+    /// The tick at which the time is 0.
+    pub(super) fn zero(&self) -> u64 {
+        self.zero.0
     }
 
     /// Labels for the times of log entries.
@@ -722,7 +729,9 @@ impl<'a> Picture<'a> {
             .collect();
         let tracks = attach_references(None, w, view, tracks);
         let axis = XAxis::of(None, w, |decl| view.heading(decl)).map(Rc::new);
-        let labels = TimeLabels::new(w.timebase(), w.end()).along(axis.clone());
+        let labels = TimeLabels::new(w.timebase(), w.end())
+            .with_zero(w.zero())
+            .along(axis.clone());
         let shown = tracks
             .iter()
             .flat_map(Track::signals)
@@ -743,6 +752,7 @@ impl<'a> Picture<'a> {
             full: Tick(0)..w.end(),
             focus: Tick(0),
             timebase: w.timebase(),
+            zero: w.zero(),
             axis,
             log,
             more_log,
@@ -823,7 +833,9 @@ impl<'a> Picture<'a> {
         }
         let tracks = attach_references(Some(old), new, view, tracks);
         let axis = XAxis::of(Some(old), new, |decl| view.heading(decl)).map(Rc::new);
-        let labels = TimeLabels::new(new.timebase(), old.end().max(new.end())).along(axis.clone());
+        let labels = TimeLabels::new(new.timebase(), old.end().max(new.end()))
+            .with_zero(new.zero())
+            .along(axis.clone());
         let (log, more_log) = that_fit(entries(Some(old), new));
         let focus = spans
             .iter()
@@ -847,6 +859,7 @@ impl<'a> Picture<'a> {
             full,
             focus,
             timebase: new.timebase(),
+            zero: new.zero(),
             axis,
             log,
             more_log,
@@ -1744,6 +1757,8 @@ pub(crate) struct TimeLabels {
     unit: Option<(&'static str, u128)>,
     /// How many ticks a labelled one stands for.
     step: u64,
+    /// Where the time is 0.
+    zero: Tick,
     /// What is there instead of the time.
     pub(super) axis: Option<Rc<XAxis>>,
 }
@@ -1771,6 +1786,7 @@ impl TimeLabels {
             timebase,
             unit,
             step: 1,
+            zero: Tick(0),
             axis: None,
         }
     }
@@ -1779,7 +1795,19 @@ impl TimeLabels {
     pub(crate) fn of(old: &Recording, new: &Recording) -> Self {
         let (old, new) = align(old, new);
         let axis = XAxis::of(Some(&old), &new, |decl| decl.path.to_string());
-        Self::new(new.timebase(), old.end().max(new.end())).along(axis.map(Rc::new))
+        Self::new(new.timebase(), old.end().max(new.end()))
+            .with_zero(new.zero())
+            .along(axis.map(Rc::new))
+    }
+
+    /// Counts from the tick `zero`.
+    pub(super) fn with_zero(self, zero: Tick) -> Self {
+        Self { zero, ..self }
+    }
+
+    /// How far `tick` is from where the time is 0.
+    pub(super) fn distance(&self, tick: Tick) -> u64 {
+        tick.0.abs_diff(self.zero.0)
     }
 
     /// With the values of a signal instead of the time.
@@ -1797,7 +1825,15 @@ impl TimeLabels {
         if let Some(axis) = &self.axis {
             return axis.label(tick).to_owned();
         }
-        let tick = Tick(tick.0.saturating_mul(self.step));
+        match tick.0.checked_sub(self.zero.0) {
+            Some(after) => self.amount(after),
+            None => format!("-{}", self.amount(self.zero.0 - tick.0)),
+        }
+    }
+
+    /// So many ticks, as a number without the unit.
+    pub(super) fn amount(&self, ticks: u64) -> String {
+        let tick = Tick(ticks.saturating_mul(self.step));
         let (Some((_, scale)), Some(period)) = (self.unit, self.timebase.period) else {
             return tick.0.to_string();
         };
@@ -1814,7 +1850,7 @@ impl TimeLabels {
     /// How long a tick of the axis is in its unit, and how many decimals that takes.
     #[allow(clippy::cast_precision_loss, reason = "for the axis of a page")]
     pub(super) fn of_a_tick(&self) -> (f64, usize) {
-        let label = self.label(Tick(1));
+        let label = self.amount(1);
         let digits = label.split_once('.').map_or(0, |(_, digits)| digits.len());
         (label.parse().unwrap_or(1.0), digits)
     }
@@ -1822,7 +1858,7 @@ impl TimeLabels {
     /// A distance of `ticks`: `50 ms`, or `5 cycles` without a period.
     pub(crate) fn length(&self, ticks: u64) -> String {
         if let Some((unit, _)) = self.unit {
-            return format!("{} {unit}", self.label(Tick(ticks)));
+            return format!("{} {unit}", self.amount(ticks));
         }
         let name = self.timebase.unit.as_str();
         let ticks = ticks.saturating_mul(self.step);
@@ -1850,7 +1886,7 @@ impl TimeLabels {
         }
         let ticks = ticks.end.0 - ticks.start.0;
         let from = if is_whole { "" } else { "at least " };
-        [self.length(ticks), self.label(Tick(ticks))].map(|length| format!("{from}{length}"))
+        [self.length(ticks), self.amount(ticks)].map(|length| format!("{from}{length}"))
     }
 
     /// How long it takes from one tick to another, with and without the unit, or how far it goes, there and back.
@@ -1860,14 +1896,14 @@ impl TimeLabels {
             return [axis.with_unit(&way), way];
         }
         let ticks = ticks.end.0 - ticks.start.0;
-        [self.length(ticks), self.label(Tick(ticks))]
+        [self.length(ticks), self.amount(ticks)]
     }
 
     /// The time since the start, or the value there.
     pub(super) fn since_start(&self, tick: Tick) -> String {
         match &self.axis {
-            Some(_) => self.point(tick),
-            None => self.length(tick.0),
+            None if self.zero == Tick(0) => self.length(tick.0),
+            _ => self.point(tick),
         }
     }
 
@@ -1886,7 +1922,7 @@ impl TimeLabels {
         }
         match self.unit {
             Some((unit, _)) => format!("{} {unit}", self.label(tick)),
-            None => format!("{} {}", self.timebase.unit.as_str(), tick.0),
+            None => format!("{} {}", self.timebase.unit.as_str(), self.label(tick)),
         }
     }
 
@@ -1907,16 +1943,26 @@ impl TimeLabels {
             };
         }
         let name = self.timebase.unit.as_str();
+        // A dash next to a minus is hard to read.
+        let to = if ticks.start < self.zero {
+            " to "
+        } else {
+            "–"
+        };
         match (self.unit, ticks.end.0 - 1) {
             (Some((unit, _)), _) => {
                 format!(
-                    "{}–{} {unit}",
+                    "{}{to}{} {unit}",
                     self.label(ticks.start),
                     self.label(ticks.end)
                 )
             }
-            (None, last) if last == ticks.start.0 => format!("{name} {last}"),
-            (None, last) => format!("{name}s {}–{last}", ticks.start.0),
+            (None, last) if last == ticks.start.0 => format!("{name} {}", self.label(ticks.start)),
+            (None, last) => format!(
+                "{name}s {}{to}{}",
+                self.label(ticks.start),
+                self.label(Tick(last))
+            ),
         }
     }
 

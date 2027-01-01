@@ -1067,6 +1067,28 @@ mod tests {
         assert_eq!(fs::read_to_string(files.picture("svg")).unwrap(), image);
     }
 
+    /// The file doesn't say either which signals change steadily.
+    #[test]
+    fn accepted_images_keep_their_slopes() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.over("x").every(1.0);
+        let (x, y, limit) = (rec.real("x", 1), rec.real("y", 0), rec.real("limit", 0));
+        rec.hold(limit);
+        for t in 0..9_u32 {
+            rec.tick(t.into());
+            rec.set(x, f64::from(t));
+            rec.set(y, f64::from(t * t));
+            rec.set(limit, if t < 5 { 10.0 } else { 20.0 });
+        }
+        let w = rec.finish();
+        let dir = TempDir::new("slopes");
+        let files = dir.files();
+        run(&files, &w, UpdateMode::Always);
+        let image = fs::read_to_string(files.picture("svg")).unwrap();
+        assert!(matches!(run(&files, &w, UpdateMode::New), Outcome::Match));
+        assert_eq!(fs::read_to_string(files.picture("svg")).unwrap(), image);
+    }
+
     #[test]
     #[should_panic(expected = "the view of `a` doesn't fit: there is no signal or group `pmup`")]
     fn a_view_with_a_typo_panics() {

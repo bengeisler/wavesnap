@@ -129,28 +129,7 @@ pub fn diff(expected: &Recording, actual: &Recording) -> Diff {
         signals.append(&mut removed[new_id.index() + 1]);
     }
 
-    let mut notes = Vec::new();
-    if expected.timebase() != actual.timebase() {
-        notes.push(Note::Timebase {
-            expected: expected.timebase(),
-            actual: actual.timebase(),
-        });
-    }
-    let over = |w: &Recording| w.over().map(|id| w.decl(id).path.clone());
-    if over(expected) != over(actual) {
-        notes.push(Note::Over {
-            expected: over(expected),
-            actual: over(actual),
-        });
-    }
-    let (missing, extra) = (actual.missing_points(), expected.missing_points());
-    if let Some(over) = over(actual).filter(|_| missing + extra > 0) {
-        notes.push(Note::Points {
-            over,
-            missing,
-            extra,
-        });
-    }
+    let mut notes = notes_of(expected, actual);
     let log: Vec<LogDiff> = (log_pairs(expected, actual).into_iter())
         .filter_map(|pair| match pair {
             Pair::Gone(i) => Some(LogDiff::Missing(i)),
@@ -187,6 +166,39 @@ pub fn diff(expected: &Recording, actual: &Recording) -> Diff {
         log,
         notes,
     }
+}
+
+/// What differs about the whole recordings.
+fn notes_of(expected: &Recording, actual: &Recording) -> Vec<Note> {
+    let mut notes = Vec::new();
+    if expected.timebase() != actual.timebase() {
+        notes.push(Note::Timebase {
+            expected: expected.timebase(),
+            actual: actual.timebase(),
+        });
+    }
+    if expected.zero() != actual.zero() {
+        notes.push(Note::Zero {
+            expected: expected.zero(),
+            actual: actual.zero(),
+        });
+    }
+    let over = |w: &Recording| w.over().map(|id| w.decl(id).path.clone());
+    if over(expected) != over(actual) {
+        notes.push(Note::Over {
+            expected: over(expected),
+            actual: over(actual),
+        });
+    }
+    let (missing, extra) = (actual.missing_points(), expected.missing_points());
+    if let Some(over) = over(actual).filter(|_| missing + extra > 0) {
+        notes.push(Note::Points {
+            over,
+            missing,
+            extra,
+        });
+    }
+    notes
 }
 
 /// How the declarations of fields differ. Their values belong to the messages.
@@ -541,6 +553,14 @@ pub enum Note {
         expected: Timebase,
         /// The actual one.
         actual: Timebase,
+    },
+    /// They start at another time before their [trigger](crate::Recorder::trigger).
+    #[non_exhaustive]
+    Zero {
+        /// The expected one.
+        expected: Tick,
+        /// The actual one.
+        actual: Tick,
     },
     /// They were recorded [over](crate::Recorder::over) something else. `None` stands for the time.
     #[non_exhaustive]

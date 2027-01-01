@@ -1,0 +1,11 @@
+---
+version: 1
+time-unit: tick
+over: x
+every: 0.25
+---
+signal x real prec=1
+
+@0
+  x=0.0
+end @1

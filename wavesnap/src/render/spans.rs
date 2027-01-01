@@ -3,7 +3,6 @@
 
 use super::plot::TimeLabels;
 use super::table::Mark;
-use crate::time::Tick;
 
 /// A ruler in one recording, from row to row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,7 +74,7 @@ pub(super) fn spans(old: Option<&[Measured]>, new: &[Measured], labels: &TimeLab
                 // The unit is written once.
                 old: (accepted.length(labels) != m.length(labels)).then(|| {
                     if accepted.is_whole {
-                        labels.label(Tick(accepted.ticks))
+                        labels.amount(accepted.ticks)
                     } else {
                         accepted.length(labels)
                     }
@@ -120,6 +119,7 @@ pub(super) fn levels(spans: &[Span], between: usize, around: usize) -> Vec<usize
 mod tests {
     use super::*;
     use crate::Timebase;
+    use crate::time::Tick;
 
     fn measured(label: &str, rows: [usize; 2], ticks: u64) -> Measured {
         Measured {

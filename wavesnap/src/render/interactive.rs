@@ -181,6 +181,7 @@ fn curves(picture: &Picture, view: &View) -> String {
             }),
         )
         .with("tick", number(tick))
+        .with("zero", picture.zero().to_string())
         .with("digits", digits.to_string())
         .with("axis", optional(labels.axis.as_deref().map(x_axis)))
         .with(

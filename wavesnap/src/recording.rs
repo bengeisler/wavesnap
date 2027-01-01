@@ -8,6 +8,8 @@ pub(crate) mod arbitrary;
 pub(crate) mod builder;
 pub(crate) mod over;
 
+use builder::BuildError;
+
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
@@ -73,6 +75,8 @@ pub struct Recording {
     step: Option<i64>,
     /// By how many ticks something may be earlier or later than in the accepted recording.
     time_tolerance: u64,
+    /// The tick at which its trigger occurs. Its time is 0.
+    zero: Tick,
     end: Tick,
     signals: Vec<SignalDecl>,
     traces: Vec<Trace>,
@@ -211,6 +215,103 @@ impl Recording {
     #[must_use]
     pub fn time_tolerance(&self) -> u64 {
         self.time_tolerance
+    }
+
+    /// The tick at which its time is 0: the first one, or that of its [trigger](crate::Recorder::trigger).
+    #[must_use]
+    pub fn zero(&self) -> Tick {
+        self.zero
+    }
+
+    /// Only the ticks of `ticks`, counted from the first of them, and only what happens from the tick `events` on.
+    pub(crate) fn cut(&self, ticks: &Range<Tick>, events: Tick) -> Recording {
+        let place = |tick: Tick| Tick(tick.0 - ticks.start.0);
+        let moved = |changes: Vec<(Tick, Value)>, start: &Value| -> Vec<(Tick, Value)> {
+            let first = (*start != Value::Undefined).then(|| (Tick(0), start.clone()));
+            let later = (changes.into_iter())
+                .filter(|(t, _)| ticks.start < *t && *t < ticks.end)
+                .map(|(t, value)| (place(t), value));
+            first.into_iter().chain(later).collect()
+        };
+        let signals = (self.signals.iter())
+            .map(|decl| {
+                let mut decl = decl.clone();
+                let tolerance = std::mem::take(&mut decl.tolerance);
+                decl.tolerance.set_from(Tick(0), tolerance.at(ticks.start));
+                for (tick, units) in tolerance.changes() {
+                    if ticks.start < *tick && *tick < ticks.end {
+                        decl.tolerance.set_from(place(*tick), *units);
+                    }
+                }
+                decl
+            })
+            .collect();
+        let traces = (self.traces.iter())
+            .map(|trace| Trace {
+                changes: moved(trace.changes.clone(), trace.value_at(ticks.start)),
+            })
+            .collect();
+        let gone = self.log.partition_point(|entry| entry.tick < events);
+        let log = (self.log[gone..]
+            .iter()
+            .filter(|entry| entry.tick < ticks.end))
+        .map(|entry| LogEntry {
+            tick: place(entry.tick),
+            text: entry.text.clone(),
+        })
+        .collect();
+        let first = self.messages.partition_point(|m| m.tick < events);
+        let last = self.messages.partition_point(|m| m.tick < ticks.end);
+        let messages = (self.messages[first..last].iter())
+            .map(|message| Message {
+                tick: place(message.tick),
+                log_before: message.log_before.saturating_sub(gone),
+                ..message.clone()
+            })
+            .collect();
+        // Their ticks are the positions of the messages.
+        let fields = (self.fields.as_ref())
+            .filter(|_| first < last)
+            .map(|fields| {
+                let positions = Tick(first as u64)..Tick(last as u64);
+                Box::new(fields.cut(&positions, positions.start))
+            });
+        let cut = Recording {
+            timebase: self.timebase,
+            over: self.over.clone(),
+            step: self.step,
+            time_tolerance: self.time_tolerance,
+            zero: Tick(0),
+            end: place(ticks.end),
+            signals,
+            traces,
+            log,
+            messages,
+            fields,
+            alignment: None,
+        };
+        debug_assert_eq!(cut.check_invariants(), Ok(()));
+        cut
+    }
+
+    /// The same, with its time 0 at another tick.
+    pub(crate) fn with_zero(self, zero: Tick) -> Self {
+        Self { zero, ..self }
+    }
+
+    /// The same, with each tick as a point of a signal.
+    pub(crate) fn with_points_of(mut self, path: SignalPath) -> Result<Self, BuildError> {
+        let decl = self.lookup(path.as_str()).map(|id| self.decl(id));
+        if decl.is_none_or(|decl| decl.kind.decimals().is_none()) {
+            return Err(BuildError::Over(path));
+        }
+        for decl in &mut self.signals {
+            if matches!(decl.kind, Kind::Real { .. }) && decl.steady.is_none() {
+                decl.steady = Some(true);
+            }
+        }
+        self.over = Some(path);
+        Ok(self)
     }
 
     /// The first tick after the recording.
@@ -381,10 +482,16 @@ impl Recording {
         self.trace(id).value_at(tick)
     }
 
-    /// The same recording with the signals and enum labels in the order of `other`, as far as it has
-    /// them. Snapshot files don't have an order, but pictures do.
+    /// The same recording with what a snapshot file doesn't have, but a picture needs: the signals and enum labels in the
+    /// order of `other`, as far as it has them, and which of them change steadily.
     pub(crate) fn arranged_like(&self, other: &Recording) -> Recording {
-        self.arranged(&other.signals, other.fields())
+        let mut recording = self.arranged(&other.signals, other.fields());
+        for decl in &mut recording.signals {
+            if let Some(id) = other.lookup(decl.path.as_str()) {
+                decl.steady = other.decl(id).steady;
+            }
+        }
+        recording
     }
 
     /// The same with these tolerances of signals and fields.
@@ -430,6 +537,7 @@ impl Recording {
             over: self.over.clone(),
             step: self.step,
             time_tolerance: self.time_tolerance,
+            zero: self.zero,
             end,
             signals,
             traces,
@@ -480,6 +588,7 @@ impl Recording {
             over: self.over.clone(),
             step: self.step,
             time_tolerance: self.time_tolerance,
+            zero: self.zero,
             end: self.end,
             alignment: None,
         };

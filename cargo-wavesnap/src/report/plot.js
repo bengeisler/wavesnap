@@ -207,7 +207,7 @@ class Recording {
   /** The time at `tick`, or the value that stands there instead. */
   time(tick) {
     if (this.axis) return this.axis.text[Math.max(0, lastUpTo(this.axis.t, tick))] ?? "";
-    return (tick * this.tick).toFixed(this.digits);
+    return ((tick - this.zero) * this.tick).toFixed(this.digits);
   }
 
   /** From one tick to another. */
@@ -217,7 +217,7 @@ class Recording {
 
   /** What is selected: how long it takes, or from where to where it goes. */
   length(from, to) {
-    return this.axis ? this.stretch(from, to) : `Δ ${this.time(to - from)}`;
+    return this.axis ? this.stretch(from, to) : `Δ ${((to - from) * this.tick).toFixed(this.digits)}`;
   }
 
   /** The whole recording, and what of it is too small to see in a plot of `width` pixels. */
@@ -1012,7 +1012,7 @@ class Plot {
   }
 
   drawTimes() {
-    const { tick: scale, digits } = this.recording;
+    const { tick: scale, digits, zero } = this.recording;
     const [left, right] = [this.x(this.from), this.x(this.to)];
     if (this.recording.axis) {
       for (const tick of this.roundTicks()) {
@@ -1023,10 +1023,10 @@ class Plot {
     }
     const step = Math.max(round(((this.to - this.from) * scale) / Math.max(2, this.plotWidth / 100)), scale);
     const shown = Math.min(digits, Math.max(0, Math.ceil(-Math.log10(step) - 1e-9)));
-    for (let i = Math.ceil((this.from * scale) / step - 1e-9); i * step <= this.to * scale * (1 + 1e-9); i++) {
-      const x = this.x((i * step) / scale);
+    for (let i = Math.ceil(((this.from - zero) * scale) / step - 1e-9); i * step <= (this.to - zero) * scale + step * 1e-9; i++) {
+      const x = this.x((i * step) / scale + zero);
       const anchor = x > right - 16 ? "end" : x < left + 8 ? "start" : "middle";
-      this.text(x, this.bottom + 17, (i * step).toFixed(shown), "m", anchor);
+      this.text(x, this.bottom + 17, (i * step || 0).toFixed(shown), "m", anchor);
     }
   }
 

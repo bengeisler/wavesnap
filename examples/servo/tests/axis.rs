@@ -254,31 +254,53 @@ fn moving() {
     change("moving", &accepted, &run(setup), &view);
 }
 
-#[test]
-fn stopping() {
-    let run = |setup| {
-        record(setup, Step::Stopped, 0..80, |s, axis| {
+fn stop(setup: Setup) -> Recording {
+    let mut axis = Axis::new(setup);
+    let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
+    rec.trigger(Edge::becomes("step", "Stopped"))
+        .before(20)
+        .after(80);
+    for t in 0..2500 {
+        axis.cycle(Buttons { stop: t >= 2000 });
+        rec.tick(t);
+        rec.sample_with("", &axis, |s, axis| {
+            s.debug("step", axis.controller.step);
             let drive = &axis.drive;
             sample!(s, drive => {
                 brake_opens,
                 torque: prec(0).unit("%"),
                 position: prec(2).unit("mm"),
             });
-        })
-    };
+        });
+    }
+    rec.finish()
+}
+
+#[test]
+fn stopping() {
     let view = View::of(Plot::all().ruler(
         "motor holds",
         Edge::fall("brake_opens"),
         Edge::below("torque", 1),
     ));
-    let accepted = run(Setup::default());
+    let accepted = stop(Setup::default());
     assert_snapshot("stopping", &accepted, &view);
 
     let setup = Setup {
         torque_off_after: 0,
         ..Setup::default()
     };
-    change("stopping", &accepted, &run(setup), &view);
+    change("stopping", &accepted, &stop(setup), &view);
+}
+
+/// The time that the axis needs before doesn't matter.
+#[test]
+fn stopping_after_slower_homing() {
+    let setup = Setup {
+        homing_speed: 50.0,
+        ..Setup::default()
+    };
+    assert_eq!(stop(Setup::default()), stop(setup));
 }
 
 #[test]

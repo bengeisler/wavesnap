@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: invalid tick `one` of the trigger, expected a whole number
+ --> invalid-zero.wave:4:7
+  |
+4 | zero: one
+  |       ^^^
