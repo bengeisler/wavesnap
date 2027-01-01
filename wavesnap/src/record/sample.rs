@@ -16,57 +16,52 @@ use super::{Recorder, one_line};
 use crate::signal::{Kind, SignalDecl, SignalId, SignalPath};
 use crate::value::{Value, quantize};
 
-/// Maps a state struct to signals, one field at a time. Created by [`Recorder::sample_with`].
+/// Reads the fields of a struct and records them as signals. You get one from [`Recorder::sample_with`].
 ///
-/// - [`field`](Self::field): the Rust type picks the signal kind (see [`SampleValue`]).
-/// - [`label`](Self::label) / [`debug`](Self::debug): enum signals from `Display` / `Debug`.
-/// - [`nest`](Self::nest) / [`nest_with`](Self::nest_with): groups for nested structs.
-///
-/// Signals are declared on first use. Paths are `prefix.name`, nested groups add segments.
+/// Most of the time, you use it through the [`sample!`](crate::sample!) macro. Without the macro, it looks like this:
 ///
 /// ```
-/// use wavesnap::{Recorder, Sampler, Tick, Timebase, Value};
+/// use wavesnap::{Recorder, Sampler, Timebase};
 ///
-/// struct Motor { on: bool, current: f64 }
-/// struct Pump { motor: Motor, level: u8, state: State }
 /// #[derive(Debug)]
 /// enum State { Idle, Run }
+/// struct Motor { on: bool, current: f64 }
+/// struct Pump { motor: Motor, level: u8, state: State }
 ///
-/// fn sample_motor(s: &mut Sampler, m: &Motor) {
-///     s.field("on", m.on);
-///     s.field("current", m.current).prec(1).unit("A");
+/// fn sample_motor(s: &mut Sampler, motor: &Motor) {
+///     s.field("on", motor.on);
+///     s.field("current", motor.current).prec(1).unit("A");
 /// }
 ///
-/// fn sample_pump(s: &mut Sampler, p: &Pump) {
-///     s.field("level", p.level);
-///     s.debug("state", &p.state);
-///     s.nest_with("motor", &p.motor, sample_motor);
+/// fn sample_pump(s: &mut Sampler, pump: &Pump) {
+///     s.field("level", pump.level);
+///     s.debug("state", &pump.state);
+///     s.nest_with("motor", &pump.motor, sample_motor);
 /// }
 ///
-/// let mut rec = Recorder::new(Timebase::ticks());
 /// let mut pump = Pump { motor: Motor { on: false, current: 0.0 }, level: 10, state: State::Idle };
+/// let mut rec = Recorder::new(Timebase::ticks());
 /// for t in 0..4 {
-///     rec.tick(t);
 ///     if t == 2 {
 ///         pump.state = State::Run;
-///         pump.motor = Motor { on: true, current: 3.25 };
+///         pump.motor = Motor { on: true, current: 3.2 };
 ///     }
+///     rec.tick(t);
 ///     rec.sample_with("pump", &pump, sample_pump);
 /// }
 /// let recording = rec.finish();
 ///
-/// let paths: Vec<_> = recording.signals().iter().map(|d| d.path.to_string()).collect();
-/// assert_eq!(paths, ["pump.level", "pump.state", "pump.motor.on", "pump.motor.current"]);
-///
-/// let current = recording.lookup("pump.motor.current").unwrap();
-/// assert_eq!(recording.value_at(current, Tick(3)), &Value::Real(32)); // 3.25 → 3.2 (tie, to even)
+/// let names: Vec<_> = recording.signals().iter().map(|d| d.path.to_string()).collect();
+/// assert_eq!(names, ["pump.level", "pump.state", "pump.motor.on", "pump.motor.current"]);
 /// ```
 ///
-/// # Performance
+/// - [`field`](Self::field) is for numbers, bools, texts, times, and lists of them.
+/// - [`debug`](Self::debug) and [`label`](Self::label) are for enums.
+/// - [`nest_with`](Self::nest_with) and [`nest`](Self::nest) are for structs in structs.
 ///
-/// The sampler remembers which signal each call resolved to, by position in the visit order. As
-/// long as fields are visited in the same order every tick, a call costs one path comparison, no
-/// hashing. A different order falls back to a lookup by path.
+/// A signal is declared when it is sampled for the first time.
+///
+/// Sampling is fast if you sample the fields in the same order in every cycle.
 pub struct Sampler<'r> {
     rec: &'r mut Recorder,
     state: SamplerState,
@@ -106,29 +101,26 @@ fn fail_at(location: &Location<'_>, msg: impl fmt::Display) -> ! {
 }
 
 impl Recorder {
-    /// Samples `value` at the current tick through the mapping function `f`.
+    /// Records the fields of `value` at the current tick. Call it once per cycle, after [`tick`](Self::tick).
     ///
-    /// Signal paths are `prefix.name`; with an empty prefix, just `name`. Call it once per tick,
-    /// after [`tick`](Self::tick).
+    /// `f` says which fields, usually with the [`sample!`](crate::sample!) macro. The names of the signals start with `prefix`,
+    /// such as `valve.open`. With an empty prefix, they are only the names of the fields.
     ///
     /// ```
-    /// use wavesnap::{Recorder, Sampler, Tick, Timebase, Value};
+    /// use wavesnap::{Recorder, Tick, Timebase, Value, sample};
     ///
     /// struct Valve { open: bool }
     ///
-    /// fn sample_valve(s: &mut Sampler, v: &Valve) {
-    ///     s.field("open", v.open);
-    /// }
-    ///
     /// let mut rec = Recorder::new(Timebase::ticks());
-    /// rec.sample_with("valve", &Valve { open: true }, sample_valve);
+    /// rec.sample_with("valve", &Valve { open: true }, |s, valve| sample!(s, valve => { open }));
     /// let recording = rec.finish();
     /// let open = recording.lookup("valve.open").unwrap();
     /// assert_eq!(recording.value_at(open, Tick(0)), &Value::Bool(true));
     /// ```
     ///
     /// # Panics
-    /// If `prefix` is not a valid path (or empty), or `f` misuses the sampler (see [`Sampler`]).
+    /// If `prefix` isn't a valid name, or if `f` makes a mistake, such as a number with decimals without
+    /// [`prec`](Field::prec).
     #[track_caller]
     pub fn sample_with<T: ?Sized>(
         &mut self,
@@ -164,43 +156,38 @@ impl Recorder {
 }
 
 impl<'r> Sampler<'r> {
-    /// Samples a field; its Rust type picks the signal kind (see [`SampleValue`] for the table).
-    ///
-    /// Returns a guard to set options on; the value is written when the guard is dropped, i.e. at
-    /// the end of the statement. Options apply when the signal is declared (first sample) and are
-    /// ignored afterwards.
+    /// Records a field. Its type in Rust decides what kind of signal it is, see [`SampleValue`]. You can add the decimal
+    /// places, the unit and a tolerance:
     ///
     /// ```
     /// use wavesnap::{Recorder, Sampler, Tick, Timebase, Value};
     ///
     /// struct Tank { level: u8, pressure: f64, setpoint: Option<f64>, valves: [bool; 2], note: String }
     ///
-    /// fn sample_tank(s: &mut Sampler, t: &Tank) {
-    ///     s.field("level", t.level);                          // int, 8 bit unsigned
-    ///     s.field("pressure", t.pressure).prec(2).unit("bar"); // real: prec required
-    ///     s.field("setpoint", t.setpoint).prec(1);            // None → undefined
-    ///     s.field("valves", &t.valves);                       // valves.0, valves.1
-    ///     s.field("note", &t.note);                           // text
+    /// fn sample_tank(s: &mut Sampler, tank: &Tank) {
+    ///     s.field("level", tank.level);
+    ///     s.field("pressure", tank.pressure).prec(2).unit("bar"); // a number with decimals needs `prec`
+    ///     s.field("setpoint", tank.setpoint).prec(1);             // `None` is undefined
+    ///     s.field("valves", &tank.valves);                        // valves.0 and valves.1
+    ///     s.field("note", &tank.note);
     /// }
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let tank = Tank { level: 7, pressure: 1.5, setpoint: None, valves: [true, false], note: "ok".into() };
     /// rec.sample_with("tank", &tank, sample_tank);
-    /// let w = rec.finish();
+    /// let recording = rec.finish();
     ///
-    /// let at0 = |path| w.value_at(w.lookup(path).unwrap(), Tick(0)).clone();
-    /// assert_eq!(at0("tank.level"), Value::Int(7));
-    /// assert_eq!(at0("tank.pressure"), Value::Real(150));
-    /// assert_eq!(at0("tank.setpoint"), Value::Undefined);
-    /// assert_eq!(at0("tank.valves.1"), Value::Bool(false));
-    /// assert_eq!(at0("tank.note"), Value::Text("ok".into()));
+    /// let value = |name| recording.value_at(recording.lookup(name).unwrap(), Tick(0)).clone();
+    /// assert_eq!(value("tank.level"), Value::Int(7));
+    /// assert_eq!(value("tank.pressure"), Value::Real(150));
+    /// assert_eq!(value("tank.setpoint"), Value::Undefined);
+    /// assert_eq!(value("tank.valves.1"), Value::Bool(false));
+    /// assert_eq!(value("tank.note"), Value::Text("ok".into()));
     /// ```
     ///
     /// # Panics
-    /// When the guard is dropped: a real without `.prec(n)` on its first sample, an invalid path,
-    /// an option that doesn't fit the type (such as a tolerance for a bool), or a value that doesn't
-    /// fit the signal declared earlier. The message names this call's
-    /// location.
+    /// If a number with decimals has no `prec`, if the name isn't valid, if an option doesn't fit (such as a tolerance for a
+    /// bool), or if the field had another type before.
     #[track_caller]
     pub fn field<'s, V: SampleValue>(&'s mut self, name: &'s str, value: V) -> Field<'s, 'r, V> {
         Field {
@@ -212,32 +199,28 @@ impl<'r> Sampler<'r> {
         }
     }
 
-    /// Samples an enum signal, labeled by `Display`.
-    ///
-    /// Labels are learned in first-seen order. Formatting reuses a buffer; the label is only
-    /// looked up when it differs from the previous tick's.
+    /// Records an enum, or anything else that has states, with the names from `Display`.
     ///
     /// ```
     /// use std::fmt;
-    /// use wavesnap::{Kind, Recorder, Sampler, Tick, Timebase, Value};
+    /// use wavesnap::{Kind, Recorder, Timebase};
     ///
     /// enum Mode { Auto, Manual }
     /// impl fmt::Display for Mode {
     ///     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    ///         f.write_str(match self { Mode::Auto => "auto", Mode::Manual => "manual" })
+    ///         f.write_str(match self { Mode::Auto => "automatic", Mode::Manual => "by hand" })
     ///     }
     /// }
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
-    /// rec.sample_with("", &Mode::Manual, |s, m| s.label("mode", m));
-    /// let w = rec.finish();
-    /// let mode = w.lookup("mode").unwrap();
-    /// assert_eq!(w.decl(mode).kind, Kind::Enum { variants: vec!["manual".into()] });
-    /// assert_eq!(w.value_at(mode, Tick(0)), &Value::Enum(0));
+    /// rec.sample_with("", &Mode::Manual, |s, mode| s.label("mode", mode));
+    /// let recording = rec.finish();
+    /// let mode = recording.lookup("mode").unwrap();
+    /// assert_eq!(recording.decl(mode).kind, Kind::Enum { variants: vec!["by hand".into()] });
     /// ```
     ///
     /// # Panics
-    /// If the label is empty, the path is invalid, or the path was declared with another kind.
+    /// If the text is empty, if the name isn't valid, or if the field had another type before.
     #[track_caller]
     pub fn label(&mut self, name: &str, value: impl fmt::Display) {
         let location = Location::caller();
@@ -248,31 +231,28 @@ impl<'r> Sampler<'r> {
         self.state.scratch = scratch;
     }
 
-    /// Samples an enum signal, labeled by `Debug`.
-    ///
-    /// Most enums derive `Debug`: data-less variants give their name, variants with data a
-    /// distinct label each (`Fault(3)`).
+    /// Records an enum with the names from `Debug`, which most enums derive. If a variant has a value, each value is a state of
+    /// its own, such as `Fault(3)`.
     ///
     /// ```
-    /// use wavesnap::{Recorder, Tick, Timebase, Value};
+    /// use wavesnap::{Kind, Recorder, Timebase};
     ///
     /// #[derive(Debug)]
     /// enum State { Idle, Fault(u8) }
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
-    /// rec.sample_with("", &State::Idle, |s, st| s.debug("state", st));
-    /// rec.tick(1);
-    /// rec.sample_with("", &State::Fault(3), |s, st| s.debug("state", st));
-    /// let w = rec.finish();
+    /// for (t, state) in [State::Idle, State::Fault(3)].iter().enumerate() {
+    ///     rec.tick(t as u64);
+    ///     rec.sample_with("", state, |s, state| s.debug("state", state));
+    /// }
+    /// let recording = rec.finish();
     ///
-    /// let state = w.lookup("state").unwrap();
-    /// let wavesnap::Kind::Enum { variants } = &w.decl(state).kind else { unreachable!() };
-    /// assert_eq!(variants.iter().map(|v| &**v).collect::<Vec<_>>(), ["Idle", "Fault(3)"]);
-    /// assert_eq!(w.value_at(state, Tick(1)), &Value::Enum(1));
+    /// let state = recording.lookup("state").unwrap();
+    /// assert_eq!(recording.decl(state).kind, Kind::Enum { variants: vec!["Idle".into(), "Fault(3)".into()] });
     /// ```
     ///
     /// # Panics
-    /// Like [`label`](Self::label).
+    /// As for [`label`](Self::label).
     #[track_caller]
     pub fn debug(&mut self, name: &str, value: impl fmt::Debug) {
         let location = Location::caller();
@@ -283,7 +263,7 @@ impl<'r> Sampler<'r> {
         self.state.scratch = scratch;
     }
 
-    /// Samples nested fields under the group `name`.
+    /// Puts signals into a group, even if they aren't in a struct of their own. This one is called `pump.motor.on`:
     ///
     /// ```
     /// use wavesnap::{Recorder, Timebase};
@@ -291,9 +271,9 @@ impl<'r> Sampler<'r> {
     /// struct Pump { motor_on: bool }
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
-    /// rec.sample_with("pump", &Pump { motor_on: true }, |s, p| {
+    /// rec.sample_with("pump", &Pump { motor_on: true }, |s, pump| {
     ///     s.nest("motor", |s| {
-    ///         s.field("on", p.motor_on);
+    ///         s.field("on", pump.motor_on);
     ///     });
     /// });
     /// assert!(rec.finish().lookup("pump.motor.on").is_some());
@@ -304,22 +284,21 @@ impl<'r> Sampler<'r> {
         self.path.truncate(len);
     }
 
-    /// Samples `value` under the group `name` through a mapping function, typically one written
-    /// for the nested type.
+    /// Records a struct inside a struct as a group. Its function can be the same wherever the struct is used:
     ///
     /// ```
-    /// use wavesnap::{Recorder, Sampler, Timebase};
+    /// use wavesnap::{Recorder, Sampler, Timebase, sample};
     ///
     /// struct Motor { on: bool }
     /// struct Pump { motor: Motor }
     ///
-    /// fn sample_motor(s: &mut Sampler, m: &Motor) {
-    ///     s.field("on", m.on);
+    /// fn sample_motor(s: &mut Sampler, motor: &Motor) {
+    ///     sample!(s, motor => { on });
     /// }
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let pump = Pump { motor: Motor { on: true } };
-    /// rec.sample_with("pump", &pump, |s, p| s.nest_with("motor", &p.motor, sample_motor));
+    /// rec.sample_with("pump", &pump, |s, pump| s.nest_with("motor", &pump.motor, sample_motor));
     /// assert!(rec.finish().lookup("pump.motor.on").is_some());
     /// ```
     pub fn nest_with<T: ?Sized>(&mut self, name: &str, value: &T, f: impl FnOnce(&mut Self, &T)) {
@@ -447,11 +426,18 @@ impl fmt::Debug for Sampler<'_> {
     }
 }
 
-/// A field being sampled. Created by [`Sampler::field`]; writes its value when dropped.
+/// A field that you are recording with [`Sampler::field`]. Here you add its options, one after the other:
 ///
-/// Set options by chaining: `s.field("pressure", p).prec(2).unit("bar").tolerance(0.05);`
+/// ```
+/// use wavesnap::{Recorder, Timebase};
 ///
-/// Options apply when the signal is declared, i.e. on its first sample; later ones are ignored.
+/// let mut rec = Recorder::new(Timebase::ticks());
+/// rec.sample_with("", &1.25, |s, pressure| {
+///     s.field("pressure", *pressure).prec(2).unit("bar").tolerance(0.05);
+/// });
+/// ```
+///
+/// `prec` and `unit` count when the field is recorded for the first time. The tolerance can be different in every cycle.
 pub struct Field<'s, 'r, V: SampleValue> {
     sampler: &'s mut Sampler<'r>,
     name: &'s str,
@@ -461,8 +447,7 @@ pub struct Field<'s, 'r, V: SampleValue> {
 }
 
 impl<V: SampleValue> Field<'_, '_, V> {
-    /// Decimal places for real values (`f32`/`f64`, also inside `Option`, arrays, …). Required
-    /// for reals, at most [`MAX_PREC`](crate::MAX_PREC).
+    /// Sets the number of decimal places, at most 9. An `f32` or `f64` needs it. The values are rounded before they are compared.
     #[allow(
         clippy::return_self_not_must_use,
         reason = "dropping the guard writes the value; `s.field(..).prec(2);` must not warn"
@@ -472,10 +457,10 @@ impl<V: SampleValue> Field<'_, '_, V> {
         self
     }
 
-    /// Physical unit. A [`Duration`] is converted to it.
+    /// Sets the unit. A [`Duration`] is converted to it.
     ///
     /// # Panics
-    /// If `unit` contains control characters, or isn't `s`, `ms`, `us` or `ns` for a [`Duration`].
+    /// If `unit` contains control characters, or if the unit of a [`Duration`] isn't `s`, `ms`, `us` or `ns`.
     #[allow(
         clippy::return_self_not_must_use,
         reason = "dropping the guard writes the value; `s.field(..).prec(2);` must not warn"
@@ -489,22 +474,10 @@ impl<V: SampleValue> Field<'_, '_, V> {
         self
     }
 
-    /// Allowed absolute difference when comparing an int or real signal, with at most `prec` decimal
-    /// places (see [`Recorder::tolerance`]). The default is 0: exact match, for reals after rounding.
-    /// Unlike the other options, it may be another one at each sample.
+    /// Allows the value to differ from the accepted one, by at most `tolerance` in both directions. You can see what that looks
+    /// like at [`Recorder::tolerance`].
     ///
-    /// ```
-    /// use wavesnap::{Recorder, Tick, Timebase};
-    ///
-    /// let mut rec = Recorder::new(Timebase::ticks());
-    /// rec.sample_with("", &1.25, |s, p| { s.field("p", *p).prec(2).tolerance(0.05); });
-    /// let w = rec.finish();
-    /// assert_eq!(w.decl(w.lookup("p").unwrap()).tolerance.at(Tick(0)), 5);
-    /// ```
-    ///
-    /// With the [`sample!`](crate::sample!) macro: `pressure: prec(2).tolerance(0.05)`, or
-    /// `raw_level: tolerance(50)` for an integer, whose tolerance must be a whole number. It can depend on
-    /// the state:
+    /// It can depend on the state of your system. This tank may differ more while it is filling:
     ///
     /// ```
     /// use wavesnap::{Recorder, Tick, Timebase, sample};
@@ -512,18 +485,21 @@ impl<V: SampleValue> Field<'_, '_, V> {
     /// struct Tank { filling: bool, level: f64 }
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
-    /// for (t, tank) in [(0, Tank { filling: true, level: 3.1 }), (1, Tank { filling: false, level: 4.0 })] {
-    ///     rec.tick(t);
-    ///     rec.sample_with("tank", &tank, |s, t| {
-    ///         sample!(s, t => { filling, level: prec(1).tolerance(if t.filling { 0.5 } else { 0.1 }) });
+    /// for (t, tank) in [Tank { filling: true, level: 3.1 }, Tank { filling: false, level: 4.0 }].iter().enumerate() {
+    ///     rec.tick(t as u64);
+    ///     rec.sample_with("tank", tank, |s, tank| {
+    ///         sample!(s, tank => { filling, level: prec(1).tolerance(if tank.filling { 0.5 } else { 0.1 }) });
     ///     });
     /// }
-    /// let w = rec.finish();
-    /// let tolerance = &w.decl(w.lookup("tank.level").unwrap()).tolerance;
-    /// assert_eq!((tolerance.at(Tick(0)), tolerance.at(Tick(1))), (5, 1));
+    /// let recording = rec.finish();
+    /// let tolerance = &recording.decl(recording.lookup("tank.level").unwrap()).tolerance;
+    /// assert_eq!((tolerance.at(Tick(0)), tolerance.at(Tick(1))), (5, 1)); // in units of the last decimal place
     /// ```
     ///
-    /// Record that state as well, as here `filling`: if it lasts longer, so does the tolerance.
+    /// In this case, also record what the tolerance depends on, like `filling` here. Otherwise nobody notices if the tank is
+    /// filling for too long, and the larger tolerance with it.
+    ///
+    /// The tolerance can't have more decimal places than the value. For a whole number, it has to be a whole number too.
     #[allow(
         clippy::return_self_not_must_use,
         reason = "dropping the guard writes the value; `s.field(..).prec(2);` must not warn"
@@ -736,23 +712,22 @@ mod sealed {
     pub trait Sealed {}
 }
 
-/// Types [`Sampler::field`] accepts. The type picks the signal kind:
+/// The types that [`Sampler::field`] can record, and what they become:
 ///
 /// | Type | Signal |
 /// |---|---|
-/// | `bool` | bool |
-/// | `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i64`, `i128` | int, width from the type |
-/// | `usize`, `isize` | int, 64 bits on every platform |
-/// | `u128` | int with 127 bits; panics for larger values |
-/// | `f32`, `f64` | real; needs [`.prec(n)`](Field::prec) |
-/// | [`Duration`] | real; the largest of `s`, `ms`, `us`, `ns` in which all values are whole, or in which the [`tolerance`](Field::tolerance) is; or in the given [`unit`](Field::unit) |
-/// | `str`, `String`, `char` | text |
-/// | `Option<T>` | as `T`; `None` → [`Value::Undefined`] |
-/// | `[T; N]`, `[T]`, `Vec<T>` | one signal per element: `name.0`, `name.1`, …; elements that disappear become undefined |
-/// | `&T`, `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<T>` | as `T` |
+/// | `bool` | on or off |
+/// | `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i64`, `i128`, `usize`, `isize` | a whole number |
+/// | `u128` | a whole number. The largest values don't fit and panic |
+/// | `f32`, `f64` | a number with decimals. It needs [`prec`](Field::prec) |
+/// | [`Duration`] | a time in the given [`unit`](Field::unit), or in one that fits all values |
+/// | `str`, `String`, `char` | a text |
+/// | `Option<T>` | like `T`, and [undefined](Value::Undefined) if it is `None` |
+/// | `[T; N]`, `[T]`, `Vec<T>` | a signal for each element: `name.0`, `name.1` and so on. If the list gets shorter, the signals at its end become undefined |
+/// | `&T`, `Box<T>`, `Rc<T>`, `Arc<T>`, `Cow<T>` | like `T` |
 ///
-/// Sealed. Enums go through [`Sampler::label`] / [`Sampler::debug`], nested structs through
-/// [`Sampler::nest_with`].
+/// For enums, use [`Sampler::debug`] or [`Sampler::label`], and for structs, [`Sampler::nest_with`]. You can't implement
+/// this trait yourself.
 ///
 /// ```
 /// use wavesnap::{Recorder, Tick, Timebase, Value};
@@ -1117,52 +1092,48 @@ pub mod autoref {
     }
 }
 
-/// Samples struct fields by name, picking the signal kind from each field's type.
-///
-/// ```text
-/// sample!(sampler, value => { field, field: modifiers, … })
-/// ```
-///
-/// - `field` alone: a [`SampleValue`] type → [`Sampler::field`]; else `Display` →
-///   [`Sampler::label`]; else `Debug` → [`Sampler::debug`].
-/// - `field: prec(2).unit("bar")` → [`Sampler::field`] with these options
-///   (`prec`, `unit`, `tolerance`).
-/// - `field: label` / `field: debug` → force [`Sampler::label`] / [`Sampler::debug`].
-/// - `field: nest(f)` → [`Sampler::nest_with`] with mapping function `f`.
-///
-/// Signal names are the field names. Only named fields visible at the call site work.
+/// Records fields of a struct. You only name them, and the macro finds out from their types how to record them.
 ///
 /// ```
-/// use wavesnap::{Recorder, Sampler, Tick, Timebase, Value, sample};
+/// use wavesnap::{Recorder, Sampler, Timebase, sample};
 ///
 /// #[derive(Debug, Clone, Copy)]
 /// enum State { Idle, Run }
 /// struct Motor { on: bool }
-/// struct Pump { on: bool, level: u8, pressure: f64, state: State, motor: Motor }
+/// struct Pump { level: u8, pressure: f64, state: State, motor: Motor }
 ///
-/// fn sample_motor(s: &mut Sampler, m: &Motor) {
-///     sample!(s, m => { on });
+/// fn sample_motor(s: &mut Sampler, motor: &Motor) {
+///     sample!(s, motor => { on });
 /// }
 ///
-/// fn sample_pump(s: &mut Sampler, p: &Pump) {
-///     sample!(s, p => {
-///         on,                              // bool → field
-///         level,                           // u8 → field
-///         pressure: prec(2).unit("bar"),   // field with options
-///         state,                           // Debug only → debug
+/// fn sample_pump(s: &mut Sampler, pump: &Pump) {
+///     sample!(s, pump => {
+///         level,
+///         state,
+///         pressure: prec(2).unit("bar").tolerance(0.05),
 ///         motor: nest(sample_motor),
 ///     });
 /// }
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
-/// let pump = Pump { on: true, level: 3, pressure: 1.25, state: State::Run, motor: Motor { on: true } };
+/// let pump = Pump { level: 3, pressure: 1.25, state: State::Run, motor: Motor { on: true } };
 /// rec.sample_with("pump", &pump, sample_pump);
-/// let w = rec.finish();
+/// let recording = rec.finish();
 ///
-/// let paths: Vec<_> = w.signals().iter().map(|d| d.path.to_string()).collect();
-/// assert_eq!(paths, ["pump.on", "pump.level", "pump.pressure", "pump.state", "pump.motor.on"]);
-/// assert_eq!(w.value_at(w.lookup("pump.pressure").unwrap(), Tick(0)), &Value::Real(125));
+/// let names: Vec<_> = recording.signals().iter().map(|d| d.path.to_string()).collect();
+/// assert_eq!(names, ["pump.level", "pump.state", "pump.pressure", "pump.motor.on"]);
 /// ```
+///
+/// After a field, you can write:
+///
+/// | | |
+/// |---|---|
+/// | `prec(2)`, `unit("bar")`, `tolerance(0.05)` | the options of [`Field`](crate::Field), one after the other with dots |
+/// | `nest(f)` | a struct inside the struct, see [`Sampler::nest_with`](crate::Sampler::nest_with) |
+/// | `debug`, `label` | an enum with the names from `Debug` or `Display`. Without it, `Display` comes first |
+///
+/// The signals have the names of the fields. For another name, or a value that isn't a field, use
+/// [`Sampler::field`](crate::Sampler::field) next to the macro.
 #[macro_export]
 macro_rules! sample {
     (@field $s:ident, $p:ident; $f:ident) => {{

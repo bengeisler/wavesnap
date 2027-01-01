@@ -49,9 +49,14 @@
 //! assert_snapshot("boiler", &rec.finish(), &view);
 //! ```
 //!
+//! Now somebody changes the boiler, and the heater turns off at 67 instead of 65 °C. The test fails and draws the
+//! accepted recording in red and the new one in green:
+//!
+#![cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__boiler.svg"))]
+//!
 //! The [servo axis](https://github.com/bengeisler/wavesnap/tree/main/examples/servo) is a larger example.
-//! It goes through all of the topics below, and shows what the pictures look like when something goes
-//! wrong. The [small examples](examples) are timers, a PID controller, SPI and more.
+//! It goes through all of the topics below, and shows many more pictures. The [small examples](examples) show
+//! one thing each, such as timers, a PID controller or SPI.
 //!
 //! # Record signals
 //!

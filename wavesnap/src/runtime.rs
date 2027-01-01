@@ -13,48 +13,7 @@ use crate::render::{self, TermOptions, terminal, terminal_diff};
 use crate::review;
 use crate::view::View;
 
-/// Compares `recording` with the accepted snapshot `name` and panics with a drawing of the
-/// differences if they differ.
-///
-/// # Where snapshots live
-///
-/// Next to the test file, in `snapshots/`. A test in `tests/pump.rs` asserting `"startup"`
-/// uses:
-///
-/// | File | |
-/// |---|---|
-/// | `tests/snapshots/pump__startup.wave` | the accepted snapshot (commit it) |
-/// | `tests/snapshots/pump__startup.svg` or `.md` | its picture, see [`render::document`] (commit it) |
-/// | `tests/snapshots/pump__startup.wave.new`, `.svg.new` or `.md.new` | a new snapshot waiting for review |
-/// | `tests/snapshots/pump__startup.diff.svg` or `.diff.html` | the differences, while pending |
-/// | `tests/snapshots/pump__startup.review` | how to show them, for `cargo wavesnap`, while pending |
-///
-/// Pictures let pull requests show the recording: an SVG image of a [`Plot`](crate::Plot), a
-/// Markdown file of a [`Table`](crate::Table). `cargo wavesnap accept` moves them along with the
-/// snapshot.
-///
-/// In a doctest, they are in `src/snapshots/` and named `doc__startup.wave`, so a name can be used
-/// once per crate. (Before the 2024 edition, and with `standalone_crate`, they are named after the
-/// source file, as above.)
-///
-/// # What happens on a mismatch (`WAVESNAP_UPDATE`)
-///
-/// | `WAVESNAP_UPDATE` | no snapshot or mismatch | test |
-/// |---|---|---|
-/// | `new` (default) | writes `.wave.new` | fails |
-/// | `always` | writes `.wave` | passes |
-/// | `no` (default if `CI` is set) | writes nothing | fails |
-///
-/// `cargo wavesnap review --base main` runs the tests as well, but compares with the snapshots of another branch.
-/// Then no test fails because of a snapshot, and none of the files above is changed.
-///
-/// When a snapshot matches, pending files left over from an earlier failure are removed. The accepted values
-/// stay, also where the new ones are only within tolerance, and so does the line of the test. Unless
-/// `WAVESNAP_UPDATE=no`, two things follow the test: the tolerances in the snapshot, so a pull request shows a
-/// changed one, and the picture, if it is missing or `view` has changed. `view` never decides whether the test
-/// passes; the comparison rules are those of [`diff()`].
-///
-/// # Example
+/// Compares a recording with the accepted one, and fails the test if they differ.
 ///
 /// ```no_run
 /// use wavesnap::{Recorder, Timebase, View, assert_snapshot};
@@ -68,7 +27,10 @@ use crate::view::View;
 /// assert_snapshot("startup", &rec.finish(), &View::default());
 /// ```
 ///
-/// If the accepted snapshot has the pump starting at tick 3, the test fails with:
+/// When you run this test for the first time, there is no accepted recording yet, so it fails. Run
+/// `cargo wavesnap review` to look at the recording and accept it.
+///
+/// If the pump once started at tick 3, and now starts at tick 5, the test fails with this message:
 ///
 /// ```text
 /// snapshot `startup` differs (tests/pump.rs:12)
@@ -87,9 +49,46 @@ use crate::view::View;
 /// review with `cargo wavesnap review`, or accept all by rerunning with WAVESNAP_UPDATE=always
 /// ```
 ///
+/// What counts as a difference is explained at [`diff()`]. The `view` only changes the picture.
+///
+/// # Files
+///
+/// The accepted recording is in a folder `snapshots` next to the test. For `"startup"` in `tests/pump.rs`, there are
+/// these files. Commit the first two, and add the others to your `.gitignore`:
+///
+/// | File in `tests/snapshots` | |
+/// |---|---|
+/// | `pump__startup.wave` | the accepted recording |
+/// | `pump__startup.svg` or `.md` | its picture, or a table, see [`render::document`] |
+/// | `pump__startup.wave.new`, `.svg.new` or `.md.new` | a new recording that waits for your review |
+/// | `pump__startup.diff.svg` or `.diff.html` | a picture of the differences |
+/// | `pump__startup.review` | how `cargo wavesnap` shows them |
+///
+/// In a doctest, the files are in `src/snapshots`, and their names start with `doc__`. So use each name only once in the
+/// doctests of your crate. (Before the 2024 edition, and with `standalone_crate`, they have the name of the source file,
+/// as above.)
+///
+/// # Accept without a review
+///
+/// The environment variable `WAVESNAP_UPDATE` decides what happens if the recordings differ:
+///
+/// | `WAVESNAP_UPDATE` | The new recording | The test |
+/// |---|---|---|
+/// | `new` (default) | waits for your review | fails |
+/// | `always` | is accepted | passes |
+/// | `no` (default on CI) | is thrown away | fails |
+///
+/// # When a test passes
+///
+/// The accepted values stay as they are, even if the new ones are a bit different within their tolerance. Two things in
+/// the files can still change, unless `WAVESNAP_UPDATE` is `no`: the tolerances, so that you see a new one in a pull
+/// request, and the picture, if you have changed the view.
+///
+/// `cargo wavesnap review --base main` compares with the recordings of another branch. Then no test fails because of a
+/// difference, and no file is changed.
+///
 /// # Panics
-/// If the snapshot differs or doesn't exist yet (unless `WAVESNAP_UPDATE=always`), and on the
-/// errors listed under [`check`].
+/// If the recordings differ, if there is no accepted one yet, and for the reasons listed at [`check`].
 #[track_caller]
 pub fn assert_snapshot(name: &str, recording: &Recording, view: &View) {
     let outcome = check(name, recording, view);
@@ -100,8 +99,7 @@ pub fn assert_snapshot(name: &str, recording: &Recording, view: &View) {
     );
 }
 
-/// Like [`assert_snapshot`] (same files and update modes), but returns the [`Outcome`] instead
-/// of panicking on a mismatch.
+/// Does the same as [`assert_snapshot`], but returns what it has found instead of failing the test.
 ///
 /// ```no_run
 /// use wavesnap::{Outcome, Recorder, Timebase, View, check};
@@ -114,12 +112,11 @@ pub fn assert_snapshot(name: &str, recording: &Recording, view: &View) {
 /// ```
 ///
 /// # Panics
-/// - `view` names a signal that isn't recorded, or an option that doesn't fit its signal.
-/// - `name` is empty or contains characters other than `A-Z a-z 0-9 _ -`.
-/// - The test file can't be found (the runtime looks for it relative to `CARGO_MANIFEST_DIR`
-///   and its parent directories).
-/// - `WAVESNAP_UPDATE` has a value other than `new`, `always` or `no`.
-/// - The accepted snapshot can't be read or parsed, or a snapshot can't be written.
+/// - If `view` names a signal that isn't recorded, or has an option that doesn't fit its signal.
+/// - If `name` is empty or contains characters other than `A-Z a-z 0-9 _ -`.
+/// - If the file of the test can't be found. wavesnap looks for it in the folder of the crate and above.
+/// - If `WAVESNAP_UPDATE` is something other than `new`, `always` or `no`.
+/// - If a file can't be read or written.
 #[track_caller]
 #[must_use]
 pub fn check(name: &str, recording: &Recording, view: &View) -> Outcome {
@@ -142,7 +139,7 @@ pub fn check(name: &str, recording: &Recording, view: &View) -> Outcome {
     check_files(&files, name, &source, recording, view, mode)
 }
 
-/// What [`check`] found and did.
+/// What [`check`] has found.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 #[allow(

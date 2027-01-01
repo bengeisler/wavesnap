@@ -20,30 +20,33 @@ use crate::signal::{Kind, MAX_PREC, SignalDecl, SignalId, SignalPath};
 use crate::time::{Tick, Timebase};
 use crate::value::{Value, quantize};
 
-/// Records signals over time into a [`Recording`].
+/// Collects what happens during a test, and makes a [`Recording`] of it.
 ///
-/// The workflow: declare signals, then for each step move time forward with [`tick`](Self::tick)
-/// and [`set`](Self::set) values, then [`finish`](Self::finish).
+/// Create one for each test. Then run your system cycle by cycle: [`tick`](Self::tick) says which cycle it is, and after it
+/// you record the values. At the end, [`finish`](Self::finish) gives you the recording.
 ///
-/// - Only changes are stored: setting a signal to its current value is free.
-/// - Within one tick, the last write wins; zero-width glitches are not recorded.
-/// - Signals may be declared at any time; a late signal is undefined before.
+/// There are two ways to record values. If your system is a struct, [`sample_with`](Self::sample_with) reads its fields:
 ///
-/// # Panics
+/// ```
+/// use std::time::Duration;
+/// use wavesnap::{Recorder, Timebase, sample};
 ///
-/// Misuse is a bug in the test and panics with the caller's location and a message starting
-/// with `wavesnap:`. This covers invalid or duplicate paths, time going backwards, values out of
-/// range, `NaN`/infinite reals, `prec > 9`, and handles from another recorder.
+/// struct Pump { on: bool, pressure: f64 }
 ///
-/// ```should_panic
-/// use wavesnap::{Recorder, Timebase};
-///
-/// let mut rec = Recorder::new(Timebase::ticks());
-/// rec.tick(5);
-/// rec.tick(4); // panics: "wavesnap: time can't go backwards: from @5 to @4"
+/// let mut pump = Pump { on: false, pressure: 0.0 };
+/// let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
+/// for t in 0..10 {
+///     pump.on = t >= 3;
+///     rec.tick(t);
+///     rec.sample_with("pump", &pump, |s, pump| {
+///         sample!(s, pump => { on, pressure: prec(2).unit("bar") });
+///     });
+/// }
+/// let recording = rec.finish();
+/// assert_eq!(recording.signals().len(), 2);
 /// ```
 ///
-/// # Example
+/// Otherwise, declare each signal first, and then [`set`](Self::set) its values:
 ///
 /// ```
 /// use std::time::Duration;
@@ -56,10 +59,29 @@ use crate::value::{Value, quantize};
 /// for t in 0..10 {
 ///     rec.tick(t);
 ///     rec.set(on, t >= 3);
-///     rec.set(pressure, f64::from(u32::try_from(t).unwrap()) * 0.25);
+///     rec.set(pressure, if t < 3 { 0.0 } else { 1.5 });
 /// }
 /// let recording = rec.finish();
 /// assert_eq!(recording.signals().len(), 2);
+/// ```
+///
+/// Things that aren't signals have methods of their own: [`message`](Self::message) for what one side sends to another, and
+/// [`log`](Self::log) for what the system reports.
+///
+/// A signal keeps its value until you set another one. If you set a signal several times in the same tick, only the last
+/// value counts.
+///
+/// # Panics
+///
+/// Mistakes in a test panic, and the message names the line in your test. Examples are two signals with the same name, a
+/// value that isn't a number (`NaN`), or a tick that is earlier than the one before:
+///
+/// ```should_panic
+/// use wavesnap::{Recorder, Timebase};
+///
+/// let mut rec = Recorder::new(Timebase::ticks());
+/// rec.tick(5);
+/// rec.tick(4); // panics: "wavesnap: time can't go backwards: from @5 to @4"
 /// ```
 pub struct Recorder {
     builder: RecordingBuilder,
@@ -74,17 +96,16 @@ pub struct Recorder {
     message_at: Option<Tick>,
 }
 
-/// A typed handle to a declared signal. Cheap to copy.
+/// A signal that you have declared. You need it to [`set`](Recorder::set) values.
 ///
-/// `T` decides what [`Recorder::set`] accepts: `bool` for [`Recorder::bool`], the integer type for
-/// [`Recorder::int`], `f64` for [`Real`], `&str` for [`Text`] and [`Enum`].
+/// It knows which values fit, so the compiler finds mistakes:
 ///
 /// ```compile_fail
 /// use wavesnap::{Recorder, Timebase};
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// let on = rec.bool("pump.on");
-/// rec.set(on, 1.5); // error: a Signal<bool> takes a bool
+/// rec.set(on, 1.5); // error: this signal takes a bool
 /// ```
 pub struct Signal<T> {
     id: SignalId,
@@ -92,7 +113,7 @@ pub struct Signal<T> {
 }
 
 impl<T> Signal<T> {
-    /// The signal's id in the finished recording, for reading it back.
+    /// With this, you can read the values of the signal from the finished recording.
     ///
     /// ```
     /// use wavesnap::{Recorder, Tick, Timebase, Value};
@@ -124,15 +145,15 @@ impl<T> fmt::Debug for Signal<T> {
     }
 }
 
-/// Marker for [`Kind::Real`] signals, set with `f64`. See [`Recorder::real`].
+/// The type of a [`Signal`] from [`Recorder::real`]. Its values are `f64`.
 #[derive(Debug, Clone, Copy)]
 pub struct Real;
 
-/// Marker for [`Kind::Text`] signals, set with `&str`. See [`Recorder::text`].
+/// The type of a [`Signal`] from [`Recorder::text`]. Its values are `&str`.
 #[derive(Debug, Clone, Copy)]
 pub struct Text;
 
-/// Marker for [`Kind::Enum`] signals, set with a variant label. See [`Recorder::enumeration`].
+/// The type of a [`Signal`] from [`Recorder::enumeration`]. Its values are the names of the states, as `&str`.
 #[derive(Debug, Clone, Copy)]
 pub struct Enum;
 
@@ -153,8 +174,8 @@ mod sealed {
 
 use sealed::Raw;
 
-/// Types a [`Signal`] can carry. Sealed: implemented for `bool`, the integer types (see
-/// [`IntType`]), [`Real`], [`Text`] and [`Enum`].
+/// What a [`Signal`] can be: `bool`, a whole number (see [`IntType`]), [`Real`], [`Text`] or [`Enum`]. You can't implement
+/// this trait yourself.
 pub trait SignalType: sealed::Sealed {
     /// What [`Recorder::set`] accepts for this type.
     type Arg<'a>;
@@ -162,12 +183,10 @@ pub trait SignalType: sealed::Sealed {
     fn to_raw(arg: Self::Arg<'_>) -> Raw<'_>;
 }
 
-/// Integer types usable with [`Recorder::int`]: `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`,
-/// `i64`, `i128`, and `usize`, `isize` (always recorded with 64 bits). The type decides the
-/// signal's width and signedness.
+/// The types for [`Recorder::int`]: `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i64`, `i128`, `usize` and `isize`.
 ///
-/// `u128` is not supported: values are stored as `i128`, so unsigned signals have at most
-/// 127 bits.
+/// `usize` and `isize` are always recorded with 64 bits, so that a recording is the same on every computer. There is no
+/// `u128`, because the largest values don't fit.
 pub trait IntType: SignalType {
     #[doc(hidden)]
     const SIGNED: bool;
@@ -175,8 +194,7 @@ pub trait IntType: SignalType {
     const BITS: u8;
 }
 
-/// Types whose signals are numbers, which can have a [tolerance](Recorder::tolerance): the integer
-/// types (see [`IntType`]) and [`Real`].
+/// The types of signals that can have a [tolerance](Recorder::tolerance): whole numbers (see [`IntType`]) and [`Real`].
 pub trait Numeric: SignalType {}
 
 impl Numeric for Real {}
@@ -290,15 +308,13 @@ fn is_exact(value: f64, units: i64, prec: u8) -> bool {
 }
 
 impl Recorder {
-    /// A recorder with the cursor at tick 0 and no signals.
+    /// Starts a recording at tick 0. The [`Timebase`] says how long a tick is, so that pictures can show the time.
     ///
     /// ```
     /// use std::time::Duration;
     /// use wavesnap::{Recorder, Timebase};
     ///
     /// let rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
-    /// let recording = rec.finish();
-    /// assert!(recording.signals().is_empty());
     /// ```
     #[must_use]
     pub fn new(timebase: Timebase) -> Self {
@@ -374,7 +390,7 @@ impl Recorder {
             .map_err(|e| e.to_string())
     }
 
-    /// Declares a bool signal.
+    /// Declares a signal that is on or off.
     ///
     /// ```
     /// use wavesnap::{Recorder, Tick, Timebase, Value};
@@ -386,13 +402,13 @@ impl Recorder {
     /// ```
     ///
     /// # Panics
-    /// If the path is invalid, already declared, or conflicts with a group.
+    /// If the name isn't valid (see [`SignalPath`](crate::SignalPath)), or if there is such a signal or group already.
     #[track_caller]
     pub fn bool(&mut self, path: &str) -> Signal<bool> {
         self.declare(path, Kind::Bool)
     }
 
-    /// Declares an int signal with the width and signedness of `T`.
+    /// Declares a signal with whole numbers. Its type is part of the recording: if an `u8` becomes an `u16`, the test fails.
     ///
     /// ```
     /// use wavesnap::{Kind, Recorder, Tick, Timebase, Value};
@@ -409,7 +425,7 @@ impl Recorder {
     /// ```
     ///
     /// # Panics
-    /// If the path is invalid, already declared, or conflicts with a group.
+    /// If the name isn't valid (see [`SignalPath`](crate::SignalPath)), or if there is such a signal or group already.
     #[track_caller]
     pub fn int<T: IntType>(&mut self, path: &str) -> Signal<T> {
         self.declare(
@@ -421,55 +437,58 @@ impl Recorder {
         )
     }
 
-    /// Declares a real signal with `prec` decimal places (at most [`MAX_PREC`](crate::MAX_PREC)).
+    /// Declares a signal with decimal numbers. `prec` is the number of decimal places, at most 9.
     ///
-    /// Values are rounded to `prec` places when set: half to even, based on the exact binary
-    /// value of the `f64`. They are stored as integers (value × 10^prec).
+    /// Each value is rounded when you set it. So tiny differences between two computers don't make the test fail, and you see
+    /// in the recording exactly what is compared.
     ///
     /// ```
     /// use wavesnap::{Recorder, Tick, Timebase, Value};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
-    /// let p = rec.real("pump.pressure", 2);
-    /// rec.set(p, 1.234);
+    /// let pressure = rec.real("pump.pressure", 2);
+    /// rec.set(pressure, 1.234);
     /// rec.tick(1);
-    /// rec.set(p, 0.125); // a tie: rounds to even
+    /// rec.set(pressure, 0.125); // exactly in the middle: rounds to the even digit
     /// let recording = rec.finish();
     ///
-    /// assert_eq!(recording.value_at(p.id(), Tick(0)), &Value::Real(123)); // 1.23
-    /// assert_eq!(recording.value_at(p.id(), Tick(1)), &Value::Real(12)); // 0.12
+    /// // Values are stored in units of the last decimal place.
+    /// assert_eq!(recording.value_at(pressure.id(), Tick(0)), &Value::Real(123)); // 1.23
+    /// assert_eq!(recording.value_at(pressure.id(), Tick(1)), &Value::Real(12)); // 0.12
     /// ```
     ///
     /// # Panics
-    /// If the path is invalid, already declared, conflicts with a group, or `prec > 9`.
+    /// If `prec` is more than 9, if the name isn't valid (see [`SignalPath`](crate::SignalPath)), or if there is such a signal
+    /// or group already.
     #[track_caller]
     pub fn real(&mut self, path: &str, prec: u8) -> Signal<Real> {
         self.declare(path, Kind::Real { prec })
     }
 
-    /// Declares a text signal, e.g. for alarm messages.
+    /// Declares a signal with texts, such as the line on a display. For something that happens only once, [`log`](Self::log) is
+    /// a better choice, and for states, [`enumeration`](Self::enumeration).
     ///
     /// ```
     /// use wavesnap::{Recorder, Tick, Timebase, Value};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
-    /// let alarm = rec.text("alarm.message");
-    /// rec.set(alarm, "motor overload");
+    /// let display = rec.text("display");
+    /// rec.set(display, "please wait");
     /// let recording = rec.finish();
-    /// assert_eq!(recording.value_at(alarm.id(), Tick(0)), &Value::Text("motor overload".into()));
+    /// assert_eq!(recording.value_at(display.id(), Tick(0)), &Value::Text("please wait".into()));
     /// ```
     ///
     /// # Panics
-    /// If the path is invalid, already declared, or conflicts with a group.
+    /// If the name isn't valid (see [`SignalPath`](crate::SignalPath)), or if there is such a signal or group already.
     #[track_caller]
     pub fn text(&mut self, path: &str) -> Signal<Text> {
         self.declare(path, Kind::Text)
     }
 
-    /// Declares an enum signal, e.g. for state machines.
+    /// Declares a signal with states, such as those of a state machine. You set it with the name of a state.
     ///
-    /// `seed` variants come first; labels not in the seed are appended in first-seen order when
-    /// set. Values store the variant's index, the declaration holds the labels.
+    /// `seed` has the names that you know already, in the order in which you want to see them. Other names are added when they
+    /// first occur. You can also pass an empty list: `[] as [&str; 0]`.
     ///
     /// ```
     /// use wavesnap::{Kind, Recorder, Tick, Timebase, Value};
@@ -478,19 +497,18 @@ impl Recorder {
     /// let state = rec.enumeration("pump.state", ["Idle", "Run"]);
     /// rec.set(state, "Run");
     /// rec.tick(1);
-    /// rec.set(state, "Fault"); // not in the seed: appended
+    /// rec.set(state, "Fault"); // a new one
     /// let recording = rec.finish();
     ///
-    /// assert_eq!(recording.value_at(state.id(), Tick(1)), &Value::Enum(2));
     /// let Kind::Enum { variants } = &recording.decl(state.id()).kind else { unreachable!() };
     /// assert_eq!(variants.iter().map(|v| &**v).collect::<Vec<_>>(), ["Idle", "Run", "Fault"]);
+    /// // A value is the position of the name.
+    /// assert_eq!(recording.value_at(state.id(), Tick(1)), &Value::Enum(2));
     /// ```
     ///
-    /// Without a seed, pass an empty array: `rec.enumeration("s", [] as [&str; 0])`.
-    ///
     /// # Panics
-    /// If the path is invalid, already declared, conflicts with a group, or `seed` contains an
-    /// empty or duplicate label.
+    /// If `seed` has an empty name or the same name twice, if the name of the signal isn't valid (see
+    /// [`SignalPath`](crate::SignalPath)), or if there is such a signal or group already.
     #[track_caller]
     pub fn enumeration<S: AsRef<str>>(
         &mut self,
@@ -501,19 +519,20 @@ impl Recorder {
         self.declare(path, Kind::Enum { variants })
     }
 
-    /// Sets the physical unit. It is part of the data: another unit fails the test.
+    /// Sets the unit of a signal. It is shown next to the name, and it is part of the recording: with another unit, the test
+    /// fails.
     ///
     /// ```
     /// use wavesnap::{Recorder, Timebase};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
-    /// let p = rec.real("pump.pressure", 2);
-    /// rec.unit(p, "bar");
-    /// assert_eq!(rec.finish().decl(p.id()).unit.as_deref(), Some("bar"));
+    /// let pressure = rec.real("pump.pressure", 2);
+    /// rec.unit(pressure, "bar");
+    /// assert_eq!(rec.finish().decl(pressure.id()).unit.as_deref(), Some("bar"));
     /// ```
     ///
     /// # Panics
-    /// If `unit` contains control characters, or `signal` belongs to another recorder.
+    /// If `unit` contains control characters, or if `signal` is from another recorder.
     #[track_caller]
     pub fn unit<T>(&mut self, signal: Signal<T>, unit: &str) {
         ok(one_line("unit", unit));
@@ -521,43 +540,52 @@ impl Recorder {
         *current = Some(unit.into());
     }
 
-    /// Sets the allowed absolute difference of an int or real signal when comparing: at each tick, the
-    /// new value may differ from the accepted one by at most this, in either direction. Reals are rounded
-    /// to the signal's `prec` before they are compared. The default is 0: exact match, for reals after
-    /// rounding.
+    /// Allows a number to differ from the accepted one, by at most `tolerance` in both directions. Without a tolerance, the
+    /// values have to be the same.
     ///
-    /// Like a value, it applies from the current tick until another one is set. Set before the first
-    /// value and never again, it is the same for the whole recording. The test, not the snapshot file, is
-    /// the authority, see [`SignalDecl::tolerance`](crate::SignalDecl::tolerance).
+    /// In a picture, the blue band shows what is allowed. Here the pressure may differ by 0.2 bar. At first it stays within the
+    /// band, and where it leaves it, the test fails:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__tolerance.svg"))]
+    ///
+    /// ```
+    /// use wavesnap::{Recorder, Timebase};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// let pressure = rec.real("pressure", 2);
+    /// rec.tolerance(pressure, 0.2);
+    /// ```
+    ///
+    /// Like a value, a tolerance applies until you set another one. So you can allow more while something is moving:
     ///
     /// ```
     /// use wavesnap::{Recorder, Tick, Timebase};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
-    /// let p = rec.real("pump.pressure", 2);
-    /// rec.tolerance(p, 0.05);
+    /// let pressure = rec.real("pressure", 2);
     /// for t in 0..30 {
     ///     rec.tick(t);
-    ///     // Loose while the pressure rises.
-    ///     rec.tolerance(p, if (4..14).contains(&t) { 0.2 } else { 0.05 });
-    ///     rec.set(p, 1.5);
+    ///     rec.tolerance(pressure, if (4..14).contains(&t) { 0.2 } else { 0.05 });
+    ///     rec.set(pressure, 1.5);
     /// }
     /// let recording = rec.finish();
-    /// let tolerance = &recording.decl(p.id()).tolerance;
-    /// assert_eq!(tolerance.at(Tick(3)), 5); // in units of 0.01
-    /// assert_eq!(tolerance.at(Tick(4)), 20);
+    ///
+    /// // Like the values, it is stored in units of the last decimal place.
+    /// let tolerance = &recording.decl(pressure.id()).tolerance;
+    /// assert_eq!((tolerance.at(Tick(3)), tolerance.at(Tick(4))), (5, 20));
     /// ```
     ///
+    /// If you change a tolerance, the test doesn't fail, but the `.wave` file changes. So you see it in a pull request.
+    ///
     /// # Panics
-    /// If `tolerance` is negative, NaN or infinite, has more decimal places than the signal (none for an
-    /// int), or `signal` belongs to another recorder.
+    /// If `tolerance` is negative or not a number, if it has more decimal places than the signal, or if `signal` is from another
+    /// recorder.
     #[track_caller]
     pub fn tolerance<T: Numeric>(&mut self, signal: Signal<T>, tolerance: impl Into<f64>) {
         ok(self.apply_tolerance(signal.id, tolerance.into()));
     }
 
-    /// Moves the cursor to tick `t`. Staying at the current tick is a no-op, and ticks may be
-    /// skipped: values hold until they change.
+    /// Goes to tick `t`. What you record after this happens at this tick. You can skip ticks: the signals keep their values.
     ///
     /// ```
     /// use wavesnap::{Recorder, Tick, Timebase, Value};
@@ -565,7 +593,7 @@ impl Recorder {
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let on = rec.bool("pump.on");
     /// rec.set(on, false);
-    /// rec.tick(100); // skip ticks 1..100
+    /// rec.tick(100);
     /// rec.set(on, true);
     /// let recording = rec.finish();
     /// assert_eq!(recording.value_at(on.id(), Tick(99)), &Value::Bool(false));
@@ -573,16 +601,15 @@ impl Recorder {
     /// ```
     ///
     /// # Panics
-    /// If `t` is before the current tick.
+    /// If `t` is earlier than the current tick.
     #[track_caller]
     pub fn tick(&mut self, t: u64) {
         ok(self.builder.advance(Tick(t)));
     }
 
-    /// Sets a signal's value at the current tick.
+    /// Sets the value of a signal from the current tick on.
     ///
-    /// Setting the current value again stores nothing. Within one tick, the last write wins;
-    /// writing a value and then reverting it within the same tick leaves no trace.
+    /// You can call it in every cycle, because only changes are stored. Within a tick, only the last value counts:
     ///
     /// ```
     /// use wavesnap::{Recorder, Tick, Timebase, Value};
@@ -592,16 +619,14 @@ impl Recorder {
     /// rec.set(on, false);
     /// rec.tick(1);
     /// rec.set(on, true);
-    /// rec.set(on, false); // reverted within tick 1: no change recorded
-    /// rec.tick(2);
-    /// rec.set(on, false); // unchanged: nothing stored
+    /// rec.set(on, false); // off again in the same tick: the signal hasn't changed
     /// let recording = rec.finish();
     /// assert_eq!(recording.trace(on.id()).changes(), [(Tick(0), Value::Bool(false))]);
     /// ```
     ///
     /// # Panics
-    /// If the value is out of range for the signal, a real value is NaN, infinite or too large,
-    /// or `signal` belongs to another recorder.
+    /// If the value is too large for the signal, if it isn't a number (`NaN`) or infinite, or if `signal` is from another
+    /// recorder.
     #[track_caller]
     pub fn set<T: SignalType>(&mut self, signal: Signal<T>, value: T::Arg<'_>) {
         let value = match T::to_raw(value) {
@@ -623,69 +648,68 @@ impl Recorder {
         self.apply(signal.id, value);
     }
 
-    /// Sets a signal to [`Value::Undefined`] at the current tick, e.g. for a sensor fault.
+    /// Says that a signal has no value from the current tick on, for example because the sensor is broken. A plot has a gap
+    /// there.
     ///
     /// ```
     /// use wavesnap::{Recorder, Tick, Timebase, Value};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
-    /// let temp = rec.real("greenhouse.temp", 1);
-    /// rec.set(temp, 21.5);
+    /// let temperature = rec.real("temperature", 1);
+    /// rec.set(temperature, 21.5);
     /// rec.tick(1);
-    /// rec.set_undefined(temp); // sensor fault
+    /// rec.set_undefined(temperature);
     /// let recording = rec.finish();
-    /// assert_eq!(recording.value_at(temp.id(), Tick(1)), &Value::Undefined);
+    /// assert_eq!(recording.value_at(temperature.id(), Tick(1)), &Value::Undefined);
     /// ```
     ///
+    /// If you sample a struct, an `Option` that is `None` does the same.
+    ///
     /// # Panics
-    /// If `signal` belongs to another recorder.
+    /// If `signal` is from another recorder.
     #[track_caller]
     pub fn set_undefined<T>(&mut self, signal: Signal<T>) {
         self.apply(signal.id, Value::Undefined);
     }
 
-    /// Logs what happened at the current tick, such as an alarm or an operator command. The
-    /// snapshot file lists it under its tick, after the changes. A plot has a numbered line where it was, with
-    /// the text below, and a [`Sequence`](crate::Sequence) a row. A difference in the log fails the comparison like a difference in values.
+    /// Records something that happens once and isn't a signal: the program reports an error or loads a recipe, or an operator
+    /// acknowledges an alarm. If your code already writes a log, you can record its lines.
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__log.svg"))]
     ///
     /// ```
-    /// use wavesnap::format::Snapshot;
-    /// use wavesnap::{Recorder, Timebase};
+    /// use std::time::Duration;
+    /// use wavesnap::{Recorder, Timebase, View, assert_snapshot};
     ///
-    /// let mut rec = Recorder::new(Timebase::ticks());
-    /// let on = rec.bool("pump.on");
-    /// rec.set(on, false);
-    /// rec.tick(2);
-    /// rec.log("operator: start");
-    /// rec.tick(3);
-    /// rec.set(on, true);
-    /// rec.log("raised alarms.noise");
-    /// let text = Snapshot::new(rec.finish()).to_string();
-    /// assert!(text.ends_with("\
-    /// @0
-    ///   pump.on=0
-    /// @2
-    ///   * operator: start
-    /// @3
-    ///   pump.on=1
-    ///   * raised alarms.noise
-    /// end @4
-    /// "));
+    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(100)));
+    /// let (motor, current) = (rec.bool("motor"), rec.real("current", 1));
+    /// rec.unit(current, "A");
+    /// for t in 0..30 {
+    ///     rec.tick(t);
+    ///     if t == 2 {
+    ///         rec.log("operator: start");
+    ///     }
+    ///     if t == 20 {
+    ///         rec.log("fault: overcurrent");
+    ///     }
+    ///     rec.set(motor, (3..20).contains(&t));
+    ///     rec.set(current, if t < 3 { 0.0 } else if t < 15 { 2.5 } else if t < 20 { 9.8 } else { 0.0 });
+    /// }
+    /// assert_snapshot("log", &rec.finish(), &View::default());
     /// ```
+    ///
+    /// The log is compared. The test fails if an entry is missing, comes later or says something else. So don't use it to
+    /// explain your test. A [marker](crate::Plot::marker) does that, and it isn't compared.
     ///
     /// # Panics
-    /// If `text` is empty, starts or ends with whitespace, or contains a line break or other
-    /// control character.
+    /// If `text` is empty, starts or ends with a space, or contains a line break or another control character.
     #[track_caller]
     pub fn log(&mut self, text: &str) {
         ok(self.builder.log(text));
     }
 
-    /// Records a message without fields at the current tick, from one participant to another, such as a
-    /// telegram or a call. [`message_with`](Self::message_with) records one with fields.
-    ///
-    /// Messages keep their order, also within a tick, and in relation to [log](Self::log) entries. A
-    /// message is one moment. If sending and receiving matter separately, record two.
+    /// Records that `from` sends the message `name` to `to`, for example a telegram or a command. Use a
+    /// [`Sequence`](crate::Sequence) to draw it.
     ///
     /// ```
     /// use wavesnap::{Recorder, Timebase};
@@ -697,45 +721,44 @@ impl Recorder {
     /// assert_eq!(rec.finish().messages().len(), 2);
     /// ```
     ///
+    /// If a message has content, use [`message_with`](Self::message_with). If you care about when it is sent and when it
+    /// arrives, record two messages.
+    ///
+    /// The test fails if a message is missing, if there is one more, or if it comes at another time. Here the controller has
+    /// to repeat its command before the valve answers:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__sequence.svg"))]
+    ///
     /// # Panics
-    /// If `from` or `to` is no valid name (they are named like signals), or `name` isn't, or contains a
-    /// dot.
+    /// If one of the names isn't valid. The rules are those of [`SignalPath`](crate::SignalPath), and `name` can't have a dot.
     #[track_caller]
     pub fn message(&mut self, from: &str, to: &str, name: &str) {
         self.message_with(from, to, name, &(), |_, ()| {});
     }
 
-    /// Records a message with the fields that `f` samples from `value`, see
-    /// [`sample_with`](Self::sample_with). Fields are typed like signals: with the same kinds, units
-    /// and tolerances. A field has one kind for all messages of that name. Some of them may lack it: one
-    /// that isn't sampled, or is `None`.
+    /// Records a message with its content. `f` reads the fields from `value`, as in [`sample_with`](Self::sample_with):
     ///
     /// ```
-    /// use wavesnap::format::Snapshot;
+    /// use std::time::Duration;
     /// use wavesnap::{Recorder, Timebase, sample};
     ///
-    /// struct Open { position: u8, ramp: std::time::Duration }
+    /// struct Open { position: u8, ramp: Duration }
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
-    /// let open = Open { position: 80, ramp: std::time::Duration::from_millis(500) };
-    /// rec.message_with("plc", "valve", "open", &open, |s, o| {
-    ///     sample!(s, o => { position: unit("%").tolerance(2), ramp: unit("ms") });
+    /// let open = Open { position: 80, ramp: Duration::from_millis(500) };
+    /// rec.message_with("plc", "valve", "open", &open, |s, open| {
+    ///     sample!(s, open => { position: unit("%").tolerance(2), ramp: unit("ms") });
     /// });
-    /// let text = Snapshot::new(rec.finish()).to_string();
-    /// assert!(text.ends_with("\
-    /// field open.position int u8 unit=%
-    /// field open.ramp real prec=0 unit=ms
-    ///
-    /// @0
-    ///   plc -> valve: open position=80 ramp=500
-    /// end @1
-    ///
-    /// tolerance field open.position 2
-    /// "));
+    /// let recording = rec.finish();
+    /// assert_eq!(recording.fields()[0].path.as_str(), "open.position");
     /// ```
     ///
+    /// A field always has the same type and unit in all messages with this name. It can be missing in some of them: leave it
+    /// out, or make it an `Option`.
+    ///
     /// # Panics
-    /// Like [`message`](Self::message), and if `f` misuses the sampler (see [`Sampler`]).
+    /// Like [`message`](Self::message), and if `f` makes one of the mistakes that [`sample_with`](Self::sample_with) doesn't
+    /// allow.
     #[track_caller]
     pub fn message_with<T: ?Sized>(
         &mut self,
@@ -760,15 +783,17 @@ impl Recorder {
         self.message_at.unwrap_or(self.builder.cursor())
     }
 
-    /// Finishes recording. The recording ends after the current tick: `end = cursor + 1`.
+    /// Ends the recording after the current tick.
     ///
     /// ```
     /// use wavesnap::{Recorder, Tick, Timebase};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// rec.tick(41);
-    /// assert_eq!(rec.finish().end(), Tick(42)); // covers ticks 0..=41
+    /// assert_eq!(rec.finish().end(), Tick(42)); // ticks 0 to 41
     /// ```
+    ///
+    /// If a test runs longer or shorter than the accepted one, it fails, even if no signal differs.
     ///
     /// # Panics
     /// If the current tick is `u64::MAX`.
