@@ -605,12 +605,19 @@ impl<'a> Side<'a> {
             });
             before = Some(tick);
         }
+        // Only those with a message here, in the order of the whole diagram.
+        let messages = rows.iter().filter_map(|row| row.message.as_ref());
+        let here: HashSet<&str> = messages
+            .map(|m| &self.w.messages()[m.index])
+            .flat_map(|m| [&*m.from, &*m.to])
+            .collect();
+        let mut participants = participants(&[self]);
+        participants.retain(|name| here.contains(&**name));
         Side {
             rows,
             labels: self.labels.clone(),
             lengths: window.lengths.clone(),
-            // Only those with a message here.
-            participants: Vec::new(),
+            participants,
             spans: self.spans.clone(),
             annotations: self.annotations.clone(),
             within: Some(window.ticks.clone()),

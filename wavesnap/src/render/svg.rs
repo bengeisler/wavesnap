@@ -196,6 +196,11 @@ pub(super) struct PlotSpec<'a> {
 type Plots<'a> = (&'a Track<'a>, Vec<PlotSpec<'a>>);
 
 impl PlotSpec<'_> {
+    /// How far to the right the names of states go, from the start of the plot.
+    pub(super) fn names_end(&self) -> f64 {
+        self.band.as_ref().map_or(0.0, Strips::right)
+    }
+
     /// How many characters its labels at the y-axis have.
     pub(super) fn label_width(&self) -> usize {
         if let Some(band) = &self.band {
@@ -490,7 +495,7 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
     for note in part.into_iter().chain(picture.notes(&visible, false)) {
         y = wrapped(&mut body, MARGIN, y, width, 4.0, &note);
     }
-    y = close_up::draw(&mut body, &close_ups, &labels, y, width);
+    (y, width) = close_up::draw(&mut body, &close_ups, &labels, y, width);
     let grids = parts.map(|part| (part.letter, &part.grid));
     (y, width) = diagram::parts(&mut body, grids, y, width);
     let styles = styles_of(picture, &tracks, !close_ups.is_empty());
@@ -583,11 +588,11 @@ fn styles_of(picture: &Picture, tracks: &[Plots], has_close_ups: bool) -> String
 #[allow(clippy::cast_precision_loss, reason = "a few characters")]
 fn names_end(tracks: &[Plots], plot_width: f64) -> f64 {
     let specs = || tracks.iter().flat_map(|(_, specs)| specs);
-    let bands = specs().filter_map(|spec| spec.band.as_ref());
+    let bands = specs().map(PlotSpec::names_end);
     let references = specs().flat_map(|spec| &spec.references);
     let names = (references.filter_map(|reference| reference.name.as_ref()))
         .map(|name| plot_width + TO_NAME + name.chars().count() as f64 * CHAR);
-    bands.map(Strips::right).chain(names).fold(0.0, f64::max)
+    bands.chain(names).fold(0.0, f64::max)
 }
 
 /// The plots of all tracks, and close-ups where states have too many names.

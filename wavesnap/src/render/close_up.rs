@@ -270,8 +270,9 @@ impl<'a> CloseUp<'a> {
         LETTER
     }
 
-    /// Draws it at the top left of `body`, `width` wide. Returns its height.
-    fn draw(&self, body: &mut String, labels: &TimeLabels, width: f64) -> f64 {
+    /// Draws it at the top left of `body`, `width` wide. Returns its height, and its width: the names of states can go further to
+    /// the right.
+    fn draw(&self, body: &mut String, labels: &TimeLabels, width: f64) -> [f64; 2] {
         let track = self.part.track(self.track);
         log::number(
             body,
@@ -298,7 +299,11 @@ impl<'a> CloseUp<'a> {
             y = markers.place(marker, &frame, y);
         }
         markers.draw(body, &frame, y);
-        time_axis(body, &axis, &frame, y, labels, labels.short_caption())
+        let names_end = specs.iter().map(PlotSpec::names_end).fold(0.0, f64::max);
+        [
+            time_axis(body, &axis, &frame, y, labels, labels.short_caption()),
+            width.max(frame.plot_x + names_end + MARGIN),
+        ]
     }
 }
 
@@ -365,35 +370,39 @@ fn best(
     })
 }
 
-/// All close-ups below `y`, two in a row, except for wide ones. Returns the y below them.
+/// All close-ups below `y`, two in a row, except for wide ones. Returns the y below them, and how wide the image has to be.
 pub(super) fn draw(
     body: &mut String,
     close_ups: &[CloseUp],
     labels: &TimeLabels,
     mut y: f64,
     width: f64,
-) -> f64 {
+) -> (f64, f64) {
+    let mut widest = width;
     let mut rest = close_ups;
     while let Some(first) = rest.first() {
         let is_pair = rest.len() > 1 && !first.is_wide && !rest[1].is_wide;
         let (row, others) = rest.split_at(if is_pair { 2 } else { 1 });
         rest = others;
         y += GAP;
-        let mut height = 0.0_f64;
-        for (close_up, x) in row.iter().zip([0.0, half(width) + GAP]) {
+        let (mut height, mut x) = (0.0_f64, 0.0);
+        for close_up in row {
             let mut content = String::new();
             let width = if close_up.is_wide { width } else { half(width) };
-            height = height.max(close_up.draw(&mut content, labels, width));
+            let [own_height, own_width] = close_up.draw(&mut content, labels, width);
+            height = height.max(own_height);
             let _ = write!(
                 body,
                 r#"<g transform="translate({} {})">{content}</g>"#,
                 n(x),
                 n(y),
             );
+            widest = widest.max(x + own_width);
+            x += own_width + GAP;
         }
         y += height;
     }
-    y
+    (y, widest)
 }
 
 #[cfg(test)]
@@ -442,6 +451,45 @@ mod tests {
             })
             .map(|l| l.parse().unwrap())
             .collect()
+    }
+
+    /// The last state is short, and so its name goes further to the right than its box.
+    #[test]
+    fn no_name_is_cut_off() {
+        let record = || {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let state = rec.enumeration("state", ["Ready", "SwitchedOn", "SwitchOnDisabled"]);
+            for t in 0..140 {
+                rec.tick(t);
+                let name = match t % 14 {
+                    0..10 => "Ready",
+                    10..12 => "SwitchOnDisabled",
+                    _ => "SwitchedOn",
+                };
+                rec.set(state, name);
+            }
+            rec.finish()
+        };
+        let svg = crate::render::document(&record(), &View::default()).text;
+        let number = |text: &str, name: &str| -> f64 {
+            let (_, rest) = text.split_once(&format!(" {name}=\"")).unwrap();
+            rest.split('"').next().unwrap().parse().unwrap()
+        };
+        let width = number(&svg, "width");
+        let parts = parts(&svg);
+        assert!(!parts.is_empty(), "{svg}");
+        let names = parts.iter().flat_map(|part| part.split("<text").skip(1));
+        let mut ends = Vec::new();
+        for name in names.filter(|name| name.contains(">SwitchedOn<")) {
+            // `text-anchor` is only for names in their boxes.
+            if !name.contains("text-anchor") {
+                ends.push(number(name, "x") + 10.0 * CHAR);
+            }
+        }
+        assert!(
+            !ends.is_empty() && ends.iter().all(|end| *end <= width),
+            "{ends:?} {width}"
+        );
     }
 
     #[test]
