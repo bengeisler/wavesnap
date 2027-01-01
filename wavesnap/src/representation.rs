@@ -46,7 +46,11 @@ use crate::view::{Interpolation, Look, Radix, Scale, one_line};
 /// for t in 0..30 {
 ///     rec.tick(t);
 ///     rec.set(step, if t < 5 { "Idle" } else if t < 20 { "Fill" } else { "Drain" });
-///     rec.set(level, if t < 5 { 0 } else if t < 20 { 5 * (t as u8 - 4) } else { 75 - 3 * (t as u8 - 19) });
+///     rec.set(level, match t as u8 {
+///         t @ 5..20 => 5 * (t - 4),
+///         t @ 20.. => 75 - 3 * (t - 19),
+///         _ => 0,
+///     });
 /// }
 /// assert_snapshot("representation", &rec.finish(), &View::of(Steps));
 /// ```

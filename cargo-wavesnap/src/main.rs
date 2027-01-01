@@ -1,31 +1,20 @@
-//! `cargo wavesnap`: review and draw snapshots of recordings.
+//! `cargo wavesnap`: reviews the recordings of wavesnap tests. The README explains how to use it.
 //!
-//! A failing [`assert_snapshot`](wavesnap::assert_snapshot) writes the new snapshot next to the
-//! accepted one as `<name>.wave.new` (a *pending* snapshot). This tool finds pending snapshots
-//! in the workspace and accepts or rejects them:
+//! When a test fails, [`assert_snapshot`](wavesnap::assert_snapshot) writes the new recording next to the accepted one. Its
+//! name ends with `.wave.new`, and it is called *pending* in this code. This program searches for such files, shows them, and
+//! accepts or rejects them:
 //!
-//! | Command | |
-//! |---|---|
-//! | `cargo wavesnap pending` | list pending snapshots (`new` or `changed`) |
-//! | `cargo wavesnap review` | interactive review: list, diff, time cursor, zoom (keys: `?`, see the `tui` module) |
-//! | `cargo wavesnap review --plain` | one diff at a time, press `a`ccept `r`eject `s`kip `q`uit (`A`/`R`/`S`: all remaining); also when piped |
-//! | `cargo wavesnap accept [FILTER]` | accept all pending snapshots whose path contains `FILTER` (a whole path selects just that one) |
-//! | `cargo wavesnap reject [FILTER]` | delete them instead |
-//! | `cargo wavesnap report [--open]` | write an HTML page with all pending snapshots (images, `.wave` diffs, commands) to `target/wavesnap/report.html` |
-//! | `cargo wavesnap show FILE` | draw a snapshot file |
-//! | `cargo wavesnap diff OLD NEW` | draw the differences of two files; exit code 1 if they differ |
+//! - To accept one, it replaces the accepted recording and its picture.
+//! - To reject one, it deletes the new files.
+//! - In both cases, it also deletes the picture of the differences.
 //!
-//! Accepting moves the pending picture (`.svg.new` or `.md.new`) along with the snapshot; accepting
-//! and rejecting both delete that of the differences (`.diff.svg` or `.diff.html`).
+//! `review` and `report` show a recording as its test does. The `.review` file next to it says how. `show` and `diff` only have
+//! the recordings, so they draw all signals as curves.
 //!
-//! `review` and `report` show a snapshot as its test does, which a file next to it says (`.review`).
-//! `show` and `diff` only have the recordings: they draw curves of all signals.
+//! The width and the colors depend on the terminal, and on the variables `COLUMNS`, `NO_COLOR` and `CLICOLOR_FORCE`.
 //!
-//! Pending snapshots are searched in the workspace root (`--root` overrides it), skipping
-//! `target` and hidden directories. Drawings fit the terminal width (`COLUMNS` overrides it)
-//! and use colors on a terminal (`NO_COLOR`, `CLICOLOR_FORCE`).
-//!
-//! Exit codes: 0 success, 1 `diff` found differences, 2 error.
+//! The exit code is 0 if all went well, 1 if `diff` has found differences or if a branch checks less than before
+//! (with `--strict`), and 2 if something went wrong.
 
 mod base;
 mod line_diff;
@@ -53,11 +42,11 @@ enum Cargo {
     Wavesnap(Cli),
 }
 
-/// Review and draw snapshots of recordings.
+/// Review the recordings of wavesnap tests.
 #[derive(Args)]
 #[command(version)]
 struct Cli {
-    /// Where to look for pending snapshots [default: the workspace root].
+    /// Where to look for recordings [default: the workspace].
     #[arg(long, global = true)]
     root: Option<PathBuf>,
     #[command(subcommand)]
@@ -66,29 +55,29 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// List pending snapshots.
+    /// List the recordings that wait for a review.
     Pending {
         #[command(flatten)]
         against: Against,
-        /// Fail if something is checked less than in the base.
+        /// Fail if the branch checks less than REV.
         #[arg(long, requires = "base")]
         strict: bool,
     },
-    /// Review pending snapshots: an interactive view on a terminal, a prompt otherwise.
+    /// Go through all recordings that wait for a review, and accept or reject them.
     Review {
-        /// Use the prompt even on a terminal.
+        /// Show one after the other and ask, instead of using the whole terminal.
         #[arg(long)]
         plain: bool,
         #[command(flatten)]
         against: Against,
     },
-    /// Accept pending snapshots whose path contains FILTER (all without FILTER).
+    /// Accept all recordings that wait for a review, or only those with FILTER in their path.
     Accept { filter: Option<String> },
-    /// Reject (delete) pending snapshots whose path contains FILTER (all without FILTER).
+    /// Reject them: delete the new recordings, and keep the accepted ones.
     Reject { filter: Option<String> },
-    /// Write an HTML page with all pending snapshots.
+    /// Write a web page with all recordings that wait for a review.
     Report {
-        /// Where to write it [default: target/wavesnap/report.html under the root].
+        /// The file to write [default: target/wavesnap/report.html].
         #[arg(long)]
         output: Option<PathBuf>,
         /// Open it in the browser.
@@ -96,25 +85,25 @@ enum Command {
         open: bool,
         #[command(flatten)]
         against: Against,
-        /// Fail if something is checked less than in the base.
+        /// Fail if the branch checks less than REV.
         #[arg(long, requires = "base")]
         strict: bool,
     },
-    /// Draw a snapshot file.
+    /// Draw a `.wave` file.
     Show { file: PathBuf },
-    /// Draw the differences between two snapshot files.
+    /// Draw the differences between two `.wave` files.
     Diff { old: PathBuf, new: PathBuf },
 }
 
 /// Another state of the project to compare with.
 #[derive(Args)]
 struct Against {
-    /// Compare with the snapshots where this branch started from REV, such as `main`, whatever the branch has
-    /// accepted since. Runs the tests, but changes no files of the project.
+    /// Review what this branch has changed since it started from REV, such as `main`, even if it is accepted already.
+    /// This runs the tests, but doesn't change your files.
     #[arg(long, value_name = "REV")]
     base: Option<String>,
-    /// Arguments for `cargo test`, such as `--all-features`. With a filter for tests, the snapshots of the others
-    /// count as unchecked.
+    /// Arguments for `cargo test`, such as `--all-features`. If you only run some of the tests, the recordings of the
+    /// others count as not checked any more.
     #[arg(last = true, requires = "base")]
     test_args: Vec<String>,
 }

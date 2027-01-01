@@ -210,7 +210,8 @@ impl Recording {
     /// let recording = rec.finish();
     ///
     /// let open = &recording.messages()[0];
-    /// assert_eq!((open.tick, &*open.from, &*open.to, &*open.name), (Tick(3), "plc", "valve", "open"));
+    /// assert_eq!((open.tick, &*open.name), (Tick(3), "open"));
+    /// assert_eq!((&*open.from, &*open.to), ("plc", "valve"));
     /// let (position, value) = recording.message_fields(0)[0];
     /// assert_eq!(position.path.as_str(), "open.position");
     /// assert_eq!(value, &Value::Int(80));

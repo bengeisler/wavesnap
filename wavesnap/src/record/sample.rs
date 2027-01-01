@@ -39,7 +39,8 @@ use crate::value::{Value, quantize};
 ///     s.nest_with("motor", &pump.motor, sample_motor);
 /// }
 ///
-/// let mut pump = Pump { motor: Motor { on: false, current: 0.0 }, level: 10, state: State::Idle };
+/// let motor = Motor { on: false, current: 0.0 };
+/// let mut pump = Pump { motor, level: 10, state: State::Idle };
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// for t in 0..4 {
 ///     if t == 2 {
@@ -162,18 +163,30 @@ impl<'r> Sampler<'r> {
     /// ```
     /// use wavesnap::{Recorder, Sampler, Tick, Timebase, Value};
     ///
-    /// struct Tank { level: u8, pressure: f64, setpoint: Option<f64>, valves: [bool; 2], note: String }
+    /// struct Tank {
+    ///     level: u8,
+    ///     pressure: f64,
+    ///     setpoint: Option<f64>,
+    ///     valves: [bool; 2],
+    ///     note: String,
+    /// }
     ///
     /// fn sample_tank(s: &mut Sampler, tank: &Tank) {
     ///     s.field("level", tank.level);
-    ///     s.field("pressure", tank.pressure).prec(2).unit("bar"); // a number with decimals needs `prec`
+    ///     s.field("pressure", tank.pressure).prec(2).unit("bar"); // decimals need `prec`
     ///     s.field("setpoint", tank.setpoint).prec(1);             // `None` is undefined
     ///     s.field("valves", &tank.valves);                        // valves.0 and valves.1
     ///     s.field("note", &tank.note);
     /// }
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
-    /// let tank = Tank { level: 7, pressure: 1.5, setpoint: None, valves: [true, false], note: "ok".into() };
+    /// let tank = Tank {
+    ///     level: 7,
+    ///     pressure: 1.5,
+    ///     setpoint: None,
+    ///     valves: [true, false],
+    ///     note: "ok".into(),
+    /// };
     /// rec.sample_with("tank", &tank, sample_tank);
     /// let recording = rec.finish();
     ///
@@ -248,7 +261,8 @@ impl<'r> Sampler<'r> {
     /// let recording = rec.finish();
     ///
     /// let state = recording.lookup("state").unwrap();
-    /// assert_eq!(recording.decl(state).kind, Kind::Enum { variants: vec!["Idle".into(), "Fault(3)".into()] });
+    /// let variants = vec!["Idle".into(), "Fault(3)".into()];
+    /// assert_eq!(recording.decl(state).kind, Kind::Enum { variants });
     /// ```
     ///
     /// # Panics
@@ -485,15 +499,18 @@ impl<V: SampleValue> Field<'_, '_, V> {
     /// struct Tank { filling: bool, level: f64 }
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
-    /// for (t, tank) in [Tank { filling: true, level: 3.1 }, Tank { filling: false, level: 4.0 }].iter().enumerate() {
+    /// let tanks = [Tank { filling: true, level: 3.1 }, Tank { filling: false, level: 4.0 }];
+    /// for (t, tank) in tanks.iter().enumerate() {
     ///     rec.tick(t as u64);
     ///     rec.sample_with("tank", tank, |s, tank| {
-    ///         sample!(s, tank => { filling, level: prec(1).tolerance(if tank.filling { 0.5 } else { 0.1 }) });
+    ///         let tolerance = if tank.filling { 0.5 } else { 0.1 };
+    ///         sample!(s, tank => { filling, level: prec(1).tolerance(tolerance) });
     ///     });
     /// }
     /// let recording = rec.finish();
     /// let tolerance = &recording.decl(recording.lookup("tank.level").unwrap()).tolerance;
-    /// assert_eq!((tolerance.at(Tick(0)), tolerance.at(Tick(1))), (5, 1)); // in units of the last decimal place
+    /// // In units of the last decimal place.
+    /// assert_eq!((tolerance.at(Tick(0)), tolerance.at(Tick(1))), (5, 1));
     /// ```
     ///
     /// In this case, also record what the tolerance depends on, like `filling` here. Otherwise nobody notices if the tank is
@@ -1116,7 +1133,8 @@ pub mod autoref {
 /// }
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
-/// let pump = Pump { level: 3, pressure: 1.25, state: State::Run, motor: Motor { on: true } };
+/// let motor = Motor { on: true };
+/// let pump = Pump { level: 3, pressure: 1.25, state: State::Run, motor };
 /// rec.sample_with("pump", &pump, sample_pump);
 /// let recording = rec.finish();
 ///

@@ -338,17 +338,20 @@ class Plot {
       t.sides().flatMap((side) => (t.axes[side.axis].states ? t.states(side) : [])),
     );
     const names = states.filter((state) => state.name !== null && isShort(state)).map((state) => state.name);
-    names.push(...recording.tracks.flatMap((t) => t.references.map((reference) => `${reference.name}  `)));
+    const references = recording.tracks.flatMap((t) => t.references.map((reference) => `${reference.name}  `));
     return {
       value,
       plot: value + 20 + Math.min(longest(labels), 20 * CHAR),
       right: Math.min(longest(names), 30 * CHAR),
+      references: longest(references),
     };
   }
 
   /** The room to the right of a plot. */
   get gap() {
-    return GAP + this.columns.right;
+    const { right, references } = this.columns;
+    // Side by side, the plots need the room more than the names of states, which can also be on the left of their lines.
+    return GAP + Math.max(references, this.isSplit ? Math.min(right, this.width / 16) : right);
   }
 
   get isSplit() {

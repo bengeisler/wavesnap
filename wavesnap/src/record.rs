@@ -475,7 +475,8 @@ impl Recorder {
     /// let display = rec.text("display");
     /// rec.set(display, "please wait");
     /// let recording = rec.finish();
-    /// assert_eq!(recording.value_at(display.id(), Tick(0)), &Value::Text("please wait".into()));
+    /// let value = recording.value_at(display.id(), Tick(0));
+    /// assert_eq!(value, &Value::Text("please wait".into()));
     /// ```
     ///
     /// # Panics
@@ -693,7 +694,11 @@ impl Recorder {
     ///         rec.log("fault: overcurrent");
     ///     }
     ///     rec.set(motor, (3..20).contains(&t));
-    ///     rec.set(current, if t < 3 { 0.0 } else if t < 15 { 2.5 } else if t < 20 { 9.8 } else { 0.0 });
+    ///     rec.set(current, match t {
+    ///         3..15 => 2.5,
+    ///         15..20 => 9.8,
+    ///         _ => 0.0,
+    ///     });
     /// }
     /// assert_snapshot("log", &rec.finish(), &View::default());
     /// ```

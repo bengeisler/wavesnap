@@ -63,7 +63,8 @@ pub enum Interpolation {
 /// use wavesnap::{Plot, Recorder, Timebase, View, assert_snapshot};
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
-/// let (button, lamp, count) = (rec.bool("button"), rec.bool("lamp"), rec.int::<u8>("count"));
+/// let (button, lamp) = (rec.bool("button"), rec.bool("lamp"));
+/// let count = rec.int::<u8>("count");
 /// for t in 0..20 {
 ///     rec.tick(t);
 ///     rec.set(button, t == 5 || t == 15);
@@ -189,7 +190,8 @@ impl View {
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let (status, inputs) = (rec.int::<u16>("status"), rec.int::<u8>("inputs"));
-    /// for (t, (s, i)) in [(0x0250, 0b0000), (0x0231, 0b0100), (0x0237, 0b0101)].into_iter().enumerate() {
+    /// let values = [(0x0250, 0b0000), (0x0231, 0b0100), (0x0237, 0b0101)];
+    /// for (t, (s, i)) in values.into_iter().enumerate() {
     ///     rec.tick(t as u64);
     ///     rec.set(status, s);
     ///     rec.set(inputs, i);
@@ -322,22 +324,28 @@ pub(crate) struct Look {
 /// let level = rec.real("tank.level", 1);
 /// let setpoint = rec.real("tank.setpoint", 1);
 /// let pump = rec.bool("pump");
-/// for name in [level, setpoint] {
-///     rec.unit(name, "%");
+/// for signal in [level, setpoint] {
+///     rec.unit(signal, "%");
 /// }
 /// rec.set(setpoint, 80.0);
 /// let mut now = 20.0;
 /// for t in 0..60 {
 ///     rec.tick(t);
-///     now += if t < 30 { 2.0 } else if t < 45 { 0.0 } else { -3.0 };
+///     let (change, name) = match t {
+///         0..30 => (2.0, "Filling"),
+///         30..45 => (0.0, "Full"),
+///         _ => (-3.0, "Draining"),
+///     };
+///     now += change;
 ///     rec.set(level, now);
 ///     rec.set(pump, t < 30);
-///     rec.set(state, if t < 30 { "Filling" } else if t < 45 { "Full" } else { "Draining" });
+///     rec.set(state, name);
 /// }
 ///
+/// let [full, draining] = ["Full", "Draining"].map(|name| Edge::becomes("tank.state", name));
 /// let plot = Plot::of(["tank.state", "tank.level", "pump"])
 ///     .reference("tank.setpoint", "tank.level")
-///     .ruler("full", Edge::becomes("tank.state", "Full"), Edge::becomes("tank.state", "Draining"))
+///     .ruler("full", full, draining)
 ///     .marker("the pump stops at the setpoint", Edge::fall("pump"));
 /// assert_snapshot("plot", &rec.finish(), &View::of(plot));
 /// ```
@@ -384,7 +392,8 @@ impl Plot {
     ///
     /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_secs(600)));
     /// let (linear, log) = (rec.int::<u32>("linear"), rec.int::<u32>("logarithmic"));
-    /// for (t, lux) in [0, 1, 3, 10, 40, 200, 900, 4000, 12_000, 30_000, 60_000, 80_000].into_iter().enumerate() {
+    /// let values = [0, 1, 3, 10, 40, 200, 900, 4000, 12_000, 30_000, 60_000, 80_000];
+    /// for (t, lux) in values.into_iter().enumerate() {
     ///     rec.tick(t as u64);
     ///     rec.set(linear, lux);
     ///     rec.set(log, lux);
@@ -411,7 +420,8 @@ impl Plot {
     ///
     /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_secs(10)));
     /// let (step, linear) = (rec.real("step", 1), rec.real("linear", 1));
-    /// for (t, temperature) in [20.0, 21.5, 24.0, 25.5, 26.0, 24.5, 22.0].into_iter().enumerate() {
+    /// let values = [20.0, 21.5, 24.0, 25.5, 26.0, 24.5, 22.0];
+    /// for (t, temperature) in values.into_iter().enumerate() {
     ///     rec.tick(t as u64);
     ///     rec.set(step, temperature);
     ///     rec.set(linear, temperature);
