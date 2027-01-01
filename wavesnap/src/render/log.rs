@@ -241,7 +241,7 @@ mod tests {
                 "1  400 ms  start",
                 "2  1500 ms  alarm",
                 "3  2500 ms  ack",
-                "0 ms  a -> b: m",
+                "not shown: 1 message",
             ],
             "{text}"
         );
@@ -474,7 +474,7 @@ mod tests {
         );
     }
 
-    /// A representation of one's own chooses its entries. Those without a row are listed.
+    /// A representation of one's own chooses its entries. Those without a row are only counted, and named if they differ.
     #[test]
     fn only_alarms() {
         #[derive(Debug)]
@@ -510,8 +510,7 @@ mod tests {
                 "2500    ┄┄ alarm 2 ┄┄",
                 "3000",
                 "constant: on = 0",
-                "not shown: 1 message",
-                "1500 ms  start",
+                "not shown: 1 message, 1 log entry",
             ]
         );
         let new = record(&[(4, "alarm 1"), (16, "start"), (25, "alarm 3")]);

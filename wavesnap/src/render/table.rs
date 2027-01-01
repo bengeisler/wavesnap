@@ -8,10 +8,7 @@ use std::rc::Rc;
 
 use super::diagram::{self, Arrow, Item, Layout, Tone, brackets};
 use super::names::{Columns, Names};
-use super::plot::{
-    TimeLabels, event_lines, last_lines, left_out, log_line, message_lines, one_line, same_type,
-    value_text,
-};
+use super::plot::{TimeLabels, last_lines, left_out, one_line, same_type, value_text};
 use super::sides::Sides;
 use super::spans::{Measured, Span, spans};
 use super::summary::{Visible, not_in_picture, summary, within_tolerance};
@@ -544,17 +541,11 @@ impl<'a> Side<'a> {
         }
     }
 
-    /// Lines about what no row shows.
-    pub(super) fn left_out(&self) -> Vec<String> {
-        let mut notes = left_out(self.w, self.view, &HashSet::new());
-        notes.extend(self.hidden_messages());
-        notes
-    }
-
-    fn hidden_messages(&self) -> Option<String> {
-        let hidden = self.w.messages().len() - self.messages().len();
-        let s = if hidden == 1 { "" } else { "s" };
-        (hidden > 0).then(|| format!("not shown: {hidden} message{s}"))
+    /// Lines about what no row shows, if these signals have cells.
+    pub(super) fn left_out(&self, shown: &HashSet<SignalId>) -> Vec<String> {
+        let messages = self.w.messages().len() - self.messages().len();
+        let log = self.w.log().len() - self.log().len();
+        left_out(self.w, self.view, shown, [messages, log])
     }
 
     /// From how many ticks on it is worth showing that time passes between two rows.
@@ -1342,22 +1333,12 @@ impl Grid {
         let shown: HashSet<SignalId> = (columns.iter())
             .filter_map(|c| w.lookup(c.signal()?))
             .collect();
-        let mut notes = left_out(w, view, &shown);
+        let mut notes = side.left_out(&shown);
         let partial = side.partial(&columns);
         if !partial.is_empty() {
             notes.push(format!("shown in part: {}", partial.join(", ")));
         }
-        if view.output() == Output::Drawing {
-            notes.extend(side.hidden_messages());
-            notes.extend(side.without_span());
-            let shown = side.log();
-            let hidden = (w.log().iter().zip(0..)).filter(|(_, i)| !shown.contains(i));
-            notes.extend(hidden.map(|(e, _)| log_line(&side.labels, e.tick, &e.text)));
-        } else if columns.contains(&Column::Log) {
-            notes.extend(message_lines(w, &side.labels));
-        } else {
-            notes.extend(event_lines(w, &side.labels));
-        }
+        notes.extend(side.without_span());
         notes.extend(last_lines(view));
         let headings = headings(&columns, &[w], view.output(), |c| {
             c.heading(&[w], &names, Some(side.labels.unit()))
@@ -3030,10 +3011,9 @@ mod tests {
         assert_eq!(text(&sent(&more)).last().unwrap(), "not shown: 2 messages");
         // All of them have an arrow.
         assert_eq!(text(&sent(&messages[..3])).len(), 5);
-        // A text lists them instead.
+        // A table says how many there are.
         let table = Grid::of_recording(&sent(&messages), &View::of(Table::of(["step"])));
-        assert_eq!(table.notes[0], "1 tick  a -> b: one");
-        assert_eq!(table.notes.len(), 4);
+        assert_eq!(table.notes, ["not shown: 4 messages"]);
     }
 
     /// Of two messages with the same name, the one with the same fields stays.

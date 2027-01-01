@@ -27,7 +27,7 @@ use crate::diff::{Change, Diff, deviates, deviations};
 use crate::format::escape::write_escaped;
 use crate::format::write::{format_duration, write_message};
 use crate::recording::over::{Reach, align};
-use crate::recording::{Event, Reader, Recording};
+use crate::recording::{Reader, Recording};
 use crate::representation::{Curves, Laid, Output, lay_out};
 use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::{Tick, Timebase, merged};
@@ -50,8 +50,6 @@ const MAX_STATE_NAME: usize = 32;
 const MAX_LEVEL_LABELS: usize = 64;
 /// Most entries of a text legend.
 const MAX_LEGEND: usize = 32;
-/// Most messages listed below a picture that doesn't draw them.
-const MAX_MESSAGES: usize = 50;
 /// References with more values than this are curves, not limits: their values get no labels.
 const MAX_REFERENCE_LABELS: usize = 16;
 
@@ -912,8 +910,7 @@ impl<'a> Picture<'a> {
             .map(|side| side.id)
             .chain(w.over())
             .collect();
-        let mut details = left_out(w, view.view, &shown);
-        details.extend(message_lines(w, &labels));
+        let mut details = left_out(w, view.view, &shown, [w.messages().len(), 0]);
         details.extend(last_lines(view.view));
         let (log, more_log) = that_fit(entries(None, w, &view.sides));
         Picture {
@@ -1186,9 +1183,14 @@ fn in_order<'a>(
     out
 }
 
-/// What a picture of `w` that shows `shown` leaves out: signals that never change with their value,
-/// and the names of the others.
-pub(super) fn left_out(w: &Recording, view: &View, shown: &HashSet<SignalId>) -> Vec<String> {
+/// What a picture of `w` that shows `shown` leaves out: signals that never change with their value, the names of the others, and
+/// how many messages and log entries.
+pub(super) fn left_out(
+    w: &Recording,
+    view: &View,
+    shown: &HashSet<SignalId>,
+    [messages, log]: [usize; 2],
+) -> Vec<String> {
     let (mut constant, mut hidden) = (Vec::new(), Vec::new());
     for id in w.ids().filter(|id| !shown.contains(id)) {
         let decl = w.decl(id);
@@ -1201,6 +1203,16 @@ pub(super) fn left_out(w: &Recording, view: &View, shown: &HashSet<SignalId>) ->
                 constant.push(format!("{path} = {value}{unit}"));
             }
             _ => hidden.push(path.to_string()),
+        }
+    }
+    for (count, one, many) in [
+        (messages, "message", "messages"),
+        (log, "log entry", "log entries"),
+    ] {
+        match count {
+            0 => {}
+            1 => hidden.push(format!("1 {one}")),
+            _ => hidden.push(format!("{count} {many}")),
         }
     }
     [("constant", constant), ("not shown", hidden)]
@@ -1969,32 +1981,6 @@ pub(super) fn kind_text(kind: &Kind) -> String {
     }
 }
 
-/// Messages and log entries with their times. Of very many messages, only the first.
-pub(super) fn event_lines(w: &Recording, labels: &TimeLabels) -> Vec<String> {
-    lines_of(w, labels, true)
-}
-
-/// The same without log entries.
-pub(super) fn message_lines(w: &Recording, labels: &TimeLabels) -> Vec<String> {
-    lines_of(w, labels, false)
-}
-
-fn lines_of(w: &Recording, labels: &TimeLabels, with_log: bool) -> Vec<String> {
-    let more = w.messages().len().saturating_sub(MAX_MESSAGES);
-    let mut lines: Vec<String> = (w.events().iter())
-        .filter_map(|event| match event {
-            Event::Log(e) => with_log.then(|| log_line(labels, e.tick, &e.text)),
-            Event::Message(i, m) => {
-                (*i < MAX_MESSAGES).then(|| log_line(labels, m.tick, &message_text(w, *i)))
-            }
-        })
-        .collect();
-    if more > 0 {
-        lines.push(format!("and {more} more messages"));
-    }
-    lines
-}
-
 /// `plc -> valve: open position=80`, as in the snapshot file.
 pub(super) fn message_text(w: &Recording, index: usize) -> String {
     let mut out = String::new();
@@ -2446,20 +2432,19 @@ mod tests {
         assert_eq!(axis.references, 1);
     }
 
+    /// What the picture leaves out is in one line.
     #[test]
-    fn very_many_messages_are_not_all_listed() {
-        let lines = |count: u64| {
-            let mut rec = Recorder::new(Timebase::ticks());
-            for t in 0..count {
-                rec.tick(t);
-                rec.message("a", "b", "m");
-            }
-            Picture::of_recording(&rec.finish(), &View::default()).details
-        };
-        assert_eq!(lines(50).len(), 50);
-        let many = lines(53);
-        assert_eq!(many.len(), 51);
-        assert_eq!(many[49..], ["49 ticks  a -> b: m", "and 3 more messages"]);
+    fn messages_are_counted() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let (shown, hidden) = (rec.bool("shown"), rec.bool("hidden"));
+        for t in 0..60 {
+            rec.tick(t);
+            rec.set(shown, t > 9);
+            rec.set(hidden, t > 9);
+            rec.message("a", "b", "m");
+        }
+        let text = crate::render::document(&rec.finish(), &View::of(Plot::of(["shown"]))).text;
+        assert!(text.contains(">not shown: hidden, 60 messages<"), "{text}");
     }
 
     /// Such views don't pass the check, but an accepted recording may have other kinds.

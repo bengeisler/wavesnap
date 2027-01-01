@@ -561,7 +561,7 @@ impl<'a> Traffic<'a> {
             notes.extend(self.narrow_places(old, diff));
         } else {
             let side = &self.sides[0];
-            notes.extend(side.left_out());
+            notes.extend(side.left_out(&HashSet::new()));
             let mut constant: Vec<String> = self.constant_fields().collect();
             // Several participants can send the same.
             let mut known = HashSet::new();
