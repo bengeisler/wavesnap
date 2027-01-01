@@ -213,11 +213,12 @@ mod tests {
         let svg = image(&motor(100, 0), &motor(140, 1));
         let own = classes(&svg, ">both agree</text>");
         let expected = [
-            "differs",
+            "excess",
             "tolerance",
             "new",
+            "excess",
+            "excess-line",
             "tolerance",
-            "differs",
             "new",
             "gone-line",
             "new",
@@ -225,7 +226,7 @@ mod tests {
         ];
         assert_eq!(own, expected, "first those of the legend");
         // The area is between the curves, and has no gaps.
-        let area = svg.rsplit_once("<path class=\"differs\" d=\"").unwrap().1;
+        let area = svg.rsplit_once("<path class=\"excess\" d=\"").unwrap().1;
         let area = area.split_once('"').unwrap().0;
         assert!(area.ends_with('Z') && area.matches('M').count() == 1);
 
@@ -318,7 +319,11 @@ mod tests {
             |old: &Recording, new: &Recording| document_diff(old, new, &diff(old, new), &view).text;
         let expected = cyclic(1, 999);
         let svg = image(&expected, &cyclic(0, 999));
-        assert!(svg.contains(">measured and simulated agree<") && !svg.contains("\"differs"));
+        assert!(
+            svg.contains(">measured and simulated agree<")
+                && !svg.contains("\"differs")
+                && !svg.contains("\"excess\" ")
+        );
         let svg = image(&expected, &cyclic(0, 120));
         assert!(svg.contains(">both agree<") && svg.contains(">measured</text>"));
         assert_eq!(svg.matches("class=\"area gone\"").count(), 1, "one is lost");
@@ -340,7 +345,7 @@ mod tests {
                 ];
                 prop_assert!(all.iter().all(|text| !text.contains("accepted")));
                 if !d.signals.is_empty() {
-                    prop_assert!(image.contains("differs") || image.contains("fails"));
+                    prop_assert!(["differs", "excess", "fails"].iter().any(|class| image.contains(class)));
                 }
             }
         }

@@ -109,11 +109,13 @@ const REFERENCES: &str = "\
 .wavesnap .reference{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-opacity:.6}\
 .wavesnap .main{stroke-width:1.6}";
 /// For two recordings with names, in addition to [`LIGHT`] and [`DARK`]: none is gone or new.
-pub(super) const NAMED_LIGHT: &str = "--ws-gone:#1f66bd;--ws-fresh:#b5179e;--ws-outside:#ffe9a3";
-pub(super) const NAMED_DARK: &str = "--ws-gone:#58a6ff;--ws-fresh:#ea6ad6;--ws-outside:#3c3107";
+pub(super) const NAMED_LIGHT: &str = "--ws-gone:#1f66bd;--ws-fresh:#b5179e;--ws-outside:#ffe9a3;--ws-excess:#ffc81a;--ws-band:#dfe9f7";
+pub(super) const NAMED_DARK: &str = "--ws-gone:#58a6ff;--ws-fresh:#ea6ad6;--ws-outside:#3c3107;--ws-excess:#c79a10;--ws-band:#21303f";
 const NAMED: &str = "\
 .wavesnap .gone-line,.wavesnap .ruler.gone,.wavesnap .arrow.gone{stroke-dasharray:none}.wavesnap .struck{text-decoration:none}\
-.wavesnap .differs,.wavesnap .differs.gone,.wavesnap .area{fill:var(--ws-outside);fill-opacity:1}";
+.wavesnap .differs,.wavesnap .differs.gone,.wavesnap .area{fill:var(--ws-outside);fill-opacity:1}\
+.wavesnap .excess{fill:var(--ws-excess)}.wavesnap .excess-line{fill:none;stroke:var(--ws-excess);stroke-width:3}\
+.wavesnap .tolerance{fill:var(--ws-band);fill-opacity:1}";
 
 /// Between a plot and the names of its references.
 const TO_NAME: f64 = 15.0;
@@ -794,11 +796,12 @@ pub(super) fn draw_plot(
     let y_of = |position: f64| top + (1.0 - spec.axis.fraction(position)) * height;
     let is_between = spec.is_named && spec.curves.len() == 2;
     if is_between {
-        for spec in spec.references.iter().chain([spec]) {
-            draw_tolerance(body, frame, spec, y_of);
-        }
+        // The band covers the area, so that only what is outside of it is colored. A wider line along the curve makes even a little visible.
         for spec in spec.references.iter().chain([spec]) {
             draw_between(body, frame, spec, y_of, [y, height + 2.0 * PAD]);
+        }
+        for spec in spec.references.iter().chain([spec]) {
+            draw_tolerance(body, frame, spec, y_of);
         }
     } else {
         for (from, to) in areas(frame, spec, |c| spec.is_failing(c)) {
@@ -893,10 +896,14 @@ fn draw_between(
                 lines.concat()
             }
         };
-        let mut outline = thin(there);
-        outline.extend(thin(back).into_iter().rev());
+        let (mut outline, back) = (thin(there), thin(back));
+        let line = path(std::slice::from_ref(&back));
+        outline.extend(back.into_iter().rev());
         let d = path(&[outline]);
-        let _ = write!(body, r#"<path class="differs" d="{d}Z"/>"#);
+        let _ = write!(
+            body,
+            r#"<path class="excess" d="{d}Z"/><path class="excess-line" d="{line}"/>"#
+        );
     }
 }
 
@@ -1543,6 +1550,13 @@ pub(super) fn time_axis(
     y + FONT + 4.0
 }
 
+/// Whether two curves are in one plot and don't agree somewhere.
+fn has_curves_apart(tracks: &[Plots]) -> bool {
+    let specs = tracks.iter().flat_map(|(_, specs)| specs);
+    let mut all = specs.flat_map(|spec| iter::once(spec).chain(&spec.references));
+    all.any(|spec| spec.curves.len() == 2 && spec.band.is_none() && !spec.fails.is_empty())
+}
+
 /// What the colors mean, above a diff. Only the areas that are drawn are explained. Returns the y below it.
 fn write_legend(body: &mut String, [x, y]: [f64; 2], tracks: &[Plots], picture: &Picture) -> f64 {
     let sides = &picture.sides;
@@ -1581,6 +1595,9 @@ fn write_legend(body: &mut String, [x, y]: [f64; 2], tracks: &[Plots], picture: 
             "tolerance" => tolerance,
             other => other,
         };
+        // As in the plots: between two curves, it is stronger than behind a text.
+        let is_excess = class == "differs" && sides.are_named() && has_curves_apart(tracks);
+        let class = if is_excess { "excess" } else { class };
         let (y, height) = (n(y), n(FONT));
         entry(
             format!(r#"<rect class="{class}" x="{{x}}" y="{y}" width="20" height="{height}"/>"#),

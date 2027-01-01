@@ -787,15 +787,16 @@ class Plot {
     return this.recording.names && sign === "both" && !this.isSplit && !track.apart;
   }
 
-  /** What the tolerance allows, and the area between two curves where they don't agree. */
+  /** What the tolerance allows, over the area between two curves where they don't agree: only what is outside is colored. */
   drawBands() {
     for (const row of this.rows.filter((row) => row.track && !row.plots)) {
       const sign = this.signOf(row);
       if (sign === null) continue;
       const signals = [...row.track.references, row.track];
+      for (const track of this.isBetween(row) ? signals : []) {
+        for (const [from, to] of joined(track.fails)) this.drawBetween(row, track, from, to);
+      }
       for (const track of signals) if (track.band && sign !== "-") this.path(this.band(row, track), "band");
-      if (!this.isBetween(row)) continue;
-      for (const track of signals) for (const [from, to] of joined(track.fails)) this.drawBetween(row, track, from, to);
     }
   }
 
@@ -807,7 +808,8 @@ class Plot {
     const isWhole = (path) => path && path.lastIndexOf("M") === 0;
     if (hasAll && isWhole(there) && isWhole(back)) {
       const points = back.slice(1).split("L").reverse();
-      this.path(`${there}L${points.join("L")}Z`, "between");
+      this.path(`${there}L${points.join("L")}Z`, "excess");
+      this.path(back, "excess-line");
       return;
     }
     // Only one of them has a value.

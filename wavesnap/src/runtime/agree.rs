@@ -54,7 +54,7 @@ use crate::view::View;
 #[cfg_attr(all(doc, not(doctest)), doc = include_str!("../snapshots/doc__tank.agree.svg"))]
 ///
 /// Both curves are gray where they agree, which means that they differ by at most the tolerance. Where they don't agree, each
-/// one has its own color, and the area between them is yellow. This is a simulation that takes 45 s:
+/// one has its own color, and what is outside of the tolerance is yellow. This is a simulation that takes 45 s:
 ///
 #[cfg_attr(all(doc, not(doctest)), doc = include_str!("../snapshots/diff__tank.svg"))]
 ///
