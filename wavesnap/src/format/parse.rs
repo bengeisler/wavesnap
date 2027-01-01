@@ -18,7 +18,8 @@ use std::time::Duration;
 use super::error::{ErrorKind, ParseError};
 use super::lex::{LineError, Span, Token};
 use super::line::{
-    BodyLine, Item, SignalLine, ToleranceLine, body_line, header_line, signal_line, tolerance_line,
+    BodyLine, Item, SignalLine, ToleranceLine, body_line, header_line, signal_line, time_tolerance,
+    tolerance_line,
 };
 use super::{FORMAT_VERSION, Header, Snapshot};
 use crate::recording::builder::{BuildError, RecordingBuilder, SetOutcome};
@@ -246,6 +247,11 @@ fn tolerances(
     while let Some(line) = lines.next() {
         if !line.text.starts_with("tolerance ") {
             return Err(trailing(line));
+        }
+        if let Some(ticks) = time_tolerance(line.text).map_err(|e| line.err(e))? {
+            signals.0.set_time_tolerance(ticks);
+            last = line;
+            continue;
         }
         let parsed = tolerance_line(line.text).map_err(|e| line.err(e))?;
         let (builder, end) = if parsed.is_field {

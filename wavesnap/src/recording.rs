@@ -69,6 +69,8 @@ pub struct Recording {
     timebase: Timebase,
     /// The signal over which it is recorded, if it isn't the time.
     over: Option<SignalPath>,
+    /// By how many ticks something may be earlier or later than in the accepted recording.
+    time_tolerance: u64,
     end: Tick,
     signals: Vec<SignalDecl>,
     traces: Vec<Trace>,
@@ -180,6 +182,13 @@ impl Recording {
     #[must_use]
     pub fn over(&self) -> Option<SignalId> {
         self.lookup(self.over.as_ref()?.as_str())
+    }
+
+    /// By how many ticks something may be earlier or later, see
+    /// [`Recorder::time_tolerance`](crate::Recorder::time_tolerance).
+    #[must_use]
+    pub fn time_tolerance(&self) -> u64 {
+        self.time_tolerance
     }
 
     /// The first tick after the recording.
@@ -357,8 +366,13 @@ impl Recording {
     }
 
     /// The same with these tolerances of signals and fields.
-    pub(crate) fn with_tolerances(&self, tolerance: impl Fn(&SignalDecl) -> Tolerance) -> Self {
+    pub(crate) fn with_tolerances(
+        &self,
+        time: u64,
+        tolerance: impl Fn(&SignalDecl) -> Tolerance,
+    ) -> Self {
         let mut recording = self.clone();
+        recording.time_tolerance = time;
         let fields = recording.fields.as_mut().map(|fields| &mut fields.signals);
         for decl in recording
             .signals
@@ -392,6 +406,7 @@ impl Recording {
         let part = Recording {
             timebase: self.timebase,
             over: self.over.clone(),
+            time_tolerance: self.time_tolerance,
             end,
             signals,
             traces,
@@ -440,6 +455,7 @@ impl Recording {
             fields: (self.fields.as_ref()).map(|f| Box::new(f.arranged(fields, &[]))),
             timebase: self.timebase,
             over: self.over.clone(),
+            time_tolerance: self.time_tolerance,
             end: self.end,
             alignment: None,
         };

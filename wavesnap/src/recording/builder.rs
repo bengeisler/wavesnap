@@ -50,6 +50,7 @@ pub(crate) struct RecordingBuilder {
     timebase: Timebase,
     /// Over which signal, if not over time.
     pub(super) over: Option<SignalPath>,
+    pub(super) time_tolerance: u64,
     /// Declarations in declaration order; index = `SignalId`.
     signals: Vec<SignalDecl>,
     /// Change points per signal, parallel to `signals`. Canonical at all times.
@@ -179,6 +180,7 @@ impl RecordingBuilder {
         Self {
             timebase,
             over: None,
+            time_tolerance: 0,
             signals: Vec::new(),
             traces: Vec::new(),
             by_path: HashMap::new(),
@@ -281,6 +283,10 @@ impl RecordingBuilder {
         let decl = (self.signals.get_mut(id.index())).ok_or(BuildError::UnknownSignal(id))?;
         decl.tolerance.set_from(tick, units);
         Ok(())
+    }
+
+    pub(crate) fn timebase(&self) -> Timebase {
+        self.timebase
     }
 
     pub(crate) fn has_values(&self, id: SignalId) -> bool {
@@ -488,6 +494,7 @@ impl RecordingBuilder {
         let recording = Recording {
             timebase: self.timebase,
             over: self.over,
+            time_tolerance: self.time_tolerance,
             end,
             signals: self.signals,
             traces: self

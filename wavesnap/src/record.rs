@@ -5,6 +5,7 @@ mod sample;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::marker::PhantomData;
+use std::time::Duration;
 
 #[doc(hidden)]
 pub use sample::autoref;
@@ -93,6 +94,11 @@ pub struct Recorder {
     message_at: Option<Tick>,
     /// What it is recorded over, if not over time.
     over: Option<Position>,
+    /// The time stamp of each tick, if it is recorded [`at`](Self::at) times.
+    times: Vec<Duration>,
+    /// Whether it is recorded with [`tick`](Self::tick).
+    has_ticks: bool,
+    time_tolerance: Duration,
 }
 
 struct Position {
@@ -350,6 +356,38 @@ fn is_exact(value: f64, units: i64, prec: u8) -> bool {
     (rounded - value).abs() <= value.abs() * 1e-12
 }
 
+/// How often `period` fits into `time`, if this is a whole number.
+fn periods(time: Duration, period: Duration) -> Result<u64, String> {
+    let (time_ns, period_ns) = (time.as_nanos(), period.as_nanos());
+    (period_ns > 0 && time_ns.is_multiple_of(period_ns))
+        .then(|| u64::try_from(time_ns / period_ns).ok())
+        .flatten()
+        .ok_or_else(|| {
+            format!("the tolerance of the time, {time:?}, isn't a multiple of {period:?}")
+        })
+}
+
+/// What is left of `recording` if there is a point every `step`.
+#[track_caller]
+fn every(recording: &Recording, path: SignalPath, step: f64, exact: &[(Tick, f64)]) -> Recording {
+    let id = recording.lookup(path.as_str());
+    let Some((id, prec)) = id.and_then(|id| Some((id, recording.decl(id).kind.decimals()?))) else {
+        fail(BuildError::Over(path))
+    };
+    let units = quantize(step, prec)
+        .ok()
+        .filter(|units| *units > 0 && is_exact(step, *units, prec));
+    let Some(units) = units else {
+        fail(format_args!(
+            "`{path}` has {prec} decimal places, so it can't have a point every {step}"
+        ))
+    };
+    match over::every(recording, id, units, exact) {
+        Ok(recording) => recording,
+        Err(e) => fail(format_args!("a point every {step} of `{path}`: {e}")),
+    }
+}
+
 impl Recorder {
     /// Starts a recording at tick 0. The [`Timebase`] says how long a tick is, so that pictures can show the time.
     ///
@@ -368,6 +406,9 @@ impl Recorder {
             fields: None,
             message_at: None,
             over: None,
+            times: Vec::new(),
+            has_ticks: false,
+            time_tolerance: Duration::ZERO,
         }
     }
 
@@ -743,7 +784,112 @@ impl Recorder {
     /// If `t` is earlier than the current tick.
     #[track_caller]
     pub fn tick(&mut self, t: u64) {
+        if !self.times.is_empty() {
+            fail("use either `tick` or `at`, not both");
+        }
+        self.has_ticks = true;
         ok(self.builder.advance(Tick(t)));
+    }
+
+    /// Goes to a time. Use it instead of [`tick`](Self::tick) for data with time stamps, such as a measurement.
+    ///
+    /// Only the time since the first call counts, so the clock can start anywhere. The time stamps don't have to be evenly
+    /// spaced. When the recording is finished, wavesnap works out the values at even times: one for each period of the
+    /// [`Timebase`]. Numbers with decimals are calculated, as if they changed steadily from one time stamp to the next.
+    /// Everything else keeps its value until the next time stamp.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use wavesnap::data::Value;
+    /// use wavesnap::{Recorder, Tick, Timebase};
+    ///
+    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
+    /// let speed = rec.real("speed", 0);
+    /// // In seconds, and not evenly spaced.
+    /// for (time, rpm) in [(7.200, 0.0), (7.212, 120.0), (7.234, 340.0)] {
+    ///     rec.at(Duration::from_secs_f64(time));
+    ///     rec.set(speed, rpm);
+    /// }
+    /// let recording = rec.finish();
+    /// let values: Vec<&Value> = (0..4).map(|t| recording.value_at(speed.id(), Tick(t))).collect();
+    /// assert_eq!(values, [0, 100, 200, 300].map(Value::Real).each_ref());
+    /// ```
+    ///
+    /// What happens between two of these even times isn't recorded. So choose a period that is at most as long as the time
+    /// between two time stamps.
+    ///
+    /// # Panics
+    /// If `time` is earlier than the one before, or if you also use [`tick`](Self::tick).
+    #[track_caller]
+    pub fn at(&mut self, time: Duration) {
+        if self.has_ticks {
+            fail("use either `tick` or `at`, not both");
+        }
+        match self.times.last() {
+            Some(last) if *last == time => return,
+            Some(last) if *last > time => fail(format_args!(
+                "time can't go backwards: from {last:?} to {time:?}"
+            )),
+            Some(_) => ok(self.builder.advance(Tick(self.builder.cursor().0 + 1))),
+            None => {}
+        }
+        self.times.push(time);
+    }
+
+    /// Records data that you have already, row by row: a file with measurements, the result of a simulation, or a query.
+    ///
+    /// wavesnap only has to know two things about a row: its time stamp, for which the rules of [`at`](Self::at) apply, and what
+    /// to record of it. `f` does the latter, as in [`sample_with`](Self::sample_with). Here you can also give signals other
+    /// names and units.
+    ///
+    /// The rows can come from anything that is an iterator. So any crate that reads your format will do, such as `csv` or
+    /// `serde_json`. This example takes a file apart itself:
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use wavesnap::{Recorder, Timebase};
+    ///
+    /// // Time in s, speed in revolutions per second.
+    /// let file = "0.000;0.0\n0.011;5.5\n0.019;9.5\n0.030;15.0";
+    /// let rows = file.lines().map(|line| {
+    ///     let (time, speed) = line.split_once(';').unwrap();
+    ///     (time.parse::<f64>().unwrap(), speed.parse::<f64>().unwrap())
+    /// });
+    ///
+    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
+    /// rec.sample_rows(
+    ///     rows,
+    ///     |(time, _)| Duration::from_secs_f64(*time),
+    ///     |s, (_, speed)| {
+    ///         s.field("speed", speed * 60.0).prec(0).unit("rpm");
+    ///     },
+    /// );
+    /// assert_eq!(rec.finish().end().0, 4);
+    /// ```
+    #[track_caller]
+    pub fn sample_rows<R>(
+        &mut self,
+        rows: impl IntoIterator<Item = R>,
+        time: impl Fn(&R) -> Duration,
+        mut f: impl FnMut(&mut Sampler<'_>, &R),
+    ) {
+        for row in rows {
+            self.at(time(&row));
+            self.sample_with("", &row, &mut f);
+        }
+    }
+
+    /// Allows everything to happen earlier or later than in the accepted recording, by at most `tolerance`.
+    ///
+    /// Without it, cycles are compared exactly, and this is right for a program that always does the same. Two measurements
+    /// are never that exact. A value is then fine if it fits the accepted curve somewhere within this time. This also applies
+    /// to messages, log entries and the end of the recording.
+    ///
+    /// A recording [`over`](Self::over) a signal has no time. Give the signal a tolerance instead.
+    ///
+    /// When the recording is finished, the test panics if the tolerance isn't a multiple of the period.
+    pub fn time_tolerance(&mut self, tolerance: Duration) {
+        self.time_tolerance = tolerance;
     }
 
     /// Sets the value of a signal from the current tick on.
@@ -976,31 +1122,44 @@ impl Recorder {
         let Some(end) = self.builder.cursor().0.checked_add(1) else {
             fail("can't end a recording after tick u64::MAX")
         };
-        let Some(Position { path, step, exact }) = self.over.take() else {
-            return ok(self.builder.finish(Tick(end)));
-        };
-        let Some(step) = step else {
-            self.builder.set_over(path);
-            return ok(self.builder.finish(Tick(end)));
-        };
-        let recording = ok(self.builder.finish(Tick(end)));
-        let id = recording.lookup(path.as_str());
-        let Some((id, prec)) = id.and_then(|id| Some((id, recording.decl(id).kind.decimals()?)))
-        else {
-            fail(BuildError::Over(path))
-        };
-        let units = quantize(step, prec)
-            .ok()
-            .filter(|units| *units > 0 && is_exact(step, *units, prec));
-        let Some(units) = units else {
-            fail(format_args!(
-                "`{path}` has {prec} decimal places, so it can't have a point every {step}"
-            ))
-        };
-        match over::every(&recording, id, units, &exact) {
-            Ok(recording) => recording,
-            Err(e) => fail(format_args!("a point every {step} of `{path}`: {e}")),
+        let end = Tick(end);
+        let period = self.builder.timebase().period;
+        if let Some(Position { path, step, exact }) = self.over.take() {
+            if !self.time_tolerance.is_zero() {
+                fail(format_args!(
+                    "recorded over `{path}`, so there is no time: give `{path}` a tolerance instead"
+                ));
+            }
+            return match step {
+                Some(step) => every(&ok(self.builder.finish(end)), path, step, &exact),
+                None if !self.times.is_empty() => fail(format_args!(
+                    "recorded at times, so `{path}` needs a distance between its points: use `every`"
+                )),
+                None => {
+                    self.builder.set_over(path);
+                    ok(self.builder.finish(end))
+                }
+            };
         }
+        let time_tolerance = match period {
+            _ if self.time_tolerance.is_zero() => 0,
+            Some(period) => ok(periods(self.time_tolerance, period)),
+            None => {
+                fail("a tolerance of the time needs a `Timebase` that says how long a cycle is")
+            }
+        };
+        self.builder.set_time_tolerance(time_tolerance);
+        if self.times.is_empty() {
+            return ok(self.builder.finish(end));
+        }
+        let Some(period) = period else {
+            fail("recorded at times, so the `Timebase` has to say how long a cycle is")
+        };
+        ok(over::even(
+            &ok(self.builder.finish(end)),
+            &self.times,
+            period,
+        ))
     }
 
     #[track_caller]

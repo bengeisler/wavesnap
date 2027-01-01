@@ -227,7 +227,7 @@ pub(super) fn has_band(old: Side, new: Side) -> bool {
 pub(super) fn band_ticks(old: Side, new: Side, reach: Option<&Reach>) -> Vec<Tick> {
     let values = old.w.trace(old.id).changes().iter().map(|(t, _)| *t);
     let tolerance = new.decl().tolerance.changes().iter().map(|(t, _)| *t);
-    let points = reach.into_iter().flat_map(Reach::ticks);
+    let points = reach.into_iter().flat_map(|reach| reach.ticks(old.id));
     let mut ticks: Vec<Tick> = values.chain(tolerance).chain(points).collect();
     ticks.sort_unstable();
     ticks.dedup();

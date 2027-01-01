@@ -8,6 +8,9 @@
 //! wavesnap counts time in ticks. A [tick](Tick) is the smallest step of your system, such as a cycle of a PLC. A
 //! [`Timebase`] says how long it takes, so that pictures can show ms or s.
 //!
+//! A measurement has time stamps instead. With [`Recorder::at`], wavesnap works out the values at even ticks from them. Only
+//! the time since the first one counts, so the clock can start anywhere.
+//!
 //! # Signals
 //!
 //! A signal has one value at each tick. It keeps this value until it gets another one. Each signal has a name and a
@@ -29,12 +32,17 @@
 //! a struct, [`sample!`] reads them. Otherwise, declare each signal, for example with [`Recorder::bool`], and
 //! [`set`](Recorder::set) it.
 //!
+//! The data can also come from somewhere else, such as a file with a measurement. [`Recorder::sample_rows`] records it row by
+//! row, and wavesnap doesn't need to know the format.
+//!
 //! # Comparing
 //!
 //! Two recordings are the same if all values are the same at each tick. If something happens one tick later, they differ.
-//! [`diff()`] lists all rules. You can loosen them in two ways:
+//! [`diff()`] lists all rules. You can loosen them in three ways:
 //!
 //! - **With a [tolerance](Recorder::tolerance)**, a number may differ a little. This is for measured and calculated values.
+//! - **With a [tolerance of the time](Recorder::time_tolerance)**, everything may happen a little earlier or later. This is for
+//!   measurements.
 //! - **Over another signal than the time.** A press has to have the right force at the right position, no matter when it gets
 //!   there. [`Recorder::over`] compares where a signal has the same value, instead of at the same tick.
 //!

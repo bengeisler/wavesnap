@@ -35,7 +35,8 @@ use crate::value::{UNDEFINED, Value};
 /// # What doesn't count
 ///
 /// - Numbers that are within their tolerance. The tolerance of `actual` counts, because it comes from the test.
-/// - Values that are within the [tolerance along the axis](crate::Recorder::over).
+/// - Values, messages and log entries that are within the [tolerance of the time](crate::Recorder::time_tolerance), or
+///   [along the axis](crate::Recorder::over). This also applies to the end.
 /// - The order of the signals, states that never occur, and the tolerances themselves.
 /// - Everything that belongs to the [`View`](crate::View).
 ///
@@ -82,6 +83,7 @@ pub fn diff(expected: &Recording, actual: &Recording) -> Diff {
     let (expected, actual) = align_points(expected, actual);
     let (expected, actual) = (&*expected, &*actual);
     let reach = Reach::new(expected, actual);
+    let is_near = |a: Tick, b: Tick| a == b || reach.as_ref().is_some_and(|r| r.is_near(a, b));
     let old_ids = ids_by_path(expected);
     let new_ids = ids_by_path(actual);
     let limit = expected.end().min(actual.end());
@@ -154,7 +156,7 @@ pub fn diff(expected: &Recording, actual: &Recording) -> Diff {
             Pair::Gone(i) => Some(LogDiff::Missing(i)),
             Pair::New(j) => Some(LogDiff::Extra(j)),
             Pair::Both(old_at, new_at) => {
-                let moved = expected.log()[old_at].tick != actual.log()[new_at].tick;
+                let moved = !is_near(expected.log()[old_at].tick, actual.log()[new_at].tick);
                 moved.then_some(LogDiff::Moved {
                     expected: old_at,
                     actual: new_at,
@@ -162,13 +164,16 @@ pub fn diff(expected: &Recording, actual: &Recording) -> Diff {
             }
         })
         .collect();
-    if log.is_empty() && expected.log() != actual.log() {
+    let texts =
+        |w: &Recording| -> Vec<Box<str>> { w.log().iter().map(|e| e.text.clone()).collect() };
+    if log.is_empty() && texts(expected) != texts(actual) {
         notes.push(Note::LogOrder);
     }
-    let messages = messages(expected, actual);
+    let messages = messages(expected, actual, is_near);
     let order =
         |w: &Recording| -> Vec<usize> { w.messages().iter().map(|m| m.log_before).collect() };
-    let same_log = expected.log() == actual.log();
+    // Within a tolerance, they can change their places.
+    let same_log = reach.is_none() && expected.log() == actual.log();
     if same_log && messages.is_empty() && order(expected) != order(actual) {
         notes.push(Note::EventOrder);
     }
@@ -176,7 +181,9 @@ pub fn diff(expected: &Recording, actual: &Recording) -> Diff {
         signals,
         messages,
         fields: declared(expected.fields(), actual.fields()),
-        end: (expected.end() != actual.end()).then_some((expected.end(), actual.end())),
+        end: Some((expected.end(), actual.end())).filter(|(a, b)| {
+            a != b && !reach.as_ref().is_some_and(|reach| reach.ends_near(actual))
+        }),
         log,
         notes,
     }
@@ -226,7 +233,11 @@ fn declaration(
 }
 
 /// The messages that differ.
-fn messages(expected: &Recording, actual: &Recording) -> Vec<MessageDiff> {
+fn messages(
+    expected: &Recording,
+    actual: &Recording,
+    is_near: impl Fn(Tick, Tick) -> bool,
+) -> Vec<MessageDiff> {
     type Fields<'a> = Vec<(&'a SignalDecl, &'a Value)>;
     let old_fields: Vec<Fields> = (0..expected.messages().len())
         .map(|i| expected.message_fields(i))
@@ -258,7 +269,7 @@ fn messages(expected: &Recording, actual: &Recording) -> Vec<MessageDiff> {
     let (a, b) = (expected.messages(), actual.messages());
     // What is equal at the start needs no matching.
     let same = |i: usize, j: usize| {
-        a[i].tick == b[j].tick && who(&a[i]) == who(&b[j]) && compare(i, j).0.is_empty()
+        is_near(a[i].tick, b[j].tick) && who(&a[i]) == who(&b[j]) && compare(i, j).0.is_empty()
     };
     let start = (0..a.len().min(b.len()))
         .take_while(|&i| same(i, i))
@@ -298,7 +309,7 @@ fn messages(expected: &Recording, actual: &Recording) -> Vec<MessageDiff> {
             Pair::Both(i, j) => {
                 let (expected, actual) = (i + start, j + start);
                 let fields = compare(expected, actual).0;
-                (!fields.is_empty() || a[expected].tick != b[actual].tick).then_some(
+                (!fields.is_empty() || !is_near(a[expected].tick, b[actual].tick)).then_some(
                     MessageDiff::Changed {
                         expected,
                         actual,
@@ -599,7 +610,7 @@ fn spans(
         let changes = [old_changes.get(oi), new_changes.get(ni)];
         let next = (changes.into_iter().flatten().map(|(tick, _)| *tick))
             .chain(tolerance.changes().get(ti).map(|(tick, _)| *tick))
-            .chain(reach.and_then(|(reach, _)| reach.next_change(t)))
+            .chain(reach.and_then(|(reach, id)| reach.next_change(id, t)))
             .min()
             .map_or(limit, |n| n.min(limit));
         let is_same = same_value(old_value, od, new_value, nd, allowed)

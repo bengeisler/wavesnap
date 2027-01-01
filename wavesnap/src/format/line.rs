@@ -148,6 +148,20 @@ pub(super) fn signal_line(line: &str) -> Result<SignalLine<'_>, LineError> {
     })
 }
 
+/// The ticks of `tolerance time <ticks>`; `None` if it is the tolerance of something else.
+pub(super) fn time_tolerance(line: &str) -> Result<Option<u64>, LineError> {
+    let mut c = Cursor::new(line);
+    if !c.eat("tolerance time ") {
+        return Ok(None);
+    }
+    let (ticks, _) = c.number("a number of ticks")?;
+    if c.is_eol() {
+        Ok(Some(ticks))
+    } else {
+        Err(c.expected("end of line"))
+    }
+}
+
 pub(super) fn tolerance_line(line: &str) -> Result<ToleranceLine<'_>, LineError> {
     let mut c = Cursor::new(line);
     c.expect("tolerance ", "`tolerance signal <path> <value>`")?;

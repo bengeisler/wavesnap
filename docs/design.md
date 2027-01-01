@@ -148,7 +148,15 @@ gives the points of both recordings the same numbers if they have the same posit
 about it. The tolerance of the position says how far to the left and right an accepted value may be.
 
 **Cycles are compared exactly.** If something happens one cycle later, the test fails. In control engineering, this is
-often exactly what matters.
+often exactly what matters. Two measurements are never that exact, so a test can allow a tolerance of the time. It works like
+the one of a position.
+
+**Uneven time stamps become even ones.** wavesnap works out the values after each period, in the same way as for the points of
+a press. So a measurement is a recording like any other, and nothing else has to know about time stamps. They are only used as
+distances to the first one. So the date isn't in the file, and two clocks don't have to agree.
+
+**wavesnap doesn't read other formats.** It takes an iterator of rows and a function that records one of them. Names and units
+are different in every project, so a reader for CSV files couldn't know them anyway.
 
 **Messages are compared like the lines of a text.** wavesnap matches those with the same participants and name, so that as many as
 possible are equal. Log entries are matched by their text. So an entry that comes later has moved, instead of being gone and

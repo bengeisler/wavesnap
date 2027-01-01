@@ -36,6 +36,26 @@ pub fn checks_less(old: &Recording, new: &Recording) -> Vec<String> {
     let labels = TimeLabels::of(old, new);
     let differs = diff(old, &as_strict_as(old, new));
     let mut lines = Vec::new();
+    let hidden_by_axis = || -> String {
+        // It decides what the signals are compared with.
+        let passes = diff(old, new);
+        let hidden: Vec<&str> = (differs.signals.iter())
+            .filter(|signal| !passes.signals.iter().any(|s| s.path == signal.path))
+            .map(|signal| signal.path.as_str())
+            .collect();
+        match &hidden[..] {
+            [] => String::new(),
+            paths => format!(", which hides differences of {}", paths.join(", ")),
+        }
+    };
+    if new.time_tolerance() > old.time_tolerance() {
+        let text = |w: &Recording| match w.time_tolerance() {
+            0 => "none".to_owned(),
+            ticks => format!("±{}", labels.length(ticks)),
+        };
+        let (was, is, hides) = (text(old), text(new), hidden_by_axis());
+        lines.push(format!("tolerance of the time: {was} → {is}{hides}"));
+    }
     let fields = new.fields().iter().map(|decl| (decl, true));
     for (decl, is_field) in new.signals().iter().map(|decl| (decl, false)).chain(fields) {
         let Some(before) = find(old, decl) else {
@@ -54,16 +74,7 @@ pub fn checks_less(old: &Recording, new: &Recording) -> Vec<String> {
         let (was, is) = (text(before, tick, false), text(decl, tick, true));
         let is_over = !is_field && new.over().is_some_and(|id| new.decl(id).path == decl.path);
         if is_over {
-            // It decides what the other signals are compared with.
-            let passes = diff(old, new);
-            let hidden: Vec<&str> = (differs.signals.iter())
-                .filter(|signal| !passes.signals.iter().any(|s| s.path == signal.path))
-                .map(|signal| signal.path.as_str())
-                .collect();
-            let hides = match &hidden[..] {
-                [] => String::new(),
-                paths => format!(", which hides differences of {}", paths.join(", ")),
-            };
+            let hides = hidden_by_axis();
             lines.push(format!("tolerance of {path}{from}: {was} → {is}{hides}"));
             continue;
         }
@@ -104,7 +115,8 @@ pub fn checks_less(old: &Recording, new: &Recording) -> Vec<String> {
 
 /// `new`, but with tolerances that are nowhere larger than those of `old`: what fails then, failed before.
 pub(crate) fn as_strict_as(old: &Recording, new: &Recording) -> Recording {
-    new.with_tolerances(|decl| match find(old, decl) {
+    let time = new.time_tolerance().min(old.time_tolerance());
+    new.with_tolerances(time, |decl| match find(old, decl) {
         Some(before) => strictest(before, decl),
         None => decl.tolerance.clone(),
     })
@@ -112,7 +124,7 @@ pub(crate) fn as_strict_as(old: &Recording, new: &Recording) -> Recording {
 
 /// `old`, but with the tolerances of `new`.
 pub(crate) fn with_tolerances_of(old: &Recording, new: &Recording) -> Recording {
-    old.with_tolerances(|decl| {
+    old.with_tolerances(new.time_tolerance(), |decl| {
         find(new, decl).map_or_else(|| decl.tolerance.clone(), |d| d.tolerance.clone())
     })
 }

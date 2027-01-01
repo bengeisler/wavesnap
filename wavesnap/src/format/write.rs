@@ -90,6 +90,10 @@ pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::
     writeln!(out, "end {}", w.end())?;
 
     let mut first = true;
+    if w.time_tolerance() > 0 {
+        write!(out, "\ntolerance time {}\n", w.time_tolerance())?;
+        first = false;
+    }
     let signals = ids.iter().map(|&id| ("signal", w.decl(id)));
     for (what, decl) in signals.chain(fields.into_iter().map(|decl| ("field", decl))) {
         if let (Some(decimals), [(start, _), ..]) = (decl.kind.decimals(), decl.tolerance.changes())

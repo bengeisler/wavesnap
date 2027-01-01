@@ -5,11 +5,13 @@
 //! - [`every`] makes such a recording from one over time, with a point at each multiple of a distance.
 //! - [`align`] gives the same position in two recordings the same tick. All that compares or draws them together works
 //!   with ticks, and needs nothing else.
-//! - [`Reach`] is the tolerance of the position: which accepted values are close enough to a point.
+//! - [`Reach`] is the tolerance along the axis: which accepted values are close enough to a point, or to a time.
+//! - [`even`] works out the values at even times from those at uneven ones.
 
 use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::builder::RecordingBuilder;
 use super::{Event, LogEntry, Message, Recording, Trace};
@@ -394,6 +396,7 @@ impl<'a> Placed<'a> {
         let recording = Recording {
             timebase: w.timebase,
             over: w.over.clone(),
+            time_tolerance: w.time_tolerance,
             end: w
                 .end
                 .0
@@ -431,120 +434,175 @@ fn between(a: i64, b: i64, part: i128, whole: i128) -> Option<i64> {
     i64::try_from(a + rounded * way.signum()).ok()
 }
 
-/// Which accepted values are within the tolerance of the position.
+/// Which accepted values are within the tolerance along the axis: that of the position, or that of the time.
 pub(crate) struct Reach<'a> {
     old: &'a Recording,
-    points: Vec<Point>,
-    tolerance: &'a Tolerance,
-    scale: i128,
+    along: Along<'a>,
+}
+
+enum Along<'a> {
+    Signal {
+        points: Vec<Point>,
+        tolerance: &'a Tolerance,
+        scale: i128,
+    },
+    /// So many ticks.
+    Time(u64),
+}
+
+/// The accepted values within reach of a tick, and how far it goes on from the first and the last one: for a part of the
+/// way to the value at another tick.
+struct Window {
+    ticks: Range<Tick>,
+    edges: [Option<(Tick, i128, i128)>; 2],
 }
 
 impl<'a> Reach<'a> {
-    /// `None` if the position has no tolerance, or for recordings over time.
+    /// `None` if there is no such tolerance.
     pub(crate) fn new(old: &'a Recording, new: &'a Recording) -> Option<Self> {
+        if let Some(ticks @ 1..) = old.over.is_none().then_some(new.time_tolerance) {
+            let along = Along::Time(ticks);
+            return Some(Self { old, along });
+        }
         let (id, _, decl) = common(old, new)?;
         if decl.tolerance.is_zero() {
             return None;
         }
         let prec = decimals(old.decl(id)).max(decimals(decl));
-        Some(Self {
-            old,
+        let along = Along::Signal {
             points: points(old, id, prec),
             tolerance: &decl.tolerance,
             scale: 10_i128.pow(u32::from(prec - decimals(decl))),
-        })
+        };
+        Some(Self { old, along })
     }
 
-    fn index(&self, tick: Tick) -> Option<usize> {
-        let after = self.points.partition_point(|p| p.ticks.start <= tick);
-        after.checked_sub(1)
+    /// The ticks at which something else of the signal `id` may be within reach.
+    pub(crate) fn ticks(&self, id: SignalId) -> Vec<Tick> {
+        match &self.along {
+            Along::Signal {
+                points, tolerance, ..
+            } => (points.iter().map(|p| p.ticks.start))
+                .chain(tolerance.changes().iter().map(|(t, _)| *t))
+                .collect(),
+            Along::Time(reach) => (self.old.trace(id).changes().iter())
+                .flat_map(|(Tick(t), _)| [t.saturating_sub(*reach), t.saturating_add(*reach)])
+                .map(Tick)
+                .collect(),
+        }
     }
 
-    /// The next tick at which something else may be within reach.
-    pub(crate) fn next_change(&self, tick: Tick) -> Option<Tick> {
-        let tolerance = self.tolerance.changes().iter().map(|(t, _)| *t);
-        let points = self.index(tick).map_or(0, |i| i + 1);
-        (tolerance.filter(|t| *t > tick))
-            .chain(self.points.get(points).map(|p| p.ticks.start))
-            .min()
-    }
-
-    /// The ticks at which something else may be within reach.
-    pub(crate) fn ticks(&self) -> impl Iterator<Item = Tick> {
-        let tolerance = self.tolerance.changes().iter().map(|(t, _)| *t);
-        self.points.iter().map(|p| p.ticks.start).chain(tolerance)
-    }
-
-    /// The points within reach of `tick`, and how far it goes on from the first and the last one: to another point, for a
-    /// part of the way.
-    #[allow(clippy::type_complexity, reason = "used once")]
-    fn window(&self, tick: Tick) -> Option<(Range<usize>, [Option<(usize, i128, i128)>; 2])> {
-        let i = self.index(tick)?;
-        let center = self.points[i].position?;
-        let reach = i128::from(self.tolerance.at(tick)) * self.scale;
-        let mut window = i..i + 1;
-        let mut edges = [None, None];
-        for (side, edge) in edges.iter_mut().enumerate() {
-            let mut at = i;
-            let mut direction = 0;
-            loop {
-                let next = if side == 0 {
-                    at.checked_sub(1)
-                } else {
-                    Some(at + 1)
+    /// The next of these [`ticks`](Self::ticks).
+    pub(crate) fn next_change(&self, id: SignalId, tick: Tick) -> Option<Tick> {
+        match &self.along {
+            Along::Signal {
+                points, tolerance, ..
+            } => {
+                let next = points.partition_point(|p| p.ticks.start <= tick);
+                let tolerance = tolerance.changes().iter().map(|(t, _)| *t);
+                (tolerance.filter(|t| *t > tick))
+                    .chain(points.get(next).map(|p| p.ticks.start))
+                    .min()
+            }
+            Along::Time(reach) => {
+                let changes = self.old.trace(id).changes();
+                let first = |is_before: &dyn Fn(u64) -> bool| {
+                    let i = changes.partition_point(|(t, _)| is_before(t.0));
+                    changes.get(i).map(|(t, _)| t.0)
                 };
-                let here = self.points[at]
-                    .position
-                    .expect("only points with a position");
-                let Some((next, there)) =
-                    next.and_then(|n| Some((n, self.points.get(n)?.position?)))
-                else {
-                    break;
-                };
-                let step = there.cmp(&here) as i32;
-                // Here it turns around: what comes then is another part of the way.
-                if direction != 0 && step != direction {
-                    break;
-                }
-                direction = step;
-                let apart = |x: i128, y: i128| x.saturating_sub(y).saturating_abs();
-                if apart(there, center) > reach {
-                    let rest = reach - apart(here, center);
-                    *edge = (rest > 0).then_some((next, rest, apart(there, here)));
-                    break;
-                }
-                at = next;
-                window = window.start.min(at)..window.end.max(at + 1);
+                // When a change comes within reach, and when the value before it is out of it.
+                let comes = first(&|t| t.saturating_sub(*reach) <= tick.0)
+                    .map(|t| t.saturating_sub(*reach));
+                let goes = first(&|t| t.saturating_add(*reach) <= tick.0)
+                    .map(|t| t.saturating_add(*reach));
+                let next = [comes, goes].into_iter().flatten().filter(|t| *t > tick.0);
+                next.min().map(Tick)
             }
         }
-        Some((window, edges))
+    }
+
+    /// Whether something at one tick may be at the other one as well.
+    pub(crate) fn is_near(&self, old: Tick, new: Tick) -> bool {
+        old == new
+            || self
+                .window(new)
+                .is_some_and(|window| window.ticks.contains(&old))
+    }
+
+    /// Whether the recordings end close enough to each other.
+    pub(crate) fn ends_near(&self, new: &Recording) -> bool {
+        let (own, other) = (self.old.end(), new.end());
+        match &self.along {
+            _ if own == other => true,
+            Along::Time(reach) => own.0.abs_diff(other.0) <= *reach,
+            Along::Signal {
+                tolerance, scale, ..
+            } => {
+                let last = |w: &Recording| {
+                    let (id, end) = (w.over()?, Tick(w.end().0.checked_sub(1)?));
+                    let prec = decimals(w.decl(id));
+                    Some((units(w.value_at(id, end))?, prec, end))
+                };
+                let (Some((x, px, _)), Some((y, py, end))) = (last(self.old), last(new)) else {
+                    return false;
+                };
+                let p = px.max(py);
+                let scaled = |x: i128, prec| x.saturating_mul(10_i128.pow(u32::from(p - prec)));
+                let apart = scaled(x, px).saturating_sub(scaled(y, py)).saturating_abs();
+                apart <= i128::from(tolerance.at(end)) * scale
+            }
+        }
+    }
+
+    fn window(&self, tick: Tick) -> Option<Window> {
+        match &self.along {
+            Along::Time(reach) => {
+                let end = tick.0.saturating_add(*reach).saturating_add(1);
+                let ticks = Tick(tick.0.saturating_sub(*reach))..Tick(end).min(self.old.end());
+                let edges = [None, None];
+                (ticks.start < ticks.end).then_some(Window { ticks, edges })
+            }
+            Along::Signal {
+                points,
+                tolerance,
+                scale,
+            } => {
+                let reach = i128::from(tolerance.at(tick)) * scale;
+                let (window, edges) = window_of(points, tick, reach)?;
+                let ticks = |i: usize| &points[i].ticks;
+                // The last tick of the point before, or the first one of the next.
+                let edge = |(i, part, whole): (usize, i128, i128)| {
+                    let is_before = i < window.start;
+                    let tick = if is_before {
+                        Tick(ticks(i).end.0 - 1)
+                    } else {
+                        ticks(i).start
+                    };
+                    (tick, part, whole)
+                };
+                Some(Window {
+                    ticks: ticks(window.start).start..ticks(window.end - 1).end,
+                    edges: edges.map(|e| e.map(edge)),
+                })
+            }
+        }
     }
 
     /// The lowest and highest accepted value of a real signal within reach of `tick`. Between two points, values change
     /// steadily.
     pub(crate) fn extent(&self, id: SignalId, tick: Tick) -> Option<[i128; 2]> {
-        let (window, edges) = self.window(tick)?;
+        let Window { ticks, edges } = self.window(tick)?;
         let trace = self.old.trace(id);
         let real = |value: &Value| match value {
             Value::Real(units) => Some(i128::from(*units)),
             _ => None,
         };
-        let mut values: Vec<i128> = self.values(id, &window).filter_map(real).collect();
-        for (edge, from) in edges.into_iter().zip([window.start, window.end - 1]) {
+        let mut values: Vec<i128> = self.values(id, &ticks).filter_map(real).collect();
+        for (edge, from) in (edges.into_iter()).zip([ticks.start, Tick(ticks.end.0 - 1)]) {
             let Some((to, part, whole)) = edge else {
                 continue;
             };
-            // The last value before the next point, or the first one of it.
-            let value = |i: usize, is_last: bool| {
-                let ticks = &self.points[i].ticks;
-                let tick = if is_last {
-                    Tick(ticks.end.0 - 1)
-                } else {
-                    ticks.start
-                };
-                real(trace.value_at(tick))
-            };
-            if let (Some(a), Some(b)) = (value(from, from < to), value(to, to < from)) {
+            if let (Some(a), Some(b)) = (real(trace.value_at(from)), real(trace.value_at(to))) {
                 // Of very large numbers, the whole way.
                 match (b - a).checked_mul(part) {
                     Some(way) => {
@@ -557,20 +615,12 @@ impl<'a> Reach<'a> {
         Some([*values.iter().min()?, *values.iter().max()?])
     }
 
-    fn values<'b>(
-        &'b self,
-        id: SignalId,
-        window: &Range<usize>,
-    ) -> impl Iterator<Item = &'b Value> {
+    fn values<'b>(&'b self, id: SignalId, ticks: &Range<Tick>) -> impl Iterator<Item = &'b Value> {
         let trace = self.old.trace(id);
-        let (from, to) = (
-            self.points[window.start].ticks.start,
-            self.points[window.end - 1].ticks.end,
-        );
         let changes = trace.changes();
-        let first = changes.partition_point(|(t, _)| *t <= from);
-        let last = changes.partition_point(|(t, _)| *t < to);
-        [trace.value_at(from)]
+        let first = changes.partition_point(|(t, _)| *t <= ticks.start);
+        let last = changes.partition_point(|(t, _)| *t < ticks.end);
+        [trace.value_at(ticks.start)]
             .into_iter()
             .chain(changes[first..last.max(first)].iter().map(|(_, v)| v))
     }
@@ -578,12 +628,57 @@ impl<'a> Reach<'a> {
     /// Whether an accepted value within reach of `tick` is what `is_it` looks for.
     pub(crate) fn any(&self, id: SignalId, tick: Tick, is_it: impl Fn(&Value) -> bool) -> bool {
         match self.window(tick) {
-            Some((window, _)) => self.values(id, &window).any(is_it),
+            Some(window) => self.values(id, &window.ticks).any(is_it),
             None => is_it(self.old.value_at(id, tick)),
         }
     }
 }
 
+/// The points at most `reach` from the one at `tick`, on the way there or on the way back, and how far it goes on from the
+/// first and the last one: to another point, for a part of the way.
+#[allow(clippy::type_complexity, reason = "used once")]
+fn window_of(
+    points: &[Point],
+    tick: Tick,
+    reach: i128,
+) -> Option<(Range<usize>, [Option<(usize, i128, i128)>; 2])> {
+    let i = points
+        .partition_point(|p| p.ticks.start <= tick)
+        .checked_sub(1)?;
+    let center = points[i].position?;
+    let mut window = i..i + 1;
+    let mut edges = [None, None];
+    for (side, edge) in edges.iter_mut().enumerate() {
+        let mut at = i;
+        let mut direction = 0;
+        loop {
+            let next = if side == 0 {
+                at.checked_sub(1)
+            } else {
+                Some(at + 1)
+            };
+            let here = points[at].position.expect("only points with a position");
+            let Some((next, there)) = next.and_then(|n| Some((n, points.get(n)?.position?))) else {
+                break;
+            };
+            let step = there.cmp(&here) as i32;
+            // Here it turns around: what comes then is another part of the way.
+            if direction != 0 && step != direction {
+                break;
+            }
+            direction = step;
+            let apart = |x: i128, y: i128| x.saturating_sub(y).saturating_abs();
+            if apart(there, center) > reach {
+                let rest = reach - apart(here, center);
+                *edge = (rest > 0).then_some((next, rest, apart(there, here)));
+                break;
+            }
+            at = next;
+            window = window.start.min(at)..window.end.max(at + 1);
+        }
+    }
+    Some((window, edges))
+}
 /// The values of `w` at each multiple of `step` of the signal `over`, in the order in which it passes them. `step` is in
 /// units of its last decimal. `exact` has its values before they were rounded, if they are known.
 ///
@@ -600,8 +695,42 @@ pub(crate) fn every(
         let step = decl.format_value(&number(&decl.kind, step.into()));
         return Err(format!("`{}` is never at a multiple of {step}", decl.path));
     }
+    resampled(w, &passed, Some((over, step)), Timebase::ticks())
+}
+
+/// The values of `w` after each period of `timebase`, if its ticks are at these `times`, counted from the first one.
+///
+/// Between two ticks, reals change steadily. Everything else stays as it is until the next tick.
+pub(crate) fn even(
+    w: &Recording,
+    times: &[Duration],
+    period: Duration,
+) -> Result<Recording, String> {
+    let start = times.first().copied().unwrap_or_default();
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "a float has enough digits for years in ns"
+    )]
+    let periods = |time: Duration| {
+        let multiple = time.saturating_sub(start).as_nanos() as f64 / period.as_nanos() as f64;
+        snapped(multiple)
+    };
+    let positions: Vec<(Tick, Option<f64>)> = (0..)
+        .map(Tick)
+        .zip(times.iter().map(|t| Some(periods(*t))))
+        .collect();
+    resampled(w, &passed(&positions)?, None, w.timebase())
+}
+
+/// What `w` has where it has `passed`. A signal over which it is recorded comes with the distance of its points.
+fn resampled(
+    w: &Recording,
+    passed: &[Passed],
+    over: Option<(SignalId, i64)>,
+    timebase: Timebase,
+) -> Result<Recording, String> {
     let text = |e: super::builder::BuildError| e.to_string();
-    let mut b = RecordingBuilder::new(Timebase::ticks());
+    let mut b = RecordingBuilder::new(timebase);
     let mut ids = Vec::new();
     for decl in w.signals() {
         let mut decl = decl.clone();
@@ -619,9 +748,13 @@ pub(crate) fn every(
             point.tick
         };
         for (id, old_id) in ids.iter().copied().zip(w.ids()) {
+            let step = over
+                .filter(|(over, _)| *over == old_id)
+                .map(|(_, step)| step);
             let value = match (w.value_at(old_id, held), w.value_at(old_id, point.tick)) {
-                _ if old_id == over => {
-                    number(&decl.kind, i128::from(point.multiple) * i128::from(step))
+                _ if step.is_some() => {
+                    let units = i128::from(point.multiple) * i128::from(step.unwrap_or(0));
+                    number(&w.decl(old_id).kind, units)
                 }
                 (Value::Real(a), Value::Real(b)) if point.part < 1.0 => {
                     Value::Real(part_of(*a, *b, point.part))
@@ -645,7 +778,11 @@ pub(crate) fn every(
     if let Some(fields) = w.fields_recording() {
         b.set_fields(fields.clone());
     }
-    b.set_over(decl.path.clone());
+    if let Some((over, _)) = over {
+        b.set_over(w.decl(over).path.clone());
+    } else {
+        b.set_time_tolerance(w.time_tolerance);
+    }
     b.finish(Tick(passed.len() as u64)).map_err(text)
 }
 
@@ -671,16 +808,7 @@ fn positions(
 ) -> Vec<(Tick, Option<f64>)> {
     let changes = w.trace(over).changes();
     let scale = 10_f64.powi(i32::from(decimals(w.decl(over))));
-    let multiple = |x: f64| {
-        let multiple = x / step as f64;
-        // So a sum like 0.1 + 0.2 isn't next to what it should be.
-        let whole = multiple.round();
-        if (multiple - whole).abs() < 1e-6 {
-            whole
-        } else {
-            multiple
-        }
-    };
+    let multiple = |x: f64| snapped(x / step as f64);
     if exact.is_empty() {
         return (changes.iter())
             .map(|(tick, value)| (*tick, units(value).map(|x| multiple(x as f64))))
@@ -697,6 +825,12 @@ fn positions(
     positions.sort_by_key(|(tick, _)| *tick);
     positions.dedup_by(|next, before| next.1 == before.1);
     positions
+}
+
+/// So a sum like 0.1 + 0.2 isn't next to the whole number that it should be.
+fn snapped(x: f64) -> f64 {
+    let whole = x.round();
+    if (x - whole).abs() < 1e-6 { whole } else { x }
 }
 
 /// A multiple that the position passes.
@@ -768,6 +902,11 @@ impl RecordingBuilder {
     /// Says over which signal it is recorded.
     pub(crate) fn set_over(&mut self, path: SignalPath) {
         self.over = Some(path);
+    }
+
+    /// Says by how many ticks something may be earlier or later.
+    pub(crate) fn set_time_tolerance(&mut self, ticks: u64) {
+        self.time_tolerance = ticks;
     }
 }
 
@@ -1035,6 +1174,103 @@ mod tests {
         );
     }
 
+    const MS: Duration = Duration::from_millis(1);
+
+    /// A ramp of 1 per ms, and where it is above 10.
+    fn ramp(
+        times: impl IntoIterator<Item = u32>,
+        period: u32,
+        late: u32,
+        tolerance: u32,
+    ) -> Recording {
+        let mut rec = Recorder::new(Timebase::cycles(MS * period));
+        rec.time_tolerance(MS * tolerance);
+        let (y, on) = (rec.real("y", 1), rec.bool("on"));
+        for time in times {
+            rec.at(MS * (1000 + time));
+            let now = f64::from(time.saturating_sub(late));
+            rec.set(y, now);
+            rec.set(on, now >= 10.0);
+        }
+        rec.finish()
+    }
+
+    #[test]
+    fn uneven_times() {
+        let even = ramp(0..=40, 2, 0, 0);
+        assert_eq!(even.end(), Tick(21));
+        assert_eq!(
+            values(&even, "y"),
+            some(&(0..=20).map(|i| 20 * i).collect::<Vec<_>>())
+        );
+        // States are known at the time stamps only, and then hold.
+        let uneven = ramp([0, 3, 4, 9, 10, 17, 31, 40], 2, 0, 0);
+        assert_eq!(uneven, even);
+        // What doesn't fill a whole period isn't recorded.
+        assert_eq!(ramp([0, 3, 7], 2, 0, 0).end(), Tick(4));
+        assert_eq!(ramp([5], 2, 0, 0).end(), Tick(1));
+    }
+
+    #[test]
+    fn a_tolerance_of_the_time() {
+        let differs = |late: u32, tolerance: u32| {
+            let d = diff(&ramp(0..=40, 1, 0, 0), &ramp(0..=40, 1, late, tolerance));
+            !d.is_empty()
+        };
+        assert!(!differs(0, 0) && differs(1, 0));
+        assert!(!differs(3, 3) && differs(3, 2));
+        let w = ramp(0..=4, 1, 0, 2);
+        let text = Snapshot::new(w.clone()).to_string();
+        assert!(text.ends_with("end @5\n\ntolerance time 2\n"), "{text}");
+        assert_eq!(
+            text.parse::<Snapshot>().unwrap().recording.time_tolerance(),
+            2
+        );
+    }
+
+    /// Found by a random recording: the value before a change is out of reach as soon as the change is as long ago as the
+    /// tolerance.
+    #[test]
+    fn when_a_value_is_out_of_reach() {
+        let record = |values: &[u8]| {
+            let mut rec = Recorder::new(Timebase::cycles(MS));
+            rec.time_tolerance(MS);
+            let n = rec.int::<u8>("n");
+            for (t, value) in (0..).zip(values) {
+                rec.tick(t);
+                rec.set(n, *value);
+            }
+            rec.finish()
+        };
+        let d = diff(&record(&[1, 1, 2, 2, 2]), &record(&[1, 1, 1, 1, 1]));
+        let Change::Changed { spans, .. } = &d.signals[0].change else {
+            panic!()
+        };
+        assert_eq!(*spans, [Tick(3)..Tick(5)]);
+    }
+
+    /// Messages, log entries and the end.
+    #[test]
+    fn the_tolerance_of_the_time_is_for_everything() {
+        let record = |by: u64, tolerance: u32| {
+            let mut rec = Recorder::new(Timebase::cycles(MS));
+            rec.time_tolerance(MS * tolerance);
+            rec.tick(3 + by);
+            rec.message("a", "b", "go");
+            rec.tick(5 + by);
+            rec.log("gone");
+            rec.tick(9 + by);
+            rec.finish()
+        };
+        assert!(diff(&record(0, 0), &record(2, 2)).is_empty());
+        assert!(diff(&record(2, 0), &record(0, 2)).is_empty());
+        let d = diff(&record(0, 0), &record(2, 1));
+        assert_eq!(
+            (d.messages.len(), d.log.len(), d.end.is_some()),
+            (1, 1, true)
+        );
+    }
+
     fn panics(f: impl FnOnce() + std::panic::UnwindSafe) -> String {
         let error = std::panic::catch_unwind(f).unwrap_err();
         *error.downcast::<String>().unwrap()
@@ -1042,6 +1278,7 @@ mod tests {
 
     #[test]
     fn what_cannot_be() {
+        type Case = (fn(&mut Recorder), &'static str);
         let record = |over: &'static str, step: f64| {
             move || {
                 let mut rec = Recorder::new(Timebase::ticks());
@@ -1075,6 +1312,41 @@ mod tests {
         ];
         for (f, text) in texts {
             assert_eq!(panics(f), format!("wavesnap: {text}"));
+        }
+        let times = |f: fn(&mut Recorder)| {
+            move || {
+                let mut rec = Recorder::new(Timebase::cycles(MS * 2));
+                rec.at(MS * 5);
+                f(&mut rec);
+                let _ = rec.finish();
+            }
+        };
+        let texts: [Case; 5] = [
+            (|rec| rec.tick(1), "use either `tick` or `at`, not both"),
+            (
+                |rec| rec.at(MS * 4),
+                "time can't go backwards: from 5ms to 4ms",
+            ),
+            (
+                |rec| rec.time_tolerance(MS),
+                "the tolerance of the time, 1ms, isn't a multiple of 2ms",
+            ),
+            (
+                |rec| {
+                    rec.over("x");
+                },
+                "recorded at times, so `x` needs a distance between its points: use `every`",
+            ),
+            (
+                |rec| {
+                    rec.over("x");
+                    rec.time_tolerance(MS * 2);
+                },
+                "recorded over `x`, so there is no time: give `x` a tolerance instead",
+            ),
+        ];
+        for (f, text) in texts {
+            assert_eq!(panics(times(f)), format!("wavesnap: {text}"));
         }
         let late = || {
             let mut rec = Recorder::new(Timebase::ticks());
@@ -1207,6 +1479,42 @@ mod tests {
                     prop_assert!(!picture.is_empty());
                 }
             }
+        }
+
+        /// The same for the time, tick by tick.
+        #[test]
+        fn what_is_within_reach_of_the_time(
+            ys in prop::collection::vec((-9..9_i64, 0..3_u8), 1..14),
+            others in prop::collection::vec((-9..9_i64, 0..3_u8), 1..14),
+            reach in 0..5_u32,
+            tolerance in 0..4_i64,
+        ) {
+            let record = |points: &[(i64, u8)], reach: u32, tolerance: i64| {
+                let mut rec = Recorder::new(Timebase::cycles(MS));
+                rec.time_tolerance(MS * reach);
+                let (y, step) = (rec.real("y", 0), rec.int::<u8>("step"));
+                rec.tolerance(y, f64::from(i32::try_from(tolerance).unwrap()));
+                for (t, (value, state)) in (0..).zip(points) {
+                    rec.tick(t);
+                    rec.set(y, f64::from(i32::try_from(*value).unwrap()));
+                    rec.set(step, *state);
+                }
+                rec.finish()
+            };
+            let d = diff(&record(&ys, 0, 0), &record(&others, reach, tolerance));
+            let differs = |path: &str, t: usize| d.signals.iter().any(|s| {
+                let Change::Changed { spans, .. } = &s.change else { return false };
+                s.path.as_str() == path && spans.iter().any(|s| s.contains(&Tick(t as u64)))
+            });
+            let reach = reach as usize;
+            for t in 0..ys.len().min(others.len()) {
+                let near = &ys[t.saturating_sub(reach)..(t + reach + 1).min(ys.len())];
+                let (low, high) = (near.iter().map(|p| p.0).min().unwrap(), near.iter().map(|p| p.0).max().unwrap());
+                let (y, step) = others[t];
+                prop_assert_eq!(differs("y", t), y < low - tolerance || y > high + tolerance, "y at {}", t);
+                prop_assert_eq!(differs("step", t), !near.iter().any(|p| p.1 == step), "step at {}", t);
+            }
+            prop_assert_eq!(d.end.is_some(), ys.len().abs_diff(others.len()) > reach);
         }
 
         /// A value fits if the accepted curve has one close enough, anywhere within reach. Here, one looks for it in small
