@@ -1,0 +1,225 @@
+---
+version: 1
+source: examples/cia402/tests/ch05_modes.rs:155
+time-unit: cycle
+period: 1ms
+---
+signal drive.mode enum
+signal drive.position real prec=1 unit=mm
+signal drive.velocity real prec=0 unit=mm/s
+signal plc.mode enum
+field mode_display.0x6061 int i8
+field new_set_point.0x607A real prec=0 unit=mm
+field set_mode.0x6060 int i8
+field set_point_ack.0x6041 int u16
+
+@0
+  drive.mode=Homing
+  drive.position=0.0
+  drive.velocity=0
+  plc.mode=Homing
+@3
+  drive.velocity=-1
+@5
+  drive.velocity=-3
+@6
+  drive.velocity=-4
+@7
+  drive.velocity=-6
+@8
+  drive.velocity=-8
+@9
+  drive.velocity=-10
+@10
+  drive.velocity=-12
+@11
+  drive.position=-0.1
+  drive.velocity=-14
+@12
+  drive.velocity=-16
+@13
+  drive.velocity=-19
+@14
+  drive.velocity=-21
+@15
+  drive.velocity=-23
+@16
+  drive.position=-0.2
+  drive.velocity=-26
+@17
+  drive.velocity=-28
+@18
+  drive.velocity=-30
+  plc.mode=ProfilePosition
+  plc -> drive: set_mode 0x6060=1
+@19
+  drive.position=-0.3
+  drive.velocity=-31
+@20
+  drive.velocity=-32
+@21
+  drive.velocity=-31
+@22
+  drive.velocity=-30
+@23
+  drive.position=-0.4
+  drive.velocity=-29
+@24
+  drive.velocity=-28
+@25
+  drive.velocity=-26
+@26
+  drive.position=-0.5
+  drive.velocity=-24
+@27
+  drive.velocity=-21
+@28
+  drive.velocity=-19
+@29
+  drive.velocity=-17
+@30
+  drive.velocity=-14
+@31
+  drive.velocity=-12
+@32
+  drive.velocity=-9
+@33
+  drive.position=-0.6
+  drive.velocity=-7
+@34
+  drive.velocity=-4
+@35
+  drive.velocity=-2
+@36
+  drive.velocity=-1
+@37
+  drive.velocity=0
+@38
+  drive.velocity=1
+@39
+  drive.velocity=0
+@40
+  drive.velocity=-1
+@41
+  drive.mode=ProfilePosition
+  drive.velocity=0
+  drive -> plc: mode_display 0x6061=1
+@42
+  plc -> drive: new_set_point 0x607A=40
+@43
+  drive -> plc: set_point_ack 0x6041=4663
+@44
+  drive.velocity=1
+@45
+  drive.velocity=3
+@46
+  drive.velocity=4
+@47
+  drive.position=-0.5
+  drive.velocity=6
+@48
+  drive.velocity=8
+@49
+  drive.velocity=10
+@50
+  drive.velocity=12
+@51
+  drive.velocity=14
+@52
+  drive.velocity=16
+@53
+  drive.velocity=19
+@54
+  drive.position=-0.4
+  drive.velocity=21
+@55
+  drive.velocity=23
+@56
+  drive.velocity=26
+@57
+  drive.velocity=28
+@58
+  drive.position=-0.3
+  drive.velocity=30
+@59
+  drive.velocity=32
+@60
+  drive.velocity=35
+@61
+  drive.position=-0.2
+  drive.velocity=37
+@62
+  drive.velocity=39
+@63
+  drive.velocity=41
+@64
+  drive.position=-0.1
+  drive.velocity=43
+@65
+  drive.velocity=46
+@66
+  drive.position=0.0
+  drive.velocity=48
+@67
+  drive.velocity=50
+@68
+  drive.position=0.1
+  drive.velocity=52
+@69
+  drive.velocity=54
+@70
+  drive.position=0.2
+  drive.velocity=56
+@71
+  drive.position=0.3
+  drive.velocity=58
+@72
+  drive.velocity=60
+@73
+  drive.position=0.4
+  drive.velocity=62
+@74
+  drive.velocity=64
+@75
+  drive.position=0.5
+  drive.velocity=66
+@76
+  drive.position=0.6
+  drive.velocity=68
+@77
+  drive.velocity=71
+@78
+  drive.position=0.7
+  drive.velocity=73
+@79
+  drive.position=0.8
+  drive.velocity=75
+@80
+  drive.position=0.9
+  drive.velocity=77
+@81
+  drive.velocity=79
+@82
+  drive.position=1.0
+  drive.velocity=81
+@83
+  drive.position=1.1
+  drive.velocity=83
+@84
+  drive.position=1.2
+  drive.velocity=85
+@85
+  drive.position=1.3
+  drive.velocity=87
+@86
+  drive.position=1.4
+  drive.velocity=89
+@87
+  drive.position=1.5
+  drive.velocity=91
+@88
+  drive.position=1.6
+  drive.velocity=93
+@89
+  drive.velocity=95
+end @90

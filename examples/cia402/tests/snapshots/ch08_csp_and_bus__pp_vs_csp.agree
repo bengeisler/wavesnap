@@ -1,0 +1,18 @@
+---
+version: 1
+source: examples/cia402/tests/ch08_csp_and_bus.rs:107
+time-unit: cycle
+period: 1ms
+expected: pp
+actual: csp
+---
+signal position real prec=2 unit=mm
+signal torque real prec=1 unit=%
+signal velocity real prec=1 unit=mm/s
+
+end @580
+
+tolerance time 3
+tolerance signal position 1.50
+tolerance signal torque 5.0
+tolerance signal velocity 12.0 2%

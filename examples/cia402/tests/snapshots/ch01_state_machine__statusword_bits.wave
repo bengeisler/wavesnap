@@ -1,0 +1,37 @@
+---
+version: 1
+source: examples/cia402/tests/ch01_state_machine.rs:86
+time-unit: cycle
+period: 1ms
+---
+signal drive.brake_opens bool
+signal drive.state enum
+signal drive.statusword int u16
+signal plc.controlword int u16
+
+@0
+  drive.brake_opens=0
+  drive.state=NotReadyToSwitchOn
+  drive.statusword=528
+  plc.controlword=0
+@19
+  drive.state=SwitchOnDisabled
+  drive.statusword=592
+@20
+  plc.controlword=6
+@21
+  drive.state=ReadyToSwitchOn
+  drive.statusword=561
+@22
+  plc.controlword=7
+@31
+  drive.state=SwitchedOn
+  drive.statusword=563
+@32
+  plc.controlword=15
+@73
+  drive.brake_opens=1
+@93
+  drive.state=OperationEnabled
+  drive.statusword=1591
+end @120

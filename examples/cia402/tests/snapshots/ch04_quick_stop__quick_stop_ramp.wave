@@ -1,0 +1,1385 @@
+---
+version: 1
+source: examples/cia402/tests/ch04_quick_stop.rs:98
+time-unit: cycle
+period: 1ms
+---
+signal brake_opens bool
+signal controlword int u16
+signal demand_velocity real prec=0 unit=mm/s
+signal position real prec=1 unit=mm
+signal state enum
+signal torque real prec=0 unit=%
+signal velocity real prec=0 unit=mm/s
+
+@0
+  brake_opens=1
+  controlword=15
+  demand_velocity=0
+  position=0.0
+  state=OperationEnabled
+  torque=30
+  velocity=0
+@5
+  controlword=31
+@6
+  demand_velocity=2
+  torque=32
+  velocity=1
+@7
+  demand_velocity=4
+  torque=33
+@8
+  demand_velocity=6
+  torque=34
+  velocity=3
+@9
+  demand_velocity=8
+  torque=35
+  velocity=4
+@10
+  demand_velocity=10
+  velocity=6
+@11
+  demand_velocity=12
+  torque=36
+  velocity=8
+@12
+  demand_velocity=14
+  velocity=10
+@13
+  demand_velocity=16
+  velocity=12
+@14
+  demand_velocity=18
+  position=0.1
+  torque=37
+  velocity=14
+@15
+  demand_velocity=20
+  velocity=16
+@16
+  demand_velocity=22
+  velocity=19
+@17
+  demand_velocity=24
+  velocity=21
+@18
+  demand_velocity=26
+  velocity=23
+@19
+  demand_velocity=28
+  position=0.2
+  velocity=26
+@20
+  controlword=15
+  demand_velocity=30
+  velocity=28
+@21
+  demand_velocity=32
+  velocity=30
+@22
+  demand_velocity=34
+  position=0.3
+  velocity=32
+@23
+  demand_velocity=36
+  velocity=35
+@24
+  demand_velocity=38
+  velocity=37
+@25
+  demand_velocity=40
+  position=0.4
+  velocity=39
+@26
+  demand_velocity=42
+  velocity=41
+@27
+  demand_velocity=44
+  velocity=43
+@28
+  demand_velocity=46
+  position=0.5
+  velocity=45
+@29
+  demand_velocity=48
+  velocity=48
+@30
+  demand_velocity=50
+  position=0.6
+  velocity=50
+@31
+  demand_velocity=52
+  torque=36
+  velocity=52
+@32
+  demand_velocity=54
+  position=0.7
+  velocity=54
+@33
+  demand_velocity=56
+  position=0.8
+  velocity=56
+@34
+  demand_velocity=58
+  velocity=58
+@35
+  demand_velocity=60
+  position=0.9
+  velocity=60
+@36
+  demand_velocity=62
+  velocity=62
+@37
+  demand_velocity=64
+  position=1.0
+  velocity=64
+@38
+  demand_velocity=66
+  position=1.1
+  velocity=66
+@39
+  demand_velocity=68
+  velocity=68
+@40
+  demand_velocity=70
+  position=1.2
+  velocity=71
+@41
+  demand_velocity=72
+  position=1.3
+  velocity=73
+@42
+  demand_velocity=74
+  position=1.4
+  velocity=75
+@43
+  demand_velocity=76
+  velocity=77
+@44
+  demand_velocity=78
+  position=1.5
+  velocity=79
+@45
+  demand_velocity=80
+  position=1.6
+  velocity=81
+@46
+  demand_velocity=82
+  position=1.7
+  velocity=83
+@47
+  demand_velocity=84
+  position=1.8
+  velocity=85
+@48
+  demand_velocity=86
+  velocity=87
+@49
+  demand_velocity=88
+  position=1.9
+  velocity=89
+@50
+  demand_velocity=90
+  position=2.0
+  velocity=91
+@51
+  demand_velocity=92
+  position=2.1
+  velocity=93
+@52
+  demand_velocity=94
+  position=2.2
+  velocity=95
+@53
+  demand_velocity=96
+  position=2.3
+  velocity=97
+@54
+  demand_velocity=98
+  position=2.4
+  velocity=99
+@55
+  demand_velocity=100
+  position=2.5
+  velocity=101
+@56
+  demand_velocity=102
+  position=2.6
+  velocity=103
+@57
+  demand_velocity=104
+  position=2.7
+  velocity=105
+@58
+  demand_velocity=106
+  position=2.8
+  velocity=107
+@59
+  demand_velocity=108
+  position=2.9
+  velocity=109
+@60
+  demand_velocity=110
+  position=3.0
+  velocity=111
+@61
+  demand_velocity=112
+  position=3.2
+  velocity=113
+@62
+  demand_velocity=114
+  position=3.3
+  velocity=115
+@63
+  demand_velocity=116
+  position=3.4
+  velocity=117
+@64
+  demand_velocity=118
+  position=3.5
+  velocity=119
+@65
+  demand_velocity=120
+  position=3.6
+  velocity=121
+@66
+  demand_velocity=122
+  position=3.7
+  velocity=123
+@67
+  demand_velocity=124
+  position=3.9
+  velocity=125
+@68
+  demand_velocity=126
+  position=4.0
+  velocity=127
+@69
+  demand_velocity=128
+  position=4.1
+  velocity=129
+@70
+  demand_velocity=130
+  position=4.3
+  velocity=131
+@71
+  demand_velocity=132
+  position=4.4
+  velocity=133
+@72
+  demand_velocity=134
+  position=4.5
+  velocity=135
+@73
+  demand_velocity=136
+  position=4.7
+  velocity=137
+@74
+  demand_velocity=138
+  position=4.8
+  velocity=139
+@75
+  demand_velocity=140
+  position=4.9
+  velocity=141
+@76
+  demand_velocity=142
+  position=5.1
+  velocity=143
+@77
+  demand_velocity=144
+  position=5.2
+  velocity=145
+@78
+  demand_velocity=146
+  position=5.4
+  velocity=147
+@79
+  demand_velocity=148
+  position=5.5
+  velocity=149
+@80
+  demand_velocity=150
+  position=5.7
+  velocity=151
+@81
+  demand_velocity=152
+  position=5.8
+  velocity=153
+@82
+  demand_velocity=154
+  position=6.0
+  velocity=155
+@83
+  demand_velocity=156
+  position=6.1
+  velocity=157
+@84
+  demand_velocity=158
+  position=6.3
+  velocity=159
+@85
+  demand_velocity=160
+  position=6.5
+  velocity=161
+@86
+  demand_velocity=162
+  position=6.6
+  velocity=163
+@87
+  demand_velocity=164
+  position=6.8
+  velocity=165
+@88
+  demand_velocity=166
+  position=7.0
+  velocity=167
+@89
+  demand_velocity=168
+  position=7.1
+  velocity=169
+@90
+  demand_velocity=170
+  position=7.3
+  velocity=171
+@91
+  demand_velocity=172
+  position=7.5
+  velocity=173
+@92
+  demand_velocity=174
+  position=7.6
+  velocity=175
+@93
+  demand_velocity=176
+  position=7.8
+  velocity=177
+@94
+  demand_velocity=178
+  position=8.0
+  velocity=179
+@95
+  demand_velocity=180
+  position=8.2
+  velocity=181
+@96
+  demand_velocity=182
+  position=8.4
+  velocity=183
+@97
+  demand_velocity=184
+  position=8.5
+  velocity=185
+@98
+  demand_velocity=186
+  position=8.7
+  velocity=187
+@99
+  demand_velocity=188
+  position=8.9
+  velocity=189
+@100
+  demand_velocity=190
+  position=9.1
+  velocity=191
+@101
+  demand_velocity=192
+  position=9.3
+  velocity=193
+@102
+  demand_velocity=194
+  position=9.5
+  velocity=195
+@103
+  demand_velocity=196
+  position=9.7
+  velocity=197
+@104
+  demand_velocity=198
+  position=9.9
+  velocity=199
+@105
+  demand_velocity=200
+  position=10.1
+  velocity=201
+@106
+  demand_velocity=202
+  position=10.3
+  velocity=203
+@107
+  demand_velocity=204
+  position=10.5
+  velocity=205
+@108
+  demand_velocity=206
+  position=10.7
+  velocity=207
+@109
+  demand_velocity=208
+  position=10.9
+  velocity=209
+@110
+  demand_velocity=210
+  position=11.1
+  velocity=211
+@111
+  demand_velocity=212
+  position=11.3
+  velocity=213
+@112
+  demand_velocity=214
+  position=11.6
+  velocity=215
+@113
+  demand_velocity=216
+  position=11.8
+  velocity=217
+@114
+  demand_velocity=218
+  position=12.0
+  velocity=219
+@115
+  demand_velocity=220
+  position=12.2
+  velocity=221
+@116
+  demand_velocity=222
+  position=12.4
+  velocity=223
+@117
+  demand_velocity=224
+  position=12.7
+  velocity=225
+@118
+  demand_velocity=226
+  position=12.9
+  velocity=227
+@119
+  demand_velocity=228
+  position=13.1
+  velocity=229
+@120
+  demand_velocity=230
+  position=13.3
+  velocity=231
+@121
+  demand_velocity=232
+  position=13.6
+  velocity=233
+@122
+  demand_velocity=234
+  position=13.8
+  velocity=235
+@123
+  demand_velocity=236
+  position=14.0
+  velocity=237
+@124
+  demand_velocity=238
+  position=14.3
+  velocity=239
+@125
+  demand_velocity=240
+  position=14.5
+  velocity=241
+@126
+  demand_velocity=242
+  position=14.8
+  velocity=243
+@127
+  demand_velocity=244
+  position=15.0
+  velocity=245
+@128
+  demand_velocity=246
+  position=15.3
+  velocity=247
+@129
+  demand_velocity=248
+  position=15.5
+  velocity=249
+@130
+  demand_velocity=250
+  position=15.8
+  velocity=251
+@131
+  demand_velocity=252
+  position=16.0
+  velocity=253
+@132
+  demand_velocity=254
+  position=16.3
+  velocity=255
+@133
+  demand_velocity=256
+  position=16.5
+  velocity=257
+@134
+  demand_velocity=258
+  position=16.8
+  velocity=259
+@135
+  demand_velocity=260
+  position=17.0
+  velocity=261
+@136
+  demand_velocity=262
+  position=17.3
+  velocity=263
+@137
+  demand_velocity=264
+  position=17.6
+  velocity=265
+@138
+  demand_velocity=266
+  position=17.8
+  velocity=267
+@139
+  demand_velocity=268
+  position=18.1
+  velocity=269
+@140
+  demand_velocity=270
+  position=18.4
+  velocity=271
+@141
+  demand_velocity=272
+  position=18.7
+  velocity=273
+@142
+  demand_velocity=274
+  position=18.9
+  velocity=275
+@143
+  demand_velocity=276
+  position=19.2
+  velocity=277
+@144
+  demand_velocity=278
+  position=19.5
+  velocity=279
+@145
+  demand_velocity=280
+  position=19.8
+  velocity=281
+@146
+  demand_velocity=282
+  position=20.0
+  velocity=283
+@147
+  demand_velocity=284
+  position=20.3
+  velocity=285
+@148
+  demand_velocity=286
+  position=20.6
+  velocity=287
+@149
+  demand_velocity=288
+  position=20.9
+  velocity=289
+@150
+  demand_velocity=290
+  position=21.2
+  velocity=291
+@151
+  demand_velocity=292
+  position=21.5
+  velocity=293
+@152
+  demand_velocity=294
+  position=21.8
+  velocity=295
+@153
+  demand_velocity=296
+  position=22.1
+  velocity=297
+@154
+  demand_velocity=298
+  position=22.4
+  velocity=299
+@155
+  demand_velocity=300
+  position=22.7
+  velocity=301
+@156
+  demand_velocity=302
+  position=23.0
+  velocity=303
+@157
+  demand_velocity=304
+  position=23.3
+  velocity=305
+@158
+  demand_velocity=306
+  position=23.6
+  velocity=307
+@159
+  demand_velocity=308
+  position=23.9
+  velocity=309
+@160
+  demand_velocity=310
+  position=24.2
+  velocity=311
+@161
+  demand_velocity=312
+  position=24.5
+  velocity=313
+@162
+  demand_velocity=314
+  position=24.8
+  velocity=315
+@163
+  demand_velocity=316
+  position=25.2
+  velocity=317
+@164
+  demand_velocity=318
+  position=25.5
+  velocity=319
+@165
+  demand_velocity=320
+  position=25.8
+  velocity=321
+@166
+  demand_velocity=322
+  position=26.1
+  velocity=323
+@167
+  demand_velocity=324
+  position=26.4
+  velocity=325
+@168
+  demand_velocity=326
+  position=26.8
+  velocity=327
+@169
+  demand_velocity=328
+  position=27.1
+  velocity=329
+@170
+  demand_velocity=330
+  position=27.4
+  velocity=331
+@171
+  demand_velocity=332
+  position=27.8
+  velocity=333
+@172
+  demand_velocity=334
+  position=28.1
+  velocity=335
+@173
+  demand_velocity=336
+  position=28.4
+  velocity=337
+@174
+  demand_velocity=338
+  position=28.8
+  velocity=339
+@175
+  demand_velocity=340
+  position=29.1
+  velocity=341
+@176
+  demand_velocity=342
+  position=29.5
+  velocity=343
+@177
+  demand_velocity=344
+  position=29.8
+  velocity=345
+@178
+  demand_velocity=346
+  position=30.1
+  velocity=347
+@179
+  demand_velocity=348
+  position=30.5
+  velocity=349
+@180
+  demand_velocity=350
+  position=30.8
+  velocity=351
+@181
+  demand_velocity=352
+  position=31.2
+  velocity=353
+@182
+  demand_velocity=354
+  position=31.6
+  velocity=355
+@183
+  demand_velocity=356
+  position=31.9
+  velocity=357
+@184
+  demand_velocity=358
+  position=32.3
+  velocity=359
+@185
+  demand_velocity=360
+  position=32.6
+  velocity=361
+@186
+  demand_velocity=362
+  position=33.0
+  velocity=363
+@187
+  demand_velocity=364
+  position=33.4
+  velocity=365
+@188
+  demand_velocity=366
+  position=33.7
+  velocity=367
+@189
+  demand_velocity=368
+  position=34.1
+  velocity=369
+@190
+  demand_velocity=370
+  position=34.5
+  velocity=371
+@191
+  demand_velocity=372
+  position=34.8
+  velocity=373
+@192
+  demand_velocity=374
+  position=35.2
+  velocity=375
+@193
+  demand_velocity=376
+  position=35.6
+  velocity=377
+@194
+  demand_velocity=378
+  position=36.0
+  velocity=379
+@195
+  demand_velocity=380
+  position=36.3
+  velocity=381
+@196
+  demand_velocity=382
+  position=36.7
+  velocity=383
+@197
+  demand_velocity=384
+  position=37.1
+  velocity=385
+@198
+  demand_velocity=386
+  position=37.5
+  velocity=387
+@199
+  demand_velocity=388
+  position=37.9
+  velocity=389
+@200
+  demand_velocity=390
+  position=38.3
+  velocity=391
+@201
+  demand_velocity=392
+  position=38.7
+  velocity=393
+@202
+  demand_velocity=394
+  position=39.1
+  velocity=395
+@203
+  demand_velocity=396
+  position=39.5
+  velocity=397
+@204
+  demand_velocity=398
+  position=39.9
+  velocity=399
+@205
+  demand_velocity=400
+  position=40.3
+  velocity=401
+@206
+  position=40.7
+  torque=35
+  velocity=402
+@207
+  position=41.1
+  torque=33
+  velocity=403
+@208
+  position=41.5
+  torque=32
+  velocity=404
+@209
+  position=41.9
+  torque=31
+  velocity=405
+@210
+  position=42.3
+@211
+  position=42.7
+  torque=30
+@212
+  position=43.1
+@213
+  position=43.5
+@214
+  position=43.9
+  torque=29
+@215
+  position=44.3
+  velocity=404
+@216
+  position=44.7
+@217
+  position=45.1
+@218
+  position=45.5
+@219
+  position=45.9
+  velocity=403
+@220
+  position=46.3
+@221
+  position=46.7
+@222
+  position=47.1
+  velocity=402
+@223
+  position=47.5
+@224
+  position=47.9
+@225
+  position=48.3
+@226
+  position=48.7
+@227
+  position=49.1
+  velocity=401
+@228
+  position=49.5
+  torque=30
+@229
+  position=49.9
+@230
+  position=50.3
+@231
+  position=50.7
+@232
+  position=51.1
+@233
+  position=51.5
+@234
+  position=51.9
+@235
+  position=52.3
+@236
+  position=52.7
+  velocity=400
+@237
+  position=53.1
+@238
+  position=53.5
+@239
+  position=53.9
+@240
+  position=54.3
+@241
+  position=54.7
+@242
+  position=55.1
+@243
+  position=55.5
+@244
+  position=55.9
+@245
+  position=56.3
+@246
+  position=56.7
+@247
+  position=57.1
+@248
+  position=57.5
+@249
+  position=57.9
+@250
+  position=58.3
+@251
+  position=58.7
+@252
+  position=59.1
+@253
+  position=59.5
+@254
+  position=59.9
+@255
+  position=60.3
+@256
+  position=60.7
+@257
+  position=61.1
+@258
+  position=61.5
+@259
+  position=61.9
+@260
+  controlword=2
+  position=62.3
+@261
+  demand_velocity=396
+  position=62.7
+  state=QuickStopActive
+  torque=27
+  velocity=399
+@262
+  demand_velocity=392
+  position=63.1
+  torque=24
+  velocity=397
+@263
+  demand_velocity=388
+  position=63.5
+  torque=22
+  velocity=395
+@264
+  demand_velocity=384
+  position=63.9
+  torque=21
+  velocity=392
+@265
+  demand_velocity=380
+  position=64.3
+  torque=19
+  velocity=388
+@266
+  demand_velocity=376
+  position=64.7
+  torque=18
+  velocity=384
+@267
+  demand_velocity=372
+  position=65.1
+  velocity=380
+@268
+  demand_velocity=368
+  position=65.5
+  torque=17
+  velocity=376
+@269
+  demand_velocity=364
+  position=65.8
+  velocity=372
+@270
+  demand_velocity=360
+  position=66.2
+  torque=16
+  velocity=367
+@271
+  demand_velocity=356
+  position=66.6
+  velocity=363
+@272
+  demand_velocity=352
+  position=66.9
+  velocity=358
+@273
+  demand_velocity=348
+  position=67.3
+  velocity=354
+@274
+  demand_velocity=344
+  position=67.6
+  velocity=349
+@275
+  demand_velocity=340
+  position=68.0
+  velocity=344
+@276
+  demand_velocity=336
+  position=68.3
+  velocity=340
+@277
+  demand_velocity=332
+  position=68.6
+  velocity=335
+@278
+  demand_velocity=328
+  position=69.0
+  velocity=331
+@279
+  demand_velocity=324
+  position=69.3
+  velocity=326
+@280
+  demand_velocity=320
+  position=69.6
+  velocity=322
+@281
+  demand_velocity=316
+  position=69.9
+  torque=17
+  velocity=318
+@282
+  demand_velocity=312
+  position=70.3
+  velocity=313
+@283
+  demand_velocity=308
+  position=70.6
+  velocity=309
+@284
+  demand_velocity=304
+  position=70.9
+  velocity=305
+@285
+  demand_velocity=300
+  position=71.2
+  velocity=300
+@286
+  demand_velocity=296
+  position=71.5
+  velocity=296
+@287
+  demand_velocity=292
+  position=71.8
+  velocity=292
+@288
+  demand_velocity=288
+  position=72.0
+  velocity=288
+@289
+  demand_velocity=284
+  position=72.3
+  velocity=284
+@290
+  demand_velocity=280
+  position=72.6
+  velocity=280
+@291
+  demand_velocity=276
+  position=72.9
+  velocity=275
+@292
+  demand_velocity=272
+  position=73.2
+  velocity=271
+@293
+  demand_velocity=268
+  position=73.4
+  velocity=267
+@294
+  demand_velocity=264
+  position=73.7
+  velocity=263
+@295
+  demand_velocity=260
+  position=73.9
+  torque=18
+  velocity=259
+@296
+  demand_velocity=256
+  position=74.2
+  velocity=255
+@297
+  demand_velocity=252
+  position=74.4
+  velocity=251
+@298
+  demand_velocity=248
+  position=74.7
+  velocity=247
+@299
+  demand_velocity=244
+  position=74.9
+  velocity=243
+@300
+  demand_velocity=240
+  position=75.2
+  velocity=239
+@301
+  demand_velocity=236
+  position=75.4
+  velocity=235
+@302
+  demand_velocity=232
+  position=75.6
+  velocity=231
+@303
+  demand_velocity=228
+  position=75.9
+  velocity=227
+@304
+  demand_velocity=224
+  position=76.1
+  velocity=223
+@305
+  demand_velocity=220
+  position=76.3
+  velocity=219
+@306
+  demand_velocity=216
+  position=76.5
+  velocity=215
+@307
+  demand_velocity=212
+  position=76.7
+  velocity=211
+@308
+  demand_velocity=208
+  position=76.9
+  velocity=207
+@309
+  demand_velocity=204
+  position=77.1
+  velocity=203
+@310
+  demand_velocity=200
+  position=77.3
+  velocity=199
+@311
+  demand_velocity=196
+  position=77.5
+  velocity=195
+@312
+  demand_velocity=192
+  position=77.7
+  velocity=191
+@313
+  demand_velocity=188
+  position=77.9
+  velocity=187
+@314
+  demand_velocity=184
+  position=78.1
+  velocity=183
+@315
+  demand_velocity=180
+  position=78.3
+  velocity=179
+@316
+  demand_velocity=176
+  position=78.4
+  velocity=175
+@317
+  demand_velocity=172
+  position=78.6
+  velocity=171
+@318
+  demand_velocity=168
+  position=78.8
+  velocity=167
+@319
+  demand_velocity=164
+  position=78.9
+  velocity=163
+@320
+  demand_velocity=160
+  position=79.1
+  velocity=159
+@321
+  demand_velocity=156
+  position=79.3
+  velocity=155
+@322
+  demand_velocity=152
+  position=79.4
+  velocity=151
+@323
+  demand_velocity=148
+  position=79.6
+  velocity=147
+@324
+  demand_velocity=144
+  position=79.7
+  velocity=143
+@325
+  demand_velocity=140
+  position=79.8
+  velocity=138
+@326
+  demand_velocity=136
+  position=80.0
+  velocity=134
+@327
+  demand_velocity=132
+  position=80.1
+  velocity=130
+@328
+  demand_velocity=128
+  position=80.2
+  velocity=126
+@329
+  demand_velocity=124
+  position=80.4
+  velocity=122
+@330
+  demand_velocity=120
+  position=80.5
+  velocity=118
+@331
+  demand_velocity=116
+  position=80.6
+  velocity=114
+@332
+  demand_velocity=112
+  position=80.7
+  velocity=110
+@333
+  demand_velocity=108
+  position=80.8
+  velocity=106
+@334
+  demand_velocity=104
+  position=80.9
+  velocity=102
+@335
+  demand_velocity=100
+  position=81.0
+  velocity=98
+@336
+  demand_velocity=96
+  position=81.1
+  velocity=94
+@337
+  demand_velocity=92
+  position=81.2
+  velocity=90
+@338
+  demand_velocity=88
+  position=81.3
+  velocity=86
+@339
+  demand_velocity=84
+  position=81.4
+  velocity=82
+@340
+  demand_velocity=80
+  velocity=78
+@341
+  demand_velocity=76
+  position=81.5
+  velocity=74
+@342
+  demand_velocity=72
+  position=81.6
+  velocity=70
+@343
+  demand_velocity=68
+  velocity=66
+@344
+  demand_velocity=64
+  position=81.7
+  velocity=62
+@345
+  demand_velocity=60
+  position=81.8
+  velocity=58
+@346
+  demand_velocity=56
+  velocity=54
+@347
+  demand_velocity=52
+  position=81.9
+  velocity=50
+@348
+  demand_velocity=48
+  velocity=46
+@349
+  demand_velocity=44
+  position=82.0
+  velocity=42
+@350
+  demand_velocity=40
+  velocity=38
+@351
+  demand_velocity=36
+  velocity=34
+@352
+  demand_velocity=32
+  position=82.1
+  velocity=30
+@353
+  demand_velocity=28
+  velocity=26
+@354
+  demand_velocity=24
+  velocity=22
+@355
+  demand_velocity=20
+  velocity=18
+@356
+  demand_velocity=16
+  velocity=14
+@357
+  demand_velocity=12
+  position=82.2
+  velocity=10
+@358
+  demand_velocity=8
+  velocity=6
+@359
+  demand_velocity=4
+  velocity=2
+@360
+  demand_velocity=0
+  velocity=-2
+@361
+  torque=21
+  velocity=-4
+@362
+  torque=23
+  velocity=-7
+@363
+  position=82.1
+  torque=26
+  velocity=-8
+@364
+  torque=27
+  velocity=-9
+@365
+  torque=28
+  velocity=-10
+@366
+  torque=29
+@367
+  torque=30
+@368
+  torque=31
+  velocity=-9
+@371
+  torque=32
+  velocity=-8
+@373
+  velocity=-7
+@374
+  velocity=-6
+@375
+  position=82.0
+@376
+  velocity=-5
+@378
+  torque=31
+  velocity=-4
+@381
+  velocity=-3
+@384
+  velocity=-2
+@388
+  velocity=-1
+@390
+  torque=30
+@395
+  velocity=0
+@396
+  brake_opens=0
+@436
+  torque=0
+@437
+  state=SwitchOnDisabled
+end @550
