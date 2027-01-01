@@ -15,14 +15,15 @@ use wavesnap::{
 
 const README: &str = include_str!("../README.md");
 
-/// All code in the README is from here.
+/// All code in the README is from here or from the drive.
 #[test]
 fn readme() {
     let words = |text: &str| text.split_whitespace().collect::<String>();
-    let tests = words(include_str!("axis.rs"));
+    let code = [include_str!("axis.rs"), include_str!("../src/drive.rs")];
+    let all = words(&code.concat());
     for block in README.split("```rust\n").skip(1) {
         let (code, _) = block.split_once("```").unwrap();
-        assert!(tests.contains(&words(code)), "{code}");
+        assert!(all.contains(&words(code)), "{code}");
     }
     let snapshot = include_str!("snapshots/axis__power_on.wave");
     let (_, excerpt) = README.split_once("```text\nsignal").unwrap();
@@ -115,7 +116,12 @@ fn setpoint() {
         obstacle: Some(120.0),
         ..Setup::default()
     };
-    change("setpoint", &accepted, &run(setup), &view);
+    let new = run(setup);
+    change("setpoint", &accepted, &new, &view);
+
+    let options = TermOptions::default().width(90);
+    let text = terminal_diff(&accepted, &new, &diff(&accepted, &new), &view, &options);
+    assert!(README.contains(text.trim_end()), "{text}");
 }
 
 #[test]
@@ -168,7 +174,7 @@ fn homing() {
     });
     let plot = Plot::all()
         .interpolation("speed", Interpolation::Linear)
-        .marker("zero", Edge::fall("switch"));
+        .marker("the switch goes off: this is zero", Edge::fall("switch"));
     assert_snapshot("homing", &recording, &View::of(plot));
 }
 

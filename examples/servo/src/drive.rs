@@ -26,6 +26,9 @@ const FIELD_IN: f64 = 40.0;
 const GRAVITY: f64 = 9810.0;
 const HOLDING_TORQUE: f64 = 30.0;
 
+/// A drive with its motor, the load and the holding brake. This is how it switches on:
+///
+#[cfg_attr(doc, doc = include_str!("../tests/snapshots/axis__power_on.svg"))]
 #[derive(Debug)]
 pub struct Drive {
     setup: Setup,

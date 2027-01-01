@@ -17,6 +17,9 @@ const MAX_SPEED: f64 = 400.0;
 const ACCELERATION: f64 = 2000.0;
 const SLOW: f64 = 10.0;
 
+/// Switches the drive on, finds the zero position and moves the axis:
+///
+#[cfg_attr(doc, doc = include_str!("../tests/snapshots/axis__sequence.md"))]
 #[derive(Debug)]
 pub struct Controller {
     setup: Setup,

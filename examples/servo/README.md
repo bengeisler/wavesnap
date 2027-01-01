@@ -16,8 +16,10 @@ switched on, finds its zero position, moves 200 mm up and stops. The controller 
 - [Make your own table](#make-your-own-table)
 - [Find small differences in long recordings](#find-small-differences-in-long-recordings)
 - [Check thousands of messages](#check-thousands-of-messages)
+- [Stay in the terminal](#stay-in-the-terminal)
 - [Review changes](#review-changes)
 - [Check a branch in CI](#check-a-branch-in-ci)
+- [Put pictures into your documentation](#put-pictures-into-your-documentation)
 
 ## Record signals
 
@@ -148,14 +150,14 @@ Here the motor lets go at once instead of after 40 ms, and the axis drops by 4.6
 
 ![](changes/stopping.svg)
 
-If you only want to know when something happens, use a marker. This one shows where the axis leaves the reference switch,
-which is its zero position. The speed changes steadily, so `Interpolation::Linear` draws it with sloped lines instead of
+If you only want to show when something happens, and why, use a marker. This one explains where the zero position comes
+from. The speed changes steadily, so `Interpolation::Linear` draws it with sloped lines instead of
 steps:
 
 ```rust
 let plot = Plot::all()
     .interpolation("speed", Interpolation::Linear)
-    .marker("zero", Edge::fall("switch"));
+    .marker("the switch goes off: this is zero", Edge::fall("switch"));
 ```
 
 ![](tests/snapshots/axis__homing.svg)
@@ -214,6 +216,8 @@ rec.log(&format!("fault {error:#06x}"));
 The numbered line shows when that was, across all signals:
 
 ![](tests/snapshots/axis__blocked.svg)
+
+Don't use the log to explain the test. The test would fail as soon as you reword the explanation. Use a marker for that.
 
 ## Show a table
 
@@ -292,19 +296,47 @@ is missing. Below it, wavesnap draws only the messages around that peak. In this
 
 ![](changes/telegrams.svg)
 
+## Stay in the terminal
+
+You don't have to open a picture to see what went wrong. A failing test draws the differences in the terminal too. This is
+the [blocked axis](#compare-with-a-setpoint) from above, without colors:
+
+```text
+position [mm]  accepted 125.4 ┤                             ⡀⡀⣀⣄⣄⡤⠦⠖⠓⠓ setpoint
+                        120.0 ┤                   ⡀⣀⣄⣄⡤⠦⠦⠖⠓⠋⠉⠉⠁
+                        115.0 ┤        ⡀⡀⣀⣄⡤⠦⠦⠖⠓⠓⠋⠉⠁
+                        109.5 ┤⣄⣄⡤⠦⠖⠓⠓⠋⠉⠉⠁
+               new      125.4 ┤                             ⡀⡀⡀⡄⠄⠄⠆⠂⠃⠁ setpoint
+                        120.0 ┤                   ⡀⣀⣄⣄⡤⠦⠦⠖⠓⠓⠓⠒⠒⠒⠒⠒⠒⠒⠒⠒
+                        115.0 ┤        ⡀⡀⣀⣄⡤⠦⠦⠖⠓⠓⠋⠉⠁
+                        109.5 ┤⣄⣄⡤⠦⠖⠓⠓⠋⠉⠉⠁
+                                                          ━━━━━━━━━━━━
+                              └┬────┬────┬────┬────┬────┬────┬────┬───
+ms (1ms/cycle)                 0    5    10   15   20   25   30   35
+position: differs 27–39 ms (by at most 4.7 mm)
+```
+
+The dotted line is the setpoint, and the bar at the bottom marks the time in which the test fails. If your terminal has
+colors, both recordings are drawn in one plot, in red and green. That also works for tables and sequence diagrams.
+
 ## Review changes
 
-To try it, change a value in `Setup::default()` in [`src/lib.rs`](src/lib.rs) and run the tests. Then you can go through all
-differences in the terminal, and accept or reject each of them:
+To try it, change a value in `Setup::default()` in [`src/lib.rs`](src/lib.rs) and run the tests:
 
 ```sh
 cargo test -p servo
 cargo wavesnap review
 ```
 
-`cargo wavesnap report` makes a web page of them, where you can zoom in and read values:
+`cargo wavesnap review` goes through all differences. You can move through time, zoom in, and accept or reject each of
+them. Here the brake opens too early, and the motor lets go too early:
 
-![](review.png)
+![](../../docs/media/review.gif)
+
+If you prefer a browser, `cargo wavesnap report` writes the same as a web page. The mouse shows the values at a time, and
+`f` flips between the accepted and the new recording:
+
+![](../../docs/media/report.gif)
 
 If a colleague or an agent has already accepted their changes, nothing is left to review. In this case, compare their branch
 with `main`. This also tells you if they have allowed larger tolerances or removed tests:
@@ -333,3 +365,20 @@ checked less than before:
 
 It also writes the web page, which CI can attach to the pull request. The README of `cargo-wavesnap` has
 [workflows for GitHub and Bitbucket](../../cargo-wavesnap/README.md#in-a-pull-request).
+
+## Put pictures into your documentation
+
+The pictures of accepted snapshots are files, so you can include them in `cargo doc`. They always show what the code
+really does, because the test fails otherwise. This is how the drive of this example documents itself:
+
+```rust
+/// A drive with its motor, the load and the holding brake. This is how it switches on:
+///
+#[cfg_attr(doc, doc = include_str!("../tests/snapshots/axis__power_on.svg"))]
+#[derive(Debug)]
+pub struct Drive {
+```
+
+`cargo doc -p servo --open` shows it. Tables work in the same way, as they are Markdown files:
+
+![](../../docs/media/rustdoc.png)
