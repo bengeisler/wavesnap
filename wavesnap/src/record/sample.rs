@@ -96,6 +96,7 @@ pub struct Opts {
     prec: Option<u8>,
     unit: Option<Box<str>>,
     tolerance: Option<f64>,
+    hold: bool,
 }
 
 fn fail_at(location: &Location<'_>, msg: impl fmt::Display) -> ! {
@@ -351,6 +352,12 @@ impl<'r> Sampler<'r> {
             let id = self.state.slots[pos].id;
             (self.rec.apply_tolerance(id, tolerance)).unwrap_or_else(|e| fail_at(location, e));
         }
+        if opts.hold {
+            let id = self.state.slots[pos].id;
+            if let Err(e) = self.rec.hold_id(id) {
+                fail_at(location, e);
+            }
+        }
         pos
     }
 
@@ -530,6 +537,17 @@ impl<V: SampleValue> Field<'_, '_, V> {
     )]
     pub fn tolerance(mut self, tolerance: impl Into<f64>) -> Self {
         self.opts.tolerance = Some(tolerance.into());
+        self
+    }
+
+    /// Says that a number with decimals jumps from one value to the next, as in
+    /// [`Recorder::hold`](crate::Recorder::hold).
+    #[allow(
+        clippy::return_self_not_must_use,
+        reason = "dropping the guard writes the value"
+    )]
+    pub fn hold(mut self) -> Self {
+        self.opts.hold = true;
         self
     }
 }

@@ -33,7 +33,7 @@ use crate::recording::Recording;
 use crate::recording::over::align;
 use crate::time::Tick;
 use crate::value::Value;
-use crate::view::{Interpolation, View};
+use crate::view::View;
 
 /// Widest label column; longer labels are cut with `…`.
 const MAX_LABEL: usize = 32;
@@ -1096,7 +1096,7 @@ fn push_legend(lines: &mut Vec<Line>, frame: &Frame, axis: &TermAxis) {
 fn canvas(frame: &Frame, axis: &TermAxis, side: Side) -> Vec<Vec<u8>> {
     let mut cells = vec![vec![0u8; frame.cells]; axis.rows];
     let mut set = |x: usize, y: usize| cells[y / 4][x / 2] |= BITS[y % 4][x % 2];
-    if side.look.interpolation == Interpolation::Linear {
+    if side.look.is_linear() {
         linear_canvas(frame, axis, side, &mut set);
         return cells;
     }
@@ -1823,7 +1823,7 @@ mod tests {
             plot_rows: 1,
             ..opts(20)
         };
-        let view = View::of(Plot::all().interpolation("n", Interpolation::Linear));
+        let view = View::of(Plot::all().interpolation("n", crate::Interpolation::Linear));
         let text = super::recording(&rec.finish(), &view, &o).to_string();
         let plot = text.lines().next().unwrap();
         // A slope over tick 0 instead of the staircase's vertical line, then flat on top.

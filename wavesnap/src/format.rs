@@ -38,10 +38,11 @@
 //! # Sections
 //!
 //! 1. **Header** between `---` lines: `key: value`, flat, no nesting. Keys in this order, optional
-//!    ones omitted: `version`, `source`, `expression`, `time-unit`, `period`, `over`, then extra keys
+//!    ones omitted: `version`, `source`, `expression`, `time-unit`, `period`, `over`, `every`, then extra keys
 //!    ([`Header::insert_extra`]) in insertion order. The timebase belongs to the [`Recording`] and
 //!    is compared, and so does `over`: the signal over which the test has
-//!    [recorded](crate::Recorder::over), if it isn't the time. The rest is metadata.
+//!    [recorded](crate::Recorder::over), if it isn't the time. `every` is the distance of its points. The rest is
+//!    metadata.
 //! 2. **Declarations:** one `signal <path> <kind>` line per signal, sorted by path, then one
 //!    `field <message>.<field> <kind>` line per field of a [message](#messages), sorted as well.
 //! 3. A blank line.
@@ -164,13 +165,14 @@ use crate::recording::Recording;
 pub const FORMAT_VERSION: u32 = 1;
 
 /// Header keys with a fixed meaning; extra keys must not use them.
-const RESERVED_KEYS: [&str; 6] = [
+const RESERVED_KEYS: [&str; 7] = [
     "version",
     "source",
     "expression",
     "time-unit",
     "period",
     "over",
+    "every",
 ];
 
 /// The content of a `.wave` file: a recording, and where it comes from. `to_string()` writes the [format](self), and

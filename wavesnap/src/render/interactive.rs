@@ -23,7 +23,7 @@ use crate::recording::over::{Reach, align};
 use crate::signal::Kind as SignalKind;
 use crate::time::Tick;
 use crate::value::Value;
-use crate::view::{Interpolation, Radix, Scale, View};
+use crate::view::{Radix, Scale, View};
 
 pub(super) fn recording(w: &Recording, view: &View) -> String {
     if let Some(traffic) = Traffic::of(None, w, view) {
@@ -384,10 +384,7 @@ fn curve(side: Side, axis: &YAxis, index: usize) -> String {
     let mut out = Object::new()
         .with("axis", index.to_string())
         .with("end", side.w.end().0.to_string())
-        .with(
-            "linear",
-            (side.look.interpolation == Interpolation::Linear).to_string(),
-        )
+        .with("linear", side.look.is_linear().to_string())
         .with(
             "t",
             list(changes.iter().map(|(tick, _)| tick.0.to_string())),

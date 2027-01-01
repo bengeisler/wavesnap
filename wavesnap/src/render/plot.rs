@@ -29,7 +29,7 @@ use crate::representation::{Curves, Laid, Output, lay_out};
 use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::{Tick, Timebase};
 use crate::value::{Value, format_fixed};
-use crate::view::{Look, Plot, Radix, Scale, View};
+use crate::view::{Interpolation, Look, Plot, Radix, Scale, View};
 
 /// Widest y label; renderers cut longer enum and text labels. Longer decimal numbers switch to
 /// `1.7e38`, if that still tells the labels of an axis apart.
@@ -73,6 +73,8 @@ pub(super) struct Shown<'v> {
     title: Option<&'v str>,
     view: &'v View,
     curves: Curves,
+    /// What changes steadily between two values.
+    steady: HashSet<&'v str>,
     names: Names<'v>,
 }
 
@@ -97,6 +99,11 @@ impl<'v> Shown<'v> {
             title: view.title.as_deref(),
             view,
             curves,
+            steady: (w.signals().iter())
+                .chain(old.into_iter().flat_map(Recording::signals))
+                .filter(|decl| decl.steady == Some(true))
+                .map(|decl| decl.path.as_str())
+                .collect(),
             names: Names::new(view, old.into_iter().chain([w]).collect()),
         }
     }
@@ -116,9 +123,17 @@ impl<'v> Shown<'v> {
     }
 
     fn look(&self, path: &str) -> Look {
+        let look = self.curves.look(path);
+        let is_steady = self.steady.contains(path);
+        let usual = if is_steady {
+            Interpolation::Linear
+        } else {
+            Interpolation::Step
+        };
         Look {
             radix: self.view.radix_of(path),
-            ..self.curves.look(path)
+            interpolation: look.interpolation.or(Some(usual)),
+            ..look
         }
     }
 }
@@ -218,7 +233,8 @@ fn allowed(
 pub(super) fn has_band(old: Side, new: Side) -> bool {
     // Whole numbers between two accepted ones aren't allowed, as they may be steps.
     let is_real = matches!(new.decl().kind, Kind::Real { .. });
-    (!new.decl().tolerance.is_zero() || (is_real && Reach::new(old.w, new.w).is_some()))
+    let is_within = |reach: Reach| is_real && reach.is_steady(old.id);
+    (!new.decl().tolerance.is_zero() || Reach::new(old.w, new.w).is_some_and(is_within))
         && same_type(old.decl(), new.decl())
         && !spans_apart(old, new, &[]).is_empty()
 }

@@ -28,12 +28,15 @@ way up, and the way down with the way down. If one of the recordings lacks a poi
 **The signal can have a tolerance as well.** A value is then fine if it fits the accepted curve somewhere within this distance.
 This helps where a curve is steep, because a small shift there already makes a large difference.
 
-### Limits
+**Nothing gets lost between two points.** If a force has a peak there, or a valve opens for a moment, this gets a point of its
+own, exactly where it happens. The same applies if something changes while the machine stands still.
 
-- **What happens between two points isn't recorded**, also not while the signal stands still. Record this over time, in a test of
-  its own.
-- **Only numbers with decimals are calculated** at a point. States, bools and whole numbers keep the value of the cycle before.
-- **An angle has to go on beyond 360°.** If it jumps back to 0°, this looks as if the machine turned backwards.
+### Good to know
+
+- **Numbers with decimals are calculated** at a point, as if they changed steadily from one cycle to the next. If a value jumps,
+  such as a limit that the program sets, say so with `hold()`. Everything else keeps the value of the cycle before.
+- **An angle that starts again at 0°** needs `rec.over("master").every(2.0).modulo(360.0)`. Otherwise, this looks as if the
+  machine turned backwards.
 - **All points are equally far apart in the picture.** The axis is logarithmic if each value is larger than the last by the same
   factor.
 
@@ -64,6 +67,11 @@ at 36 instead of 38 mm. The blue band is wider where the force rises, because of
 Compared over time, the same change looks like this:
 
 ![](changes/press_time.svg)
+
+Here something is in the way of the press between 20.1 and 20.4 mm. The regular points are at 20.0 and 20.5 mm, so wavesnap adds
+one for the peak:
+
+![](changes/obstacle.svg)
 
 ## Example: a cam, over the angle of the master
 
@@ -115,8 +123,6 @@ The view draws the limits as references, and marks where the curves fall below t
 ```rust
 fn bode_plot() -> View {
     let plot = Plot::of(["gain", "phase"])
-        .interpolation("gain", Interpolation::Linear)
-        .interpolation("phase", Interpolation::Linear)
         .reference("gain_limit", "gain")
         .reference("phase_limit", "phase")
         .marker("gain falls below 0 dB", Edge::below("gain", 0.0))

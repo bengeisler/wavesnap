@@ -367,6 +367,9 @@ pub struct SignalDecl {
     /// The tolerance that counts is always the one in the test. The `.wave` file also has it, but only so that
     /// `cargo wavesnap` can show the same differences. A different tolerance alone doesn't make a test fail.
     pub tolerance: Tolerance,
+    /// Whether it changes steadily between two values, or jumps, if this is known. It isn't in the file: like the tolerance,
+    /// it comes from the test.
+    pub(crate) steady: Option<bool>,
 }
 
 impl SignalDecl {
@@ -378,6 +381,7 @@ impl SignalDecl {
             kind,
             unit: None,
             tolerance: Tolerance::default(),
+            steady: None,
         }
     }
 

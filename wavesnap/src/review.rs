@@ -95,6 +95,13 @@ pub fn write(view: &View, old: Option<&Recording>, new: &Recording) -> String {
         }
         out.line(&fields);
     }
+    let steady = new
+        .signals()
+        .iter()
+        .filter(|decl| decl.steady == Some(true));
+    for decl in steady {
+        out.line(&["steady", decl.path.as_str()]);
+    }
     for decl in new.fields() {
         let mut fields = vec!["field", decl.path.as_str()];
         if let Kind::Enum { variants } = &decl.kind {
@@ -185,8 +192,9 @@ impl Lines {
                         Scale::SymLog => "symlog",
                     },
                     match curve.look.interpolation {
-                        Interpolation::Step => "step",
-                        Interpolation::Linear => "linear",
+                        None => "usual",
+                        Some(Interpolation::Step) => "step",
+                        Some(Interpolation::Linear) => "linear",
                     },
                 ];
                 fields.extend(curve.references.iter().map(|g| &**g));
@@ -244,6 +252,7 @@ pub fn read(text: &str, old: Option<&Recording>, new: &Recording) -> Option<Revi
     let mut replay = Replay::default();
     // Only their order counts, and that of their labels.
     let (mut signals, mut message_fields) = (Vec::new(), Vec::new());
+    let mut steady: Vec<String> = Vec::new();
     let decl = |path: &str, labels: &[&str]| {
         let variants = labels.iter().map(|&l| l.into()).collect();
         let path = SignalPath::new(path).ok()?;
@@ -264,6 +273,7 @@ pub fn read(text: &str, old: Option<&Recording>, new: &Recording) -> Option<Revi
                 view = view.radix(path, radix);
                 signals.push(decl(path, labels)?);
             }
+            ["steady", path] => steady.push(path.to_owned()),
             ["field", path, ref labels @ ..] => message_fields.push(decl(path, labels)?),
             ["output", "text"] => replay.output = Some(Output::Table),
             ["output", "drawing"] => replay.output = Some(Output::Drawing),
@@ -286,10 +296,11 @@ pub fn read(text: &str, old: Option<&Recording>, new: &Recording) -> Option<Revi
     if replay.output.is_none() || !known(new) || !old.is_none_or(known) {
         return None;
     }
+    let steady: Vec<&str> = steady.iter().map(String::as_str).collect();
     Some(Review {
         view: view.replaying(replay),
-        old: old.map(|w| w.arranged(&signals, &message_fields)),
-        new: new.arranged(&signals, &message_fields),
+        old: old.map(|w| w.arranged(&signals, &message_fields).with_steady(&steady)),
+        new: new.arranged(&signals, &message_fields).with_steady(&steady),
     })
 }
 
@@ -341,8 +352,9 @@ fn block(fields: &[&str]) -> Option<Block> {
                     _ => return None,
                 },
                 interpolation: match interpolation {
-                    "step" => Interpolation::Step,
-                    "linear" => Interpolation::Linear,
+                    "usual" => None,
+                    "step" => Some(Interpolation::Step),
+                    "linear" => Some(Interpolation::Linear),
                     _ => return None,
                 },
             },

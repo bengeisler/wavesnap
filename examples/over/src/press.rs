@@ -1,6 +1,7 @@
 //! A press that bends a part. It goes 50 mm down and up again.
 
 use std::f64::consts::PI;
+use std::ops::Range;
 
 /// A press with a part in it.
 #[derive(Debug, Clone)]
@@ -9,6 +10,8 @@ pub struct Press {
     way: u32,
     /// Where it touches the part, in mm.
     contact: f64,
+    /// Something that is in the way at these positions, in mm.
+    pub obstacle: Option<Range<f64>>,
     time: u32,
     /// In mm, from the top.
     pub position: f64,
@@ -24,6 +27,7 @@ impl Press {
         Self {
             way,
             contact,
+            obstacle: None,
             time: 0,
             position: 0.0,
             force: 0.0,
@@ -48,5 +52,10 @@ impl Press {
             // It hardly springs back.
             (bend(Self::DEPTH) - 9.0 * (Self::DEPTH - self.position)).max(0.0)
         };
+        if self.time <= self.way
+            && (self.obstacle.as_ref()).is_some_and(|range| range.contains(&self.position))
+        {
+            self.force += 8.0;
+        }
     }
 }

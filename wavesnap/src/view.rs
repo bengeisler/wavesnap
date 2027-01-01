@@ -306,7 +306,14 @@ impl View {
 pub(crate) struct Look {
     pub(crate) radix: Radix,
     pub(crate) scale: Scale,
-    pub(crate) interpolation: Interpolation,
+    /// `None`: as the recording says, see [`SignalDecl::steady`].
+    pub(crate) interpolation: Option<Interpolation>,
+}
+
+impl Look {
+    pub(crate) fn is_linear(self) -> bool {
+        self.interpolation == Some(Interpolation::Linear)
+    }
 }
 
 /// Draws signals as curves over time.
@@ -698,7 +705,7 @@ mod tests {
             rec.int::<u8>("level");
             rec.int::<u8>("limit");
             let curves = Curves::of(representation::lay_out(&plot, &rec.finish()));
-            curves.look("limit").interpolation == Interpolation::Linear
+            curves.look("limit").is_linear()
         };
         assert!(linear(Plot::of(["level"]).reference("limit", "level")));
         assert!(linear(Plot::all().reference("limit", "level")));

@@ -1,8 +1,9 @@
 ---
 version: 1
-source: examples/over/tests/press.rs:78
+source: examples/over/tests/press.rs:69
 time-unit: tick
 over: position
+every: 0.5
 ---
 signal force real prec=1 unit=kN
 signal position real prec=1 unit=mm

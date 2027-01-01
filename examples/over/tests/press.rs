@@ -6,9 +6,7 @@ use std::time::Duration;
 
 use common::change;
 use over::press::Press;
-use wavesnap::{
-    Interpolation, Plot, Recorder, Recording, Timebase, View, assert_snapshot, diff, sample,
-};
+use wavesnap::{Recorder, Recording, Timebase, View, assert_snapshot, diff, sample};
 
 /// All code in the README is from the three tests.
 #[test]
@@ -65,17 +63,10 @@ fn stroke(mut press: Press) -> Recording {
     rec.finish()
 }
 
-fn smooth() -> View {
-    let plot = Plot::all()
-        .interpolation("position", Interpolation::Linear)
-        .interpolation("force", Interpolation::Linear);
-    View::of(plot)
-}
-
 #[test]
 fn press() {
     let recording = stroke(Press::new(1000, 38.0));
-    assert_snapshot("press", &recording, &smooth());
+    assert_snapshot("press", &recording, &View::default());
 }
 
 #[test]
@@ -89,10 +80,19 @@ fn only_the_part_matters() {
     assert!(!passes(1000, 37.0) && !passes(1000, 39.0));
 }
 
+/// The force is only there between 20.1 and 20.4 mm, and the next points are at 20.0 and 20.5 mm.
+#[test]
+fn something_in_the_way() {
+    let mut press = Press::new(1000, 38.0);
+    press.obstacle = Some(20.1..20.4);
+    let accepted = stroke(Press::new(1000, 38.0));
+    change("obstacle", &accepted, &stroke(press), &View::default());
+}
+
 #[test]
 fn faster_with_a_higher_part() {
     let (accepted, new) = (Press::new(1000, 38.0), Press::new(800, 36.0));
     let times = (over_time(accepted.clone()), over_time(new.clone()));
-    change("press_time", &times.0, &times.1, &smooth());
-    change("press", &stroke(accepted), &stroke(new), &smooth());
+    change("press_time", &times.0, &times.1, &View::default());
+    change("press", &stroke(accepted), &stroke(new), &View::default());
 }

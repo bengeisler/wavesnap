@@ -644,6 +644,11 @@ fn is_within_reach(
             same_value(expected, od, value, nd, tolerance)
         });
     };
+    if !reach.is_steady(id) {
+        return reach.any(id, tick, |expected| {
+            same_value(expected, od, value, nd, tolerance)
+        });
+    }
     let p = *pa.max(pb);
     let scale = |units: i128, from: u8| units * 10_i128.pow(u32::from(p - from));
     let (x, tolerance) = (scale((*x).into(), *pb), scale(tolerance.into(), *pb));

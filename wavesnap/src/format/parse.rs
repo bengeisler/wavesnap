@@ -35,17 +35,23 @@ pub(super) fn parse(text: &str) -> Result<Snapshot, ParseError> {
     if first.text != "---" {
         return Err(first.error(first.whole(), ErrorKind::Expected(START)));
     }
-    let (header, timebase, over) = header(&mut lines)?;
+    let (header, timebase, over, step) = header(&mut lines)?;
     let mut builder = RecordingBuilder::new(timebase);
     // Their ticks are the positions of the messages, see `Recording`.
     let mut fields = RecordingBuilder::new(Timebase::ticks());
     declarations(&mut lines, &mut builder, &mut fields)?;
     if let Some((line, span, path)) = over {
         let decl = builder.lookup(path.as_str()).map(|id| builder.decl(id));
-        if !decl.is_some_and(|decl| decl.is_ok_and(|decl| decl.kind.decimals().is_some())) {
+        let Some(decimals) = decl.and_then(|decl| decl.ok()?.kind.decimals()) else {
             return Err(line.error(span, ErrorKind::Build(BuildError::Over(path))));
-        }
+        };
         builder.set_over(path);
+        if let Some((line, span, text)) = step {
+            match parse_fixed(&text, decimals).filter(|units| *units > 0) {
+                Some(units) => builder.set_step(units),
+                None => return Err(line.error(span, ErrorKind::InvalidEvery(text))),
+            }
+        }
     }
     let (end, end_line, end_span, messages) = body(&mut lines, &mut builder, &mut fields)?;
     tolerances(
@@ -125,9 +131,15 @@ impl Line<'_> {
 /// Where the header says over which signal it is recorded.
 type Over<'a> = (Line<'a>, Span, SignalPath);
 
+/// Where it says how far apart the points are.
+type Every<'a> = (Line<'a>, Span, String);
+
 /// The header up to and including the closing `---`. The timebase and the signal over which it is recorded are part of the
 /// recording, so they are returned separately.
-fn header<'a>(lines: &mut Lines<'a>) -> Result<(Header, Timebase, Option<Over<'a>>), ParseError> {
+#[allow(clippy::type_complexity, reason = "used once")]
+fn header<'a>(
+    lines: &mut Lines<'a>,
+) -> Result<(Header, Timebase, Option<Over<'a>>, Option<Every<'a>>), ParseError> {
     let line = lines.next().ok_or_else(|| lines.eof("`version: 1`"))?;
     let version = match header_line(line.text) {
         Ok(kv) if kv.key == "version" => kv.value,
@@ -144,14 +156,14 @@ fn header<'a>(lines: &mut Lines<'a>) -> Result<(Header, Timebase, Option<Over<'a
 
     let mut header = Header::default();
     let mut timebase = Timebase::ticks();
-    let mut over = None;
+    let (mut over, mut every) = (None, None);
     let mut seen = HashSet::from(["version"]);
     loop {
         let line = lines
             .next()
             .ok_or_else(|| lines.eof("`---` ending the header"))?;
         if line.text == "---" {
-            return Ok((header, timebase, over));
+            return Ok((header, timebase, over, every));
         }
         let kv = header_line(line.text).map_err(|e| line.err(e))?;
         if !seen.insert(kv.key) {
@@ -176,6 +188,7 @@ fn header<'a>(lines: &mut Lines<'a>) -> Result<(Header, Timebase, Option<Over<'a
                 Ok(path) => over = Some((line, span, path)),
                 Err(e) => return Err(line.error(span, ErrorKind::InvalidPath(e))),
             },
+            "every" => every = Some((line, span, text)),
             key => header
                 .insert_extra(key, &text)
                 .map_err(|e| line.error(kv.key_span, ErrorKind::InvalidKey(e)))?,

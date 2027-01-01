@@ -69,6 +69,8 @@ pub struct Recording {
     timebase: Timebase,
     /// The signal over which it is recorded, if it isn't the time.
     over: Option<SignalPath>,
+    /// The distance of its points, in units of the last decimal of that signal. There can be others in between.
+    step: Option<i64>,
     /// By how many ticks something may be earlier or later than in the accepted recording.
     time_tolerance: u64,
     end: Tick,
@@ -182,6 +184,26 @@ impl Recording {
     #[must_use]
     pub fn over(&self) -> Option<SignalId> {
         self.lookup(self.over.as_ref()?.as_str())
+    }
+
+    /// The distance of its points, see [`Over::every`](crate::record::Over::every), as it is in the file.
+    pub(crate) fn step_text(&self) -> Option<String> {
+        let decl = self.decl(self.over()?);
+        let step = match decl.kind {
+            Kind::Real { .. } => Value::Real(self.step?),
+            _ => Value::Int(self.step?.into()),
+        };
+        Some(decl.format_value(&step))
+    }
+
+    /// Says of these signals that they change steadily.
+    pub(crate) fn with_steady(mut self, paths: &[&str]) -> Self {
+        for decl in &mut self.signals {
+            if paths.contains(&decl.path.as_str()) {
+                decl.steady = Some(true);
+            }
+        }
+        self
     }
 
     /// By how many ticks something may be earlier or later, see
@@ -406,6 +428,7 @@ impl Recording {
         let part = Recording {
             timebase: self.timebase,
             over: self.over.clone(),
+            step: self.step,
             time_tolerance: self.time_tolerance,
             end,
             signals,
@@ -455,6 +478,7 @@ impl Recording {
             fields: (self.fields.as_ref()).map(|f| Box::new(f.arranged(fields, &[]))),
             timebase: self.timebase,
             over: self.over.clone(),
+            step: self.step,
             time_tolerance: self.time_tolerance,
             end: self.end,
             alignment: None,

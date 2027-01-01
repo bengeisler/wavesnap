@@ -11,7 +11,6 @@ use crate::annotation::Stretch;
 use crate::render::markers::{Marker, Measure, Run, Tone, places};
 use crate::render::plot::{Track, column_of, start_of, ticks_of};
 use crate::time::Tick;
-use crate::view::Interpolation;
 
 /// From the plot to the bracket.
 const ABOVE: f64 = 12.0;
@@ -241,7 +240,7 @@ impl Placed<'_> {
             side.decl().path.as_str() == path && is_old == (tone == Tone::Gone)
         });
         let (side, _) = sides.next()?;
-        let is_linear = side.look.interpolation == Interpolation::Linear;
+        let is_linear = side.look.is_linear();
         let value = side.value_at(if is_linear { instead } else { tick })?;
         if let Some(band) = &self.spec.band {
             return Some(self.y + PAD + band.middle(tone == Tone::Gone));

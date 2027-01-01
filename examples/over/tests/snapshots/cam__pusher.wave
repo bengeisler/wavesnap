@@ -1,8 +1,9 @@
 ---
 version: 1
-source: examples/over/tests/cam.rs:47
+source: examples/over/tests/cam.rs:42
 time-unit: tick
 over: master
+every: 2.0
 ---
 signal cam real prec=1 unit=mm
 signal master real prec=1 unit=°

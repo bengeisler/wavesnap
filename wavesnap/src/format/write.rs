@@ -36,6 +36,9 @@ pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::
     }
     if let Some(over) = w.over() {
         write_kv(out, "over", w.decl(over).path.as_str())?;
+        if let Some(step) = w.step_text() {
+            write_kv(out, "every", &step)?;
+        }
     }
     for (key, value) in header.extra() {
         write_kv(out, key, value)?;

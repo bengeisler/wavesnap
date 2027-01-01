@@ -206,6 +206,7 @@ pub(crate) enum ErrorKind {
     InvalidKey(HeaderKeyError),
     InvalidTimeUnit(String),
     InvalidPeriod(String),
+    InvalidEvery(String),
     InvalidPath(PathError),
     UnknownKind(String),
     UnknownParam(String),
@@ -258,6 +259,7 @@ impl ErrorKind {
             ErrorKind::InvalidKey(_) => "invalid-key",
             ErrorKind::InvalidTimeUnit(_) => "invalid-time-unit",
             ErrorKind::InvalidPeriod(_) => "invalid-period",
+            ErrorKind::InvalidEvery(_) => "invalid-every",
             ErrorKind::InvalidPath(_) => "invalid-path",
             ErrorKind::UnknownKind(_) => "unknown-kind",
             ErrorKind::UnknownParam(_) => "unknown-param",
@@ -377,6 +379,10 @@ impl fmt::Display for ErrorKind {
             ErrorKind::InvalidPeriod(p) => write!(
                 f,
                 "invalid period `{p}`, expected a whole number with unit s, ms, us or ns, like `10ms`"
+            ),
+            ErrorKind::InvalidEvery(text) => write!(
+                f,
+                "invalid distance `{text}`, expected a positive number with the decimal places of the signal"
             ),
             ErrorKind::InvalidPath(e) => write!(f, "invalid signal path: {e}"),
             ErrorKind::UnknownKind(kind) => write!(

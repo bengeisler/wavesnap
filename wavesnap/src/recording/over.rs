@@ -9,6 +9,7 @@
 //! - [`even`] works out the values at even times from those at uneven ones.
 
 use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
@@ -223,8 +224,8 @@ pub(crate) fn align<'a>(
     }
 
     let (mut old_side, mut new_side) = (
-        Placed::new(old, a, &old_points),
-        Placed::new(new, b, &new_points),
+        Placed::new(old, new, a, &old_points),
+        Placed::new(new, old, b, &new_points),
     );
     let mut tick = 0;
     for pair in &pairs {
@@ -253,6 +254,15 @@ pub(crate) fn align<'a>(
     )
 }
 
+/// Whether the signal jumps from one value to the next, and has none in between. One of the recordings may be from a file,
+/// which doesn't say it.
+fn jumps(decl: &SignalDecl, other: &Recording) -> bool {
+    let theirs = other
+        .lookup(decl.path.as_str())
+        .and_then(|id| other.decl(id).steady);
+    decl.steady == Some(false) || theirs == Some(false)
+}
+
 /// Points that a recording lacks, next to each other.
 struct Gap {
     ticks: Range<Tick>,
@@ -264,6 +274,7 @@ struct Gap {
 /// A recording whose points get other ticks.
 struct Placed<'a> {
     w: &'a Recording,
+    other: &'a Recording,
     over: SignalId,
     points: &'a [Point],
     /// Where each of its points starts now.
@@ -272,9 +283,10 @@ struct Placed<'a> {
 }
 
 impl<'a> Placed<'a> {
-    fn new(w: &'a Recording, over: SignalId, points: &'a [Point]) -> Self {
+    fn new(w: &'a Recording, other: &'a Recording, over: SignalId, points: &'a [Point]) -> Self {
         Self {
             w,
+            other,
             over,
             points,
             starts: Vec::new(),
@@ -296,6 +308,19 @@ impl<'a> Placed<'a> {
                 positions: vec![position],
             }),
         }
+    }
+
+    /// Whether each recording has a point there, and not only where one is needed.
+    fn is_regular(&self, position: Option<i128>, prec: u8) -> bool {
+        let Some((position, step)) = position.zip(self.other.step) else {
+            return true;
+        };
+        let other = self
+            .other
+            .over()
+            .map_or(0, |id| decimals(self.other.decl(id)));
+        let step = i128::from(step) * 10_i128.pow(u32::from(prec.saturating_sub(other)));
+        position % step == 0
     }
 
     fn place(&self, tick: Tick) -> Tick {
@@ -345,14 +370,20 @@ impl<'a> Placed<'a> {
                     (*tick, value)
                 }));
             } else if let Some((from, to)) = self.neighbors(gap) {
-                if let (Value::Real(a), Value::Real(b)) = (before, after) {
+                if let (false, Value::Real(a), Value::Real(b)) =
+                    (jumps(decl, self.other), before, after)
+                {
                     changes.extend(gap.positions.iter().filter_map(|(tick, position)| {
                         let part = position.as_ref()?.checked_sub(from)?;
                         let value = between(*a, *b, part, to.checked_sub(from)?)?;
                         Some((*tick, Value::Real(value)))
                     }));
                 }
-            } else {
+            } else if gap
+                .positions
+                .iter()
+                .any(|(_, position)| self.is_regular(*position, prec))
+            {
                 changes.push((gap.ticks.start, Value::Undefined));
             }
             changes.push((gap.ticks.end, after.clone()));
@@ -374,6 +405,10 @@ impl<'a> Placed<'a> {
     fn finish(mut self, prec: u8) -> Recording {
         let count = self.points.len();
         self.gaps.retain(|gap| gap.after < count);
+        let positions = self.gaps.iter().flat_map(|gap| &gap.positions);
+        let missing = positions
+            .filter(|(_, position)| self.is_regular(*position, prec))
+            .count();
         let w = self.w;
         let signals = (w.signals.iter())
             .map(|decl| {
@@ -396,6 +431,7 @@ impl<'a> Placed<'a> {
         let recording = Recording {
             timebase: w.timebase,
             over: w.over.clone(),
+            step: w.step,
             time_tolerance: w.time_tolerance,
             end: w
                 .end
@@ -409,7 +445,7 @@ impl<'a> Placed<'a> {
             fields: w.fields.clone(),
             alignment: Some(Arc::new(Alignment {
                 original: w.clone(),
-                missing: self.gaps.iter().map(|gap| gap.positions.len()).sum(),
+                missing,
             })),
         };
         debug_assert_eq!(recording.check_invariants(), Ok(()));
@@ -437,6 +473,7 @@ fn between(a: i64, b: i64, part: i128, whole: i128) -> Option<i64> {
 /// Which accepted values are within the tolerance along the axis: that of the position, or that of the time.
 pub(crate) struct Reach<'a> {
     old: &'a Recording,
+    new: &'a Recording,
     along: Along<'a>,
 }
 
@@ -462,7 +499,7 @@ impl<'a> Reach<'a> {
     pub(crate) fn new(old: &'a Recording, new: &'a Recording) -> Option<Self> {
         if let Some(ticks @ 1..) = old.over.is_none().then_some(new.time_tolerance) {
             let along = Along::Time(ticks);
-            return Some(Self { old, along });
+            return Some(Self { old, new, along });
         }
         let (id, _, decl) = common(old, new)?;
         if decl.tolerance.is_zero() {
@@ -474,7 +511,7 @@ impl<'a> Reach<'a> {
             tolerance: &decl.tolerance,
             scale: 10_i128.pow(u32::from(prec - decimals(decl))),
         };
-        Some(Self { old, along })
+        Some(Self { old, new, along })
     }
 
     /// The ticks at which something else of the signal `id` may be within reach.
@@ -517,6 +554,22 @@ impl<'a> Reach<'a> {
                     .map(|t| t.saturating_add(*reach));
                 let next = [comes, goes].into_iter().flatten().filter(|t| *t > tick.0);
                 next.min().map(Tick)
+            }
+        }
+    }
+
+    /// Whether a real signal also has all values between two others. In a recording cycle by cycle, this isn't known, so one
+    /// has to say it.
+    pub(crate) fn is_steady(&self, id: SignalId) -> bool {
+        let decl = self.old.decl(id);
+        let theirs = self
+            .new
+            .lookup(decl.path.as_str())
+            .and_then(|id| self.new.decl(id).steady);
+        match &self.along {
+            Along::Signal { .. } => !jumps(decl, self.new),
+            Along::Time(_) => {
+                !jumps(decl, self.new) && (decl.steady == Some(true) || theirs == Some(true))
             }
         }
     }
@@ -679,23 +732,193 @@ fn window_of(
     }
     Some((window, edges))
 }
-/// The values of `w` at each multiple of `step` of the signal `over`, in the order in which it passes them. `step` is in
-/// units of its last decimal. `exact` has its values before they were rounded, if they are known.
+/// The values of `w` at each multiple of `step` of the signal `over`, in the order in which it passes them, and in between
+/// where something would be missing otherwise. `step` is in units of its last decimal. `exact` has its values before they
+/// were rounded, if they are known. `turn` is after how many steps it starts again at 0, if it does.
 ///
-/// Between two ticks, reals change steadily. Everything else stays as it is until the next tick.
+/// Between two ticks, reals change steadily, except for those that jump. Everything else stays as it is until the next tick.
 pub(crate) fn every(
     w: &Recording,
     over: SignalId,
     step: i64,
     exact: &[(Tick, f64)],
+    turn: Option<i64>,
 ) -> Result<Recording, String> {
     let decl = w.decl(over);
-    let passed = passed(&positions(w, over, step, exact))?;
-    if passed.is_empty() {
+    let positions = positions(w, over, step, exact, turn);
+    let mut points = passed(&positions)?;
+    if points.is_empty() {
         let step = decl.format_value(&number(&decl.kind, step.into()));
         return Err(format!("`{}` is never at a multiple of {step}", decl.path));
     }
-    resampled(w, &passed, Some((over, step)), Timebase::ticks())
+    for point in &mut points {
+        if let (Some(multiple), Some(turn)) = (&mut point.multiple, turn) {
+            *multiple = multiple.rem_euclid(turn);
+        }
+    }
+    let needed = needed(w, over, &points, &positions);
+    if points.len() + needed.len() > MOST_POINTS {
+        return Err(format!("it would have more than {MOST_POINTS} points"));
+    }
+    points.extend(needed.into_iter().map(|tick| Passed {
+        multiple: None,
+        tick,
+        part: 1.0,
+    }));
+    // On the way to a tick comes before the tick itself.
+    points.sort_by_key(|point| (point.tick, point.multiple.is_none()));
+    resampled(w, &points, Some((over, step)), &BTreeMap::new())
+}
+
+/// The value that a signal has at a point.
+fn value_of(w: &Recording, id: SignalId, point: &Passed) -> Value {
+    if point.part >= 1.0 {
+        return w.value_at(id, point.tick).clone();
+    }
+    // What is valid on the way to the tick.
+    let held = w.value_at(id, Tick(point.tick.0 - 1));
+    match (held, w.value_at(id, point.tick)) {
+        (Value::Real(a), Value::Real(b)) if w.decl(id).steady != Some(false) => {
+            Value::Real(part_of(*a, *b, point.part))
+        }
+        _ => held.clone(),
+    }
+}
+
+/// The values of a signal during `ticks`, each with its first tick.
+fn during<'a>(w: &'a Recording, id: SignalId, ticks: &Range<Tick>) -> Vec<(Tick, &'a Value)> {
+    if ticks.start >= ticks.end {
+        return Vec::new();
+    }
+    let changes = w.trace(id).changes();
+    let first = changes.partition_point(|(t, _)| *t <= ticks.start);
+    let last = changes.partition_point(|(t, _)| *t < ticks.end);
+    let changes = changes[first..last.max(first)].iter().map(|(t, v)| (*t, v));
+    [(ticks.start, w.value_at(id, ticks.start))]
+        .into_iter()
+        .chain(changes)
+        .collect()
+}
+
+/// What a tolerance allows at least: numbers are rounded, so the last decimal can always be off by one.
+fn least(decl: &SignalDecl, tick: Tick) -> i128 {
+    let rounding = i64::from(matches!(decl.kind, Kind::Real { .. }));
+    decl.tolerance.at(tick).max(rounding).into()
+}
+
+/// Which of these `values` one would miss if one only saw `from` and `to`, before and after them:
+///
+/// - Of numbers, those that aren't between both, by more than the tolerance.
+/// - Of everything else, all that come and go again.
+fn missed(decl: &SignalDecl, values: &[(Tick, &Value)], from: &Value, to: &Value) -> Vec<Tick> {
+    if decl.kind.decimals().is_some()
+        && let (Some(a), Some(b)) = (units(from), units(to))
+        && values.iter().all(|(_, value)| units(value).is_some())
+    {
+        let beyond = |x: i128| a.min(b).saturating_sub(x).max(x.saturating_sub(a.max(b)));
+        let farthest = (values.iter().enumerate())
+            .map(|(i, (tick, value))| (beyond(units(value).unwrap_or(a)) - least(decl, *tick), i))
+            .max_by_key(|(far, i)| (*far, std::cmp::Reverse(*i)));
+        let Some((1.., i)) = farthest else {
+            return Vec::new();
+        };
+        let (tick, value) = values[i];
+        let mut missed = missed(decl, &values[..i], from, value);
+        missed.push(tick);
+        // One that holds its value goes straight back.
+        let holds = decl.steady == Some(false) || !matches!(decl.kind, Kind::Real { .. });
+        missed.extend(values.get(i + 1).filter(|_| holds).map(|(back, _)| *back));
+        missed.extend(self::missed(decl, &values[i + 1..], value, to));
+        return missed;
+    }
+    // One change is expected. It is also fine if it comes a bit before the next point.
+    let mut runs: Vec<(Tick, &Value)> = Vec::new();
+    for (tick, value) in values {
+        if runs.last().map_or(from, |(_, last)| last) != *value {
+            runs.push((*tick, value));
+        }
+    }
+    if runs.len() == 1 && runs[0].1 == to {
+        runs.pop();
+    }
+    runs.into_iter().map(|(tick, _)| tick).collect()
+}
+
+/// The ticks between the points, before the first and after the last one, that need a point of their own.
+fn needed(
+    w: &Recording,
+    over: SignalId,
+    points: &[Passed],
+    positions: &[(Tick, Option<f64>)],
+) -> BTreeSet<Tick> {
+    let mut needed = BTreeSet::new();
+    let after = |point: &Passed| {
+        if point.part < 1.0 {
+            point.tick
+        } else {
+            Tick(point.tick.0 + 1)
+        }
+    };
+    // It has to be somewhere.
+    let has_position = |tick: &Tick| *w.value_at(over, *tick) != Value::Undefined;
+    for i in 0..=points.len() {
+        let before = i.checked_sub(1).map(|i| &points[i]);
+        let next = points.get(i);
+        let ticks = before.map_or(Tick(0), after)..next.map_or(w.end(), |p| p.tick);
+        if ticks.start >= ticks.end {
+            continue;
+        }
+        // At the start and at the end, there is only a point on one side. On the other one is the first or the last tick.
+        let end = match (before, next) {
+            (None, _) => Some(ticks.start),
+            (_, None) => Some(Tick(ticks.end.0 - 1)),
+            _ => None,
+        };
+        for id in w.ids().filter(|id| *id != over) {
+            let decl = w.decl(id);
+            let at = |point: Option<&Passed>| match (point, end) {
+                (Some(point), _) => value_of(w, id, point),
+                (None, end) => w.value_at(id, end.unwrap_or_default()).clone(),
+            };
+            let (from, to) = (at(before), at(next));
+            // A number has to be near the only point, or it is missed.
+            let point = if before.is_some() { &from } else { &to };
+            let is_alone = end.is_some() && units(point).is_some();
+            let (low, high) = if is_alone {
+                (point, point)
+            } else {
+                (&from, &to)
+            };
+            let missed = missed(decl, &during(w, id, &ticks), low, high);
+            let is_other = match (units(&from), units(&to)) {
+                (Some(a), Some(b)) => {
+                    a.saturating_sub(b).saturating_abs() > least(decl, ticks.start)
+                }
+                _ => from != to,
+            };
+            let end = end.filter(|_| is_other || !missed.is_empty());
+            needed.extend(missed.into_iter().chain(end).filter(has_position));
+        }
+    }
+    // While it stands still, something else can change. That is known from the unrounded position only: a rounded one also
+    // stays the same for a while if it moves slowly.
+    for (i, (start, position)) in positions.iter().enumerate() {
+        let end = positions.get(i + 1).map_or(w.end(), |(next, _)| *next);
+        let last = Tick(end.0 - 1);
+        let is_change = |id: SignalId| {
+            let (a, b) = (w.value_at(id, *start), w.value_at(id, last));
+            match (units(a), units(b)) {
+                (Some(a), Some(b)) => {
+                    a.saturating_sub(b).saturating_abs() > least(w.decl(id), last)
+                }
+                _ => a != b,
+            }
+        };
+        if last > *start && position.is_some() && w.ids().any(is_change) {
+            needed.insert(last);
+        }
+    }
+    needed
 }
 
 /// The values of `w` after each period of `timebase`, if its ticks are at these `times`, counted from the first one.
@@ -719,18 +942,81 @@ pub(crate) fn even(
         .map(Tick)
         .zip(times.iter().map(|t| Some(periods(*t))))
         .collect();
-    resampled(w, &passed(&positions)?, None, w.timebase())
+    let mut points = passed(&positions)?;
+    // The last values are valid at the next even time, or nobody would see them.
+    if let Some(&(tick, Some(last))) = positions.last()
+        && last.fract() > 0.0
+    {
+        points.push(Passed {
+            multiple: None,
+            tick,
+            part: 1.0,
+        });
+    }
+    let peaks = peaks(w, &points, &positions);
+    resampled(w, &points, None, &peaks)
 }
 
-/// What `w` has where it has `passed`. A signal over which it is recorded comes with the distance of its points.
+/// What one would miss between two even times, with the time that is nearest to it. Of several, the largest.
+fn peaks(
+    w: &Recording,
+    points: &[Passed],
+    positions: &[(Tick, Option<f64>)],
+) -> BTreeMap<(usize, SignalId), Value> {
+    let mut peaks: BTreeMap<(usize, SignalId), (i128, Value)> = BTreeMap::new();
+    for (i, point) in points.iter().enumerate() {
+        let next = points.get(i + 1);
+        let start = if point.part < 1.0 {
+            point.tick
+        } else {
+            Tick(point.tick.0 + 1)
+        };
+        let ticks = start..next.map_or(w.end(), |p| p.tick);
+        for id in w.ids() {
+            let (from, to) = (
+                value_of(w, id, point),
+                value_of(w, id, next.unwrap_or(point)),
+            );
+            for tick in missed(w.decl(id), &during(w, id, &ticks), &from, &to) {
+                let value = w.value_at(id, tick);
+                let at = usize::try_from(tick.0)
+                    .ok()
+                    .and_then(|i| positions.get(i)?.1);
+                let is_later = at.is_some_and(|at| at.fract() >= 0.5) && next.is_some();
+                let far = match (units(value), units(&from), units(&to)) {
+                    (Some(x), Some(a), Some(b)) => {
+                        a.min(b).saturating_sub(x).max(x.saturating_sub(a.max(b)))
+                    }
+                    _ => 0,
+                };
+                let peak = peaks
+                    .entry((i + usize::from(is_later), id))
+                    .or_insert((-1, Value::Undefined));
+                if far > peak.0 {
+                    *peak = (far, value.clone());
+                }
+            }
+        }
+    }
+    peaks
+        .into_iter()
+        .map(|(at, (_, value))| (at, value))
+        .collect()
+}
+
+/// What `w` has where it has `passed`. A signal over which it is recorded comes with the distance of its points. `peaks` are
+/// values that it has instead.
 fn resampled(
     w: &Recording,
     passed: &[Passed],
     over: Option<(SignalId, i64)>,
-    timebase: Timebase,
+    peaks: &BTreeMap<(usize, SignalId), Value>,
 ) -> Result<Recording, String> {
     let text = |e: super::builder::BuildError| e.to_string();
-    let mut b = RecordingBuilder::new(timebase);
+    let mut b = RecordingBuilder::new(match over {
+        Some(_) => Timebase::ticks(),
+        None => w.timebase(),
+    });
     let mut ids = Vec::new();
     for decl in w.signals() {
         let mut decl = decl.clone();
@@ -741,25 +1027,18 @@ fn resampled(
     let mut events = events.iter().peekable();
     for (n, point) in passed.iter().enumerate() {
         b.advance(Tick(n as u64)).map_err(text)?;
-        // What is valid on the way to the next tick.
-        let held = if point.part < 1.0 {
-            Tick(point.tick.0 - 1)
-        } else {
-            point.tick
-        };
+        let held = Tick(point.tick.0 - u64::from(point.part < 1.0));
         for (id, old_id) in ids.iter().copied().zip(w.ids()) {
             let step = over
                 .filter(|(over, _)| *over == old_id)
                 .map(|(_, step)| step);
-            let value = match (w.value_at(old_id, held), w.value_at(old_id, point.tick)) {
-                _ if step.is_some() => {
-                    let units = i128::from(point.multiple) * i128::from(step.unwrap_or(0));
-                    number(&w.decl(old_id).kind, units)
-                }
-                (Value::Real(a), Value::Real(b)) if point.part < 1.0 => {
-                    Value::Real(part_of(*a, *b, point.part))
-                }
-                (held, _) => held.clone(),
+            let value = match (step.zip(point.multiple), peaks.get(&(n, old_id))) {
+                (Some((step, multiple)), _) => number(
+                    &w.decl(old_id).kind,
+                    i128::from(multiple) * i128::from(step),
+                ),
+                (_, Some(peak)) => peak.clone(),
+                _ => value_of(w, old_id, point),
             };
             b.set(id, value).map_err(text)?;
             let units = w.decl(old_id).tolerance.at(held);
@@ -778,8 +1057,10 @@ fn resampled(
     if let Some(fields) = w.fields_recording() {
         b.set_fields(fields.clone());
     }
-    if let Some((over, _)) = over {
+    b.make_steady();
+    if let Some((over, step)) = over {
         b.set_over(w.decl(over).path.clone());
+        b.set_step(step);
     } else {
         b.set_time_tolerance(w.time_tolerance);
     }
@@ -805,14 +1086,16 @@ fn positions(
     over: SignalId,
     step: i64,
     exact: &[(Tick, f64)],
+    turn: Option<i64>,
 ) -> Vec<(Tick, Option<f64>)> {
     let changes = w.trace(over).changes();
     let scale = 10_f64.powi(i32::from(decimals(w.decl(over))));
     let multiple = |x: f64| snapped(x / step as f64);
     if exact.is_empty() {
-        return (changes.iter())
+        let positions = (changes.iter())
             .map(|(tick, value)| (*tick, units(value).map(|x| multiple(x as f64))))
             .collect();
+        return unwound(positions, turn);
     }
     let lost = changes
         .iter()
@@ -824,6 +1107,27 @@ fn positions(
         .collect();
     positions.sort_by_key(|(tick, _)| *tick);
     positions.dedup_by(|next, before| next.1 == before.1);
+    unwound(positions, turn)
+}
+
+/// A position that starts again at 0 after each `turn`, as if it went on. Between two ticks, it goes the shorter way.
+#[allow(clippy::cast_precision_loss, reason = "a turn has few steps")]
+fn unwound(mut positions: Vec<(Tick, Option<f64>)>, turn: Option<i64>) -> Vec<(Tick, Option<f64>)> {
+    let Some(turn) = turn.map(|turn| turn as f64) else {
+        return positions;
+    };
+    let (mut offset, mut before) = (0.0, None);
+    for (_, position) in &mut positions {
+        let Some(now) = position else {
+            continue;
+        };
+        if let Some(before) = before {
+            let way: f64 = *now - before;
+            offset -= (way / turn).round() * turn;
+        }
+        before = Some(*now);
+        *now = snapped(*now + offset);
+    }
     positions
 }
 
@@ -833,9 +1137,10 @@ fn snapped(x: f64) -> f64 {
     if (x - whole).abs() < 1e-6 { whole } else { x }
 }
 
-/// A multiple that the position passes.
+/// A point of the new recording.
 struct Passed {
-    multiple: i64,
+    /// The multiple that the position passes there; `None` if it is at the tick itself, wherever that is.
+    multiple: Option<i64>,
     /// It is there at this tick, or on the way to it from the one before.
     tick: Tick,
     /// For which part of this way, up to 1.
@@ -882,9 +1187,9 @@ fn passed(positions: &[(Tick, Option<f64>)]) -> Result<Vec<Passed>, String> {
                 1.0
             };
             // It trembles, or turned around before the next one.
-            if passed.last().is_none_or(|p| p.multiple != multiple) {
+            if passed.last().is_none_or(|p| p.multiple != Some(multiple)) {
                 passed.push(Passed {
-                    multiple,
+                    multiple: Some(multiple),
                     tick,
                     part,
                 });
@@ -902,6 +1207,11 @@ impl RecordingBuilder {
     /// Says over which signal it is recorded.
     pub(crate) fn set_over(&mut self, path: SignalPath) {
         self.over = Some(path);
+    }
+
+    /// Says how far apart its points are, in units of the last decimal of that signal.
+    pub(crate) fn set_step(&mut self, step: i64) {
+        self.step = Some(step);
     }
 
     /// Says by how many ticks something may be earlier or later.
@@ -1206,8 +1516,9 @@ mod tests {
         // States are known at the time stamps only, and then hold.
         let uneven = ramp([0, 3, 4, 9, 10, 17, 31, 40], 2, 0, 0);
         assert_eq!(uneven, even);
-        // What doesn't fill a whole period isn't recorded.
-        assert_eq!(ramp([0, 3, 7], 2, 0, 0).end(), Tick(4));
+        // The last value is valid at the next even time.
+        let w = ramp([0, 3, 7], 2, 0, 0);
+        assert_eq!(values(&w, "y"), some(&[0, 20, 40, 60, 70]));
         assert_eq!(ramp([5], 2, 0, 0).end(), Tick(1));
     }
 
@@ -1226,6 +1537,163 @@ mod tests {
             text.parse::<Snapshot>().unwrap().recording.time_tolerance(),
             2
         );
+    }
+
+    /// A press: its position, a force in 0.1 kN, and a valve, for each cycle. A point every 1 mm.
+    fn stroke(cycles: &[(f64, f64, bool)]) -> Recording {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.over("x").every(1.0);
+        let (x, y, step) = (rec.real("x", 2), rec.real("y", 1), rec.int::<u8>("step"));
+        rec.tolerance(y, 0.5);
+        for (t, (position, force, valve)) in (0..).zip(cycles) {
+            rec.tick(t);
+            rec.set(x, *position);
+            rec.set(y, *force);
+            rec.set(step, u8::from(*valve));
+        }
+        rec.finish()
+    }
+
+    #[test]
+    fn a_peak_between_two_points_gets_a_point() {
+        let cycles: Vec<(f64, f64, bool)> = (0..=40)
+            .map(|i| (f64::from(i) / 10.0, 0.0, false))
+            .collect();
+        let calm = stroke(&cycles);
+        assert_eq!(values(&calm, "x"), some(&[0, 100, 200, 300, 400]));
+        let with = |changes: &[(usize, f64, bool)]| {
+            let mut cycles = cycles.clone();
+            for (i, force, valve) in changes {
+                (cycles[*i].1, cycles[*i].2) = (*force, *valve);
+            }
+            stroke(&cycles)
+        };
+        // At 1.3 mm, and a pulse at 2.5 mm.
+        let w = with(&[
+            (12, 2.0, false),
+            (13, 9.0, false),
+            (14, 3.0, false),
+            (25, 0.0, true),
+        ]);
+        assert_eq!(
+            values(&w, "x"),
+            some(&[0, 100, 130, 200, 250, 260, 300, 400])
+        );
+        assert_eq!(values(&w, "y"), some(&[0, 0, 90, 0, 0, 0, 0, 0]));
+        assert_eq!(values(&w, "step"), some(&[0, 0, 0, 0, 1, 0, 0, 0]));
+        // It is compared with the straight line of the other one, and its points are no difference.
+        for (a, b) in [(&calm, &w), (&w, &calm)] {
+            let d = diff(a, b);
+            assert_eq!(d.signals.len(), 2);
+            assert!(d.notes.is_empty() && d.end.is_none(), "{d:?}");
+        }
+        // Within the tolerance, and up and down around it.
+        assert_eq!(with(&[(13, 0.5, false)]), calm);
+        let w = with(&[(13, 9.0, false), (15, -8.0, false)]);
+        assert_eq!(values(&w, "y"), some(&[0, 0, 90, -80, 0, 0, 0]));
+    }
+
+    #[test]
+    fn what_changes_while_it_stands_still() {
+        let mut cycles = vec![(0.0, 0.0, false), (1.0, 5.0, false), (2.0, 9.0, false)];
+        cycles.extend((0..50).map(|i| (2.0, 9.0 - f64::from(i) / 10.0, i > 20)));
+        cycles.extend([(1.0, 3.0, true), (0.0, 0.0, true)]);
+        let w = stroke(&cycles);
+        assert_eq!(values(&w, "x"), some(&[0, 100, 200, 200, 100, 0]));
+        assert_eq!(values(&w, "y"), some(&[0, 50, 90, 41, 30, 0]));
+        // If it moves slowly, its rounded position stays the same for some time as well.
+        let slowly: Vec<(f64, f64, bool)> = (0..=4000)
+            .map(|i| f64::from(i) / 1000.0)
+            .map(|x| (x, 2.0 * x, false))
+            .collect();
+        assert_eq!(stroke(&slowly).end(), Tick(5));
+    }
+
+    #[test]
+    fn a_peak_between_two_times_goes_to_the_nearest() {
+        let record = |peak: u32| {
+            let mut rec = Recorder::new(Timebase::cycles(MS * 10));
+            let (y, on) = (rec.real("y", 0), rec.bool("on"));
+            for time in 0..=40 {
+                rec.at(MS * time);
+                rec.set(y, if time == peak { 9.0 } else { 0.0 });
+                rec.set(on, time == peak);
+            }
+            rec.finish()
+        };
+        for (peak, at) in [(12, 1), (17, 2), (20, 2), (39, 4)] {
+            let w = record(peak);
+            let y: Vec<i128> = (0..5).map(|t| if t == at { 9 } else { 0 }).collect();
+            assert_eq!(values(&w, "y"), some(&y), "{peak}");
+            let on = w.lookup("on").unwrap();
+            assert_eq!(w.value_at(on, Tick(at)), &Value::Bool(true), "{peak}");
+        }
+    }
+
+    /// A limit that a program sets never has a value in between.
+    #[test]
+    fn a_signal_that_jumps() {
+        let record = |speed: f64, hold: bool| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            rec.over("x").every(1.0);
+            let (x, limit) = (rec.real("x", 2), rec.real("limit", 0));
+            if hold {
+                rec.hold(limit);
+            }
+            let mut now = 0.0;
+            for t in 0.. {
+                rec.tick(t);
+                rec.set(x, now);
+                rec.set(limit, if now >= 2.01 { 100.0 } else { 0.0 });
+                now += speed;
+                if now > 4.0 {
+                    break;
+                }
+            }
+            values(&rec.finish(), "limit")
+        };
+        assert_eq!(record(0.07, true), some(&[0, 0, 0, 100]));
+        assert_eq!(record(0.15, true), some(&[0, 0, 0, 100]));
+        assert_ne!(record(0.07, false)[2], Some(0));
+    }
+
+    #[test]
+    fn an_angle_that_starts_again() {
+        let record = |speed: f64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            rec.over("x").every(90.0).modulo(360.0);
+            let (x, y) = (rec.real("x", 1), rec.real("y", 0));
+            let mut angle = 0.0;
+            for t in 0.. {
+                rec.tick(t);
+                rec.set(x, angle % 360.0);
+                rec.set(y, 1000.0 + angle);
+                if angle >= 720.0 {
+                    break;
+                }
+                angle += speed;
+            }
+            rec.finish()
+        };
+        let (slow, fast) = (record(1.0), record(7.5));
+        assert_eq!(
+            values(&slow, "x"),
+            some(&[0, 900, 1800, 2700, 0, 900, 1800, 2700, 0])
+        );
+        assert_eq!(
+            values(&slow, "y"),
+            some(&[1000, 1090, 1180, 1270, 1360, 1450, 1540, 1630, 1720])
+        );
+        assert!(diff(&slow, &fast).is_empty());
+        // Backwards too.
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.over("x").every(90.0).modulo(360.0);
+        let x = rec.real("x", 1);
+        for t in 0..30_u32 {
+            rec.tick(t.into());
+            rec.set(x, f64::from(1000 - 10 * t) % 360.0);
+        }
+        assert_eq!(values(&rec.finish(), "x"), some(&[2700, 1800, 900, 0]));
     }
 
     /// Found by a random recording: the value before a change is out of reach as soon as the change is as long ago as the
@@ -1376,7 +1844,8 @@ mod tests {
         let text = Snapshot::new(w.clone()).to_string();
         assert!(text.contains("time-unit: tick\nover: \"x\"\n---"), "{text}");
         let read = text.parse::<Snapshot>().unwrap().recording;
-        assert_eq!(read.arranged_like(&w), w);
+        // How values change isn't in the file.
+        assert_eq!(read.arranged_like(&w).with_steady(&["y"]), w);
         let mut rec = Recorder::new(Timebase::ticks());
         let x = rec.int::<i64>("x");
         rec.set(x, 1);
@@ -1481,6 +1950,41 @@ mod tests {
             }
         }
 
+        /// All states that occur also occur at the points, in their order, and numbers never go beyond them.
+        #[test]
+        fn nothing_gets_lost(
+            cycles in prop::collection::vec((-9..9_i32, -30..30_i32, 0..3_u8), 1..40),
+        ) {
+            let mut rec = Recorder::new(Timebase::ticks());
+            rec.over("x").every(1.0);
+            let (x, y, step) = (rec.real("x", 1), rec.real("y", 0), rec.int::<u8>("step"));
+            let state = rec.text("state");
+            rec.hold(x);
+            let mut position = 0;
+            // So it passes at least one.
+            let mut cycles = cycles;
+            cycles.push((10, 0, 0));
+            for (t, (way, value, number)) in (0..).zip(&cycles) {
+                rec.tick(t);
+                position += way;
+                rec.set(x, f64::from(position) / 10.0);
+                rec.set(y, f64::from(*value));
+                rec.set(step, *number);
+                rec.set(state, ["a", "b", "c"][usize::from(*number)]);
+            }
+            let w = rec.finish();
+            let id = w.lookup("state").unwrap();
+            let mut seen: Vec<&Value> = (0..w.end().0).map(|t| w.value_at(id, Tick(t))).collect();
+            seen.dedup();
+            let mut occurred: Vec<Value> = cycles.iter().map(|c| Value::Text(["a", "b", "c"][usize::from(c.2)].into())).collect();
+            occurred.dedup();
+            prop_assert_eq!(seen, occurred.iter().collect::<Vec<_>>());
+            let (ys, all) = (values(&w, "y"), cycles.iter().map(|c| i128::from(c.1)));
+            let (low, high) = (ys.iter().flatten().min().unwrap(), ys.iter().flatten().max().unwrap());
+            prop_assert!(all.clone().min().unwrap() >= low - 1, "{:?}", ys);
+            prop_assert!(all.max().unwrap() <= high + 1, "{:?}", ys);
+        }
+
         /// The same for the time, tick by tick.
         #[test]
         fn what_is_within_reach_of_the_time(
@@ -1488,6 +1992,7 @@ mod tests {
             others in prop::collection::vec((-9..9_i64, 0..3_u8), 1..14),
             reach in 0..5_u32,
             tolerance in 0..4_i64,
+            is_measured in any::<bool>(),
         ) {
             let record = |points: &[(i64, u8)], reach: u32, tolerance: i64| {
                 let mut rec = Recorder::new(Timebase::cycles(MS));
@@ -1495,7 +2000,11 @@ mod tests {
                 let (y, step) = (rec.real("y", 0), rec.int::<u8>("step"));
                 rec.tolerance(y, f64::from(i32::try_from(tolerance).unwrap()));
                 for (t, (value, state)) in (0..).zip(points) {
-                    rec.tick(t);
+                    if is_measured {
+                        rec.at(MS * t);
+                    } else {
+                        rec.tick(t.into());
+                    }
                     rec.set(y, f64::from(i32::try_from(*value).unwrap()));
                     rec.set(step, *state);
                 }
@@ -1511,7 +2020,13 @@ mod tests {
                 let near = &ys[t.saturating_sub(reach)..(t + reach + 1).min(ys.len())];
                 let (low, high) = (near.iter().map(|p| p.0).min().unwrap(), near.iter().map(|p| p.0).max().unwrap());
                 let (y, step) = others[t];
-                prop_assert_eq!(differs("y", t), y < low - tolerance || y > high + tolerance, "y at {}", t);
+                // Between two measured values, there were all others. Cycle by cycle, there may have been a jump.
+                let fits = if is_measured {
+                    low - tolerance <= y && y <= high + tolerance
+                } else {
+                    near.iter().any(|(value, _)| (value - y).abs() <= tolerance)
+                };
+                prop_assert_eq!(differs("y", t), !fits, "y at {}", t);
                 prop_assert_eq!(differs("step", t), !near.iter().any(|p| p.1 == step), "step at {}", t);
             }
             prop_assert_eq!(d.end.is_some(), ys.len().abs_diff(others.len()) > reach);

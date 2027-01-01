@@ -461,7 +461,7 @@ impl Curve<'_> {
 
     /// How the values are connected, as in [`Plot::interpolation`](crate::Plot::interpolation).
     pub fn interpolation(self, interpolation: Interpolation) -> Self {
-        self.block.look.interpolation = interpolation;
+        self.block.look.interpolation = Some(interpolation);
         self
     }
 
@@ -635,7 +635,7 @@ pub(crate) fn check(
                 if curve.look.scale != Scale::default() {
                     number(recording, "scale", &curve.signal)?;
                 }
-                if curve.look.interpolation != Interpolation::default() {
+                if curve.look.interpolation.is_some() {
                     number(recording, "interpolation", &curve.signal)?;
                 }
             }

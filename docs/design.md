@@ -147,6 +147,10 @@ Inside, such a recording is like any other one, and its points are numbered. Bef
 gives the points of both recordings the same numbers if they have the same position. Everything else doesn't have to know
 about it. The tolerance of the position says how far to the left and right an accepted value may be.
 
+**Points are where they are needed.** A press has a point every 0.5 mm, for example. If there is a peak in between, it gets a
+point of its own. Loggers in plants save space in the same way: they only store what one couldn't tell from the values around
+it. We first wanted the test to fail with a message in this case, but a picture of the peak says more.
+
 **Cycles are compared exactly.** If something happens one cycle later, the test fails. In control engineering, this is
 often exactly what matters. Two measurements are never that exact, so a test can allow a tolerance of the time. It works like
 the one of a position.

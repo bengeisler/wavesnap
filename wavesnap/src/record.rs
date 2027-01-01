@@ -105,6 +105,8 @@ struct Position {
     path: SignalPath,
     /// From one point to the next one; `None` if each tick is a point.
     step: Option<f64>,
+    /// After how much it starts again at 0, if it does.
+    turn: Option<f64>,
     /// The values before they were rounded, as the other signals are calculated from them.
     exact: Vec<(Tick, f64)>,
 }
@@ -113,6 +115,7 @@ struct Position {
 #[derive(Debug)]
 pub struct Over<'a> {
     step: &'a mut Option<f64>,
+    turn: &'a mut Option<f64>,
 }
 
 impl Over<'_> {
@@ -120,14 +123,23 @@ impl Over<'_> {
     /// before.
     ///
     /// Such a point is usually between two cycles. Numbers with decimals are calculated for it, as if they changed steadily
-    /// from one cycle to the next. Everything else keeps the value of the cycle before.
+    /// from one cycle to the next. If one of them jumps, say so with [`hold`](crate::record::Field::hold). Everything else
+    /// keeps the value of the cycle before.
     ///
-    /// # Good to know
+    /// # Points where they are needed
     ///
-    /// - What happens between two points isn't recorded, also not while the signal stands still.
+    /// If something happens between two points that one wouldn't see, it gets a point of its own, exactly where it happens:
+    ///
+    /// - a number that is higher or lower than at both points, by more than its tolerance,
+    /// - anything else that comes and goes again, such as a short pulse,
+    /// - what has changed while the signal stands still.
+    ///
+    /// Such a point is no difference in itself. Only its values are compared.
+    ///
+    /// # Limits
+    ///
     /// - If the signal goes back, it passes the same points again. They are compared with the way back.
-    /// - If a signal jumps, such as the angle of an axis from 360° to 0°, it passes all points on the way back. So let the angle
-    ///   go on beyond 360°.
+    /// - If the signal starts again at 0, such as the angle of an axis after 360°, use [`modulo`](Self::modulo).
     /// - Messages and log entries belong to the last point before them.
     ///
     /// When the recording is finished, the test panics if `step` has more decimal places than the signal, or if there is no
@@ -136,11 +148,55 @@ impl Over<'_> {
     /// # Panics
     /// If `step` isn't larger than 0.
     #[track_caller]
-    pub fn every(self, step: f64) {
+    #[allow(
+        clippy::return_self_not_must_use,
+        clippy::must_use_candidate,
+        reason = "it sets an option of the recorder"
+    )]
+    pub fn every(self, step: f64) -> Self {
         if !step.is_finite() || step <= 0.0 {
             fail(format_args!("there can't be a point every {step}"));
         }
         *self.step = Some(step);
+        self
+    }
+
+    /// Says that the signal starts again at 0 after each `turn`, as a modulo axis does after 360°. Without it, wavesnap takes
+    /// this for a movement back, past all points in between.
+    ///
+    /// ```
+    /// use wavesnap::data::Value;
+    /// use wavesnap::{Recorder, Tick, Timebase};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// rec.over("angle").every(90.0).modulo(360.0);
+    /// let angle = rec.real("angle", 1);
+    /// for t in 0..60 {
+    ///     rec.tick(t);
+    ///     rec.set(angle, t as f64 * 10.0 % 360.0);
+    /// }
+    /// let recording = rec.finish();
+    /// let angles: Vec<&Value> = (0..7).map(|t| recording.value_at(angle.id(), Tick(t))).collect();
+    /// let expected = [0, 900, 1800, 2700, 0, 900, 1800].map(Value::Real);
+    /// assert_eq!(angles, expected.each_ref());
+    /// ```
+    ///
+    /// When the recording is finished, the test panics if a turn isn't a multiple of the distance between two points.
+    ///
+    /// # Panics
+    /// If `turn` isn't larger than 0.
+    #[track_caller]
+    #[allow(
+        clippy::return_self_not_must_use,
+        clippy::must_use_candidate,
+        reason = "it sets an option of the recorder"
+    )]
+    pub fn modulo(self, turn: f64) -> Self {
+        if !turn.is_finite() || turn <= 0.0 {
+            fail(format_args!("a signal can't start again after {turn}"));
+        }
+        *self.turn = Some(turn);
+        self
     }
 }
 
@@ -369,7 +425,10 @@ fn periods(time: Duration, period: Duration) -> Result<u64, String> {
 
 /// What is left of `recording` if there is a point every `step`.
 #[track_caller]
-fn every(recording: &Recording, path: SignalPath, step: f64, exact: &[(Tick, f64)]) -> Recording {
+fn every(recording: &Recording, position: Position, step: f64) -> Recording {
+    let Position {
+        path, turn, exact, ..
+    } = position;
     let id = recording.lookup(path.as_str());
     let Some((id, prec)) = id.and_then(|id| Some((id, recording.decl(id).kind.decimals()?))) else {
         fail(BuildError::Over(path))
@@ -382,7 +441,20 @@ fn every(recording: &Recording, path: SignalPath, step: f64, exact: &[(Tick, f64
             "`{path}` has {prec} decimal places, so it can't have a point every {step}"
         ))
     };
-    match over::every(recording, id, units, exact) {
+    let turn = turn.map(|turn| {
+        let all = quantize(turn, prec)
+            .ok()
+            .filter(|all| is_exact(turn, *all, prec) && all % units == 0);
+        all.map_or_else(
+            || {
+                fail(format_args!(
+                    "`{path}` starts again after {turn}, which isn't a multiple of {step}"
+                ))
+            },
+            |all| all / units,
+        )
+    });
+    match over::every(recording, id, units, &exact, turn) {
         Ok(recording) => recording,
         Err(e) => fail(format_args!("a point every {step} of `{path}`: {e}")),
     }
@@ -757,11 +829,37 @@ impl Recorder {
         let position = self.over.insert(Position {
             path,
             step: None,
+            turn: None,
             exact: Vec::new(),
         });
         Over {
             step: &mut position.step,
+            turn: &mut position.turn,
         }
+    }
+
+    /// Says that a number jumps from one value to the next, such as a setpoint or a limit that a program sets.
+    ///
+    /// This matters where wavesnap calculates values between two cycles: for recordings [`over`](Self::over) a signal, and for
+    /// those with [time stamps](Self::at). There, numbers with decimals change steadily by default. For one that jumps, this
+    /// would give values that it never had.
+    #[track_caller]
+    pub fn hold(&mut self, signal: Signal<Real>) {
+        ok(self.hold_id(signal.id));
+    }
+
+    fn hold_id(&mut self, id: SignalId) -> Result<(), String> {
+        let decl = self.builder.decl(id).map_err(|e| e.to_string())?;
+        if !matches!(decl.kind, Kind::Real { .. }) {
+            return Err(format!(
+                "signal `{}` is {}, and only numbers with decimals change steadily without `hold`",
+                decl.path,
+                decl.kind.keyword()
+            ));
+        }
+        self.builder
+            .set_steady(id, false)
+            .map_err(|e| e.to_string())
     }
 
     /// Goes to tick `t`. What you record after this happens at this tick. You can skip ticks: the signals keep their values.
@@ -796,7 +894,7 @@ impl Recorder {
     /// Only the time since the first call counts, so the clock can start anywhere. The time stamps don't have to be evenly
     /// spaced. When the recording is finished, wavesnap works out the values at even times: one for each period of the
     /// [`Timebase`]. Numbers with decimals are calculated, as if they changed steadily from one time stamp to the next.
-    /// Everything else keeps its value until the next time stamp.
+    /// Everything else keeps its value until the next time stamp. The last values are also valid at the next even time.
     ///
     /// ```
     /// use std::time::Duration;
@@ -811,12 +909,13 @@ impl Recorder {
     ///     rec.set(speed, rpm);
     /// }
     /// let recording = rec.finish();
-    /// let values: Vec<&Value> = (0..4).map(|t| recording.value_at(speed.id(), Tick(t))).collect();
-    /// assert_eq!(values, [0, 100, 200, 300].map(Value::Real).each_ref());
+    /// let values: Vec<&Value> = (0..5).map(|t| recording.value_at(speed.id(), Tick(t))).collect();
+    /// assert_eq!(values, [0, 100, 200, 300, 340].map(Value::Real).each_ref());
     /// ```
     ///
-    /// What happens between two of these even times isn't recorded. So choose a period that is at most as long as the time
-    /// between two time stamps.
+    /// If a number is higher or lower between two of these even times than at both of them, or something comes and goes again,
+    /// the nearest even time gets this value. So a short peak isn't lost, but there is only room for one. Choose a period that
+    /// is at most as long as the time between two time stamps, and this won't happen.
     ///
     /// # Panics
     /// If `time` is earlier than the one before, or if you also use [`tick`](Self::tick).
@@ -1124,19 +1223,21 @@ impl Recorder {
         };
         let end = Tick(end);
         let period = self.builder.timebase().period;
-        if let Some(Position { path, step, exact }) = self.over.take() {
+        if let Some(position) = self.over.take() {
+            let path = &position.path;
             if !self.time_tolerance.is_zero() {
                 fail(format_args!(
                     "recorded over `{path}`, so there is no time: give `{path}` a tolerance instead"
                 ));
             }
-            return match step {
-                Some(step) => every(&ok(self.builder.finish(end)), path, step, &exact),
+            return match position.step {
+                Some(step) => every(&ok(self.builder.finish(end)), position, step),
                 None if !self.times.is_empty() => fail(format_args!(
                     "recorded at times, so `{path}` needs a distance between its points: use `every`"
                 )),
                 None => {
-                    self.builder.set_over(path);
+                    self.builder.make_steady();
+                    self.builder.set_over(position.path);
                     ok(self.builder.finish(end))
                 }
             };

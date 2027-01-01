@@ -7,7 +7,6 @@ use crate::render::log::Entry;
 use crate::render::markers::{Marker, Measure, Run, Tone, places};
 use crate::render::plot::{Side, Track, start_of, ticks_of};
 use crate::render::svg::wrap;
-use crate::view::Interpolation;
 
 /// If brackets are closer than this many cells, there are bars instead of brackets, and no lines.
 const DENSE: usize = 2;
@@ -124,7 +123,7 @@ impl<'a> Rows<'a> {
         let plot = (self.plots.iter())
             .filter(|plot| plot.is_old == (tone == Tone::Gone))
             .find(|plot| plot.side.decl().path.as_str() == path)?;
-        let is_linear = plot.side.look.interpolation == Interpolation::Linear;
+        let is_linear = plot.side.look.is_linear();
         let tick = if is_linear {
             [end.stretch.ticks.start, end.stretch.ticks.end][end.index]
         } else {

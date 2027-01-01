@@ -67,8 +67,6 @@ fn frequency_response(cycle: Duration, cycle_of_filter: Duration) -> Recording {
 
 fn bode_plot() -> View {
     let plot = Plot::of(["gain", "phase"])
-        .interpolation("gain", Interpolation::Linear)
-        .interpolation("phase", Interpolation::Linear)
         .reference("gain_limit", "gain")
         .reference("phase_limit", "phase")
         .marker("gain falls below 0 dB", Edge::below("gain", 0.0))

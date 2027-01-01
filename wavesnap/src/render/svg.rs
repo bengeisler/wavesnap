@@ -38,7 +38,7 @@ use crate::recording::Recording;
 use crate::recording::over::{Reach, align};
 use crate::review::mark;
 use crate::time::Tick;
-use crate::view::{Interpolation, View};
+use crate::view::View;
 
 /// Font size and the assumed width of one monospace character.
 pub(super) const FONT: f64 = 12.0;
@@ -815,7 +815,7 @@ fn draw_tolerance(body: &mut String, frame: &Frame, spec: &PlotSpec, y_of: impl 
     let Some((old, new)) = spec.tolerance else {
         return;
     };
-    let linear = old.look.interpolation == Interpolation::Linear;
+    let linear = old.look.is_linear();
     let reach = Reach::new(old.w, new.w);
     let d = band(
         frame.columns,
@@ -845,7 +845,7 @@ fn draw_curves(body: &mut String, frame: &Frame, spec: &PlotSpec, y_of: impl Fn(
                 .and_then(|v| spec.axis.position(side.decl(), v))
                 .map(&y_of)
         };
-        let linear = side.look.interpolation == Interpolation::Linear;
+        let linear = side.look.is_linear();
         let curve = if linear {
             slopes(columns, column_width, plot_x, y_at)
         } else {
@@ -1117,8 +1117,7 @@ fn far_apart(spec: &PlotSpec, height: f64, least: f64) -> impl Fn(&Column) -> bo
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 fn areas(frame: &Frame, spec: &PlotSpec, differs: impl Fn(&Column) -> bool) -> Vec<(f64, f64)> {
     let x_of = |i: usize| frame.plot_x + i as f64 * frame.column_width;
-    let is_linear =
-        (spec.curves.iter()).any(|(s, _)| s.look.interpolation == Interpolation::Linear);
+    let is_linear = (spec.curves.iter()).any(|(s, _)| s.look.is_linear());
     runs(frame.columns, differs)
         .into_iter()
         .map(|run| {
@@ -1651,6 +1650,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::Interpolation;
     use crate::diff::diff as compute_diff;
     use crate::recording::arbitrary;
     use crate::{Plot, Recorder, Timebase};

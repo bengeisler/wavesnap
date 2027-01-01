@@ -6,9 +6,7 @@ use std::time::Duration;
 
 use common::change;
 use over::cam::{Machine, cam};
-use wavesnap::{
-    Interpolation, Plot, Recorder, Recording, Timebase, View, assert_snapshot, diff, sample,
-};
+use wavesnap::{Plot, Recorder, Recording, Timebase, View, assert_snapshot, diff, sample};
 
 fn one_turn(mut machine: Machine) -> Recording {
     let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
@@ -34,10 +32,7 @@ fn one_turn(mut machine: Machine) -> Recording {
 }
 
 fn with_cam() -> View {
-    let plot = Plot::of(["slave"])
-        .reference("cam", "slave")
-        .interpolation("slave", Interpolation::Linear)
-        .interpolation("cam", Interpolation::Linear);
+    let plot = Plot::of(["slave"]).reference("cam", "slave");
     View::of(plot)
 }
 

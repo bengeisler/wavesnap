@@ -3,6 +3,7 @@ version: 1
 source: "a doctest"
 time-unit: tick
 over: position
+every: 0.5
 ---
 signal force real prec=1 unit=kN
 signal position real prec=1 unit=mm

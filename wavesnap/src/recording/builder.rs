@@ -50,6 +50,7 @@ pub(crate) struct RecordingBuilder {
     timebase: Timebase,
     /// Over which signal, if not over time.
     pub(super) over: Option<SignalPath>,
+    pub(super) step: Option<i64>,
     pub(super) time_tolerance: u64,
     /// Declarations in declaration order; index = `SignalId`.
     signals: Vec<SignalDecl>,
@@ -180,6 +181,7 @@ impl RecordingBuilder {
         Self {
             timebase,
             over: None,
+            step: None,
             time_tolerance: 0,
             signals: Vec::new(),
             traces: Vec::new(),
@@ -268,6 +270,22 @@ impl RecordingBuilder {
     }
 
     /// Mutable access to a signal's unit, which may change at any time.
+    /// Whether the signal changes steadily between two values.
+    pub(crate) fn set_steady(&mut self, id: SignalId, is_steady: bool) -> Result<(), BuildError> {
+        let decl = (self.signals.get_mut(id.index())).ok_or(BuildError::UnknownSignal(id))?;
+        decl.steady = Some(is_steady);
+        Ok(())
+    }
+
+    /// Reals change steadily if nothing else has been said.
+    pub(crate) fn make_steady(&mut self) {
+        for decl in &mut self.signals {
+            if matches!(decl.kind, Kind::Real { .. }) && decl.steady.is_none() {
+                decl.steady = Some(true);
+            }
+        }
+    }
+
     pub(crate) fn unit_mut(&mut self, id: SignalId) -> Result<&mut Option<Box<str>>, BuildError> {
         let decl = (self.signals.get_mut(id.index())).ok_or(BuildError::UnknownSignal(id))?;
         Ok(&mut decl.unit)
@@ -494,6 +512,7 @@ impl RecordingBuilder {
         let recording = Recording {
             timebase: self.timebase,
             over: self.over,
+            step: self.step,
             time_tolerance: self.time_tolerance,
             end,
             signals: self.signals,
