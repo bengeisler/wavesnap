@@ -180,6 +180,11 @@ impl Marker {
             .collect()
     }
 
+    /// Whether there is at least one.
+    pub(super) fn occurs(&self) -> bool {
+        self.runs.iter().any(|run| !run.measures.is_empty())
+    }
+
     /// Whether its name stands on the left.
     pub(super) fn has_short_name(&self) -> bool {
         self.label.chars().count() <= MAX_NAME

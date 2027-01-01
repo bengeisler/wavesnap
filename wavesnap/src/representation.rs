@@ -428,7 +428,8 @@ impl Row {
         self.blocks.push(Block::Participants(names));
     }
 
-    /// One signal over another, as in [`XyPlot`](crate::XyPlot). Both have to be numbers. It stands above all curves.
+    /// One signal over another, as in [`XyPlot`](crate::XyPlot). Both have to be numbers. It stands above all curves, and also has
+    /// all [markers](Self::marker) and [rulers](Self::ruler).
     pub fn xy(&mut self, x: &str, y: &str) -> Xy<'_> {
         self.blocks.push(Block::Xy(XyBlock {
             x: x.into(),

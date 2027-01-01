@@ -3,7 +3,7 @@
 use super::{ASCII, BITS, Cell, Frame, Glyphs, Line, Paint, Tag, UNICODE, format_line};
 use crate::render::TermOptions;
 use crate::render::markers::Tone;
-use crate::render::path::{Path, Point};
+use crate::render::path::{Mark, Part, Path, Point};
 use crate::render::plot::truncate;
 
 /// The most characters and rows.
@@ -59,8 +59,7 @@ fn is_apart(opts: &TermOptions) -> bool {
     !(opts.color && opts.overlay)
 }
 
-fn size_of(path: &Path, opts: &TermOptions) -> Size {
-    let has_two = is_apart(opts) && path.lines.iter().any(|line| line.tone != Tone::Same);
+fn size_of(path: &Path, has_two: bool, opts: &TermOptions) -> Size {
     let [_, name] = path.names();
     let label = path.labels(1).iter().map(|(_, l)| l.chars().count()).max();
     let names = [true, false].map(|is_old| opts.sides.name(is_old).chars().count() + 1);
@@ -72,23 +71,36 @@ fn size_of(path: &Path, opts: &TermOptions) -> Size {
 
 /// How many pixels of the image are two dots here. Less can't be seen.
 pub(super) fn least(path: &Path, opts: &TermOptions) -> f64 {
-    2.0 / size_of(path, opts).scale
+    2.0 / size_of(path, is_apart(opts), opts).scale
 }
 
-pub(super) fn lines(path: &Path, opts: &TermOptions) -> Vec<String> {
+/// `has_rows`: whether there are also rows over time, which have all markers and rulers.
+pub(super) fn lines(
+    path: &Path,
+    marks: &[Mark],
+    has_rows: bool,
+    opts: &TermOptions,
+) -> Vec<String> {
     let glyphs = if opts.ascii { &ASCII } else { &UNICODE };
-    let size = size_of(path, opts);
-    let has = |tone| path.lines.iter().any(|line| line.tone == tone);
-    let is_diff = has(Tone::Gone) || has(Tone::Fresh);
-    let plots = if is_diff && is_apart(opts) {
+    let lines = path.lines.iter().map(|line| line.tone);
+    let is_diff = lines
+        .chain(marks.iter().flat_map(Mark::tones))
+        .any(|tone| tone != Tone::Same);
+    let has_two = is_diff && is_apart(opts);
+    let size = size_of(path, has_two, opts);
+    let plots = if has_two {
         vec![(Tag::Old, Some(Tone::Gone)), (Tag::New, Some(Tone::Fresh))]
     } else {
         vec![(Tag::None, None)]
     };
     let [x_name, y_name] = path.names();
-    let mut out = Vec::new();
+    let (mut out, mut rest) = (Vec::new(), Vec::new());
     for (k, (tag, only)) in plots.into_iter().enumerate() {
-        let cells = plot(path, &size, glyphs, only);
+        let mut cells = plot(path, &size, glyphs, only);
+        for mark in marks {
+            let line = draw_mark(&mut cells, mark, &size, glyphs, only, opts);
+            rest.extend(line.filter(|line| !has_rows && !rest.contains(line)));
+        }
         let labels = y_labels(path, &size);
         for (row, (cells, label)) in cells.into_iter().zip(labels).enumerate() {
             let name = if k == 0 && row == 0 { y_name } else { "" };
@@ -114,7 +126,7 @@ pub(super) fn lines(path: &Path, opts: &TermOptions) -> Vec<String> {
     ];
     let frame = Frame::without_time(size.cells, glyphs, opts);
     let format = |line: &Line| format_line(line, widths[0], widths[1], widths[2], &frame);
-    out.iter().map(format).collect()
+    out.iter().map(format).chain(rest).collect()
 }
 
 /// The dots of all lines, or if there is a plot for each recording, of one of them.
@@ -154,6 +166,143 @@ fn plot(path: &Path, size: &Size, glyphs: &Glyphs, only: Option<Tone>) -> Vec<Ve
     (dots.into_iter())
         .map(|row| row.into_iter().map(cell).collect())
         .collect()
+}
+
+/// Draws a marker or a ruler, and returns a line about what has no room. `only`: if the plot has only one of the recordings.
+fn draw_mark(
+    cells: &mut [Vec<Cell>],
+    mark: &Mark,
+    size: &Size,
+    glyphs: &Glyphs,
+    only: Option<Tone>,
+    opts: &TermOptions,
+) -> Option<String> {
+    let is_here = |tone: Tone| tone == Tone::Same || only.is_none_or(|only| only == tone);
+    let cell_of = |point: Point| {
+        let (x, y) = size.dots_of(point);
+        (x / 2, y / 4)
+    };
+    for (tone, points) in mark.stretches.iter().filter(|(tone, _)| is_here(*tone)) {
+        for ends in points.windows(2) {
+            connect(size.dots_of(ends[0]), size.dots_of(ends[1]), |x, y| {
+                let cell = &mut cells[y / 4][x / 2];
+                // What differs on the path itself keeps its color.
+                if cell.ch != ' ' && matches!(cell.paint, Paint::Plain | Paint::Dim) {
+                    cell.paint = paint_of(*tone);
+                }
+            });
+        }
+    }
+    // Without colors, one only sees the ends of a stretch.
+    let ends = mark.ends.iter().filter(|_| !opts.color);
+    for (tone, place) in mark
+        .places
+        .iter()
+        .chain(ends)
+        .filter(|(tone, _)| is_here(*tone))
+    {
+        let (x, y) = cell_of(*place);
+        cells[y][x] = Cell {
+            ch: glyphs.dot,
+            paint: paint_of(*tone),
+        };
+    }
+    let has_room: Vec<bool> = (mark.texts.iter())
+        .map(|text| {
+            let parts: Vec<&Part> = text
+                .parts
+                .iter()
+                .filter(|part| is_here(part.tone))
+                .collect();
+            let chars = written(&parts, only.is_some(), opts);
+            // The other plot has it.
+            if chars.is_empty() {
+                return true;
+            }
+            let near = text.near.iter().filter(|(tone, _)| is_here(*tone));
+            let near = near.map(|(_, point)| cell_of(*point));
+            mark.has_few() && write_near(cells, near, &chars)
+        })
+        .collect();
+    let rest = mark.rest(|i| !has_room[i])?;
+    Some(if opts.ascii {
+        rest.replace('→', "->").replace('–', "-")
+    } else {
+        rest
+    })
+}
+
+fn paint_of(tone: Tone) -> Paint {
+    match tone {
+        Tone::Same => Paint::Marker,
+        Tone::Gone => Paint::Red,
+        Tone::Fresh => Paint::Green,
+    }
+}
+
+/// The characters of a text. `is_alone`: if the other recording has its own plot.
+fn written(parts: &[&Part], is_alone: bool, opts: &TermOptions) -> Vec<Cell> {
+    let mut out: Vec<Cell> = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        let is_after_old = i > 0 && parts[i - 1].tone == Tone::Gone;
+        let between = match i {
+            0 => "",
+            _ if is_after_old => opts.sides.between(opts.ascii),
+            _ => "  ",
+        };
+        let text = if is_alone { &part.alone } else { &part.text };
+        let paint = paint_of(part.tone);
+        out.extend(between.chars().map(|ch| Cell {
+            ch,
+            paint: Paint::Marker,
+        }));
+        out.extend(text.chars().map(|ch| Cell {
+            ch: if opts.ascii && ch == '–' { '-' } else { ch },
+            paint,
+        }));
+    }
+    out
+}
+
+/// Writes a text next to one of these cells, if there is room for it.
+fn write_near(
+    cells: &mut [Vec<Cell>],
+    near: impl Iterator<Item = (usize, usize)>,
+    text: &[Cell],
+) -> bool {
+    let count = text.len();
+    let mut all = near.flat_map(|(x, y)| {
+        let middle = x.saturating_sub(count / 2);
+        let before = x.checked_sub(count + 1);
+        [
+            (Some(x), y.checked_sub(1)),
+            (Some(middle), Some(y + 1)),
+            (Some(middle), y.checked_sub(1)),
+            (Some(x + 2), Some(y)),
+            (before, Some(y)),
+            (Some(x + 2), Some(y + 1)),
+            (before, y.checked_sub(1)),
+            (before, Some(y + 1)),
+        ]
+    });
+    let is_free = |&(x, y): &(Option<usize>, Option<usize>)| {
+        let (Some(x), Some(y)) = (x, y) else {
+            return false;
+        };
+        let Some(row) = cells.get(y).filter(|row| x + count <= row.len()) else {
+            return false;
+        };
+        row[x.saturating_sub(1)..(x + count + 1).min(row.len())]
+            .iter()
+            .all(|cell| cell.ch == ' ')
+    };
+    let Some((Some(x), Some(y))) = all.find(is_free) else {
+        return false;
+    };
+    for (cell, new) in cells[y][x..].iter_mut().zip(text) {
+        *cell = *new;
+    }
+    true
 }
 
 /// Calls `set` for each dot from `a` to `b`.

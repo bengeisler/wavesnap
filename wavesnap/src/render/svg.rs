@@ -28,7 +28,7 @@ use super::difference::Differences;
 use super::layout::{Axis, Column, GAP_WIDTH, Piece};
 use super::log::{self, Entry, RADIUS};
 use super::names::Columns;
-use super::path::{self, Path};
+use super::path::{self, Around, Detail, Path};
 use super::plot::{
     Band, Numbers, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, nice_step,
     start_of, starts_sample, ticks_of, truncate,
@@ -415,7 +415,9 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
         width,
     };
     let mut markers = Markers::new();
-    for marker in picture.markers.iter().filter(|m| m.track.is_none()) {
+    // Without an axis, they are only on the paths.
+    let above = picture.markers.iter().filter(|_| has_time);
+    for marker in above.filter(|m| m.track.is_none()) {
         y = markers.place(marker, &frame, y);
     }
     let parts = picture.extras.iter().flat_map(|extras| &extras.parts);
@@ -533,7 +535,13 @@ fn write_head(
         y = write_legend(body, [start, y], width, tracks, picture);
     }
     for path in &picture.paths {
-        y = path.svg(body, y, &picture.log) + PAD;
+        let marks = path.marks(&picture.markers);
+        let around = Around {
+            marks: &marks,
+            log: &picture.log,
+            has_rows: !picture.has_only_paths(),
+        };
+        y = path.svg(body, [y, width], &around, Detail::IMAGE) + PAD;
     }
     y
 }

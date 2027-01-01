@@ -523,10 +523,13 @@ fn legend(picture: &Picture, opts: &TermOptions) -> Vec<String> {
 
 /// Each path with an empty line between two of them.
 fn paths(picture: &Picture, opts: &TermOptions) -> Vec<String> {
+    let has_rows = !picture.has_only_paths();
     let all = picture.paths.iter().enumerate();
     let lines = all.flat_map(|(i, one)| {
         let gap = (i > 0).then(String::new);
-        gap.into_iter().chain(path::lines(one, opts))
+        let marks = one.marks(&picture.markers);
+        gap.into_iter()
+            .chain(path::lines(one, &marks, has_rows, opts))
     });
     lines.collect()
 }

@@ -1,7 +1,9 @@
 //! [`XyPlot`]: a representation of one signal over another.
 
+use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::recording::Recording;
 use crate::representation::{Cut, Output, Representation, Row, Section};
+use crate::view::one_line;
 
 /// Draws one signal over another, such as the path of a gantry, or the torque of a motor over its speed.
 ///
@@ -43,6 +45,7 @@ pub struct XyPlot {
     x: Box<str>,
     y: Box<str>,
     references: Vec<Box<str>>,
+    annotations: Vec<Annotation>,
 }
 
 impl XyPlot {
@@ -53,6 +56,7 @@ impl XyPlot {
             x: x.into(),
             y: y.into(),
             references: Vec::new(),
+            annotations: Vec::new(),
         }
     }
 
@@ -62,6 +66,65 @@ impl XyPlot {
     #[must_use]
     pub fn reference(mut self, signal: &str) -> Self {
         self.references.push(signal.into());
+        self
+    }
+
+    /// Marks the place on the path each time that `at` happens, and says what it means.
+    ///
+    /// The signal doesn't have to be one of both axes. Otherwise, it works as in a [plot](crate::Plot::marker).
+    ///
+    /// # Panics
+    /// If `label` contains a line break or another control character.
+    #[must_use]
+    #[track_caller]
+    pub fn marker(mut self, label: &str, at: Edge) -> Self {
+        self.annotations.push(Annotation {
+            label: one_line("label", label),
+            kind: AnnotationKind::Marker(at),
+        });
+        self
+    }
+
+    /// Marks the stretch of the path from `from` to the next `to`, with the time that it takes:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__xy_ruler.svg"))]
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use wavesnap::{Edge, Recorder, Timebase, View, XyPlot, assert_snapshot};
+    ///
+    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
+    /// let (x, y, valve) = (rec.real("x", 1), rec.real("y", 1), rec.bool("valve"));
+    /// rec.unit(x, "mm");
+    /// rec.unit(y, "mm");
+    /// for t in 0..=120_u32 {
+    ///     let way = f64::from(t);
+    ///     rec.tick(t.into());
+    ///     rec.set(x, way.min(80.0));
+    ///     rec.set(y, (way - 80.0).max(0.0));
+    ///     rec.set(valve, (20..110).contains(&t));
+    /// }
+    ///
+    /// let plot = XyPlot::of("x", "y")
+    ///     .ruler("sealing", Edge::rise("valve"), Edge::fall("valve"))
+    ///     .marker("the valve opens", Edge::rise("valve"));
+    /// assert_snapshot("xy_ruler", &rec.finish(), &View::of(plot));
+    /// ```
+    ///
+    /// In a difference, the part that only the accepted recording has is red, and what only the new one has is green. What has no
+    /// room on the path is in a line below.
+    ///
+    /// Otherwise, it works as in a [plot](crate::Plot::ruler).
+    ///
+    /// # Panics
+    /// If `label` contains a line break or another control character.
+    #[must_use]
+    #[track_caller]
+    pub fn ruler(mut self, label: &str, from: Edge, to: Edge) -> Self {
+        self.annotations.push(Annotation {
+            label: one_line("label", label),
+            kind: AnnotationKind::Ruler(from, to),
+        });
         self
     }
 }
@@ -80,5 +143,6 @@ impl Representation for XyPlot {
         for reference in &self.references {
             path = path.reference(reference);
         }
+        row.annotations(&self.annotations);
     }
 }

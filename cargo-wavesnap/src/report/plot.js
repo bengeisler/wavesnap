@@ -361,14 +361,19 @@ function extent(sides, from, to) {
   return low > high ? [0, 0] : [low, high];
 }
 
-/** One signal over another: an image, and under the mouse the time, which the image can't show. */
+/**
+ * One signal over another: an image, and under the mouse the time, which the image can't show. Lines in the image grow if one
+ * zooms, but what is in a group `.at` only moves, such as a name.
+ */
 class Path {
-  constructor({ image, place, axes }, recording, ends) {
-    Object.assign(this, { image, place, recording });
-    const axis = ({ track, ends: [low, high] }) => ({ low, high, track: new Track(track, ends, recording.names) });
+  constructor({ image, place, axes, isRound }, recording, onZoom) {
+    Object.assign(this, { image, place, isRound, recording, onZoom });
+    const axis = ({ track, ends: [low, high] }) => ({ low, high, track: new Track(track, recording.ends, recording.names) });
     this.axes = axes.map(axis);
     this.courses = this.axes[1].track.both && this.axes[0].track.both ? ["new"] : ["new", "old"];
     this.holders = [];
+    this.all = [0, 0, place[2], place[3]];
+    this.part = this.all; // the left, top, right and bottom end of what is shown, in the image
   }
 
   /** An element with the image. There can be several, such as both sides of Split. */
@@ -377,50 +382,85 @@ class Path {
     holder.innerHTML = this.image;
     holder.classList.toggle("is-new", this.recording.isNew);
     const svg = $("svg", holder);
-    const now = document.createElementNS(SVG, "g");
-    svg.append(now);
-    const values = element("div", "values");
-    holder.append(values);
-    svg.addEventListener("pointermove", (event) => {
-      const { left, top, width } = svg.getBoundingClientRect();
-      const scale = svg.viewBox.baseVal.width / width;
-      this.show(this.nearest((event.clientX - left) * scale, (event.clientY - top) * scale));
-      this.recording.point(this.tick, this);
-    });
-    svg.addEventListener("pointerleave", () => {
-      this.show(null);
-      this.recording.point(null, this);
-    });
-    this.holders.push({ now, values });
+    const [left, top, width, height] = this.place;
+    const make = (parent, name, attributes) => {
+      const node = document.createElementNS(SVG, name);
+      for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+      parent.append(node);
+      return node;
+    };
+    const plot = $("g.plot", svg);
+    const shapes = [...plot.children].filter((node) => node.tagName === "path");
+    const names = [...plot.children].filter((node) => node.tagName !== "path");
+    // It cuts off what isn't in the plot.
+    const inside = make(plot, "svg", { width, height, overflow: "visible", style: `height: ${height}px` });
+    inside.append(...shapes);
+    plot.append(...names);
+    const number = /-?[\d.]+/g;
+    const parts = {
+      svg,
+      inside,
+      scale: $("g.scale", svg),
+      shapes: shapes.map((node) => [node, node.getAttribute("d")]),
+      names: names.map((node) => [node, node.getAttribute("transform").match(number).map(Number)]),
+      now: make(svg, "g", {}),
+      values: element("div", "values"),
+    };
+    parts.allScale = parts.scale.innerHTML;
+    holder.append(parts.values);
+    this.listen(svg);
+    this.holders.push(parts);
     return holder;
   }
+
+  // --- where things are
 
   side(axis, name) {
     const { track } = this.axes[axis];
     return track.both ?? track[name];
   }
 
-  /** Where the accepted or the new one is at `tick`. */
+  /** From a place in the whole image to where it is shown. */
+  shown([x, y]) {
+    const [, , width, height] = this.place;
+    const [x0, y0, x1, y1] = this.part;
+    return [((x - x0) / (x1 - x0)) * width, ((y - y0) / (y1 - y0)) * height];
+  }
+
+  /** And back. */
+  whole([x, y]) {
+    const [, , width, height] = this.place;
+    const [x0, y0, x1, y1] = this.part;
+    return [x0 + (x / width) * (x1 - x0), y0 + (y / height) * (y1 - y0)];
+  }
+
+  isInside([x, y]) {
+    const [, , width, height] = this.place;
+    return x > -1 && y > -1 && x < width + 1 && y < height + 1;
+  }
+
+  /** Where the accepted or the new one is at `tick`, in the whole image. */
   at(tick, name) {
-    const [left, top, width, height] = this.place;
+    const [, , width, height] = this.place;
     const [x, y] = [0, 1].map((axis) => {
       const side = this.side(axis, name);
       const position = side && tick < side.end ? side.at(tick) : null;
       const { low, high } = this.axes[axis];
       return position === null ? null : high > low ? (position + side.origin - low) / (high - low) : 0.5;
     });
-    return x === null || y === null ? null : [left + x * width, top + (1 - y) * height];
+    return x === null || y === null ? null : [x * width, (1 - y) * height];
   }
 
   /** The time at which one of them is closest to this place, unless it is far away. */
-  nearest(x, y) {
+  nearest([x, y]) {
     this.points ??= this.courses.flatMap((name) => {
       const ticks = [0, 1].flatMap((axis) => [...(this.side(axis, name)?.t ?? [])]);
       const all = [...new Set(ticks)].sort((a, b) => a - b);
       return all.map((tick) => [tick, this.at(tick, name)]).filter(([, place]) => place);
     });
     let [best, least] = [null, 30 ** 2];
-    for (const [tick, [px, py]] of this.points) {
+    for (const [tick, place] of this.points) {
+      const [px, py] = this.shown(place);
       const distance = (px - x) ** 2 + (py - y) ** 2;
       if (distance < least) [best, least] = [tick, distance];
     }
@@ -432,13 +472,16 @@ class Path {
     this.tick = tick;
     const out = [];
     const lines = [];
+    const [left, top, width, height] = this.place;
     if (tick !== null) {
-      const [now, old] = ["new", "old"].map((name) => (this.courses.includes(name) ? this.at(tick, name) : null));
+      const places = ["new", "old"].map((name) => (this.courses.includes(name) ? this.at(tick, name) : null));
+      const [now, old] = places.map((place) => place && this.shown(place));
       const isSame = !old || (now && now[0] === old[0] && now[1] === old[1]);
-      const dot = ([x, y], name) => `<circle class="point ${name}" cx="${x}" cy="${y}" r="4"/>`;
-      if (!isSame && now) out.push(`<path class="between" d="M${old} ${now}"/>`);
-      if (!isSame) out.push(dot(old, "gone"));
-      if (now) out.push(dot(now, isSame ? "" : "fresh"));
+      const dot = ([x, y], name) => this.isInside([x, y]) && out.push(`<circle class="point ${name}" cx="${left + x}" cy="${top + y}" r="4"/>`);
+      const isHere = now && old && this.isInside(now) && this.isInside(old);
+      if (!isSame && isHere) out.push(`<path class="between" d="M${left + old[0]} ${top + old[1]}L${left + now[0]} ${top + now[1]}"/>`);
+      if (!isSame) dot(old, "gone");
+      if (now) dot(now, isSame ? "" : "fresh");
       const { recording } = this;
       lines.push(element("div", "", `${recording.time(tick)} ${recording.axis ? "" : recording.unit}`));
       for (const { track } of this.axes) {
@@ -449,11 +492,156 @@ class Path {
         lines.push(line);
       }
     }
+    if (this.selected) {
+      const [x0, y0, x1, y1] = ordered(this.selected);
+      const [x, y] = [Math.max(0, x0), Math.max(0, y0)];
+      const size = `width="${Math.min(width, x1) - x}" height="${Math.min(height, y1) - y}"`;
+      out.push(`<rect class="selected" x="${left + x}" y="${top + y}" ${size}/>`);
+    }
     for (const { now, values } of this.holders) {
       now.innerHTML = out.join("");
       values.replaceChildren(...lines.map((line) => line.cloneNode(true)));
     }
   }
+
+  // --- zooming
+
+  get isZoomed() {
+    return this.part !== this.all;
+  }
+
+  /** The image that one sees, as Split has two. */
+  get svg() {
+    return this.holders.map(({ svg }) => svg).find((svg) => svg.clientWidth || svg.getBoundingClientRect().width) ?? this.holders[0].svg;
+  }
+
+  showAll() {
+    this.zoom(this.all);
+  }
+
+  /** Shows `factor` times as much, around the mouse or the middle. */
+  scale(factor) {
+    const [x0, y0, x1, y1] = this.part;
+    const [x, y] = this.mouse ? this.whole(this.mouse) : [(x0 + x1) / 2, (y0 + y1) / 2];
+    const around = (at, end) => at + (end - at) * factor;
+    this.zoom([around(x, x0), around(y, y0), around(x, x1), around(y, y1)]);
+  }
+
+  move(part) {
+    const [x0, y0, x1, y1] = this.part;
+    const by = Math.max(-x0, Math.min(this.all[2] - x1, part * (x1 - x0)));
+    this.zoom([x0 + by, y0, x1 + by, y1]);
+  }
+
+  /** Shows a part of the whole image. */
+  zoom([x0, y0, x1, y1]) {
+    const [, , width, height] = this.all;
+    if (this.isRound) {
+      // Both axes keep the same scale.
+      const scale = Math.max((x1 - x0) / width, (y1 - y0) / height);
+      const [byX, byY] = [(scale * width - (x1 - x0)) / 2, (scale * height - (y1 - y0)) / 2];
+      [x0, x1, y0, y1] = [x0 - byX, x1 + byX, y0 - byY, y1 + byY];
+    }
+    // Not closer than the image is exact.
+    if (Math.min((x1 - x0) / width, (y1 - y0) / height) < 1 / 500) return;
+    const isAll = x1 - x0 >= width && y1 - y0 >= height;
+    const moved = (from, to, most) => {
+      const by = from < 0 ? -from : to > most ? most - to : 0;
+      return to - from >= most ? [0, most] : [from + by, to + by];
+    };
+    const [[a, b], [c, d]] = [moved(x0, x1, width), moved(y0, y1, height)];
+    this.part = isAll ? this.all : [a, c, b, d];
+    for (const holder of this.holders) this.draw(holder);
+    this.show(this.tick ?? null);
+    this.onZoom();
+  }
+
+  draw({ inside, scale, shapes, names, allScale }) {
+    const { isZoomed } = this;
+    inside.setAttribute("overflow", isZoomed ? "hidden" : "visible");
+    for (const [node, d] of shapes) {
+      const moved = (_, x, y) => this.shown([Number(x), Number(y)]).map((x) => x.toFixed(1)).join(" ");
+      node.setAttribute("d", isZoomed ? d.replace(/(-?[\d.]+) (-?[\d.]+)/g, moved) : d);
+    }
+    for (const [node, place] of names) {
+      const at = isZoomed ? this.shown(place) : place;
+      node.setAttribute("transform", `translate(${at.join(" ")})`);
+      node.style.display = this.isInside(at) ? "" : "none";
+    }
+    scale.innerHTML = isZoomed ? this.grid() : allScale;
+  }
+
+  /** Lines at round values with their labels. */
+  grid() {
+    const [left, top, width, height] = this.place;
+    const out = [];
+    for (const [i, { low, high }] of this.axes.entries()) {
+      const size = this.place[2 + i];
+      const value = (at) => low + (i ? 1 - at / size : at / size) * (high - low);
+      const [from, to] = [value(this.part[i]), value(this.part[i + 2])].sort((a, b) => a - b);
+      const step = round(((to - from) * (i ? 50 : 90)) / size);
+      const digits = Math.max(0, Math.ceil(-Math.log10(step) - 1e-9));
+      for (let k = Math.ceil(from / step - 1e-9); k * step <= to + step * 1e-9; k++) {
+        const part = (k * step - from) / (to - from);
+        const label = (k * step || 0).toFixed(digits);
+        const at = i ? top + height * (1 - part) : left + width * part;
+        out.push(`<path class="grid" d="${i ? `M${left} ${at}H${left + width}` : `M${at} ${top}V${top + height}`}"/>`);
+        const place = i ? `x="${left - 8}" y="${at + 4}" text-anchor="end"` : `x="${at}" y="${top + height + 15}" text-anchor="middle"`;
+        out.push(`<text class="muted" ${place}>${label}</text>`);
+      }
+    }
+    return out.join("");
+  }
+
+  listen(svg) {
+    const placeOf = (event) => {
+      const { left, top, width } = svg.getBoundingClientRect();
+      const scale = svg.viewBox.baseVal.width / width;
+      return [(event.clientX - left) * scale - this.place[0], (event.clientY - top) * scale - this.place[1]];
+    };
+    let start = null;
+    svg.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      start = placeOf(event);
+      svg.setPointerCapture(event.pointerId);
+    });
+    svg.addEventListener("pointermove", (event) => {
+      Plot.underMouse = this;
+      this.mouse = placeOf(event);
+      const isFar = start && Math.hypot(this.mouse[0] - start[0], this.mouse[1] - start[1]) > 6;
+      this.selected = isFar ? [...start, ...this.mouse] : null;
+      this.show(this.nearest(this.mouse));
+      this.recording.point(this.tick, this);
+    });
+    const stop = () => {
+      start = null;
+      this.selected = null;
+    };
+    svg.addEventListener("pointerup", () => {
+      const { selected } = this;
+      stop();
+      if (!selected) return;
+      const [x0, y0, x1, y1] = ordered(selected);
+      if (x1 - x0 > 3 || y1 - y0 > 3) this.zoom([...this.whole([x0, y0]), ...this.whole([x1, y1])]);
+    });
+    svg.addEventListener("pointercancel", () => {
+      stop();
+      this.show(null);
+    });
+    svg.addEventListener("pointerleave", () => {
+      if (Plot.underMouse === this) Plot.underMouse = null;
+      if (start) return;
+      this.mouse = null;
+      this.show(null);
+      this.recording.point(null, this);
+    });
+    svg.addEventListener("dblclick", () => this.showAll());
+  }
+}
+
+/** A rectangle from its left top to its right bottom corner. */
+function ordered([x0, y0, x1, y1]) {
+  return [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
 }
 
 const SVG = "http://www.w3.org/2000/svg";

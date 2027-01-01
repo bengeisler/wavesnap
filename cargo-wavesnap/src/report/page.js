@@ -47,6 +47,7 @@ class Snapshot {
     Object.assign(this, entry);
     this.index = index;
     this.plots = [];
+    this.paths = [];
     this.rows = [];
     this.others = []; // plots of what isn't in the picture
     this.section = element("section");
@@ -83,7 +84,7 @@ class Snapshot {
     const label = element("label", "", this.box, "Viewed");
     label.title = "v";
     const name = this.was ? `${this.was} → ${this.name}` : this.name;
-    this.zoomed = button("Show all", "0", () => this.plots[0]?.showAll());
+    this.zoomed = button("Show all", "0", () => [this.plots[0], ...this.paths].forEach((plot) => plot?.showAll()));
     this.zoomed.hidden = true;
     const head = element("h2", "", label, element("span", "", this.group + (this.line ? `:${this.line}` : "")), element("b", "", name));
     if (this.picture?.title) head.append(element("span", "title", this.picture.title));
@@ -115,7 +116,7 @@ class Snapshot {
 
   /** All plots, also those of what isn't in the picture. */
   get allPlots() {
-    return [...this.plots, ...this.others];
+    return [...this.paths, ...this.plots, ...this.others];
   }
 
   drawCurves() {
@@ -132,14 +133,24 @@ class Snapshot {
     for (const plot of this.plots) plot.draw(width);
   }
 
+  /** Whether there is a button to show all again. */
+  showZoomed() {
+    this.zoomed.hidden = ![this.plots[0], ...this.paths].some((plot) => plot?.isZoomed);
+  }
+
   /** The whole recording, and below it what one couldn't see. */
   fillCurves(width) {
     const { recording } = this;
     const zoomedBefore = this.plots.map((plot) => [plot.from, plot.to, plot.isZoomed]);
     this.plots = [];
     this.body.replaceChildren();
-    this.paths = (recording.paths ?? []).map((path) => new Path(path, recording, recording.ends));
-    for (const path of this.paths) this.body.append(this.makeBoth(() => path.makePicture()));
+    // They keep their size, and stay zoomed.
+    this.pathPictures ??= (recording.paths ?? []).map((data) => {
+      const path = new Path(data, recording, () => this.showZoomed());
+      this.paths.push(path);
+      return this.makeBoth(() => path.makePicture());
+    });
+    this.body.append(...this.pathPictures);
     if (this.paths.length && !recording.tracks.length && !recording.log.length) {
       recording.pictures = this.paths;
       this.addPictureNotes();
@@ -157,7 +168,7 @@ class Snapshot {
       this.plots.push(plot);
       this.body.append(plot.svg);
     };
-    add(all, this.zoomed);
+    add(all, this.zoomed, () => this.showZoomed());
     for (const part of closeUps.slice(0, MOST_CLOSE_UPS)) {
       const label = element("span");
       const showAll = button("Show all", "0", () => plot.showAll());

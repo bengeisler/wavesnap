@@ -1,0 +1,430 @@
+//! Draws a path as an image.
+//!
+//! What has a place on the path, but doesn't get larger with it, such as a name, is in a group at that place. So the web page can
+//! zoom.
+
+use std::fmt::Write as _;
+
+use super::marks::{Mark, Part};
+use super::{Detail, Path, Point, distance};
+use crate::render::diagram::COLORS;
+use crate::render::log::{Entry, number as circle};
+use crate::render::markers::Tone;
+use crate::render::sides::Sides;
+use crate::render::svg::{CHAR, FONT, MARGIN, n, page, text, wrapped};
+
+/// What an image shows in addition to the path itself.
+pub(in crate::render) struct Around<'m> {
+    pub(in crate::render) marks: &'m [Mark],
+    pub(in crate::render) log: &'m [Entry],
+    /// Whether there are also rows over time, which have all markers and rulers.
+    pub(in crate::render) has_rows: bool,
+}
+
+impl Path<'_> {
+    /// How wide it is as an image, without the margin on the right.
+    #[allow(clippy::cast_precision_loss, reason = "a few characters")]
+    pub(in crate::render) fn width(&self) -> f64 {
+        let [x, _] = self.names();
+        (self.left() + self.size[0] + 16.0).max(MARGIN + chars(x))
+    }
+
+    fn left(&self) -> f64 {
+        let labels = self.axes[1].ticks.iter();
+        let widest = labels.map(|(_, label)| chars(label)).fold(0.0, f64::max);
+        MARGIN + widest + 8.0
+    }
+
+    /// An image of its own, for a page that shows log entries elsewhere, and that can zoom.
+    pub(in crate::render) fn image(&self, marks: &[Mark], has_rows: bool, sides: &Sides) -> String {
+        let mut body = String::new();
+        let around = Around {
+            marks,
+            log: &[],
+            has_rows,
+        };
+        let width = self.width() + MARGIN;
+        let bottom = self.svg(&mut body, [0.0, width], &around, Detail::PAGE);
+        let styles = COLORS.to_owned() + CSS;
+        page([width, bottom + 6.0], &body, &styles, None, sides)
+    }
+
+    /// Where the plot is in this image, and its size.
+    pub(in crate::render) fn place(&self) -> [f64; 4] {
+        [self.left(), FONT + 16.0, self.size[0], self.size[1]]
+    }
+
+    /// Draws it at `y` in an image of this `width`, and returns the y below it.
+    pub(in crate::render) fn svg(
+        &self,
+        body: &mut String,
+        [y, whole]: [f64; 2],
+        around: &Around,
+        detail: Detail,
+    ) -> f64 {
+        let [width, height] = self.size;
+        let [x_name, y_name] = self.names();
+        let (left, top) = (self.left(), y + FONT + 16.0);
+        text(body, MARGIN, y + FONT, "", y_name);
+        body.push_str(r#"<g class="scale">"#);
+        self.grid(body, [left, top]);
+        let _ = write!(
+            body,
+            r#"</g><g class="plot" transform="translate({} {})">"#,
+            n(left),
+            n(top)
+        );
+        for area in self.areas(detail.thin) {
+            let _ = write!(
+                body,
+                r#"<path class="differs" d="{}"/>"#,
+                detail.closed(&area)
+            );
+        }
+        let allowed = self.allowed(detail.thin);
+        if !allowed.is_empty() {
+            let d: String = allowed.iter().map(|piece| detail.closed(piece)).collect();
+            let _ = write!(body, r#"<path class="tolerance" d="{d}"/>"#);
+        }
+        for (tone, points) in around.marks.iter().flat_map(|mark| &mark.stretches) {
+            let class = with_tone("stretch", *tone);
+            let d = detail.open(points);
+            let _ = write!(body, r#"<path class="{class}" d="{d}"/>"#);
+        }
+        self.draw_lines(body, detail);
+        let rest = self.texts(body, around, detail);
+        body.push_str("</g>");
+        let below = top + height + FONT + 6.0;
+        let x = (left + width - chars(x_name)).max(MARGIN);
+        text(body, x, below + FONT + 4.0, "", x_name);
+        rest.iter().fold(below + FONT + 16.0, |y, line| {
+            wrapped(body, MARGIN, y, whole, 4.0, line)
+        })
+    }
+
+    fn draw_lines(&self, body: &mut String, detail: Detail) {
+        for line in self.lines(detail.thin) {
+            let class = match (line.tone, line.reference.is_some()) {
+                (Tone::Same, true) => "reference",
+                (Tone::Same, false) => "new",
+                (Tone::Gone, _) => "gone-line gone",
+                (Tone::Fresh, _) => "fresh-line fresh",
+            };
+            let start = line.points[0];
+            if line.points.iter().all(|point| *point == start) {
+                let circle = format!(r#"<circle class="path {class}" r="6"/>"#);
+                detail.at(body, start, &circle);
+            } else {
+                let d = detail.open(&line.points);
+                let _ = write!(body, r#"<path class="path {class}" d="{d}"/>"#);
+            }
+        }
+        for (tone, place, angle) in self.arrows() {
+            let class = with_tone("way", tone);
+            // The group has the direction, as a page moves what is new.
+            let arrow = format!(
+                r#"<g transform="rotate({})"><path class="{class}" d="M-4 -4L5 0L-4 4Z"/></g>"#,
+                n(angle)
+            );
+            detail.at(body, place, &arrow);
+        }
+    }
+
+    /// Lines at round values with their labels, and at 0.
+    fn grid(&self, body: &mut String, [left, top]: [f64; 2]) {
+        let [width, height] = self.size;
+        let mut taken: Vec<[f64; 2]> = Vec::new();
+        for (x, label) in self.labels(0) {
+            let half = chars(&label) / 2.0;
+            let line = format!("M{} {}V{}", n(left + x), n(top), n(top + height));
+            let _ = write!(body, r#"<path class="grid" d="{line}"/>"#);
+            let place = [x - half - 4.0, x + half + 4.0];
+            if (taken.iter()).all(|[from, to]| place[1] <= *from || *to <= place[0]) {
+                taken.push(place);
+                let y = top + height + FONT + 3.0;
+                text(body, left + x - half, y, "muted", &label);
+            }
+        }
+        let mut taken: Vec<f64> = Vec::new();
+        for (y, label) in self.labels(1) {
+            let line = format!("M{} {}H{}", n(left), n(top + y), n(left + width));
+            let _ = write!(body, r#"<path class="grid" d="{line}"/>"#);
+            if taken.iter().all(|other| (other - y).abs() >= FONT) {
+                taken.push(y);
+                text(
+                    body,
+                    left - 8.0 - chars(&label),
+                    top + y + 4.0,
+                    "muted",
+                    &label,
+                );
+            }
+        }
+        for (i, axis) in self.axes.iter().enumerate() {
+            let zero = -axis.origin();
+            if !(axis.low < zero && zero < axis.high) {
+                continue;
+            }
+            let at = axis.fraction(zero) * self.size[i];
+            let line = if i == 0 {
+                format!("M{} {}V{}", n(left + at), n(top), n(top + height))
+            } else {
+                let y = top + height - at;
+                format!("M{} {}H{}", n(left), n(y), n(left + width))
+            };
+            let _ = write!(body, r#"<path class="axis zero" d="{line}"/>"#);
+        }
+    }
+
+    /// The directions, in two places of the path. They aren't the same ones if it comes back the same way.
+    fn arrows(&self) -> Vec<(Tone, Point, f64)> {
+        let own = || {
+            let lines = self.lines.iter().filter(|line| line.reference.is_none());
+            let lines = lines.filter(|line| line.tone != Tone::Gone);
+            lines.flat_map(|line| line.points.windows(2).map(|ends| (line.tone, ends)))
+        };
+        let length: f64 = own().map(|(_, ends)| distance(ends[0], ends[1])).sum();
+        if length < 60.0 {
+            return Vec::new();
+        }
+        let mut arrows = Vec::new();
+        let mut before = 0.0;
+        for (tone, ends) in own() {
+            let (a, b) = (ends[0], ends[1]);
+            let after = before + distance(a, b);
+            for place in [0.3 * length, 0.65 * length] {
+                if before <= place && place < after {
+                    let part = (place - before) / (after - before);
+                    let at = (a.0 + part * (b.0 - a.0), a.1 + part * (b.1 - a.1));
+                    arrows.push((tone, at, (b.1 - a.1).atan2(b.0 - a.0).to_degrees()));
+                }
+            }
+            before = after;
+        }
+        arrows
+    }
+
+    /// The names of the references, where it starts, and markers, rulers and log entries. Returns lines about what has no room.
+    fn texts(&self, body: &mut String, around: &Around, detail: Detail) -> Vec<String> {
+        let mut room = Room::new(self);
+        for (i, reference) in self.y.references.iter().enumerate() {
+            let lines = self.lines.iter().filter(|line| line.reference == Some(i));
+            let end = lines.filter_map(|line| line.points.last()).next_back();
+            if let Some(end) = end {
+                let name = reference.name_for(&self.y);
+                room.write(body, *end, name, detail);
+            }
+        }
+        let start = self.start();
+        for place in around.marks.iter().flat_map(|mark| &mark.places) {
+            room.dots.push(place.1);
+        }
+        if let Some(start) = start {
+            room.write(body, start, "start", detail);
+            detail.at(body, start, r#"<circle class="start" r="3.5"/>"#);
+        }
+        let mut rest = Vec::new();
+        for mark in around.marks {
+            let gone = mark.places.iter().filter(|(tone, _)| *tone == Tone::Gone);
+            let others = mark.places.iter().filter(|(tone, _)| *tone != Tone::Gone);
+            for (tone, place) in gone.chain(others) {
+                let class = with_tone("ring", *tone);
+                // If both are in the same place, one sees the accepted one around the new one.
+                let r = if *tone == Tone::Gone { 6 } else { 4 };
+                detail.at(
+                    body,
+                    *place,
+                    &format!(r#"<circle class="{class}" r="{r}"/>"#),
+                );
+            }
+            let has_room: Vec<bool> = (mark.texts.iter())
+                .map(|text| {
+                    mark.has_few() && room.write_parts(body, &text.near, &text.parts, detail)
+                })
+                .collect();
+            rest.extend(mark.rest(|i| !has_room[i]).filter(|_| !around.has_rows));
+        }
+        for (i, entry) in around.log.iter().enumerate() {
+            let both = match (entry.old, entry.new) {
+                (old, new) if !entry.differs() => [(None, ""), (new.or(old), "blue")],
+                (old, new) => [(old, "gone"), (new, "fresh")],
+            };
+            for (k, (tick, class)) in both.into_iter().enumerate() {
+                if let Some(place) = tick.and_then(|tick| self.at(tick, k == 0)) {
+                    let mut number = String::new();
+                    circle(&mut number, class, 0.0, 0.0, i + 1);
+                    detail.at(body, place, &number);
+                }
+            }
+        }
+        rest
+    }
+}
+
+/// Where there is room for texts: no line goes through them.
+struct Room {
+    /// Points of all lines and texts.
+    dots: Vec<Point>,
+    size: [f64; 2],
+}
+
+impl Room {
+    fn new(path: &Path) -> Self {
+        let mut dots: Vec<Point> = Vec::new();
+        for ends in path.lines.iter().flat_map(|line| line.points.windows(2)) {
+            let (a, b) = (ends[0], ends[1]);
+            let steps = (distance(a, b) / 6.0).ceil().clamp(1.0, 200.0);
+            let mut step = 0.0;
+            while step <= steps {
+                let part = step / steps;
+                dots.push((a.0 + part * (b.0 - a.0), a.1 + part * (b.1 - a.1)));
+                step += 1.0;
+            }
+        }
+        Self {
+            dots,
+            size: path.size,
+        }
+    }
+
+    /// How many points are in a text that starts at `left` and stands on `base`. Very many if it isn't in the plot.
+    fn hits(&self, (left, base): Point, width: f64) -> usize {
+        let [right, bottom] = self.size;
+        let is_outside = left < 0.0 || left + width > right + 12.0 || base < FONT || base > bottom;
+        let is_in = |(x, y): &&Point| {
+            (left - 2.0..left + width + 2.0).contains(x) && (base - FONT..base + 3.0).contains(y)
+        };
+        self.dots.iter().filter(is_in).count() + if is_outside { 1000 } else { 0 }
+    }
+
+    fn take(&mut self, (left, base): Point, width: f64) {
+        let mut x = left;
+        while x < left + width {
+            self.dots.push((x, base - 4.0));
+            x += 6.0;
+        }
+        self.dots.push((left + width, base - 4.0));
+    }
+
+    /// Writes a text where it covers the least.
+    fn write(&mut self, body: &mut String, place: Point, label: &str, detail: Detail) {
+        let (x, y) = place;
+        let width = chars(label);
+        let corners = [
+            (x + 8.0, y - 8.0),
+            (x + 8.0, y + FONT + 6.0),
+            (x - 8.0 - width, y - 8.0),
+            (x - 8.0 - width, y + FONT + 6.0),
+        ];
+        let best = corners
+            .into_iter()
+            .min_by_key(|corner| self.hits(*corner, width));
+        if let Some(corner) = best {
+            let mut own = String::new();
+            text(&mut own, corner.0 - x, corner.1 - y, "muted", label);
+            detail.at(body, place, &own);
+            self.take(corner, width);
+        }
+    }
+
+    /// Writes a text near one of these places, if there is room for it.
+    fn write_parts(
+        &mut self,
+        body: &mut String,
+        near: &[(Tone, Point)],
+        parts: &[Part],
+        detail: Detail,
+    ) -> bool {
+        let widths: f64 = parts.iter().map(|part| chars(&part.text) + CHAR).sum();
+        let width = widths - CHAR;
+        let around = |(x, y): Point| {
+            let middle = x - width / 2.0;
+            [
+                (x + 8.0, y - 9.0),
+                (middle, y + FONT + 7.0),
+                (middle, y - 9.0),
+                (x + 10.0, y + 4.0),
+                (x - 10.0 - width, y + 4.0),
+                (x + 8.0, y + FONT + 7.0),
+                (x - 8.0 - width, y - 9.0),
+                (x - 8.0 - width, y + FONT + 7.0),
+            ]
+        };
+        let mut all = near
+            .iter()
+            .flat_map(|(_, place)| around(*place).map(|at| (*place, at)));
+        let Some((place, at)) = all.find(|(_, at)| self.hits(*at, width) == 0) else {
+            return false;
+        };
+        let (mut own, mut x) = (String::new(), at.0 - place.0);
+        for part in parts {
+            let class = match part.tone {
+                Tone::Same => "",
+                Tone::Gone => "gone struck",
+                Tone::Fresh => "fresh",
+            };
+            text(&mut own, x, at.1 - place.1, class, &part.text);
+            x += chars(&part.text) + CHAR;
+        }
+        detail.at(body, place, &own);
+        self.take(at, width);
+        true
+    }
+}
+
+impl Detail {
+    /// Something at a place, which stays as large as it is.
+    fn at(self, body: &mut String, (x, y): Point, what: &str) {
+        let (x, y) = (self.number(x), self.number(y));
+        let _ = write!(
+            body,
+            r#"<g class="at" transform="translate({x} {y})">{what}</g>"#
+        );
+    }
+
+    fn number(self, x: f64) -> String {
+        if self.is_exact {
+            let text = format!("{x:.3}");
+            let text = text.trim_end_matches('0').trim_end_matches('.');
+            if text == "-0" { "0" } else { text }.to_owned()
+        } else {
+            n(x)
+        }
+    }
+
+    fn open(self, points: &[Point]) -> String {
+        let mut d = String::new();
+        for (i, (x, y)) in points.iter().enumerate() {
+            let sign = if i == 0 { 'M' } else { 'L' };
+            let _ = write!(d, "{sign}{} {}", self.number(*x), self.number(*y));
+        }
+        d
+    }
+
+    fn closed(self, points: &[Point]) -> String {
+        self.open(points) + "Z"
+    }
+}
+
+#[allow(clippy::cast_precision_loss, reason = "a few characters")]
+fn chars(text: &str) -> f64 {
+    text.chars().count() as f64 * CHAR
+}
+
+fn with_tone(class: &str, tone: Tone) -> String {
+    match tone {
+        Tone::Same => class.to_owned(),
+        Tone::Gone => format!("{class} gone"),
+        Tone::Fresh => format!("{class} fresh"),
+    }
+}
+
+/// The styles of a path.
+pub(in crate::render) const CSS: &str = "\
+.wavesnap .path{stroke-width:1.5;stroke-linejoin:round}.wavesnap path.path.gone-line{stroke-dasharray:4 3}.wavesnap .path.reference,.wavesnap .reference{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-opacity:.7}\
+.wavesnap .path.gone,.wavesnap .path.fresh{fill:none}.wavesnap .zero{stroke-opacity:.5}\
+.wavesnap path.way{fill:var(--ws-data)}.wavesnap path.way.fresh{fill:var(--ws-fresh)}.wavesnap .start{fill:var(--ws-fg)}\
+.wavesnap .stretch{fill:none;stroke:var(--ws-fg);stroke-width:9;stroke-opacity:.2;stroke-linejoin:round}\
+.wavesnap .stretch.gone{fill:none;stroke:var(--ws-gone);stroke-opacity:.3}.wavesnap .stretch.fresh{fill:none;stroke:var(--ws-fresh);stroke-opacity:.3}\
+.wavesnap .ring{fill:var(--ws-bg);stroke:var(--ws-fg);stroke-width:2}.wavesnap .ring.gone{fill:var(--ws-bg);stroke:var(--ws-gone)}\
+.wavesnap .ring.fresh{fill:var(--ws-bg);stroke:var(--ws-fresh)}";

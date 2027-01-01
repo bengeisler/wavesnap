@@ -3,15 +3,16 @@
 //! A path doesn't say when something happened. So it can look the same although the test fails, and then the signals need curves
 //! over time as well: see [`Path::tells`].
 
-use std::fmt::Write as _;
+mod marks;
+mod svg;
+
 use std::ops::Range;
 
-use super::diagram::COLORS;
-use super::log::{Entry, number as circle};
+pub(super) use marks::{Mark, Part};
+pub(super) use svg::{Around, CSS};
+
 use super::markers::Tone;
 use super::plot::{Shown, Side, Track, YAxis};
-use super::sides::Sides;
-use super::svg::{CHAR, FONT, MARGIN, n, page, text};
 use crate::recording::{Reader, Recording};
 use crate::representation::XyBlock;
 use crate::time::{Tick, merged};
@@ -23,8 +24,6 @@ const WIDTH: f64 = 480.0;
 const HEIGHT: f64 = 320.0;
 /// With the same unit, both axes have the same scale, unless one of them is so many times longer.
 const LONGEST: f64 = 6.0;
-/// Points this close to a straight line, in pixels, aren't needed.
-const THIN: f64 = 0.3;
 /// So far are two paths apart if one can see it.
 const VISIBLE: f64 = 4.0;
 /// A tolerance goes so far beyond the plot.
@@ -33,6 +32,27 @@ const AROUND: f64 = 5.0;
 const PART: f64 = 0.5;
 /// For how many ticks at most the distance to the other path is calculated.
 const SAMPLES: usize = 1_000;
+
+/// How exact an image is.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Detail {
+    /// Points this close to a straight line, in pixels, aren't needed.
+    thin: f64,
+    /// Whether numbers have more than one decimal.
+    is_exact: bool,
+}
+
+impl Detail {
+    pub(super) const IMAGE: Self = Self {
+        thin: 0.3,
+        is_exact: false,
+    };
+    /// A page can zoom.
+    const PAGE: Self = Self {
+        thin: 0.02,
+        is_exact: true,
+    };
+}
 
 /// A part of a path, in pixels from the top left corner of the plot.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,12 +80,12 @@ pub(super) struct Path<'a> {
     y: Track<'a>,
     axes: [YAxis; 2],
     pub(super) size: [f64; 2],
+    /// Whether both axes have the same scale.
+    pub(super) is_round: bool,
     main: Course,
+    references: Vec<Course>,
+    /// As exact as in an image.
     pub(super) lines: Vec<Line>,
-    /// Between both paths, where the test fails.
-    areas: Vec<Vec<Point>>,
-    /// What the tolerances allow, as convex pieces.
-    allowed: Vec<Vec<Point>>,
     /// How far the two paths are apart where the test fails, in the place where they are closest. Infinite if it doesn't fail.
     apart: f64,
     /// Whether the path shows all differences of its signals.
@@ -90,7 +110,7 @@ impl<'a> Path<'a> {
             (Some(x), Some(y)) => x.decl().unit.is_some() && x.decl().unit == y.decl().unit,
             _ => false,
         };
-        let size = size_of(&axes, has_same_unit);
+        let (size, is_round) = size_of(&axes, has_same_unit);
         let course = |track: &Track<'a>| {
             let sides = |path: &str| {
                 let old = old.and_then(|old| Side::find(old, path, view));
@@ -110,24 +130,44 @@ impl<'a> Path<'a> {
             apart = apart.min(distance);
             tells &= is_told;
         }
-        let mut lines: Vec<Line> = (references.iter().enumerate())
-            .flat_map(|(i, course)| course.lines(Some(i)))
-            .collect();
-        lines.extend(main.lines(None));
-        let areas = if tells { main.areas() } else { Vec::new() };
-        let allowed = allowed(&main, [&x, &y], &axes, size);
-        Some(Self {
+        let mut path = Self {
             x,
             y,
             axes,
             size,
+            is_round,
             main,
-            lines,
-            areas,
-            allowed,
+            references,
+            lines: Vec::new(),
             apart,
             tells,
-        })
+        };
+        path.lines = path.lines(Detail::IMAGE.thin);
+        Some(path)
+    }
+
+    /// All lines, from back to front.
+    fn lines(&self, thin: f64) -> Vec<Line> {
+        let references = self.references.iter().enumerate();
+        let mut lines: Vec<Line> = references
+            .flat_map(|(i, course)| course.lines(Some(i), thin))
+            .collect();
+        lines.extend(self.main.lines(None, thin));
+        lines
+    }
+
+    /// Between both paths, where the test fails and one sees it.
+    fn areas(&self, thin: f64) -> Vec<Vec<Point>> {
+        if self.tells {
+            self.main.areas(thin)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// What the tolerances allow, as convex pieces.
+    fn allowed(&self, thin: f64) -> Vec<Vec<Point>> {
+        allowed(&self.main, [&self.x, &self.y], &self.axes, self.size, thin)
     }
 
     /// The signals in it.
@@ -142,11 +182,11 @@ impl<'a> Path<'a> {
     }
 
     pub(super) fn has_failures(&self) -> bool {
-        !self.areas.is_empty()
+        self.tells && !self.main.fails.is_empty()
     }
 
     pub(super) fn has_tolerance(&self) -> bool {
-        !self.allowed.is_empty()
+        self.x.band().is_some() || self.y.band().is_some()
     }
 
     /// `x` and `y` with their units.
@@ -183,33 +223,6 @@ impl<'a> Path<'a> {
         all.flatten().next().copied()
     }
 
-    /// How wide it is as an image, without the margin on the right.
-    #[allow(clippy::cast_precision_loss, reason = "a few characters")]
-    pub(super) fn width(&self) -> f64 {
-        let [x, _] = self.names();
-        (self.left() + self.size[0] + 16.0).max(MARGIN + x.chars().count() as f64 * CHAR)
-    }
-
-    #[allow(clippy::cast_precision_loss, reason = "a few characters")]
-    fn left(&self) -> f64 {
-        let labels = self.axes[1].ticks.iter();
-        let longest = labels.map(|(_, label)| label.chars().count()).max();
-        MARGIN + longest.unwrap_or(0) as f64 * CHAR + 8.0
-    }
-
-    /// An image of its own, for a page that shows log entries elsewhere.
-    pub(super) fn image(&self, sides: &Sides) -> String {
-        let mut body = String::new();
-        let bottom = self.svg(&mut body, 0.0, &[]);
-        let styles = COLORS.to_owned() + CSS;
-        page([self.width() + MARGIN, bottom], &body, &styles, None, sides)
-    }
-
-    /// Where the plot is in this image, and its size.
-    pub(super) fn place(&self) -> [f64; 4] {
-        [self.left(), FONT + 16.0, self.size[0], self.size[1]]
-    }
-
     /// The signals along both axes, with the lowest and the highest number there.
     pub(super) fn along(&self) -> [(&Track<'a>, [f64; 2]); 2] {
         let ends = |axis: &YAxis| [axis.low, axis.high].map(|end| end + axis.origin());
@@ -218,231 +231,18 @@ impl<'a> Path<'a> {
             (&self.y, ends(&self.axes[1])),
         ]
     }
-
-    /// Draws it at `y`, and returns the y below it. The numbers of log entries are where these happened.
-    pub(super) fn svg(&self, body: &mut String, y: f64, log: &[Entry]) -> f64 {
-        let [width, height] = self.size;
-        let [x_name, y_name] = self.names();
-        let (left, top) = (self.left(), y + FONT + 16.0);
-        text(body, MARGIN, y + FONT, "", y_name);
-        self.grid(body, [left, top]);
-        let _ = write!(body, r#"<g transform="translate({} {})">"#, n(left), n(top));
-        for area in &self.areas {
-            let _ = write!(body, r#"<path class="differs" d="{}"/>"#, closed(area));
-        }
-        if !self.allowed.is_empty() {
-            let pieces = self.allowed.iter().map(|piece| closed(piece));
-            let d: String = pieces.collect();
-            let _ = write!(body, r#"<path class="tolerance" d="{d}"/>"#);
-        }
-        for line in &self.lines {
-            let class = match (line.tone, line.reference.is_some()) {
-                (Tone::Same, true) => "reference",
-                (Tone::Same, false) => "new",
-                (Tone::Gone, _) => "gone-line gone",
-                (Tone::Fresh, _) => "fresh-line fresh",
-            };
-            let start = line.points[0];
-            let _ = if line.points.iter().all(|point| *point == start) {
-                let (x, y) = (n(start.0), n(start.1));
-                write!(
-                    body,
-                    r#"<circle class="path {class}" cx="{x}" cy="{y}" r="6"/>"#
-                )
-            } else {
-                let d = open(&line.points);
-                write!(body, r#"<path class="path {class}" d="{d}"/>"#)
-            };
-        }
-        for (tone, [x, y], angle) in self.arrows() {
-            let _ = write!(
-                body,
-                r#"<g transform="translate({} {}) rotate({})"><path class="{}" d="M-4 -4L5 0L-4 4Z"/></g>"#,
-                n(x),
-                n(y),
-                n(angle),
-                format!("way {}", class_of(tone)).trim_end(),
-            );
-        }
-        self.texts(body);
-        for (i, entry) in log.iter().enumerate() {
-            let both = match (entry.old, entry.new) {
-                (old, new) if !entry.differs() => [(None, ""), (new.or(old), "blue")],
-                (old, new) => [(old, "gone"), (new, "fresh")],
-            };
-            for (k, (tick, class)) in both.into_iter().enumerate() {
-                let is_old = k == 0;
-                if let Some((x, y)) = tick.and_then(|tick| self.at(tick, is_old)) {
-                    circle(body, class, x, y, i + 1);
-                }
-            }
-        }
-        body.push_str("</g>");
-        let below = top + height + FONT + 6.0;
-        #[allow(clippy::cast_precision_loss, reason = "a few characters")]
-        let name = x_name.chars().count() as f64 * CHAR;
-        let x = (left + width - name).max(MARGIN);
-        text(body, x, below + FONT + 4.0, "", x_name);
-        below + FONT + 16.0
-    }
-
-    /// Lines at round values with their labels, and at 0.
-    fn grid(&self, body: &mut String, [left, top]: [f64; 2]) {
-        let [width, height] = self.size;
-        let mut taken: Vec<[f64; 2]> = Vec::new();
-        for (x, label) in self.labels(0) {
-            #[allow(clippy::cast_precision_loss, reason = "a few characters")]
-            let half = label.chars().count() as f64 * CHAR / 2.0;
-            let line = format!("M{} {}V{}", n(left + x), n(top), n(top + height));
-            let _ = write!(body, r#"<path class="grid" d="{line}"/>"#);
-            let place = [x - half - 4.0, x + half + 4.0];
-            if (taken.iter()).all(|[from, to]| place[1] <= *from || *to <= place[0]) {
-                taken.push(place);
-                let y = top + height + FONT + 3.0;
-                text(body, left + x - half, y, "muted", &label);
-            }
-        }
-        let mut taken: Vec<f64> = Vec::new();
-        for (y, label) in self.labels(1) {
-            let line = format!("M{} {}H{}", n(left), n(top + y), n(left + width));
-            let _ = write!(body, r#"<path class="grid" d="{line}"/>"#);
-            if taken.iter().all(|other| (other - y).abs() >= FONT) {
-                taken.push(y);
-                #[allow(clippy::cast_precision_loss, reason = "a few characters")]
-                let own = label.chars().count() as f64 * CHAR;
-                text(body, left - 8.0 - own, top + y + 4.0, "muted", &label);
-            }
-        }
-        for (i, axis) in self.axes.iter().enumerate() {
-            let zero = -axis.origin();
-            if !(axis.low < zero && zero < axis.high) {
-                continue;
-            }
-            let at = axis.fraction(zero) * self.size[i];
-            let line = if i == 0 {
-                format!("M{} {}V{}", n(left + at), n(top), n(top + height))
-            } else {
-                let y = top + height - at;
-                format!("M{} {}H{}", n(left), n(y), n(left + width))
-            };
-            let _ = write!(body, r#"<path class="axis zero" d="{line}"/>"#);
-        }
-    }
-
-    /// The directions, in two places of the path.
-    fn arrows(&self) -> Vec<(Tone, [f64; 2], f64)> {
-        let own = || {
-            let lines = self.lines.iter().filter(|line| line.reference.is_none());
-            let lines = lines.filter(|line| line.tone != Tone::Gone);
-            lines.flat_map(|line| line.points.windows(2).map(|ends| (line.tone, ends)))
-        };
-        let length: f64 = own().map(|(_, ends)| distance(ends[0], ends[1])).sum();
-        if length < 60.0 {
-            return Vec::new();
-        }
-        let mut arrows = Vec::new();
-        let mut before = 0.0;
-        for (tone, ends) in own() {
-            let (a, b) = (ends[0], ends[1]);
-            let after = before + distance(a, b);
-            for place in [length / 3.0, length * 2.0 / 3.0] {
-                if before <= place && place < after {
-                    let part = (place - before) / (after - before);
-                    let at = [a.0 + part * (b.0 - a.0), a.1 + part * (b.1 - a.1)];
-                    let angle = (b.1 - a.1).atan2(b.0 - a.0).to_degrees();
-                    arrows.push((tone, at, angle));
-                }
-            }
-            before = after;
-        }
-        arrows
-    }
-
-    /// Where it starts, and the names of the references: where no line goes through them.
-    #[allow(clippy::cast_precision_loss, reason = "a few characters")]
-    fn texts(&self, body: &mut String) {
-        let mut dots: Vec<Point> = Vec::new();
-        for ends in self.lines.iter().flat_map(|line| line.points.windows(2)) {
-            let (a, b) = (ends[0], ends[1]);
-            let steps = (distance(a, b) / 6.0).ceil().clamp(1.0, 200.0);
-            let mut step = 0.0;
-            while step <= steps {
-                let part = step / steps;
-                dots.push((a.0 + part * (b.0 - a.0), a.1 + part * (b.1 - a.1)));
-                step += 1.0;
-            }
-        }
-        let [width, height] = self.size;
-        let mut write = |(x, y): Point, label: &str| {
-            let chars = label.chars().count() as f64 * CHAR;
-            let corners = [
-                (x + 8.0, y - 8.0),
-                (x + 8.0, y + FONT + 6.0),
-                (x - 8.0 - chars, y - 8.0),
-                (x - 8.0 - chars, y + FONT + 6.0),
-            ];
-            let hits = |(left, base): &Point| {
-                let is_outside = *left < 0.0
-                    || left + chars > width + 12.0
-                    || base - FONT < 0.0
-                    || *base > height;
-                let is_in = |(x, y): &&Point| {
-                    (left - 2.0..left + chars + 2.0).contains(x)
-                        && (base - FONT..base + 3.0).contains(y)
-                };
-                dots.iter().filter(is_in).count() + if is_outside { 1000 } else { 0 }
-            };
-            let best = corners.into_iter().min_by_key(hits);
-            if let Some((left, base)) = best {
-                text(body, left, base, "muted", label);
-                dots.extend([
-                    (left + chars / 3.0, base - 4.0),
-                    (left + chars / 1.5, base - 4.0),
-                ]);
-            }
-        };
-        for (i, reference) in self.y.references.iter().enumerate() {
-            let lines = self.lines.iter().filter(|line| line.reference == Some(i));
-            let end = lines.filter_map(|line| line.points.last()).next_back();
-            if let Some(end) = end {
-                write(*end, reference.name_for(&self.y));
-            }
-        }
-        if let Some(start) = self.start() {
-            write(start, "start");
-            let _ = write!(
-                body,
-                r#"<circle class="start" cx="{}" cy="{}" r="3.5"/>"#,
-                n(start.0),
-                n(start.1)
-            );
-        }
-    }
 }
 
-/// The styles of a path.
-pub(super) const CSS: &str = "\
-.wavesnap .path{stroke-width:1.5;stroke-linejoin:round}.wavesnap path.path.gone-line{stroke-dasharray:4 3}.wavesnap .path.reference,.wavesnap .reference{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-opacity:.7}\
-.wavesnap .path.gone,.wavesnap .path.fresh{fill:none}.wavesnap .zero{stroke-opacity:.5}\
-.wavesnap path.way{fill:var(--ws-data)}.wavesnap path.way.fresh{fill:var(--ws-fresh)}.wavesnap .start{fill:var(--ws-fg)}";
-
-fn class_of(tone: Tone) -> &'static str {
-    match tone {
-        Tone::Same => "",
-        Tone::Gone => "gone",
-        Tone::Fresh => "fresh",
-    }
-}
-
-fn size_of([x, y]: &[YAxis; 2], has_same_unit: bool) -> [f64; 2] {
+/// And whether both axes have the same scale.
+fn size_of([x, y]: &[YAxis; 2], has_same_unit: bool) -> ([f64; 2], bool) {
     let (width, height) = (x.high - x.low, y.high - y.low);
     let ratio = width / height;
     let can_be_round = has_same_unit && (1.0 / LONGEST..=LONGEST).contains(&ratio);
     if !can_be_round {
-        return [WIDTH, HEIGHT];
+        return ([WIDTH, HEIGHT], false);
     }
     let scale = (WIDTH / width).min(HEIGHT / height);
-    [width * scale, height * scale]
+    ([width * scale, height * scale], true)
 }
 
 impl Course {
@@ -506,7 +306,7 @@ impl Course {
     /// How far the two paths are apart where it's the least, of all places where the test fails. And whether this is most of
     /// how far they are apart at the same time: otherwise, one of them is only later.
     fn distance(&self) -> (f64, bool) {
-        let paths = [&self.old, &self.new].map(|points| pieces(points));
+        let paths = [&self.old, &self.new].map(|points| pieces(points, Detail::IMAGE.thin));
         let to = |path: &[Vec<Point>], point: Point| {
             let ends = path.iter().flat_map(|line| line.windows(2));
             ends.fold(f64::INFINITY, |least, ends| {
@@ -546,29 +346,32 @@ impl Course {
     }
 
     /// What is drawn, from back to front.
-    fn lines(&self, reference: Option<usize>) -> Vec<Line> {
+    fn lines(&self, reference: Option<usize>, thin: f64) -> Vec<Line> {
         let mut lines = Vec::new();
-        let mut add = |points: &[Option<Point>], is_wanted: bool, tone: Tone| {
-            // A line to or from a point that is apart has its color as well.
-            let mut apart: Vec<bool> = (self.is_apart.windows(2))
-                .map(|ends| ends[0] || ends[1])
-                .collect();
-            if let [only] = self.is_apart[..] {
-                apart.push(only);
-            }
-            let mut start = 0;
-            for run in apart.chunk_by(|a, b| a == b) {
-                let end = (start + run.len()).min(points.len() - 1);
-                if run[0] == is_wanted {
-                    lines.extend(pieces(&points[start..=end]).into_iter().map(|points| Line {
-                        tone,
-                        reference,
-                        points,
-                    }));
+        let mut add =
+            |points: &[Option<Point>], is_wanted: bool, tone: Tone| {
+                // A line to or from a point that is apart has its color as well.
+                let mut apart: Vec<bool> = (self.is_apart.windows(2))
+                    .map(|ends| ends[0] || ends[1])
+                    .collect();
+                if let [only] = self.is_apart[..] {
+                    apart.push(only);
                 }
-                start = end;
-            }
-        };
+                let mut start = 0;
+                for run in apart.chunk_by(|a, b| a == b) {
+                    let end = (start + run.len()).min(points.len() - 1);
+                    if run[0] == is_wanted {
+                        lines.extend(pieces(&points[start..=end], thin).into_iter().map(
+                            |points| Line {
+                                tone,
+                                reference,
+                                points,
+                            },
+                        ));
+                    }
+                    start = end;
+                }
+            };
         add(&self.new, false, Tone::Same);
         add(&self.new, true, Tone::Fresh);
         // If both are in the same place, one sees the new one between the dashes.
@@ -577,12 +380,15 @@ impl Course {
     }
 
     /// Between both paths where the test fails.
-    fn areas(&self) -> Vec<Vec<Point>> {
+    fn areas(&self, thin: f64) -> Vec<Vec<Point>> {
         let area = |span: &Range<usize>| {
             let span = span.start.saturating_sub(1)..(span.end + 1).min(self.ticks.len());
             let side = |points: &[Option<Point>]| -> Vec<Point> {
                 let points: Vec<Point> = points[span.clone()].iter().flatten().copied().collect();
-                simplified(&points).into_iter().map(|i| points[i]).collect()
+                simplified(&points, thin)
+                    .into_iter()
+                    .map(|i| points[i])
+                    .collect()
             };
             let (mut all, new) = (side(&self.old), side(&self.new));
             all.extend(new.into_iter().rev());
@@ -594,11 +400,14 @@ impl Course {
 
 /// The lines of a path, without points that aren't needed. Each has at least two points, but they can be the same if nothing
 /// moves.
-fn pieces(points: &[Option<Point>]) -> Vec<Vec<Point>> {
+fn pieces(points: &[Option<Point>], thin: f64) -> Vec<Vec<Point>> {
     let mut out = Vec::new();
     for run in points.chunk_by(|a, b| a.is_some() == b.is_some()) {
         let line: Vec<Point> = run.iter().flatten().copied().collect();
-        let line: Vec<Point> = simplified(&line).into_iter().map(|i| line[i]).collect();
+        let line: Vec<Point> = simplified(&line, thin)
+            .into_iter()
+            .map(|i| line[i])
+            .collect();
         match line[..] {
             [] => {}
             [only] => out.push(vec![only, only]),
@@ -609,7 +418,7 @@ fn pieces(points: &[Option<Point>]) -> Vec<Vec<Point>> {
 }
 
 /// The positions of the points that a line needs so that it looks the same.
-fn simplified(points: &[Point]) -> Vec<usize> {
+fn simplified(points: &[Point], thin: f64) -> Vec<usize> {
     /// So that it doesn't take longer for a long straight line.
     const MOST: usize = 64;
     let Some(end) = points.len().checked_sub(1) else {
@@ -618,7 +427,7 @@ fn simplified(points: &[Point]) -> Vec<usize> {
     // Most points of a long recording are in the same place as the one before.
     let mut near = vec![0];
     for i in 1..end {
-        if distance(points[near[near.len() - 1]], points[i]) >= THIN {
+        if distance(points[near[near.len() - 1]], points[i]) >= thin {
             near.push(i);
         }
     }
@@ -629,7 +438,7 @@ fn simplified(points: &[Point]) -> Vec<usize> {
     let mut last = 0;
     for i in 2..near.len() {
         let is_near =
-            |k: usize| to_line(points[near[k]], points[near[last]], points[near[i]]) < THIN;
+            |k: usize| to_line(points[near[k]], points[near[last]], points[near[i]]) < thin;
         if i - last > MOST || !(last + 1..i).all(is_near) {
             last = i - 1;
             kept.push(near[last]);
@@ -647,6 +456,7 @@ fn allowed(
     tracks: [&Track; 2],
     axes: &[YAxis; 2],
     size: [f64; 2],
+    thin: f64,
 ) -> Vec<Vec<Point>> {
     let bands = tracks.map(Track::band);
     if bands.iter().all(Option::is_none) {
@@ -674,7 +484,10 @@ fn allowed(
     let mut start = 0;
     for run in course.old.chunk_by(|a, b| a.is_some() == b.is_some()) {
         let line: Vec<Point> = run.iter().flatten().copied().collect();
-        let kept: Vec<usize> = simplified(&line).into_iter().map(|i| start + i).collect();
+        let kept: Vec<usize> = simplified(&line, thin)
+            .into_iter()
+            .map(|i| start + i)
+            .collect();
         let boxes: Vec<[Point; 4]> = (kept.into_iter().take(line.len()))
             .filter_map(corners)
             .collect();
@@ -727,18 +540,6 @@ fn to_line(point: Point, a: Point, b: Point) -> f64 {
     distance(point, (a.0 + part * x, a.1 + part * y))
 }
 
-fn open(points: &[Point]) -> String {
-    let mut d = String::new();
-    for (i, (x, y)) in points.iter().enumerate() {
-        let _ = write!(d, "{}{} {}", if i == 0 { 'M' } else { 'L' }, n(*x), n(*y));
-    }
-    d
-}
-
-fn closed(points: &[Point]) -> String {
-    open(points) + "Z"
-}
-
 /// All of these, in order and joined.
 fn union(mut spans: Vec<Range<Tick>>) -> Vec<Range<Tick>> {
     spans.sort_by_key(|span| span.start);
@@ -764,7 +565,7 @@ mod tests {
         TermOptions, document, document_diff, interactive, terminal, terminal_diff,
     };
     use crate::representation::{Cut, Output, Representation, Row, Section};
-    use crate::{Recorder, Timebase, View, XyPlot, diff};
+    use crate::{Edge, Recorder, Timebase, View, XyPlot, diff};
 
     /// A path, one point per ms. Both signals may be off by 0.5 mm.
     fn record(points: impl IntoIterator<Item = (f64, f64)>) -> Recording {
@@ -1039,17 +840,135 @@ mod tests {
         assert!(terminal(&new, &view(), &plain()).contains('┤'));
     }
 
+    /// Right, up, and back to the left, 1 mm per ms. The valve is open during these ticks.
+    fn bead(open: &[[u32; 2]]) -> Recording {
+        let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
+        let (x, y, valve) = (rec.real("x", 1), rec.real("y", 1), rec.bool("valve"));
+        for signal in [x, y] {
+            rec.unit(signal, "mm");
+        }
+        for t in 0..=260_u32 {
+            let way = f64::from(t);
+            rec.tick(t.into());
+            rec.set(x, way.min(100.0).min(260.0 - way));
+            rec.set(y, (way - 100.0).clamp(0.0, 60.0));
+            rec.set(
+                valve,
+                open.iter().any(|[from, to]| (*from..*to).contains(&t)),
+            );
+        }
+        rec.finish()
+    }
+
+    fn sealing() -> View {
+        let plot = XyPlot::of("x", "y")
+            .ruler("sealing", Edge::rise("valve"), Edge::fall("valve"))
+            .marker("it opens", Edge::rise("valve"))
+            .marker("it jams", Edge::above("x", 500.0));
+        View::of(plot)
+    }
+
+    #[test]
+    fn a_marker_and_a_ruler() {
+        let w = bead(&[[20, 220]]);
+        let svg = document(&w, &sealing()).text;
+        let has = |part: &str| assert!(svg.contains(part), "{part}: {svg}");
+        // Around both corners.
+        has("class=\"stretch\" d=\"M");
+        assert_eq!(svg.matches("class=\"ring\"").count(), 1, "{svg}");
+        for text in [
+            ">sealing<",
+            ">200 ms<",
+            ">it opens<",
+            ">not found: it jams<",
+        ] {
+            has(text);
+        }
+        insta::assert_snapshot!(terminal(&w, &sealing(), &plain()));
+        // With colors, the stretch is one without ends.
+        let text = terminal(&w, &sealing(), &plain().color(true));
+        assert!(text.contains("\x1b[33m"), "{text}");
+        assert_eq!(text.matches('●').count(), 1, "{text}");
+    }
+
+    /// What both have in common is the same, also if one is earlier.
+    #[test]
+    fn a_ruler_in_a_difference() {
+        let (old, new) = (bead(&[[20, 220]]), bead(&[[60, 220]]));
+        let d = diff(&old, &new);
+        let svg = document_diff(&old, &new, &d, &sealing()).text;
+        for class in [
+            "stretch",
+            "stretch gone",
+            "ring gone",
+            "ring fresh",
+            "gone struck",
+        ] {
+            assert_eq!(
+                svg.matches(&format!("class=\"{class}\"")).count(),
+                1,
+                "{class}: {svg}"
+            );
+        }
+        assert!(
+            !svg.contains("stretch fresh") && !svg.contains("not found"),
+            "{svg}"
+        );
+        let text = terminal_diff(&old, &new, &d, &sealing(), &plain().color(true));
+        assert!(text.contains("\x1b[31m200\x1b[0m"), "{text}");
+        assert!(text.contains("\x1b[32m160\x1b[0m"), "{text}");
+        // Without colors, each has its own plot and its own time.
+        let text = terminal_diff(&old, &new, &d, &sealing(), &plain());
+        assert!(
+            text.contains("sealing  200 ms") && text.contains("sealing  160 ms"),
+            "{text}"
+        );
+        // Only in one of them.
+        let none = bead(&[]);
+        let svg = document_diff(&old, &none, &diff(&old, &none), &sealing()).text;
+        assert!(
+            svg.contains("class=\"gone struck\"") && svg.contains("ring gone"),
+            "{svg}"
+        );
+        assert!(!svg.contains("class=\"stretch\""), "{svg}");
+    }
+
+    /// Times without room are in a line below, unless there are rows with them.
+    #[test]
+    fn many_measurements() {
+        let open: Vec<[u32; 2]> = (0..25).map(|i| [i * 10 + 2, i * 10 + 7]).collect();
+        let w = bead(&open);
+        let listed = format!("sealing: {}and 5 more", "5 ms, ".repeat(20));
+        let text = terminal(&w, &sealing(), &plain());
+        assert!(text.contains(&listed), "{text}");
+        let svg = document(&w, &sealing()).text;
+        assert!(
+            svg.contains(">sealing: 5 ms,") && svg.contains("and 5 more<"),
+            "{svg}"
+        );
+        assert_eq!(svg.matches("class=\"ring\"").count(), 25);
+        let new = bead(&open[1..]);
+        let text = terminal_diff(&w, &new, &diff(&w, &new), &sealing(), &plain());
+        assert!(!text.contains("sealing: 5 ms"), "{text}");
+    }
+
     #[test]
     fn only_needed_points() {
         let straight: Vec<Point> = (0..500)
             .map(|i| (f64::from(i), f64::from(i) * 2.0))
             .collect();
-        assert!(simplified(&straight).len() < 12);
-        assert_eq!(simplified(&[]), [] as [usize; 0]);
-        assert_eq!(simplified(&[(1.0, 1.0)]), [0]);
-        assert_eq!(simplified(&[(0.0, 0.0), (9.0, 0.0), (9.0, 9.0)]), [0, 1, 2]);
+        assert!(simplified(&straight, 0.3).len() < 12);
+        assert_eq!(simplified(&[], 0.3), [] as [usize; 0]);
+        assert_eq!(simplified(&[(1.0, 1.0)], 0.3), [0]);
+        assert_eq!(
+            simplified(&[(0.0, 0.0), (9.0, 0.0), (9.0, 9.0)], 0.3),
+            [0, 1, 2]
+        );
         // Back on the same way.
-        assert_eq!(simplified(&[(0.0, 0.0), (9.0, 0.0), (0.0, 0.0)]), [0, 1, 2]);
+        assert_eq!(
+            simplified(&[(0.0, 0.0), (9.0, 0.0), (0.0, 0.0)], 0.3),
+            [0, 1, 2]
+        );
     }
 
     proptest! {
@@ -1081,6 +1000,18 @@ mod tests {
             }
             let has_path = interactive(Some(&old), &new, &view()).contains("\"paths\":[{");
             prop_assert!(has_path);
+            // Anything can have a marker and a ruler.
+            let marked = XyPlot::of("x", "y")
+                .ruler("r", Edge::change("x"), Edge::change("y"))
+                .ruler("s", Edge::above("x", 0.0), Edge::below("x", 0.0))
+                .marker("m", Edge::change("y"));
+            let marked = View::of(marked);
+            let svg_of_marks = document_diff(&old, &new, &d, &marked).text;
+            prop_assert!(!svg_of_marks.contains("NaN"), "{svg_of_marks}");
+            for options in [plain(), plain().ascii(true), plain().color(true).width(20)] {
+                let _ = terminal_diff(&old, &new, &d, &marked, &options);
+                let _ = terminal(&new, &marked, &options);
+            }
             if !d.signals.is_empty() {
                 // Between both paths, or over time.
                 let is_shown = svg.contains("class=\"differs\" d=") || svg.contains("<line class=\"axis\"");

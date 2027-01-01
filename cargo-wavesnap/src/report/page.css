@@ -179,7 +179,7 @@ section.as-data > :is(.body, .terms, .line, .error) { display: none; }
 .plot .row { stroke: var(--line); }
 .plot .grid { stroke: var(--muted); stroke-opacity: 0.55; stroke-dasharray: 1 3; }
 .plot .now { stroke: var(--fg); }
-.plot .selected { fill: var(--fg); fill-opacity: 0.08; }
+:is(.plot, .path) .selected { fill: var(--fg); fill-opacity: 0.08; }
 .plot .add { fill: var(--add); }
 .plot .del { fill: var(--del); }
 .plot .paper { fill: var(--bg); }
@@ -215,7 +215,8 @@ section.as-data > :is(.body, .terms, .line, .error) { display: none; }
 .still .alone { display: none; }
 /* One signal over another, and next to it the time and the values under the mouse. */
 .still .path { display: flex; gap: 8px; }
-.still .path > svg { cursor: crosshair; min-width: 0; }
+.still .path > svg { min-width: 0; cursor: crosshair; user-select: none; -webkit-user-select: none; touch-action: pan-y; }
+.still .path svg svg { max-width: none; margin: 0; }
 .still .path.is-new > svg { --ws-data: var(--new) !important; }
 .path .values { flex: none; min-width: 180px; padding-top: 12px; font: 13px/20px var(--mono); white-space: pre; }
 .split .can-differ .still .path { flex-direction: column; }

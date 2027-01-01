@@ -16,7 +16,6 @@ use super::log::Entry;
 use super::markers::{Marker, Tone};
 use super::path::Path;
 use super::plot::{Band, Category, Picture, Side, Track, YAxis};
-use super::sides::Sides;
 use super::summary::{ELSEWHERE, Visible, not_in_picture};
 use super::table::{Grid, Mark};
 use super::traffic::{Extras, Traffic};
@@ -377,7 +376,7 @@ fn curves(picture: &Picture, view: &View, elsewhere: Option<String>) -> String {
     .with("tracks", list(picture.tracks.iter().map(track)))
     .with(
         "paths",
-        list(picture.paths.iter().map(|p| path(p, &picture.sides))),
+        list(picture.paths.iter().map(|p| path(p, picture))),
     )
     .with("log", list(picture.placed_log().iter().flat_map(entry)))
     .with(
@@ -401,7 +400,9 @@ fn curves(picture: &Picture, view: &View, elsewhere: Option<String>) -> String {
 }
 
 /// An image, and what the page needs to find a place in it.
-fn path(path: &Path, sides: &Sides) -> String {
+fn path(path: &Path, picture: &Picture) -> String {
+    let marks = path.marks(&picture.markers);
+    let has_rows = !picture.tracks.is_empty() || !picture.log.is_empty();
     let axis = |(signal, ends): (&Track, [f64; 2])| {
         Object::new()
             .with("track", track(signal))
@@ -409,9 +410,13 @@ fn path(path: &Path, sides: &Sides) -> String {
             .end()
     };
     Object::new()
-        .with("image", string(&path.image(sides)))
+        .with(
+            "image",
+            string(&path.image(&marks, has_rows, &picture.sides)),
+        )
         .with("place", numbers(path.place().map(Some)))
         .with("axes", list(path.along().map(axis)))
+        .with("isRound", path.is_round.to_string())
         .end()
 }
 

@@ -938,13 +938,19 @@ impl<'a> Picture<'a> {
             .collect();
         let has_time = has_time || w.over().is_some();
         let mut details = left_out(w, view.view, &shown, [w.messages().len(), 0], has_time);
+        let markers = Marker::all(view, None, w, &tracks, &labels);
+        // Next to curves, they have a row that says so.
+        let missing = (markers.iter())
+            .filter(|marker| !paths.is_empty() && tracks.is_empty() && !marker.occurs());
+        let missing: Vec<&str> = missing.map(|marker| marker.label.as_str()).collect();
+        details.extend((!missing.is_empty()).then(|| format!("not found: {}", missing.join(", "))));
         details.extend(last_lines(view.view));
         let (log, more_log) = that_fit(entries(None, w, &view.sides));
         Picture {
             paths,
             title: view.title.map(str::to_owned),
             short: view.names.legend(),
-            markers: Marker::all(view, None, w, &tracks, &labels),
+            markers,
             tracks,
             spans: Vec::new(),
             full: Tick(0)..w.end(),
