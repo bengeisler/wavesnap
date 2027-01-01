@@ -59,52 +59,51 @@ use crate::view::{Interpolation, Look, Radix, Scale, one_line};
 ///
 /// This trait may still change before version 1.0.
 pub trait Representation: fmt::Debug + Send + Sync {
-    /// Whether it is text or a drawing. Always the same for a representation, as it decides the type of
-    /// the file next to the snapshot.
+    /// Whether it is a table or a drawing. By default, it is a table. Always return the same, because the type of the file
+    /// depends on it.
     fn output(&self) -> Output {
         Output::Text
     }
 
-    /// Where sections start, in any order. There is always one at tick 0, and each goes on to the
-    /// next, so every tick is in exactly one. By default, the whole recording is one section.
+    /// Where a new row starts. A row goes on until the next one starts, and the first one always starts at tick 0. By
+    /// default, there is only one row for the whole recording.
+    ///
+    /// [`Recording::cuts_at_changes`] and [`Recording::cuts_at_messages`] are often all you need.
     fn sections(&self, recording: &Recording) -> Vec<Cut> {
         let _ = recording;
         Vec::new()
     }
 
-    /// Shows a section, by adding blocks to `row`.
+    /// What a row shows. Call the methods of `row` in the order of the columns.
     fn draw(&self, section: &Section, row: &mut Row);
 
-    /// Whether its options fit the recording. The test panics with the message if they don't. That
-    /// the signals in `row` exist is checked anyway.
+    /// Checks the options of your representation, if it has any. wavesnap already checks that all signals exist.
     ///
     /// # Errors
-    /// What doesn't fit.
+    /// If something doesn't fit, return a text that says what. The test panics with it.
     fn check(&self, recording: &Recording) -> Result<(), String> {
         let _ = recording;
         Ok(())
     }
 }
 
-/// What a [`Representation`] consists of.
+/// What a [`Representation`] makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Output {
-    /// Rows of cells: a Markdown file next to the snapshot. A row can have [`start`](Row::start),
-    /// [`after`](Row::after), [`duration`](Row::duration), [`value`](Row::value), [`last`](Row::last), [`bar`](Row::bar) and
-    /// [`note`](Row::note).
+    /// A table. Its cells are times ([`start`](Row::start), [`after`](Row::after), [`duration`](Row::duration)), values
+    /// ([`value`](Row::value), [`last`](Row::last), [`bar`](Row::bar)) and your own texts ([`note`](Row::note)).
     Text,
-    /// An SVG image next to the snapshot, of one of two kinds:
+    /// An image. It shows one of these:
     ///
-    /// - Curves over time, with [`curve`](Row::curve), [`marker`](Row::marker) and
-    ///   [`ruler`](Row::ruler). They always span the whole recording, so sections make no difference.
-    /// - Messages as [`arrow`](Row::arrow)s, from top to bottom, with the time from one to another as a
-    ///   [`span`](Row::span). The blocks of a [text](Self::Text) can stand next to them, such as the step in which a
-    ///   message is sent.
+    /// - Curves, with [`curve`](Row::curve), [`marker`](Row::marker) and [`ruler`](Row::ruler). They always show the whole
+    ///   recording, so you don't need more than one row.
+    /// - Messages, with [`arrow`](Row::arrow) and [`span`](Row::span). The cells of a table can be next to them, such as the
+    ///   step in which a message is sent.
     Drawing,
 }
 
-/// Where a [`Section`] starts.
+/// Says that a new [`Section`] starts here.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Cut {
     tick: Tick,
@@ -112,9 +111,8 @@ pub struct Cut {
 }
 
 impl Cut {
-    /// A section that starts at `tick`. In a picture of differences, it is compared with one of the
-    /// accepted recording that has the same `key`, such as the name of a step. So keys needn't be
-    /// unique. With a bad key, more rows than necessary are shown as gone and new.
+    /// A new section at `tick`. When two recordings are compared, wavesnap uses the `key` to find the rows that belong
+    /// together. Choose something that stays the same, such as the name of a step. Several sections can have the same key.
     #[must_use]
     pub fn new(tick: Tick, key: impl Into<Box<str>>) -> Self {
         Self {
@@ -125,9 +123,8 @@ impl Cut {
 }
 
 impl Recording {
-    /// A cut at every change of one of these signals, and at tick 0. The name of a group stands for
-    /// all its signals. The key is the value of the first signal without a
-    /// [tolerance](crate::Recorder::tolerance), as the others needn't be the same in both recordings.
+    /// A new section whenever one of these signals changes. The name of a group stands for all signals in it. The key is the
+    /// value of the first signal that has no [tolerance](crate::Recorder::tolerance).
     ///
     /// ```
     /// use wavesnap::{Cut, Recorder, Tick, Timebase};
@@ -168,8 +165,8 @@ impl Recording {
         ticks.into_iter().map(|t| Cut::new(t, key(t))).collect()
     }
 
-    /// A cut at every tick with messages, to show signals next to them. The key is the name of the first
-    /// one.
+    /// A new section at each tick with messages, so that you can show signals next to them. The key is the name of the first
+    /// message. This sequence diagram also shows the step in which each message is sent:
     ///
     /// ```
     /// use wavesnap::{Cut, Output, Recording, Representation, Row, Section};
@@ -203,8 +200,7 @@ impl Recording {
         cuts
     }
 
-    /// The paths of the signals that `names` stand for, each once: a signal itself, or all signals of
-    /// a group. A name that is neither stays as it is, so that it is reported when it is shown.
+    /// Replaces the names of groups by the signals in them. A name that is neither a signal nor a group stays as it is.
     ///
     /// ```
     /// use wavesnap::{Recorder, Timebase};
@@ -244,8 +240,7 @@ pub(crate) fn selects(name: &str, path: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
-/// A stretch of a recording, from one [`Cut`] to the next. A representation can look at the data to
-/// decide what to show.
+/// The part of a recording that a row shows, from one [`Cut`] to the next.
 #[derive(Debug)]
 pub struct Section<'a> {
     recording: &'a Recording,
@@ -272,64 +267,63 @@ impl<'a> Section<'a> {
         self.ticks.end
     }
 
-    /// The messages in it, with their positions in [`Recording::messages`].
+    /// The messages in this section, with their positions in [`Recording::messages`].
     pub fn messages(&self) -> impl Iterator<Item = (usize, &'a Message)> {
         let ticks = self.ticks.clone();
         (self.recording.messages().iter().enumerate()).filter(move |(_, m)| ticks.contains(&m.tick))
     }
 
-    /// The log entries in it, with their positions in [`Recording::log`].
+    /// The log entries in this section, with their positions in [`Recording::log`].
     pub fn log(&self) -> impl Iterator<Item = (usize, &'a LogEntry)> {
         let ticks = self.ticks.clone();
         (self.recording.log().iter().enumerate()).filter(move |(_, e)| ticks.contains(&e.tick))
     }
 
-    /// The key of its [`Cut`]; empty at tick 0 without a cut there.
+    /// The key of its [`Cut`]. It is empty if there is no cut at tick 0.
     #[must_use]
     pub fn key(&self) -> &str {
         &self.key
     }
 }
 
-/// What a [`Section`] shows: blocks, in the order in which they are added.
+/// A row of a table, or a part of a drawing. In [`Representation::draw`], you say what it shows by calling these methods.
 ///
-/// All of them name a signal by its path. If it isn't there, the test panics; if only the accepted
-/// recording lacks it, it is shown as missing.
+/// The test panics if you name a signal that isn't recorded.
 #[derive(Debug, Default)]
 pub struct Row {
     blocks: Vec<Block>,
 }
 
 impl Row {
-    /// When the section starts. The column is called `@`. If there is one with times, wavesnap adds a last
-    /// row for the end of the recording.
+    /// A column `@` with the time at which the row starts.
+    ///
+    /// A table with any column for times also gets a last row for the end of the recording.
     pub fn start(&mut self) {
         self.blocks.push(Block::Start);
     }
 
-    /// How long after the previous row the section starts, for the first one after the start of the
-    /// recording. The column is called `Δ`.
+    /// A column `Δ` with the time since the previous row has started, or for the first one, since the recording has.
     pub fn after(&mut self) {
         self.blocks.push(Block::After);
     }
 
-    /// How long the section lasts. The column is called `for`.
+    /// A column `for` with the time that the row lasts.
     pub fn duration(&mut self) {
         self.blocks.push(Block::Duration);
     }
 
-    /// The value of a signal when the section starts, followed by `…` if it changes later on.
+    /// A column with the value that a signal has at the start of the row. `…` after it means that it changes later on.
     pub fn value(&mut self, signal: &str) {
         self.blocks.push(Block::Value(signal.into()));
     }
 
-    /// The value of a signal when the section ends, after a `…` if it was another one before.
+    /// A column with the value that a signal has at the end of the row. `…` in front of it means that it was another one
+    /// before.
     pub fn last(&mut self, signal: &str) {
         self.blocks.push(Block::Last(signal.into()));
     }
 
-    /// Like [`last`](Self::last), with a bar that is empty at `low` and full at `high`. For ints and
-    /// reals.
+    /// Like [`last`](Self::last), but with a bar next to the number. It is empty at `low` and full at `high`.
     pub fn bar(&mut self, signal: &str, low: f64, high: f64) {
         self.blocks.push(Block::Bar {
             signal: signal.into(),
@@ -338,7 +332,7 @@ impl Row {
         });
     }
 
-    /// A text of your own in the column `name`. It is in italics, so that nobody takes it for data.
+    /// A column `name` with a text of your own. It is in italics, so that nobody takes it for a recorded value.
     ///
     /// # Panics
     /// If `name` or `text` contains a line break or other control character.
@@ -350,7 +344,7 @@ impl Row {
         });
     }
 
-    /// The course of a signal: a line, or for an enum or a text, a box for each state with its name.
+    /// The plot of a signal. You can add options to it, as in a [`Plot`](crate::Plot):
     ///
     /// ```
     /// # use wavesnap::Row;
@@ -369,14 +363,13 @@ impl Row {
         }
     }
 
-    /// A message, as an arrow with its fields: the one at this position in [`Recording::messages`], see
+    /// An arrow for the message at this position in [`Recording::messages`]. You get the position from
     /// [`Section::messages`].
     pub fn arrow(&mut self, message: usize) {
         self.blocks.push(Block::Arrow(message));
     }
 
-    /// A text of your own below the [arrow](Self::arrow) of this message. Like the rest of the view, it isn't
-    /// compared.
+    /// A text of your own below the [arrow](Self::arrow) of this message. It isn't compared.
     ///
     /// # Panics
     /// If `text` contains a line break or other control character.
@@ -386,8 +379,8 @@ impl Row {
             .push(Block::Explanation(message, one_line("explanation", text)));
     }
 
-    /// Measures from one message to another, both with an [arrow](Self::arrow): a bracket next to them, with the
-    /// time. Without the second one, up to the end of the recording. See [`Sequence::ruler`](crate::Sequence::ruler).
+    /// A bracket with the time from one message to another, as in [`Sequence::ruler`](crate::Sequence::ruler). Both need an
+    /// [arrow](Self::arrow). Without the second message, the bracket goes on to the end of the recording.
     ///
     /// # Panics
     /// If `label` contains a line break or other control character.
@@ -404,20 +397,19 @@ impl Row {
             .push(Block::Span(one_line("label", label), None));
     }
 
-    /// A log entry, across all participants: the one at this position in [`Recording::log`], see
-    /// [`Section::log`]. Arrows and log entries are shown in the order in which they are added.
+    /// The log entry at this position in [`Recording::log`], across the whole sequence diagram. You get the position from
+    /// [`Section::log`]. Arrows and log entries appear in the order in which you add them.
     pub fn log(&mut self, entry: usize) {
         self.blocks.push(Block::Log(entry));
     }
 
-    /// Who stands above the arrows, from left to right. Participants that aren't named here follow, in
-    /// the order of their first message.
+    /// The order of the participants in a sequence diagram, from left to right. Those that you don't name come last.
     pub fn participants<S: AsRef<str>>(&mut self, names: impl IntoIterator<Item = S>) {
         let names = names.into_iter().map(|n| n.as_ref().into()).collect();
         self.blocks.push(Block::Participants(names));
     }
 
-    /// Marks every occurrence of `at`, see [`Plot::marker`](crate::Plot::marker).
+    /// A marker, as in [`Plot::marker`](crate::Plot::marker).
     ///
     /// # Panics
     /// If `label` contains a line break or other control character.
@@ -426,8 +418,7 @@ impl Row {
         self.annotate(label, AnnotationKind::Marker(at));
     }
 
-    /// Measures from each occurrence of `from` to the next occurrence of `to`, see
-    /// [`Plot::ruler`](crate::Plot::ruler).
+    /// A ruler, as in [`Plot::ruler`](crate::Plot::ruler).
     ///
     /// # Panics
     /// If `label` contains a line break or other control character.
@@ -444,7 +435,7 @@ impl Row {
     }
 }
 
-/// Options of a [`Row::curve`].
+/// The options of a plot, see [`Row::curve`].
 #[derive(Debug)]
 pub struct Curve<'a> {
     block: &'a mut CurveBlock,
@@ -456,20 +447,19 @@ pub struct Curve<'a> {
     reason = "the options are set in the row"
 )]
 impl Curve<'_> {
-    /// The y-axis of an int or real signal.
+    /// How the values are spread over the y-axis, as in [`Plot::scale`](crate::Plot::scale).
     pub fn scale(self, scale: Scale) -> Self {
         self.block.look.scale = scale;
         self
     }
 
-    /// How the values of an int or real signal are connected.
+    /// How the values are connected, as in [`Plot::interpolation`](crate::Plot::interpolation).
     pub fn interpolation(self, interpolation: Interpolation) -> Self {
         self.block.look.interpolation = interpolation;
         self
     }
 
-    /// Draws `signal` as a thin line in the same plot, such as a setpoint or a limit, with its name at the end. Both
-    /// are ints or reals.
+    /// Draws another signal in the same plot to compare it with, as in [`Plot::reference`](crate::Plot::reference).
     pub fn reference(self, signal: &str) -> Self {
         self.block.references.push(signal.into());
         self

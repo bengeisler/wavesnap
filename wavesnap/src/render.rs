@@ -1,9 +1,73 @@
-//! Drawing recordings and diffs: for the terminal ([`terminal`], [`terminal_diff`]) and as files
-//! ([`document`], [`document_diff`]).
+//! Draws recordings and their differences, in the terminal and as files.
 //!
-//! # Text
+//! [`assert_snapshot`](crate::assert_snapshot) and `cargo wavesnap` do this for you. You only need these functions if you
+//! want to print a recording yourself, or to make pictures for something else.
 //!
-//! A [representation](crate::Representation) that is [text](Output::Text) is a table, with notes below:
+//! | | A recording | The differences between two |
+//! |---|---|---|
+//! | as text for the terminal | [`terminal`] | [`terminal_diff`] |
+//! | as a file: an SVG image, Markdown or HTML | [`document`] | [`document_diff`] |
+//!
+//! The rest of this page explains how to read what they draw.
+//!
+//! # Curves
+//!
+//! This is a recording in the terminal:
+//!
+//! ```text
+//! pump.on      1 ┤         ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒
+//!              0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃
+//!
+//! pump.level 100 ┤                  ⣀⣀⣀⡏⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉
+//!             50 ┤               ⡖⠒⠒⠃
+//!              0 ┤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡏⠉⠉⠁
+//!
+//! pump.state      │░ Idle ░│░░░░░░░░░░ Run ░░░░░░░░░░░
+//!                └┬─────┬─────┬─────┬─────┬─────┬─────
+//! tick            0     2     4     6     8     10
+//! ```
+//!
+//! - Bools and numbers are lines. If a signal has no value, the line has a gap.
+//! - States and texts are boxes with their names. A name that is too long is `#0`, `#1` and so on, with its text below. If
+//!   the states change so often that there is no room for the names, they are at the y-axis instead.
+//! - [References](crate::Plot::reference) are thin lines with their names at the end. In the terminal they are dotted.
+//! - [Markers and rulers](crate::Plot::ruler) are below the plot of their signal. Each ruler has its time in it, or below it
+//!   if it is too short. An arrow (`→`) and `at least 50 ms` mean that the recording ends before the ruler does. If there
+//!   are too many, they become bars (`▄`).
+//! - [Log entries](crate::Recorder::log) have numbers above the plots, and their texts are below the time.
+//! - Signals that aren't drawn are listed at the bottom.
+//!
+//! # Differences
+//!
+//! Without colors, the accepted recording is above the new one. The bar (`━`) marks the time in which they differ:
+//!
+//! ```text
+//! pump.on accepted 1 ┤      ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒
+//!                  0 ┤⠒⠒⠒⠒⠒⠒⠃
+//!         new      1 ┤          ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒
+//!                  0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃
+//!                           ━━━━
+//!                    └┬───┬───┬───┬───┬───┬───
+//! tick                0   2   4   6   8   10
+//! pump.on: differs ticks 3–4
+//! ```
+//!
+//! With colors, and in images, both are in the same plot: what was accepted is red, what is new is green, and what is the
+//! same is gray. The background is colored where the test fails. A blue band is the
+//! [tolerance](crate::Recorder::tolerance).
+//!
+//! Only signals that differ are drawn. If nothing but the log or the messages differ, you see all signals, so that you know
+//! what was going on.
+//!
+//! # Long recordings
+//!
+//! If a recording is too long for the width, wavesnap first folds the times in which nothing happens. They are a `⋯` on the
+//! time axis. If that isn't enough, several ticks share a column. It then shows all of their values, so that even the
+//! shortest pulse is visible.
+//!
+//! A difference that is too small to see is drawn a second time below, but larger. A letter shows where it belongs.
+//!
+//! # Tables
 //!
 //! ```text
 //! @ [ms]  for [ms]    step   heater
@@ -13,81 +77,22 @@
 //! 1700    ■
 //! ```
 //!
-//! - As a file, it is Markdown, and its differences are an HTML page.
-//! - **Diffs:** rows are matched by their [key](crate::Cut), and cells that differ show the accepted
-//!   and the new value. When a row starts is not compared: if one takes longer, all later ones start
-//!   later. Rows that are gone have a `-` in front and are red, new ones a `+` and are green.
-//! - `■` is the end of the recording. When it is is compared, unlike when a row starts.
-//! - Below stand the signals that differ, unless the table shows all their values.
-//! - The terminal shows at most 100 rows, and in a diff only those near a difference. It says how many
-//!   it leaves out.
+//! - `@` is when a row starts, `for` is how long it lasts, and `■` is the end of the recording.
+//! - If a value differs, you see the accepted and the new one: `800 → 1000`. In files, they are red and green.
+//! - A row that is gone has a `-` in front, and a new one has a `+`.
+//! - If one step takes longer, all later rows start later. That isn't marked, because it isn't the cause.
+//! - The terminal shows at most 100 rows, and of differences only the rows near them. It says how many it leaves out.
 //!
-//! # Drawings
+//! As a file, a table is Markdown, and its differences are a web page, because Markdown has no colors.
 //!
-//! Curves are drawn as SVG images, or like this:
+//! # Sequence diagrams
 //!
-//! ```text
-//! pump.on    accepted    1 ┤      ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒
-//!                        0 ┤⠒⠒⠒⠒⠒⠒⠃
-//!            new         1 ┤          ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒
-//!                        0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃
-//!                                 ━━━━
+//! [`Sequence`](crate::Sequence) explains them, also those with thousands of messages.
 //!
-//! pump.level accepted  100 ┤            ⣀⣀⡏⠉⠉⠉⠉⠉⠉⠉⠉⠉
-//!                       50 ┤          ⡖⠒⠃
-//!                        0 ┤⣀⣀⣀⣀⣀⣀⣀⣀⡏⠉⠁
-//!            new       100 ┤                ⣀⣀⡏⠉⠉⠉⠉⠉
-//!                       50 ┤              ⡖⠒⠃
-//!                        0 ┤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡏⠉⠁
-//!                                   ━━━━━━━━━━
-//!                          └┬───┬───┬───┬───┬───┬───
-//! tick                      0   2   4   6   8   10
-//! ```
+//! # Special characters
 //!
-//! - **Every signal is a plot**, drawn as a braille staircase (sample-and-hold) with its
-//!   y-axis labels in the gutter:
-//!   - ints and reals: [`TermOptions::plot_rows`] high (one row if the value never changes),
-//!     labelled with the smallest and largest value and round values in between, linear or
-//!     [`Scale::SymLog`](crate::Scale::SymLog) (labels at powers of ten). With
-//!     [`Interpolation::Linear`](crate::Interpolation::Linear), straight lines join the values
-//!     instead of steps;
-//!   - bools: two levels, `0` and `1`;
-//!   - enums: one level per variant, labelled with its name;
-//!   - texts: one level per distinct text, in order of first appearance; labelled with the text
-//!     if all texts are short, else `#0`, `#1`, … with one legend line per text below the plot.
-//!
-//!   Up to 8 levels get a row each; more share rows (4 levels per row, at most 32 rows), and with
-//!   very many, only some are labelled. Undefined values (`x`) leave a gap. With
-//!   [`TermOptions::ascii`], plots use `*`.
-//! - **References** (see [`Plot::reference`](crate::Plot::reference)) are thin lines in the plot of the signal
-//!   they belong to, which grows to include them. Their names are at the ends of the lines, and their values are
-//!   labelled (up to 16). In a diff, the accepted and the new one are drawn if they differ. In the terminal they are
-//!   dotted, and their names are below the plot if there is no room next to it.
-//! - **Markers and rulers** stand below the plot of their signal, with lines from the curve (`●`) to a
-//!   bracket: `├── press 50 ms ──┤`. A ruler between two signals is above all plots.
-//!   - If one occurs several times, it says how often and how long: `7× 8 to 31 ms`.
-//!   - `→` and `at least 50 ms`: the recording ends before it does. `←`: it began before.
-//!   - Where brackets would be too close to each other, there are bars (`▄`) without lines.
-//!   - In a diff, the accepted and the new one have a bracket each if they aren't the same. Those of signals
-//!     that aren't shown, as they are the same, aren't shown either.
-//! - **Time axis** at the bottom, with round tick numbers and the time unit.
-//! - **Width:** if every tick fits, ticks get 1–4 columns each. Otherwise quiet stretches (no
-//!   change in any shown signal) are folded to `⋯` on the axis, and if that's not enough,
-//!   several ticks share a column, which then shows all of their values, so no short pulse can vanish. In a
-//!   diff, a difference that is narrower than a column has a letter, and is shown once more below, but larger
-//!   ([`TermOptions::close_ups`]). Of more than 20 000 ticks that can't be folded, a part is shown.
-//! - **Diffs:** only differing signals. Accepted and new plot one above the other (tags
-//!   `accepted`/`new`) on a shared y-axis, `━` under the ticks where they differ; with colors,
-//!   both in one plot (where they differ, accepted red and new green). Below: which signals
-//!   differ and where (`q: differs 110–130 ms`), and what else does: kinds, units, the end, log
-//!   entries.
-//! - **Log entries** have numbers above the plots, with a line through them, and are listed below the axis.
-//! - **Very many messages** are an overview over time with sequence diagrams of what is unusual, see
-//!   [`Sequence`](crate::Sequence#very-many-messages).
-//!
-//! Control characters (a snapshot file may contain them) are never printed: line breaks become
-//! spaces, others `�`. Widths are counted in characters, so characters that take two columns in a
-//! terminal, such as CJK, shift the rest of their line.
+//! Control characters are never printed. A line break becomes a space, and others become `�`. Characters that take up two
+//! columns in the terminal, such as Chinese ones, shift the rest of their line.
 
 mod close_up;
 mod diagram;
@@ -142,46 +147,39 @@ impl Kind {
     }
 }
 
-/// How to draw for the terminal. Start from [`default`](Self::default) or
-/// [`from_env`](Self::from_env) and change what you need; every field has a method of the same
-/// name.
+/// How to draw in the terminal. Start with [`default`](Self::default), or with [`from_env`](Self::from_env), which looks at
+/// your terminal, and change what you need:
 ///
 /// ```
 /// use wavesnap::render::TermOptions;
 ///
-/// let opts = TermOptions::default().width(60).color(true);
-/// assert_eq!(opts.width, 60);
-/// assert!(opts.color && !opts.ascii);
+/// let options = TermOptions::default().width(60).color(true);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 #[allow(clippy::struct_excessive_bools, reason = "independent options")]
 pub struct TermOptions {
-    /// Line width in columns, labels included. Plots are at least 10 columns wide, however
-    /// little room the labels leave, and notes and the title are never cut.
+    /// How many characters a line has. Titles and the texts below the plots can be longer, as they are never cut off.
     pub width: usize,
-    /// Use ANSI colors: where values differ, accepted ones are red and new ones green.
+    /// Whether to use colors.
     pub color: bool,
-    /// Use ASCII instead of Unicode block, box and braille characters.
+    /// Whether to use only ASCII characters, for terminals that can't show others.
     pub ascii: bool,
-    /// Height of int and real plots in rows, 1 to 256. Each row has 4 levels (braille dots).
+    /// How many rows the plot of a number has, from 1 to 256.
     pub plot_rows: usize,
-    /// Show only these ticks, as wide as fits (zoomed in). `None`: all ticks. If they don't fit, quiet
-    /// stretches are folded, or if that's not enough, several ticks share a column.
+    /// Which ticks to show, to zoom in. `None` shows all of them, see [long recordings](self#long-recordings).
     pub range: Option<Range<Tick>>,
-    /// Diffs: also show the signals that don't differ, for context. Tables: show all rows.
+    /// Whether to show also what is the same when drawing differences: the other signals, and all rows of a table.
     pub context: bool,
-    /// Diffs with [`color`](Self::color): accepted and new in one plot. Otherwise, and without
-    /// colors, one above the other.
+    /// Whether the accepted and the new recording are in the same plot. This needs [`color`](Self::color).
     pub overlay: bool,
-    /// Diffs: below the plots, show the first place of each signal that is too narrow in them once more, but
-    /// larger. Not if there is a [`range`](Self::range).
+    /// Whether to draw a difference that is too small to see a second time, but larger. This doesn't apply if there is a
+    /// [`range`](Self::range).
     pub close_ups: bool,
 }
 
 impl Default for TermOptions {
-    /// 100 columns, no colors, Unicode, plots 4 rows high, all ticks, only differing signals,
-    /// overlay.
+    /// A width of 100 characters, no colors, 4 rows for numbers, and only the signals that differ.
     fn default() -> Self {
         Self {
             width: 100,
@@ -197,8 +195,7 @@ impl Default for TermOptions {
 }
 
 impl TermOptions {
-    /// Options from the environment, for output on stderr (where test failures go). Same as
-    /// [`from_env_for(&std::io::stderr())`](Self::from_env_for).
+    /// The options that suit your terminal, for printing to stderr. Failing tests use these.
     ///
     /// ```
     /// let opts = wavesnap::render::TermOptions::from_env();
@@ -209,12 +206,12 @@ impl TermOptions {
         Self::from_env_for(&std::io::stderr())
     }
 
-    /// Options from the environment, for output on `stream`:
+    /// The options that suit `stream`. They depend on these environment variables:
     ///
-    /// - `width`: `COLUMNS` if set, else 100.
-    /// - `color`: never with `NO_COLOR`; always with `CLICOLOR_FORCE` (other than `0`);
-    ///   otherwise if `stream` is a terminal.
-    /// - `ascii`: if `WAVESNAP_ASCII` is set and not empty.
+    /// - `COLUMNS` is the width. Without it, the width is 100.
+    /// - `NO_COLOR` turns colors off, and `CLICOLOR_FORCE=1` turns them on. Without them, there are colors if `stream` is a
+    ///   terminal.
+    /// - `WAVESNAP_ASCII=1` uses only ASCII characters.
     ///
     /// ```
     /// use wavesnap::render::TermOptions;
@@ -309,7 +306,7 @@ impl TermOptions {
     }
 }
 
-/// Draws a recording as `view` says.
+/// Draws a recording in the terminal, as `view` says. The [page above](self) explains how to read it.
 ///
 /// ```
 /// use wavesnap::render::{TermOptions, terminal};
@@ -346,13 +343,8 @@ pub fn terminal(recording: &Recording, view: &View, opts: &TermOptions) -> Strin
     draw(recording, view, opts).to_string()
 }
 
-/// Draws the differences between an accepted recording (`old`) and a new one; `diff` must be
-/// [`diff(old, new)`](crate::diff()).
-///
-/// Without colors, each differing signal shows the accepted and the new plot one above the
-/// other, with `━` under the differing ticks. With [`TermOptions::color`], both curves are drawn in one
-/// plot, red (accepted) and green (new) where they differ. States always have a strip for each. The lines below name
-/// every difference, also those too small to see.
+/// Draws the differences between an accepted recording (`old`) and a new one in the terminal. `diff` has to be the result
+/// of [`diff(old, new)`](crate::diff()). The [page above](self#differences) explains how to read it.
 ///
 /// ```
 /// use wavesnap::render::{TermOptions, terminal_diff};
@@ -411,9 +403,8 @@ pub fn terminal_diff(
     draw_diff(old, new, diff, view, opts).to_string()
 }
 
-/// A terminal drawing in parts, for interactive views that scroll the plots but keep the time
-/// axis in place, or that mark a time cursor. [`terminal`] and [`terminal_diff`] print it
-/// whole: title, lanes, plots, axis, notes, close-ups.
+/// The same as [`terminal`] or [`terminal_diff`], but in parts. This is for programs that scroll through the plots or have a
+/// cursor, such as `cargo wavesnap review`.
 ///
 /// ```
 /// use wavesnap::render::{TermOptions, draw};
@@ -553,13 +544,13 @@ pub fn draw_diff(
     }
 }
 
-/// A picture as a file, from [`document`] or [`document_diff`].
+/// The content of a file, from [`document`] or [`document_diff`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Document {
-    /// The extension of the file: `svg`, `md` or `html`.
+    /// What the name of the file should end with: `svg`, `md` or `html`.
     pub extension: &'static str,
-    /// The content of the file.
+    /// What should be in the file.
     pub text: String,
 }
 
@@ -569,10 +560,8 @@ impl Document {
     }
 }
 
-/// The picture of a recording for a file next to its snapshot: an SVG image of a
-/// [drawing](Output::Drawing), Markdown of a [text](Output::Text).
-///
-/// Equal input gives identical text, so the file only changes when the picture does.
+/// Draws a recording for a file: an SVG image of curves and sequence diagrams, or Markdown of a table. These are the files
+/// next to an accepted recording.
 ///
 /// ```
 /// use wavesnap::render::document;
@@ -626,9 +615,8 @@ pub(crate) fn shows_another(image: &str, recording: &Recording) -> bool {
     svg::mark_of(image).is_some_and(|mark| mark != crate::review::mark(recording))
 }
 
-/// The differences between an accepted recording (`old`) and a new one, for a file; `diff` must be
-/// [`diff(old, new)`](crate::diff()). An SVG image of a [drawing](Output::Drawing), an HTML page of a
-/// [text](Output::Text), as Markdown has no colors.
+/// Draws the differences between an accepted recording (`old`) and a new one for a file: an SVG image of curves and sequence
+/// diagrams, or a web page of a table. `diff` has to be the result of [`diff(old, new)`](crate::diff()).
 ///
 /// ```
 /// use wavesnap::render::document_diff;
@@ -666,10 +654,8 @@ pub fn document_diff(old: &Recording, new: &Recording, diff: &Diff, view: &View)
     }
 }
 
-/// What `cargo wavesnap report` needs to draw a recording, or how `new` differs from `old`, on its page: JSON with
-/// rows of curves, their axes and texts, or a complete diagram or table.
-///
-/// It belongs to that page, so it can change with every version.
+/// The data for the web page of `cargo wavesnap report`, as JSON. Don't use it for anything else, because it can change with
+/// every version.
 ///
 /// ```
 /// use wavesnap::render::interactive;
