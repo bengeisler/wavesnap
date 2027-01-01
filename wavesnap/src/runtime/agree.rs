@@ -577,7 +577,11 @@ mod tests {
         let failing = pair(&more, &less);
         let report = failing.report("a.rs:1", None);
         assert!(report.contains("more: only in measured\n"), "{report}");
-        assert!(report.contains("field m.y: only in measured\n"), "{report}");
+        // The field belongs to a message that isn't in the picture.
+        assert!(
+            report.contains("picture: messages between a and b\n"),
+            "{report}"
+        );
         assert!(report.contains("measured 0 ticks  started\n"), "{report}");
     }
 

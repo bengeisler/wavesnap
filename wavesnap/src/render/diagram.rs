@@ -1562,6 +1562,7 @@ mod tests {
 
     use proptest::prelude::*;
 
+    use super::super::summary::ELSEWHERE;
     use super::*;
     use crate::diff::tests::pair;
     use crate::{Radix, Recorder, Recording, SequenceDiagram, Timebase, View, diff};
@@ -2401,7 +2402,8 @@ mod tests {
                     }
                 };
                 prop_assert!(!shown || marked);
-                prop_assert!(shown || grid.notes.iter().any(|n| n.contains(" -> ")));
+                let is_named = |n: &String| n.starts_with(ELSEWHERE) && n.contains("messages");
+                prop_assert!(shown || grid.notes.iter().any(is_named));
             }
             // Every entry has a row, and what differs is marked.
             prop_assert!(grid.log.is_empty() || !marked);

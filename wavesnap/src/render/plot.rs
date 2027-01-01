@@ -1080,6 +1080,7 @@ impl<'a> Picture<'a> {
         if let Some(d) = &self.differences {
             let all = Visible {
                 elsewhere: self.elsewhere(),
+                messages_elsewhere: (0..d.diff.messages.len()).collect(),
                 ..visible.cloned().unwrap_or_default()
             };
             notes.extend(summary(

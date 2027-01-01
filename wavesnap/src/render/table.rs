@@ -954,6 +954,8 @@ pub(super) struct Grid {
     pub(super) notes: Vec<String>,
     /// The signals that differ, but aren't in the picture.
     pub(super) elsewhere: Vec<String>,
+    /// Whether there are also such messages.
+    pub(super) has_messages_elsewhere: bool,
     pub(super) is_diff: bool,
     /// Of the recording, if there is only one.
     pub(super) mark: Option<String>,
@@ -1089,26 +1091,35 @@ fn visible<'a>(
     // of this one or an earlier one.
     let (in_a, in_b) = (a.messages(), b.messages());
     let timed = a.has_after() && b.has_after() && differs;
-    let messages = (diff.messages.iter().enumerate())
-        .filter(|(_, m)| match m {
-            MessageDiff::Missing(i) => in_a.contains(i),
-            MessageDiff::Extra(j) => in_b.contains(j),
-            MessageDiff::Changed {
-                expected: i,
-                actual: j,
-                ..
-            } => {
-                let same_time = a.w.messages()[*i].tick == b.w.messages()[*j].tick;
-                in_a.contains(i) && in_b.contains(j) && (same_time || timed)
-            }
-        })
-        .map(|(k, _)| k)
-        .collect();
+    let is_there = |message: &MessageDiff| match message {
+        MessageDiff::Missing(i) => in_a.contains(i),
+        MessageDiff::Extra(j) => in_b.contains(j),
+        MessageDiff::Changed {
+            expected: i,
+            actual: j,
+            ..
+        } => in_a.contains(i) && in_b.contains(j),
+    };
+    let is_complete = |message: &MessageDiff| match message {
+        MessageDiff::Changed {
+            expected: i,
+            actual: j,
+            ..
+        } => timed || a.w.messages()[*i].tick == b.w.messages()[*j].tick,
+        _ => true,
+    };
+    let positions = |is_it: &dyn Fn(&MessageDiff) -> bool| {
+        let all = diff.messages.iter().zip(0..);
+        all.filter(|(message, _)| is_it(message))
+            .map(|(_, i)| i)
+            .collect()
+    };
     let in_picture: HashSet<&str> = columns.iter().filter_map(Column::signal).collect();
     Visible {
         signals,
         elsewhere: not_in_picture(b.w, diff, &in_picture),
-        messages,
+        messages: positions(&|message| is_there(message) && is_complete(message)),
+        messages_elsewhere: positions(&|message| !is_there(message)),
         end: a.shows_end() && b.shows_end(),
     }
 }
@@ -1281,6 +1292,7 @@ impl Grid {
             notes,
             is_diff: false,
             elsewhere: Vec::new(),
+            has_messages_elsewhere: false,
             mark: (view.output() == Output::Drawing).then(|| mark(w)),
             sides: Sides::of(view),
         }
@@ -1330,6 +1342,7 @@ impl Grid {
             labels: b.labels,
             notes,
             is_diff: true,
+            has_messages_elsewhere: !visible.messages_elsewhere.is_empty(),
             elsewhere: visible
                 .elsewhere
                 .iter()
@@ -1379,6 +1392,7 @@ impl Grid {
             notes: Vec::new(),
             is_diff: false,
             elsewhere: Vec::new(),
+            has_messages_elsewhere: false,
             mark: None,
             sides: Sides::of(view),
         }
@@ -2830,17 +2844,20 @@ mod tests {
             assert_eq!(notes(after, &[base[0], base[1]]), [""; 0]);
             assert_eq!(
                 notes(after, &[base[0], base[2]]),
-                ["message - 2 ticks  a -> c: y"]
+                ["also differs, not in this picture: messages between a and c"]
             );
             let mut more = base.to_vec();
             more.push((6, "c", "a", "w"));
-            assert_eq!(notes(after, &more), ["message + 6 ticks  c -> a: w"]);
+            assert_eq!(
+                notes(after, &more),
+                ["also differs, not in this picture: messages between c and a"]
+            );
             more[3] = (6, "b", "a", "w");
             assert_eq!(notes(after, &more), [""; 0]);
             // Later, without an arrow.
             assert_eq!(
                 notes(after, &with(1, (3, "a", "c", "y"))),
-                ["a -> c: y at tick 3 (was at tick 2)"]
+                ["also differs, not in this picture: messages between a and c"]
             );
         }
         // Later, with an arrow: that only shows in the time after the one before.

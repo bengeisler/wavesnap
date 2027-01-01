@@ -602,14 +602,21 @@ impl Recording {
             }
         }
         if other.log.is_empty() && !out.log.is_empty() {
-            out.log.clear();
-            for message in &mut out.messages {
-                message.log_before = 0;
-            }
+            out = out.without_log();
             gone.push("log entries".to_owned());
         }
         debug_assert_eq!(out.check_invariants(), Ok(()));
         (out, gone)
+    }
+
+    /// The same without log entries.
+    pub(crate) fn without_log(&self) -> Recording {
+        let mut out = self.clone();
+        out.log.clear();
+        for message in &mut out.messages {
+            message.log_before = 0;
+        }
+        out
     }
 
     /// Removes all other signals, and returns their paths.

@@ -117,12 +117,12 @@ impl View {
         }
     }
 
-    /// Curves of only these signals, which are called as in this view.
-    pub(crate) fn only(&self, signals: &[&str]) -> Self {
+    /// Another picture, in which everything is called as in this one.
+    pub(crate) fn only(&self, representation: impl Representation + 'static) -> Self {
         Self {
             title: None,
             legend: Vec::new(),
-            representation: Arc::new(Plot::of(signals)),
+            representation: Arc::new(representation),
             replay: None,
             not_compared: Vec::new(),
             ..self.clone()

@@ -270,9 +270,9 @@ lines, there is none between the two, and a state is one tall cell for as long a
 rows that are gone or new are complete, as are the rows after them. A value that changes within a row has a small curve between
 its values at the start and at the end. All curves of a signal have the same scale.
 
-**A signal that differs, but isn't in the picture, has its name below it.** The picture shows what the test wants to show, but
-whoever accepts it accepts all of the recording. The times at which such a signal differs say nothing if one can't see it. So on
-the web page, one can open its curve instead.
+**What differs, but isn't in the picture, has its name below it.** The picture shows what the test wants to show, but
+whoever accepts it accepts all of the recording. The times at which a signal differs say nothing if one can't see it. And if one message comes later, all
+others after it do as well. So on the web page, one can open the curves and a sequence diagram instead.
 
 **Diagrams and tables only show what is near a difference.** A test can send thousands of messages, and nobody would find the one
 that is wrong. So two rows stay before and after each difference, and a gray band stands for the others, as in `git diff`. It says

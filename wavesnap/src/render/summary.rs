@@ -25,7 +25,7 @@ const MAX_SPANS: usize = 5;
 /// A picture lists at most this many messages that differ.
 const MAX_MESSAGES: usize = 20;
 
-/// How the line starts that names signals with other values that aren't in the picture at all.
+/// How the line starts that names what differs, but isn't in the picture at all: signals and messages.
 pub(super) const ELSEWHERE: &str = "also differs, not in this picture: ";
 
 /// It names at most this many.
@@ -56,6 +56,8 @@ pub(super) struct Visible<'a> {
     pub(super) elsewhere: Vec<&'a str>,
     /// Positions in [`Diff::messages`].
     pub(super) messages: HashSet<usize>,
+    /// Those that aren't in the picture. They are in the common line as well: after one that comes later, all others do too.
+    pub(super) messages_elsewhere: HashSet<usize>,
     /// The end of the recording.
     pub(super) end: bool,
 }
@@ -91,19 +93,9 @@ pub(super) fn summary(
             }
         }
     }
-    if !visible.elsewhere.is_empty() {
-        let (shown, more) = (
-            visible.elsewhere.iter().take(MAX_SIGNALS),
-            visible.elsewhere.len(),
-        );
-        let names = shown.copied().collect::<Vec<_>>().join(", ");
-        let more = match more.checked_sub(MAX_SIGNALS) {
-            Some(more @ 1..) => format!(" and {more} more"),
-            _ => String::new(),
-        };
-        lines.push(format!("{ELSEWHERE}{names}{more}"));
-    }
-    let all_visible = (0..diff.messages.len()).all(|i| visible.messages.contains(&i));
+    lines.extend(elsewhere(old, new, diff, visible));
+    let is_shown = |i| visible.messages.contains(&i) || visible.messages_elsewhere.contains(&i);
+    let all_visible = (0..diff.messages.len()).all(is_shown);
     // If all messages are shown, so is every field that has a value.
     let in_messages = |w: &Recording, path: &str| {
         let has = |i| {
@@ -126,7 +118,7 @@ pub(super) fn summary(
             }
         }
     }
-    let hidden = || (diff.messages.iter().zip(0..)).filter(|(_, i)| !visible.messages.contains(i));
+    let hidden = || (diff.messages.iter().zip(0..)).filter(|(_, i)| !is_shown(*i));
     let messages = hidden().map(|(m, _)| message(old, new, m, labels, sides));
     lines.extend(messages.take(MAX_MESSAGES));
     if let Some(more @ 1..) = hidden().count().checked_sub(MAX_MESSAGES) {
@@ -138,6 +130,34 @@ pub(super) fn summary(
     }
     lines.extend(diff.notes.iter().map(|note| note_text(note, labels, sides)));
     lines
+}
+
+/// The line that names what isn't in the picture.
+fn elsewhere(old: &Recording, new: &Recording, diff: &Diff, visible: &Visible) -> Option<String> {
+    let mut names: Vec<String> = (visible.elsewhere.iter().take(MAX_SIGNALS))
+        .map(|path| (*path).to_owned())
+        .collect();
+    if let Some(more @ 1..) = visible.elsewhere.len().checked_sub(MAX_SIGNALS) {
+        names.push(format!("{more} more signals"));
+    }
+    let messages = (diff.messages.iter().zip(0..))
+        .filter(|(_, i)| visible.messages_elsewhere.contains(i))
+        .map(|(message, _)| match message {
+            MessageDiff::Missing(i) => &old.messages()[*i],
+            MessageDiff::Extra(j) | MessageDiff::Changed { actual: j, .. } => &new.messages()[*j],
+        });
+    let mut who: Vec<&str> = Vec::new();
+    for name in messages.flat_map(|message| [&*message.from, &*message.to]) {
+        if !who.contains(&name) {
+            who.push(name);
+        }
+    }
+    match who[..] {
+        [] => {}
+        [one, other] => names.push(format!("messages between {one} and {other}")),
+        _ => names.push("messages".to_owned()),
+    }
+    (!names.is_empty()).then(|| format!("{ELSEWHERE}{}", names.join(", ")))
 }
 
 /// A line each for another kind and another unit, given as `(old, new)`.
@@ -398,7 +418,7 @@ mod tests {
         );
         let many = line(23, &[]);
         assert!(
-            many.len() == 1 && many[0].ends_with(", s19 and 3 more"),
+            many.len() == 1 && many[0].ends_with(", s19, 3 more signals"),
             "{many:?}"
         );
     }
@@ -646,6 +666,34 @@ mod tests {
             shown(&without, &more, &[0]),
             ["field m.x: added", "message + 0 ticks  a -> c: more"]
         );
+    }
+
+    #[test]
+    fn messages_that_are_not_in_the_picture() {
+        let record = |late: u64, to: &str| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            for i in 0..30 {
+                rec.tick(i * 10 + late);
+                rec.message_with("plc", "drive", "move", &late, |s, late| {
+                    s.field(if *late > 0 { "fast" } else { "slow" }, 1_u8);
+                });
+            }
+            rec.message("plc", to, "stop");
+            rec.finish()
+        };
+        let line = |to| {
+            let (old, new) = (record(0, "drive"), record(3, to));
+            let (d, labels) = (diff(&old, &new), TimeLabels::new(new.timebase(), new.end()));
+            let visible = Visible {
+                messages_elsewhere: (0..d.messages.len()).collect(),
+                end: true,
+                ..Visible::default()
+            };
+            summary(&old, &new, &d, &visible, &labels, &Sides::default())
+        };
+        let start = "also differs, not in this picture: messages";
+        assert_eq!(line("drive"), [format!("{start} between plc and drive")]);
+        assert_eq!(line("valve"), [start]);
     }
 
     #[test]

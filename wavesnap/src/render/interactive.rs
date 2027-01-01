@@ -19,13 +19,14 @@ use super::table::{Grid, Mark};
 use super::traffic::{Extras, Traffic};
 use super::x_axis::XAxis;
 use super::{Kind, plot};
+use crate::SequenceDiagram;
 use crate::diff::Diff;
 use crate::recording::Recording;
 use crate::recording::over::align;
 use crate::signal::Kind as SignalKind;
 use crate::time::Tick;
 use crate::value::Value;
-use crate::view::{Radix, Scale, View};
+use crate::view::{Plot, Radix, Scale, View};
 
 pub(super) fn recording(w: &Recording, view: &View) -> String {
     if let Some(traffic) = Traffic::of(None, w, view) {
@@ -38,9 +39,10 @@ pub(super) fn recording(w: &Recording, view: &View) -> String {
 }
 
 pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> String {
-    let elsewhere = |paths: Vec<&str>| elsewhere((old, new, diff), view, &paths);
+    let elsewhere =
+        |paths: Vec<&str>, has_messages| elsewhere((old, new, diff), view, &paths, has_messages);
     if let Some(traffic) = Traffic::of(Some((old, diff)), new, view) {
-        let hidden = elsewhere(not_in_picture(new, diff, &HashSet::new()));
+        let hidden = elsewhere(not_in_picture(new, diff, &HashSet::new()), false);
         return curves(&traffic.picture(true), view, hidden);
     }
     match Kind::of(view, &[old, new]) {
@@ -48,34 +50,48 @@ pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -
             let (old, new) = align(old, new);
             let differences = Differences::of(&old, &new, view);
             let picture = Picture::of_diff(&old, &new, diff, view, true);
-            let hidden = elsewhere(picture.elsewhere());
+            let hidden = elsewhere(picture.elsewhere(), !diff.messages.is_empty());
             curves(&picture.with_differences(&differences, diff), view, hidden)
         }
         kind => {
             let all = Grid::of_diff(old.original(), new.original(), diff, view);
-            let hidden = elsewhere(all.elsewhere.iter().map(String::as_str).collect());
+            let hidden = {
+                let paths = all.elsewhere.iter().map(String::as_str).collect();
+                elsewhere(paths, all.has_messages_elsewhere)
+            };
             grid(&all, kind, view, hidden)
         }
     }
 }
 
-/// The curves of signals that differ, but aren't in the picture. The page shows them if one asks for it.
+/// Pictures of what differs, but isn't in the picture itself: the curves of signals, and a diagram of the messages. The page
+/// shows them if one asks for it.
 fn elsewhere(
     (old, new, diff): (&Recording, &Recording, &Diff),
     view: &View,
     paths: &[&str],
+    has_messages: bool,
 ) -> Option<String> {
-    if paths.is_empty() {
-        return None;
-    }
-    let view = view.only(paths);
-    let (old, new) = align(old, new);
-    // A plot adds all signals that differ.
-    let mut diff = diff.clone();
-    diff.signals
-        .retain(|signal| paths.contains(&signal.path.as_str()));
-    let picture = Picture::of_diff(&old, &new, &diff, &view, false);
-    Some(curves(&picture, &view, None))
+    let signals = (!paths.is_empty()).then(|| {
+        let view = view.only(Plot::of(paths));
+        let (old, new) = align(old, new);
+        // A plot adds all signals that differ.
+        let mut diff = diff.clone();
+        diff.signals
+            .retain(|signal| paths.contains(&signal.path.as_str()));
+        let picture = Picture::of_diff(&old, &new, &diff, &view, false);
+        curves(&picture, &view, None)
+    });
+    let messages = has_messages.then(|| {
+        // The log has its own place.
+        let (old, new) = (old.original().without_log(), new.original().without_log());
+        let mut diff = diff.clone();
+        diff.signals.clear();
+        diff.log.clear();
+        self::diff(&old, &new, &diff, &view.only(SequenceDiagram::all()))
+    });
+    let pictures: Vec<String> = signals.into_iter().chain(messages).collect();
+    (!pictures.is_empty()).then(|| list(pictures))
 }
 
 /// A JSON object.
@@ -209,10 +225,10 @@ fn head(
     let (line, notes): (Vec<&String>, Vec<&String>) = (notes.iter())
         .filter(|note| !legend.contains(note))
         .partition(|note| elsewhere.is_some() && note.starts_with(ELSEWHERE));
-    let elsewhere = elsewhere.map(|picture| {
+    let elsewhere = elsewhere.map(|pictures| {
         let text = line.first().map_or("", |line| line.as_str());
         let object = Object::new().with("text", string(text));
-        object.with("picture", picture).end()
+        object.with("pictures", pictures).end()
     });
     let names = view
         .names
@@ -787,7 +803,7 @@ mod tests {
             elsewhere["text"],
             "also differs, not in this picture: tank.level"
         );
-        let tracks = elsewhere["picture"]["tracks"].as_array().unwrap();
+        let tracks = elsewhere["pictures"][0]["tracks"].as_array().unwrap();
         let names: Vec<&Json> = tracks.iter().map(|track| &track["name"]).collect();
         assert_eq!(names, ["tank.level"]);
         assert_eq!(tracks[0]["fails"], json!([[2, 4]]));
