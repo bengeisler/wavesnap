@@ -129,7 +129,7 @@ it closely (red), but now it stays behind (green):
 ![](changes/setpoint.svg)
 
 If the setpoint itself changes, you see the accepted and the new one, like for any other signal. A limit can be a
-reference too, and you can draw the same one in several plots, for example in those of all zones of an oven.
+reference too, such as the highest speed of the axis. With several axes, you can draw the same limit in the plot of each.
 
 ## Measure times
 
