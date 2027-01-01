@@ -826,6 +826,16 @@ impl Curves {
             .collect()
     }
 
+    /// Whether a curve compares it with another one, or its two recordings with each other.
+    pub(crate) fn is_compared(&self, signal: &str) -> bool {
+        let pairs = self.references.iter();
+        self.is_on_path(signal)
+            || self.differences.contains(signal)
+            || pairs
+                .flat_map(|(a, b)| [a, b])
+                .any(|path| &**path == signal)
+    }
+
     /// Whether the signal is part of a path.
     pub(crate) fn is_on_path(&self, signal: &str) -> bool {
         self.paths

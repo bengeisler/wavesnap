@@ -798,7 +798,7 @@ mod tests {
         let text = |i: usize| json["tracks"][i]["both"]["text"][0].clone();
         assert_eq!(
             [text(0), text(1), text(2)],
-            ["0xff", "18446744073709551615", "0.001"]
+            ["0x00ff", "18446744073709551615", "0.001"]
         );
         assert_eq!(json["tracks"][0]["axes"][0]["digits"], Json::Null);
     }

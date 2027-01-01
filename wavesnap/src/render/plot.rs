@@ -38,9 +38,11 @@ use crate::view::{Interpolation, Look, Plot, Radix, Scale, View};
 /// Widest y label; renderers cut longer enum and text labels. Longer decimal numbers switch to
 /// `1.7e38`, if that still tells the labels of an axis apart.
 const MAX_Y_LABEL: usize = 16;
-/// Longest hex or binary label: 16 digits, so all of `u64` in hex. Longer binary numbers are
+/// Longest hex or binary label: all of `u64` in hex, and 16 bits in groups of four. Longer binary numbers are
 /// written in hex.
-const MAX_RADIX_LABEL: usize = 18;
+const MAX_RADIX_LABEL: usize = 21;
+/// A number with more values than this is no register, but a counter, for example.
+const MAX_WORDS: usize = 64;
 /// Longest decimal written in full where shorter forms look alike: all 64-bit values.
 const MAX_EXACT_LABEL: usize = 21;
 /// Texts up to this length label the y-axis directly; longer ones get `#n` and a legend.
@@ -59,6 +61,8 @@ const MAX_REFERENCE_LABELS: usize = 16;
 pub(super) enum Category {
     Bool,
     Number,
+    /// A number whose bits matter, such as a controlword.
+    Word,
     Enum,
     Text,
 }
@@ -66,7 +70,7 @@ pub(super) enum Category {
 impl Category {
     /// Whether values have names and no order.
     pub(super) fn has_states(self) -> bool {
-        matches!(self, Category::Enum | Category::Text)
+        matches!(self, Category::Word | Category::Enum | Category::Text)
     }
 }
 
@@ -77,6 +81,8 @@ pub(super) struct Shown<'v> {
     curves: Curves,
     /// What changes steadily between two values.
     steady: HashSet<&'v str>,
+    /// The numbers that are registers.
+    words: HashSet<&'v str>,
     names: Names<'v>,
     sides: Sides,
 }
@@ -98,10 +104,12 @@ impl<'v> Shown<'v> {
                 lay_out(&Plot::all(), w)
             },
         );
+        let words = words(view, &curves, &[Some(w), old]);
         Self {
             title: view.title.as_deref(),
             view,
             curves,
+            words,
             steady: (w.signals().iter())
                 .chain(old.into_iter().flat_map(Recording::signals))
                 .filter(|decl| decl.steady == Some(true))
@@ -147,9 +155,39 @@ impl<'v> Shown<'v> {
         Look {
             radix: self.view.radix_of(path),
             interpolation: look.interpolation.or(Some(usual)),
+            is_word: self.words.contains(path),
             ..look
         }
     }
+}
+
+/// The whole numbers of a view that are registers, as it writes them in hexadecimal or binary. Not if something says that they are
+/// quantities.
+fn words<'v>(
+    view: &View,
+    curves: &Curves,
+    recordings: &[Option<&'v Recording>; 2],
+) -> HashSet<&'v str> {
+    let recordings = || recordings.iter().flatten();
+    let is_word = |path: &str| {
+        let look = curves.look(path);
+        let has_look = look.scale != Scale::default()
+            || look.range.is_some()
+            || look.interpolation.is_some()
+            || curves.is_compared(path);
+        let sides = || recordings().filter_map(|w| Some((w, w.lookup(path)?)));
+        let values = sides().flat_map(|(w, id)| w.trace(id).changes());
+        let values: HashSet<&Value> = values.map(|(_, value)| value).take(100_000).collect();
+        view.radix_of(path) != Radix::Dec
+            && !has_look
+            && sides().all(|(w, id)| w.decl(id).tolerance.is_zero())
+            && values.len() <= MAX_WORDS
+    };
+    let all = recordings().flat_map(|w| w.signals());
+    let ints = all.filter(|decl| matches!(decl.kind, Kind::Int { .. }));
+    ints.map(|decl| decl.path.as_str())
+        .filter(|path| is_word(path))
+        .collect()
 }
 
 /// One side of a signal: which recording, which signal, and how to show it.
@@ -209,6 +247,7 @@ impl<'a> Side<'a> {
     pub(super) fn category(&self) -> Category {
         match self.decl().kind {
             Kind::Bool => Category::Bool,
+            Kind::Int { .. } if self.look.is_word => Category::Word,
             Kind::Int { .. } | Kind::Real { .. } => Category::Number,
             Kind::Enum { .. } => Category::Enum,
             Kind::Text => Category::Text,
@@ -1419,6 +1458,8 @@ pub(super) struct YAxis {
     scale: Scale,
     /// Linear axes: the smallest value, at position 0.
     origin: Option<Number>,
+    /// How the numbers of a register are written.
+    radix: Radix,
     /// Discrete axes: the level of each value key (see [`discrete_key`]).
     levels: Option<HashMap<String, usize>>,
     /// Texts: whether they are `#n`.
@@ -1469,6 +1510,24 @@ impl YAxis {
                     .collect();
                 Self::discrete(&names, false)
             }
+            Category::Word => {
+                let values = sides.iter().flat_map(|side| {
+                    let changes = side.w.trace(side.id).changes().iter();
+                    changes.filter_map(|(_, value)| match value {
+                        Value::Int(i) => Some((*i, side.text(value))),
+                        _ => None,
+                    })
+                });
+                let mut values: Vec<(i128, String)> = values.collect();
+                values.sort();
+                values.dedup();
+                let names: Vec<&str> = values.iter().map(|(_, name)| name.as_str()).collect();
+                let numbered = names.iter().any(|n| n.chars().count() > longest);
+                Self {
+                    radix: last.look.radix,
+                    ..Self::discrete(&names, numbered)
+                }
+            }
             Category::Text => {
                 // First appearance in time, accepted before new at the same tick.
                 let mut seen: Vec<(Tick, usize, &str)> = sides
@@ -1503,6 +1562,7 @@ impl YAxis {
     fn numeric(sides: &[Side], limits: &[(Side, Value)], last: Side, rounded: bool) -> Self {
         let scale = last.look.scale;
         let mut axis = YAxis {
+            radix: Radix::Dec,
             low: 0.0,
             high: 0.0,
             scale,
@@ -1621,6 +1681,7 @@ impl YAxis {
             })
             .collect();
         YAxis {
+            radix: Radix::Dec,
             low: 0.0,
             high: position(names.len().saturating_sub(1)),
             scale: Scale::Linear,
@@ -1715,7 +1776,7 @@ impl YAxis {
 
     /// How a value on a discrete axis is called; `None` for undefined values.
     pub(super) fn name(&self, decl: &SignalDecl, value: &Value) -> Option<String> {
-        let key = discrete_key(decl, value)?;
+        let key = discrete_key(decl, self.radix, value)?;
         let level = self.levels.as_ref()?.get(&key)?;
         Some(if self.numbered {
             format!("#{level}")
@@ -1734,7 +1795,7 @@ impl YAxis {
     pub(super) fn position(&self, decl: &SignalDecl, value: &Value) -> Option<f64> {
         match &self.levels {
             None => Number::of(decl, value).map(|x| self.place(x)),
-            Some(levels) => discrete_key(decl, value)
+            Some(levels) => discrete_key(decl, self.radix, value)
                 .and_then(|key| levels.get(&key))
                 .map(|&level| level as f64),
         }
@@ -1765,12 +1826,13 @@ pub(super) fn same_type(a: &SignalDecl, b: &SignalDecl) -> bool {
     std::mem::discriminant(&a.kind) == std::mem::discriminant(&b.kind)
 }
 
-/// The key of a bool, enum or text value on a discrete axis: `0`/`1`, the label, the text.
-fn discrete_key(decl: &SignalDecl, value: &Value) -> Option<String> {
+/// The key of a bool, enum or text value on a discrete axis, or of a register: `0`/`1`, the label, the text, the number.
+fn discrete_key(decl: &SignalDecl, radix: Radix, value: &Value) -> Option<String> {
     match (value, &decl.kind) {
         (Value::Bool(b), _) => Some(if *b { "1" } else { "0" }.to_owned()),
         (Value::Enum(i), Kind::Enum { variants }) => Some(variants[*i as usize].to_string()),
         (Value::Text(text), _) => Some(text.to_string()),
+        (Value::Int(_), _) => Some(value_text(decl, radix, value)),
         _ => None,
     }
 }
@@ -1788,7 +1850,7 @@ fn number_labels(values: &[(f64, Side, Value)]) -> Vec<(f64, String)> {
     if too_long {
         for ((_, side, value), text) in values.iter().zip(&mut full) {
             if let (Value::Int(i), true) = (value, is_binary(side)) {
-                *text = int_text(*i, Radix::Hex);
+                *text = int_text(&side.decl().kind, *i, Radix::Hex);
             }
         }
     }
@@ -2057,12 +2119,37 @@ pub(super) fn truncate(text: &str, width: usize, ellipsis: char) -> String {
     }
 }
 
-fn int_text(i: i128, radix: Radix) -> String {
+/// An unsigned number in hexadecimal or binary has all digits of its type, so that one can compare bits.
+fn int_text(kind: &Kind, i: i128, radix: Radix) -> String {
     let sign = if i < 0 { "-" } else { "" };
+    let bits = match kind {
+        Kind::Int {
+            signed: false,
+            bits,
+        } => usize::from(*bits),
+        _ => 0,
+    };
+    let number = i.unsigned_abs();
     match radix {
         Radix::Dec => i.to_string(),
-        Radix::Hex => format!("{sign}0x{:x}", i.unsigned_abs()),
-        Radix::Bin => format!("{sign}0b{:b}", i.unsigned_abs()),
+        Radix::Hex => format!("{sign}0x{number:0width$x}", width = bits / 4),
+        Radix::Bin => {
+            let digits = format!("{number:0bits$b}");
+            // `0b0000_0110`
+            let first = digits.len() % 4;
+            let (first, rest) = digits.split_at(if digits.len() > 4 {
+                first
+            } else {
+                digits.len()
+            });
+            let groups = rest.as_bytes().chunks(4).map(|group| {
+                let group = group.iter().map(|digit| char::from(*digit));
+                group.collect::<String>()
+            });
+            let first = (!first.is_empty()).then(|| first.to_owned());
+            let groups: Vec<String> = first.into_iter().chain(groups).collect();
+            format!("{sign}0b{}", groups.join("_"))
+        }
     }
 }
 
@@ -2072,7 +2159,7 @@ pub(crate) fn value_text(decl: &SignalDecl, radix: Radix, value: &Value) -> Stri
     match value {
         Value::Undefined => "x".to_owned(),
         Value::Bool(b) => u8::from(*b).to_string(),
-        Value::Int(i) => int_text(*i, radix),
+        Value::Int(i) => int_text(&decl.kind, *i, radix),
         Value::Enum(index) => match &decl.kind {
             Kind::Enum { variants } => one_line(&variants[*index as usize]),
             _ => unreachable!("recording invariant: enum values only on enum signals"),
@@ -2643,8 +2730,18 @@ mod tests {
         );
         assert_eq!(
             value_text(w.decl(b.id()), Radix::Bin, &Value::Int(5)),
-            "0b101"
+            "0b0000_0101"
         );
+        let text = |kind, value, radix| int_text(&kind, value, radix);
+        let int = |signed, bits| Kind::Int { signed, bits };
+        assert_eq!(text(int(false, 16), 0x6, Radix::Hex), "0x0006");
+        assert_eq!(text(int(false, 64), 0x6, Radix::Hex), "0x0000000000000006");
+        assert_eq!(
+            text(int(false, 16), 0x231, Radix::Bin),
+            "0b0000_0010_0011_0001"
+        );
+        assert_eq!(text(int(true, 16), 0x31, Radix::Bin), "0b11_0001");
+        assert_eq!(text(int(true, 16), 5, Radix::Bin), "0b101");
     }
 
     #[test]
@@ -2710,7 +2807,8 @@ mod tests {
                 rec.set(n, *v);
             }
             let w = rec.finish();
-            let axis = YAxis::new(&[Side::new(&w, n.id(), &Shown::new(&view, &w, None))]);
+            let side = Side::new(&w, n.id(), &Shown::new(&view, &w, None));
+            let axis = YAxis::new(&[as_curve(side)]);
             let mut ticks = axis.ticks.clone();
             ticks.sort_by(|a, b| a.0.total_cmp(&b.0));
             ticks.into_iter().map(|(_, l)| l).collect::<Vec<_>>()
@@ -2793,6 +2891,65 @@ mod tests {
         }
     }
 
+    /// Not as a register.
+    fn as_curve(side: Side) -> Side {
+        let look = Look {
+            is_word: false,
+            ..side.look
+        };
+        Side { look, ..side }
+    }
+
+    /// A number in hexadecimal or binary is a register, unless something says that it is a quantity.
+    #[test]
+    fn registers_are_boxes() {
+        let record = |words: &[u16], tolerance: u32| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let (word, other) = (rec.int::<u16>("word"), rec.int::<u16>("other"));
+            rec.tolerance(word, tolerance);
+            rec.set(other, 7);
+            for (t, value) in (0..).zip(words) {
+                rec.tick(t * 10);
+                rec.set(word, *value);
+            }
+            rec.tick(10 * words.len() as u64);
+            rec.finish()
+        };
+        let (old, new) = (record(&[0x6, 0xf, 0x80], 0), record(&[0x6, 0x7, 0x80], 0));
+        let hex = |plot: Plot| View::of(plot).radix("word", Radix::Hex);
+        let is_box = |w: &Recording, view: &View| {
+            let shown = Shown::new(view, w, None);
+            let side = Side::find(w, "word", &shown).unwrap();
+            side.category() == Category::Word
+        };
+        let view = hex(Plot::all());
+        assert!(is_box(&old, &view));
+        assert!(!is_box(&old, &View::default()));
+        assert!(!is_box(&record(&[6, 7], 1), &view), "a tolerance");
+        for plot in [
+            Plot::all().range("word", 0.0, 300.0),
+            Plot::all().scale("word", Scale::SymLog),
+            Plot::all().reference("other", "word"),
+            Plot::all().reference("word", "other"),
+            Plot::all().difference("word"),
+            Plot::all().interpolation("word", Interpolation::Step),
+        ] {
+            assert!(!is_box(&old, &hex(plot.clone())), "{plot:?}");
+        }
+        let counter: Vec<u16> = (0..100).collect();
+        assert!(!is_box(&record(&counter, 0), &view), "a counter");
+
+        let d = diff(&old, &new);
+        let svg = crate::render::document_diff(&old, &new, &d, &view).text;
+        for name in [">0x0006<", ">0x000f<", ">0x0007<", ">0x0080<"] {
+            assert!(svg.contains(name), "{name}: {svg}");
+        }
+        let options = crate::render::TermOptions::default();
+        let text = crate::render::terminal_diff(&old, &new, &d, &view, &options);
+        assert!(text.contains("0x000f") && text.contains("0x0007"), "{text}");
+        assert!(!text.contains('┤'), "{text}");
+    }
+
     /// The axis of an int signal with these values, labels bottom to top.
     fn int_axis<T>(values: &[T], radix: Radix) -> (YAxis, Vec<String>)
     where
@@ -2805,11 +2962,12 @@ mod tests {
             rec.set(id, *v);
         }
         let w = rec.finish();
-        let axis = YAxis::new(&[Side::new(
+        let view = View::default().radix("n", radix);
+        let axis = YAxis::new(&[as_curve(Side::new(
             &w,
             id.id(),
-            &Shown::new(&View::default().radix("n", radix), &w, None),
-        )]);
+            &Shown::new(&view, &w, None),
+        ))]);
         let mut ticks = axis.ticks.clone();
         ticks.sort_by(|a, b| a.0.total_cmp(&b.0));
         (axis, ticks.into_iter().map(|(_, l)| l).collect())
@@ -2859,7 +3017,7 @@ mod tests {
         // Hex and binary numbers stay exact.
         assert_eq!(
             int_axis(&[0, u16::MAX], Radix::Bin).1.last().unwrap(),
-            "0b1111111111111111"
+            "0b1111_1111_1111_1111"
         );
         assert_eq!(
             int_axis(&[0, u64::MAX], Radix::Hex).1.last().unwrap(),
@@ -2868,7 +3026,7 @@ mod tests {
         assert_eq!(
             int_axis(&[0, u32::MAX], Radix::Bin).1,
             [
-                "0x0",
+                "0x00000000",
                 "0x40000000",
                 "0x80000000",
                 "0xc0000000",

@@ -202,6 +202,8 @@ impl View {
     /// Writes a whole number in hexadecimal or binary, for example a status word. It works for signals and for fields of
     /// messages, which are named as in [`abbreviate`](Self::abbreviate).
     ///
+    /// An unsigned number has all of its digits, and a binary one has groups of four. So you can compare the bits of two rows.
+    ///
     #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__radix.md"))]
     ///
     /// ```
@@ -221,6 +223,10 @@ impl View {
     ///     .radix("inputs", Radix::Bin);
     /// assert_snapshot("radix", &rec.finish(), &view);
     /// ```
+    ///
+    /// A [`Plot`] then shows it as boxes with its values, like a state, because `0x0080` isn't more than `0x000f`. It stays a
+    /// curve if something says that it is a quantity: a tolerance, a scale, a range or a reference, or if it has more than 64
+    /// different values.
     #[must_use]
     pub fn radix(mut self, signal: &str, radix: Radix) -> Self {
         self.radix.insert(signal.into(), radix);
@@ -350,6 +356,8 @@ pub(crate) struct Look {
     pub(crate) range: Option<[f64; 2]>,
     /// `None`: as the recording says, see [`SignalDecl::steady`].
     pub(crate) interpolation: Option<Interpolation>,
+    /// Whether a whole number is a register: its values are states, and not more or less.
+    pub(crate) is_word: bool,
 }
 
 impl Look {

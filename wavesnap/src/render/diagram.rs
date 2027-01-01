@@ -1627,7 +1627,7 @@ mod tests {
             .radix("b.word", Radix::Bin);
         let one = text(one);
         assert!(
-            one.contains("a  word 0xff") && one.contains("b  word 0b11111111"),
+            one.contains("a  word 0xff") && one.contains("b  word 0b1111_1111"),
             "{one}"
         );
     }

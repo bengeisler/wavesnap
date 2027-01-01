@@ -206,6 +206,10 @@ rows. `beside` is about the rulers and markers next to a table, and `path` about
 cut off without saying so: if there isn't enough room, it is next to its box. If there are too many short states, they are
 drawn a second time below, but larger.
 
+**A register is a state as well.** `0x0080` in a controlword isn't more than `0x000f`, only different. Who shows a number in
+hexadecimal or binary wants to see its bits, so it is a box. Only if something says that it is a quantity, such as a tolerance, it
+stays a curve.
+
 **A reference is drawn in the plot of another signal**, for example a setpoint. It is thin, and the signal itself is thicker,
 so you always know which one the plot is about.
 

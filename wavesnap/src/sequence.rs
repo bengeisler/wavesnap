@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::annotation::messages_with;
+use crate::annotation::{Edge, messages_with};
 use crate::recording::{Event, Message, Recording};
 use crate::representation::{Output, Representation, Row, Section};
 use crate::time::Tick;
@@ -71,8 +71,8 @@ struct Ruler {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Explanation {
-    field: Box<str>,
-    value: Box<str>,
+    /// What the field is.
+    when: Edge,
     text: Box<str>,
 }
 
@@ -127,8 +127,43 @@ impl SequenceDiagram {
     #[track_caller]
     pub fn explain(mut self, field: &str, value: impl fmt::Display, text: &str) -> Self {
         self.explanations.push(Explanation {
-            field: field.into(),
-            value: value.to_string().into(),
+            when: Edge::becomes(field, value),
+            text: one_line("explanation", text),
+        });
+        self
+    }
+
+    /// The same, but only for some bits of a whole number: `value & mask == bits`. So one explanation is enough, whatever the
+    /// other bits of a status word are:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__explain_bits.svg"))]
+    ///
+    /// ```
+    /// use wavesnap::{Radix, Recorder, SequenceDiagram, Timebase, View, assert_snapshot};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// for (i, word) in (0..).zip([0x0231_u16, 0x0237, 0x1237, 0x0218]) {
+    ///     rec.tick(i * 10);
+    ///     rec.message_with("drive", "plc", "status", &word, |s, word| {
+    ///         s.field("word", *word);
+    ///     });
+    /// }
+    ///
+    /// let sequence = SequenceDiagram::all()
+    ///     .explain_bits("status.word", 0x006F, 0x0027, "Operation enabled")
+    ///     .explain_bits("status.word", 0x0008, 0x0008, "Fault");
+    /// let view = View::of(sequence).radix("status.word", Radix::Hex);
+    /// assert_snapshot("explain_bits", &rec.finish(), &view);
+    /// ```
+    ///
+    /// # Panics
+    /// - If `mask` is 0, or if `bits` has some that aren't in `mask`.
+    /// - If `text` contains a line break or another control character.
+    #[must_use]
+    #[track_caller]
+    pub fn explain_bits(mut self, field: &str, mask: u64, bits: u64, text: &str) -> Self {
+        self.explanations.push(Explanation {
+            when: Edge::bits_become(field, mask, bits),
             text: one_line("explanation", text),
         });
         self
@@ -233,7 +268,7 @@ impl Representation for SequenceDiagram {
         let explained: Vec<(usize, &str)> = (self.explanations.iter())
             .flat_map(|e| {
                 // Fields that aren't there are reported by `check`.
-                let messages = messages_with(section.recording(), &e.field, &e.value);
+                let messages = messages_with(section.recording(), &e.when);
                 let messages = messages.unwrap_or_default().into_iter();
                 messages.map(|message| (message, &*e.text))
             })
@@ -278,8 +313,7 @@ impl Representation for SequenceDiagram {
             }
         }
         for e in &self.explanations {
-            messages_with(recording, &e.field, &e.value)
-                .map_err(|error| format!("`{}`: {error}", e.text))?;
+            messages_with(recording, &e.when).map_err(|error| format!("`{}`: {error}", e.text))?;
         }
         Ok(())
     }

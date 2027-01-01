@@ -323,10 +323,9 @@ impl Lines {
                     AnnotationKind::Marker(at) => ("marker", vec![at]),
                     AnnotationKind::Ruler(from, to) => ("ruler", vec![from, to]),
                 };
-                let mut fields = vec![name, label];
-                for edge in edges {
-                    fields.extend(edge.fields());
-                }
+                let edges: Vec<String> = edges.into_iter().flat_map(Edge::fields).collect();
+                let edges = edges.iter().map(String::as_str);
+                let fields: Vec<&str> = [name, label].into_iter().chain(edges).collect();
                 self.line(&fields);
             }
         }
@@ -494,6 +493,7 @@ fn block(fields: &[&str]) -> Option<Block> {
                     "linear" => Some(Interpolation::Linear),
                     _ => return None,
                 },
+                is_word: false,
             },
             has_difference: difference == "difference",
             references: references.iter().map(|&g| g.into()).collect(),
