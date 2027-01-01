@@ -91,7 +91,35 @@
 //!
 //! # Choose how to show it
 //!
-//! Without further settings, wavesnap draws all signals as curves. A [`View`] changes that:
+//! The recording is the data, and a [`View`] is a picture of it. Without further settings, wavesnap draws all signals as
+//! curves. The same recording of the boiler can also be a table. Now you don't see the temperature, but how long the
+//! heater is on and off:
+//!
+#![cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__boiler_table.md"))]
+//!
+//! ```
+//! # use std::time::Duration;
+//! # use wavesnap::{Recorder, Timebase, assert_snapshot};
+//! use wavesnap::{Table, View};
+//!
+//! # let mut rec = Recorder::new(Timebase::cycles(Duration::from_secs(1)));
+//! # let (on, celsius) = (rec.bool("heater"), rec.real("temperature", 1));
+//! # rec.unit(celsius, "°C");
+//! # let (mut heater, mut temperature) = (false, 62.0);
+//! # for t in 0..180 {
+//! #     if temperature < 60.0 { heater = true } else if temperature > 65.0 { heater = false }
+//! #     temperature += if heater { 0.2 } else { -0.1 };
+//! #     rec.tick(t);
+//! #     rec.set(on, heater);
+//! #     rec.set(celsius, temperature);
+//! # }
+//! # let recording = rec.finish();
+//! let view = View::of(Table::of(["heater"]));
+//! assert_snapshot("boiler_table", &recording, &view);
+//! ```
+//!
+//! A view can't make a test fail, so you can change it at any time. It can't hide anything either: what it leaves out is
+//! listed below, and if the temperature changes, the test still fails and says so.
 //!
 //! - [`Plot`] draws curves. You can choose the signals, draw a setpoint into the plot of the actual value, and
 //!   measure the time between two events.
