@@ -109,12 +109,13 @@ const REFERENCES: &str = "\
 .wavesnap .reference{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-opacity:.6}\
 .wavesnap .main{stroke-width:1.6}";
 /// For two recordings with names, in addition to [`LIGHT`] and [`DARK`]: none is gone or new.
-pub(super) const NAMED_LIGHT: &str = "--ws-gone:#1f66bd;--ws-fresh:#b5179e;--ws-outside:#ffe9a3;--ws-excess:#ffc81a;--ws-band:#dfe9f7";
-pub(super) const NAMED_DARK: &str = "--ws-gone:#58a6ff;--ws-fresh:#ea6ad6;--ws-outside:#3c3107;--ws-excess:#c79a10;--ws-band:#21303f";
+pub(super) const NAMED_LIGHT: &str =
+    "--ws-gone:#1f66bd;--ws-fresh:#b5179e;--ws-outside:#ffe9a3;--ws-band:#dfe9f7";
+pub(super) const NAMED_DARK: &str =
+    "--ws-gone:#58a6ff;--ws-fresh:#ea6ad6;--ws-outside:#3c3107;--ws-band:#21303f";
 const NAMED: &str = "\
 .wavesnap .gone-line,.wavesnap .ruler.gone,.wavesnap .arrow.gone{stroke-dasharray:none}.wavesnap .struck{text-decoration:none}\
 .wavesnap .differs,.wavesnap .differs.gone,.wavesnap .area{fill:var(--ws-outside);fill-opacity:1}\
-.wavesnap .excess{fill:var(--ws-excess)}.wavesnap .excess-line{fill:none;stroke:var(--ws-excess);stroke-width:3}\
 .wavesnap .tolerance{fill:var(--ws-band);fill-opacity:1}";
 
 /// Between a plot and the names of its references.
@@ -168,8 +169,7 @@ pub(super) struct PlotSpec<'a> {
     pub(super) caption: Option<String>,
     /// Where the curves are apart, so each has its own color.
     apart: Vec<Range<Tick>>,
-    /// Whether the recordings have names. Then both curves are drawn also where they agree, and where they don't, the area
-    /// between them is colored.
+    /// Whether the recordings have names. Then both curves are drawn also where they agree.
     is_named: bool,
     /// Where the test fails, as the values differ by more than the tolerance. The background is colored there.
     pub(super) fails: &'a [Range<Tick>],
@@ -794,19 +794,17 @@ pub(super) fn draw_plot(
         "differs"
     };
     let y_of = |position: f64| top + (1.0 - spec.axis.fraction(position)) * height;
-    let is_between = spec.is_named && spec.curves.len() == 2;
-    if is_between {
-        // The band covers the area, so that only what is outside of it is colored. A wider line along the curve makes even a little visible.
-        for spec in spec.references.iter().chain([spec]) {
-            draw_between(body, frame, spec, y_of, [y, height + 2.0 * PAD]);
-        }
+    for (from, to) in areas(frame, spec, |c| spec.is_failing(c)) {
+        background(body, class, [from, to], [y, height + 2.0 * PAD]);
+    }
+    let draw_tolerances = |body: &mut String| {
         for spec in spec.references.iter().chain([spec]) {
             draw_tolerance(body, frame, spec, y_of);
         }
-    } else {
-        for (from, to) in areas(frame, spec, |c| spec.is_failing(c)) {
-            background(body, class, [from, to], [y, height + 2.0 * PAD]);
-        }
+    };
+    // There, the band isn't transparent, as yellow and blue would be something else.
+    if spec.is_named {
+        draw_tolerances(body);
     }
     // Values closer than MIN_LABEL_GAP to an already placed one are left out.
     let ticks = match &spec.low {
@@ -836,8 +834,8 @@ pub(super) fn draw_plot(
             cut(tick_label, spec.axis.label_width()),
         );
     }
-    for spec in (spec.references.iter().chain([spec])).filter(|_| !is_between) {
-        draw_tolerance(body, frame, spec, y_of);
+    if !spec.is_named {
+        draw_tolerances(body);
     }
     // The signal itself is on top.
     for reference in &spec.references {
@@ -858,53 +856,6 @@ fn background(body: &mut String, class: &str, [from, to]: [f64; 2], [y, height]:
         n(to - from),
         n(height),
     );
-}
-
-/// The area between two curves where they don't agree, or all from top to bottom (`[y, height]`) where only one of them has a
-/// value.
-fn draw_between(
-    body: &mut String,
-    frame: &Frame,
-    spec: &PlotSpec,
-    y_of: impl Fn(f64) -> f64,
-    all: [f64; 2],
-) {
-    let lines = |side: &Side| curve(frame, spec, side, &y_of);
-    let [(old, _), (new, _)] = &spec.curves[..] else {
-        for (from, to) in areas(frame, spec, |c| spec.is_failing(c)) {
-            background(body, "differs", [from, to], all);
-        }
-        return;
-    };
-    let (old, new) = (lines(old), lines(new));
-    for (from, to) in areas(frame, spec, |c| column_in(c, spec.fails)) {
-        let of = |lines: &[Vec<Point>]| split(lines, &[(from, to)]).0;
-        let (there, back) = (of(&old), of(&new));
-        let has_all = |lines: &[Vec<Point>]| {
-            let is_near = |a: f64, b: f64| (a - b).abs() < 1e-6;
-            let (first, last) = (lines[0].first(), lines[0].last());
-            first.is_some_and(|p| is_near(p.0, from)) && last.is_some_and(|p| is_near(p.0, to))
-        };
-        if there.len() != 1 || back.len() != 1 || !has_all(&there) || !has_all(&back) {
-            background(body, "differs", [from, to], all);
-            continue;
-        }
-        let thin = |lines: Vec<Vec<Point>>| {
-            if frame.column_width < THIN {
-                thinned(lines).concat()
-            } else {
-                lines.concat()
-            }
-        };
-        let (mut outline, back) = (thin(there), thin(back));
-        let line = path(std::slice::from_ref(&back));
-        outline.extend(back.into_iter().rev());
-        let d = path(&[outline]);
-        let _ = write!(
-            body,
-            r#"<path class="excess" d="{d}Z"/><path class="excess-line" d="{line}"/>"#
-        );
-    }
 }
 
 /// The curve of a side.
@@ -1550,13 +1501,6 @@ pub(super) fn time_axis(
     y + FONT + 4.0
 }
 
-/// Whether two curves are in one plot and don't agree somewhere.
-fn has_curves_apart(tracks: &[Plots]) -> bool {
-    let specs = tracks.iter().flat_map(|(_, specs)| specs);
-    let mut all = specs.flat_map(|spec| iter::once(spec).chain(&spec.references));
-    all.any(|spec| spec.curves.len() == 2 && spec.band.is_none() && !spec.fails.is_empty())
-}
-
 /// What the colors mean, above a diff. Only the areas that are drawn are explained. Returns the y below it.
 fn write_legend(body: &mut String, [x, y]: [f64; 2], tracks: &[Plots], picture: &Picture) -> f64 {
     let sides = &picture.sides;
@@ -1595,9 +1539,6 @@ fn write_legend(body: &mut String, [x, y]: [f64; 2], tracks: &[Plots], picture: 
             "tolerance" => tolerance,
             other => other,
         };
-        // As in the plots: between two curves, it is stronger than behind a text.
-        let is_excess = class == "differs" && sides.are_named() && has_curves_apart(tracks);
-        let class = if is_excess { "excess" } else { class };
         let (y, height) = (n(y), n(FONT));
         entry(
             format!(r#"<rect class="{class}" x="{{x}}" y="{y}" width="20" height="{height}"/>"#),

@@ -42,7 +42,6 @@
   --new: #b5179e;
   --del: #ffe9a3;
   --add: #ffe9a3;
-  --excess: #ffc81a;
   --band: #dfe9f7;
 }
 @media (prefers-color-scheme: dark) {
@@ -51,7 +50,6 @@
     --new: #ea6ad6;
     --del: #3c3107;
     --add: #3c3107;
-    --excess: #c79a10;
     --band: #1d2c42;
   }
 }
@@ -174,9 +172,6 @@ section.as-data > :is(.body, .terms, .line, .error) { display: none; }
 .plot .dashed { stroke-dasharray: 4 3; }
 .plot .mark { stroke-width: 1; stroke-opacity: 0.6; }
 .plot path.band, .plot rect.band { fill: var(--band); stroke: none; }
-.plot path.excess { fill: var(--excess); stroke: none; }
-.plot .excess-line { stroke: var(--excess); stroke-width: 4; }
-.overlay .legend.named .key-fails rect { fill: var(--excess); }
 .plot .row { stroke: var(--line); }
 .plot .grid { stroke: var(--muted); stroke-opacity: 0.55; stroke-dasharray: 1 3; }
 .plot .now { stroke: var(--fg); }

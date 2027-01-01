@@ -775,8 +775,6 @@ class Plot {
     for (const row of this.rows.filter((row) => row.track && !row.plots)) {
       const sign = this.signOf(row);
       if (sign === " " || sign === null) continue;
-      // There, the area is between the curves.
-      if (this.isBetween(row)) continue;
       const name = sign === "both" ? "add fail" : OF_SIGN[sign].area;
       const top = row.y ? row.y + 1 : 0;
       for (const [from, to] of joined(row.track.signals().flatMap((signal) => signal.fails))) {
@@ -785,39 +783,13 @@ class Plot {
     }
   }
 
-  /** Whether the two curves of a row have their names and are in one plot. */
-  isBetween({ track, sign }) {
-    return this.recording.names && sign === "both" && !this.isSplit && !track.apart;
-  }
-
-  /** What the tolerance allows, over the area between two curves where they don't agree: only what is outside is colored. */
+  /** What the tolerance allows, on top of the background of what fails. */
   drawBands() {
     for (const row of this.rows.filter((row) => row.track && !row.plots)) {
       const sign = this.signOf(row);
-      if (sign === null) continue;
-      const signals = [...row.track.references, row.track];
-      for (const track of this.isBetween(row) ? signals : []) {
-        for (const [from, to] of joined(track.fails)) this.drawBetween(row, track, from, to);
-      }
-      for (const track of signals) if (track.band && sign !== "-") this.path(this.band(row, track), "band");
+      if (sign === null || sign === "-") continue;
+      for (const track of [...row.track.references, row.track]) if (track.band) this.path(this.band(row, track), "band");
     }
-  }
-
-  drawBetween(row, { old, new: now }, from, to) {
-    if (to <= this.from || from >= this.to) return;
-    const there = old && this.curve(row, old, from, Math.min(to, old.end), true);
-    const back = now && this.curve(row, now, from, Math.min(to, now.end), true);
-    const hasAll = old && now && to <= Math.min(old.end, now.end);
-    const isWhole = (path) => path && path.lastIndexOf("M") === 0;
-    if (hasAll && isWhole(there) && isWhole(back)) {
-      const points = back.slice(1).split("L").reverse();
-      this.path(`${there}L${points.join("L")}Z`, "excess");
-      this.path(back, "excess-line");
-      return;
-    }
-    // Only one of them has a value.
-    const top = row.y ? row.y + 1 : 0;
-    this.rect(this.x(from), top, Math.max(2, this.x(to) - this.x(from)), row.y + row.height - top, "add");
   }
 
   drawTexts(row) {

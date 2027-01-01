@@ -246,8 +246,8 @@ instead, and have the names from the test:
 ![](../wavesnap/src/snapshots/diff__tank.svg)
 
 Two such recordings are never exactly the same. With colors for every difference, everything would be colored. So
-here, gray means that both agree within the tolerance. Both curves are still drawn there. Yellow is what is outside of the
-tolerance: it starts where the blue band ends. So it shows where they don't agree, and by how much.
+here, gray means that both agree within the tolerance. Both curves are still drawn there. Where they don't agree, the
+background is yellow. How far the curve is away from the blue band shows by how much.
 
 **States and names are above each other**, because one can't draw two names in the same place.
 
