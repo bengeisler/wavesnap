@@ -12,7 +12,7 @@ use std::ops::Range;
 use super::names::Names;
 use super::plot::{Picture, TimeLabels, last_lines, nice_step, value_text};
 use super::sides::Sides;
-use super::summary::{Visible, summary};
+use super::summary::{Visible, not_in_picture, summary};
 use super::svg::MAX_LABEL;
 use super::table::{Grid, Mark, Side, Window};
 use super::{Document, Drawing, TermOptions, svg, term};
@@ -545,6 +545,7 @@ impl<'a> Traffic<'a> {
         if let Some((old, diff)) = old {
             let visible = Visible {
                 messages: (0..diff.messages.len()).collect(),
+                elsewhere: not_in_picture(self.new, diff, &HashSet::new()),
                 ..Visible::default()
             };
             let labels =

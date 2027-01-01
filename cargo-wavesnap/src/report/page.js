@@ -107,6 +107,12 @@ class Snapshot {
     if (!this.body.clientWidth) return;
     if (this.picture?.kind === "curves") this.drawCurves();
     else if (!this.body.firstChild) this.fillStill();
+    this.elsewhere?.draw(this.body.clientWidth);
+  }
+
+  /** All plots, also those of signals that aren't in the picture. */
+  get allPlots() {
+    return this.elsewhere ? [...this.plots, this.elsewhere] : this.plots;
   }
 
   drawCurves() {
@@ -167,7 +173,33 @@ class Snapshot {
     this.addPictureNotes();
   }
 
+  /** Signals that differ, but aren't in the picture: a line that names them, and if one asks for it, their curves. */
+  addElsewhere() {
+    const { elsewhere } = this.picture ?? {};
+    if (!elsewhere) return;
+    const line = element("div", "elsewhere", element("span", "", `⋯ ${elsewhere.text}`));
+    this.body.append(line);
+    if (this.elsewhere) {
+      line.append(this.elsewhere.showAllButton);
+      this.body.append(this.elsewhere.svg);
+      return;
+    }
+    const show = button("show", "show their curves", () => {
+      // The log is in the picture already, or below it.
+      const recording = new Recording({ ...elsewhere.picture, log: [] }, false);
+      const showAllButton = button("Show all", "0", () => this.elsewhere.showAll());
+      const onZoom = (plot) => (showAllButton.hidden = !plot.isZoomed);
+      this.elsewhere = new Plot(recording, [0, recording.full], Plot.columns(recording), () => view, onZoom);
+      this.elsewhere.showAllButton = showAllButton;
+      show.replaceWith(showAllButton);
+      line.after(this.elsewhere.svg);
+      this.elsewhere.draw(this.body.clientWidth);
+    });
+    line.append(show);
+  }
+
   addPictureNotes() {
+    this.addElsewhere();
     // Long texts have numbers on the axis.
     const texts = (this.picture?.tracks ?? []).flatMap((track) => track.axes.flatMap((axis) => axis.notes));
     for (const note of [...this.remarks, ...texts, ...(this.picture?.notes ?? [])]) {
@@ -555,11 +587,11 @@ function currentPlot() {
     return height > 0 && bottom > headHeight() + 80 && top < innerHeight;
   };
   if (Plot.underMouse && isShown(Plot.underMouse)) return Plot.underMouse;
-  return snapshots.flatMap((s) => s.plots).find(isShown);
+  return snapshots.flatMap((s) => s.allPlots).find(isShown);
 }
 
 function showWholePlots() {
-  const zoomed = snapshots.flatMap((s) => s.plots).filter((plot) => plot.isZoomed);
+  const zoomed = snapshots.flatMap((s) => s.allPlots).filter((plot) => plot.isZoomed);
   for (const plot of Plot.underMouse?.isZoomed ? [Plot.underMouse] : zoomed) plot.showAll();
 }
 
@@ -668,7 +700,8 @@ for (const snapshot of snapshots) {
   $("main").append(snapshot.section);
 }
 // Only what occurs is explained.
-const curves = snapshots.map((s) => s.picture).filter((picture) => picture?.kind === "curves");
+const pictures = snapshots.flatMap((s) => [s.picture, s.picture?.elsewhere?.picture]);
+const curves = pictures.filter((picture) => picture?.kind === "curves");
 $(".key-tolerance").hidden = !curves.some((picture) => picture.tracks.some((track) => track.band));
 $(".key-log").hidden = !curves.some((picture) => picture.log.length);
 $(".key-changed").hidden = !snapshots.some((s) => s.tolerance.length);

@@ -15,5 +15,5 @@ expression: grid.html()
 <tr><td class="n muted">2700</td><td class="n"><span class="fails"><del>700</del> <ins>500</ins></span></td><td>Idle</td><td class="repeated">0</td><td>0</td></tr>
 <tr><td class="n">3200</td><td class="n">■</td><td></td><td></td><td></td></tr>
 </table>
-<p class="muted">level: differs 1100–1300 ms (by at most 4.0 l)</p>
+<p class="muted">also differs, not in this picture: level</p>
 </body></html>

@@ -126,8 +126,10 @@ h2 label { display: flex; align-items: center; gap: 6px; height: 40px; padding-r
 h2 input { margin: 0; }
 h2 label, h2 .right { font: 12px system-ui, sans-serif; }
 h2 .right { margin-left: auto; display: flex; gap: 8px; }
-h2 .right button, .close-up button { color: var(--fg); }
-h2 .right button:hover, .close-up button:hover { text-decoration: underline; }
+h2 .right button, .close-up button, .elsewhere button { color: var(--fg); }
+h2 .right button:hover, .close-up button:hover, .elsewhere button:hover { text-decoration: underline; }
+.elsewhere { padding: 2px 12px 2px 24px; font: 12px/24px var(--mono); background: color-mix(in srgb, var(--muted) 10%, transparent); color: var(--muted); }
+.elsewhere button { margin-left: 2ch; }
 h2 .copy { border: 1px solid var(--line); border-radius: 5px; padding: 1px 8px; background: var(--bg); }
 section.viewed > :not(h2) { display: none; }
 section.viewed > h2 { border-bottom: 0; border-radius: 5px; }

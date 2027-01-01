@@ -19,7 +19,7 @@ use super::log::{Entry, entries, that_fit};
 use super::markers::Marker;
 use super::names::Names;
 use super::sides::Sides;
-use super::summary::{Visible, summary, within_tolerance};
+use super::summary::{Visible, not_in_picture, summary, within_tolerance};
 use super::traffic::Extras;
 use super::x_axis::XAxis;
 use crate::annotation::Annotation;
@@ -1063,16 +1063,30 @@ impl<'a> Picture<'a> {
         self
     }
 
+    /// The signals that differ, but aren't in the picture.
+    pub(super) fn elsewhere(&self) -> Vec<&str> {
+        let Some(d) = &self.differences else {
+            return Vec::new();
+        };
+        let signals = self.tracks.iter().flat_map(Track::signals);
+        let paths = signals.map(|track| track.path.as_str()).collect();
+        not_in_picture(d.new, d.diff, &paths)
+    }
+
     /// The lines below the drawing. Those about differences are left out if they are `visible` in it, as
     /// are those within a tolerance; without it, all have a line.
     pub(super) fn notes(&self, visible: Option<&Visible>) -> Vec<String> {
         let mut notes: Vec<String> = self.more_log.iter().cloned().collect();
         if let Some(d) = &self.differences {
+            let all = Visible {
+                elsewhere: self.elsewhere(),
+                ..visible.cloned().unwrap_or_default()
+            };
             notes.extend(summary(
                 d.old,
                 d.new,
                 d.diff,
-                visible.unwrap_or(&Visible::default()),
+                &all,
                 &self.log_labels(),
                 &self.sides,
             ));

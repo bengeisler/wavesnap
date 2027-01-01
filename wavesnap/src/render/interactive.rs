@@ -5,6 +5,7 @@
 //! [`Picture`] as the image and the terminal, and only decides which part of the time it shows. Diagrams and tables
 //! are complete, without the title and the legend, as the page has these for all kinds.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -13,7 +14,7 @@ use super::difference::Differences;
 use super::log::Entry;
 use super::markers::{Marker, Tone};
 use super::plot::{Band, Category, Picture, Side, Track, YAxis};
-use super::summary::Visible;
+use super::summary::{ELSEWHERE, Visible, not_in_picture};
 use super::table::{Grid, Mark};
 use super::traffic::{Extras, Traffic};
 use super::x_axis::XAxis;
@@ -28,31 +29,53 @@ use crate::view::{Radix, Scale, View};
 
 pub(super) fn recording(w: &Recording, view: &View) -> String {
     if let Some(traffic) = Traffic::of(None, w, view) {
-        return curves(&traffic.picture(true), view);
+        return curves(&traffic.picture(true), view, None);
     }
     match Kind::of(view, &[w]) {
-        Kind::Curves => curves(&Picture::of_recording(w, view), view),
-        kind => grid(&Grid::of_recording(w, view), kind, view),
+        Kind::Curves => curves(&Picture::of_recording(w, view), view, None),
+        kind => grid(&Grid::of_recording(w, view), kind, view, None),
     }
 }
 
 pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> String {
+    let elsewhere = |paths: Vec<&str>| elsewhere((old, new, diff), view, &paths);
     if let Some(traffic) = Traffic::of(Some((old, diff)), new, view) {
-        return curves(&traffic.picture(true), view);
+        let hidden = elsewhere(not_in_picture(new, diff, &HashSet::new()));
+        return curves(&traffic.picture(true), view, hidden);
     }
     match Kind::of(view, &[old, new]) {
         Kind::Curves => {
             let (old, new) = align(old, new);
             let differences = Differences::of(&old, &new, view);
             let picture = Picture::of_diff(&old, &new, diff, view, true);
-            curves(&picture.with_differences(&differences, diff), view)
+            let hidden = elsewhere(picture.elsewhere());
+            curves(&picture.with_differences(&differences, diff), view, hidden)
         }
-        kind => grid(
-            &Grid::of_diff(old.original(), new.original(), diff, view),
-            kind,
-            view,
-        ),
+        kind => {
+            let all = Grid::of_diff(old.original(), new.original(), diff, view);
+            let hidden = elsewhere(all.elsewhere.iter().map(String::as_str).collect());
+            grid(&all, kind, view, hidden)
+        }
     }
+}
+
+/// The curves of signals that differ, but aren't in the picture. The page shows them if one asks for it.
+fn elsewhere(
+    (old, new, diff): (&Recording, &Recording, &Diff),
+    view: &View,
+    paths: &[&str],
+) -> Option<String> {
+    if paths.is_empty() {
+        return None;
+    }
+    let view = view.only(paths);
+    let (old, new) = align(old, new);
+    // A plot adds all signals that differ.
+    let mut diff = diff.clone();
+    diff.signals
+        .retain(|signal| paths.contains(&signal.path.as_str()));
+    let picture = Picture::of_diff(&old, &new, &diff, &view, false);
+    Some(curves(&picture, &view, None))
 }
 
 /// A JSON object.
@@ -170,13 +193,27 @@ fn sign(mark: Mark) -> &'static str {
 }
 
 /// What all kinds have. Terms of the legend stay on their own, as they often explain values.
-fn head(title: Option<&str>, short: &[(String, String)], view: &View, notes: &[String]) -> Object {
+fn head(
+    title: Option<&str>,
+    short: &[(String, String)],
+    view: &View,
+    notes: &[String],
+    elsewhere: Option<String>,
+) -> Object {
     let pair = |term: &str, text: &str| list([string(term), string(text)]);
     let short = list(short.iter().map(|(term, text)| pair(term, text)));
     let terms = list(view.legend.iter().map(|(term, text)| pair(term, text)));
     // The page has the legend already.
     let legend: Vec<String> = plot::legend(view).collect();
-    let notes = notes.iter().filter(|note| !legend.contains(note));
+    // The line about signals that aren't in the picture belongs to their curves.
+    let (line, notes): (Vec<&String>, Vec<&String>) = (notes.iter())
+        .filter(|note| !legend.contains(note))
+        .partition(|note| elsewhere.is_some() && note.starts_with(ELSEWHERE));
+    let elsewhere = elsewhere.map(|picture| {
+        let text = line.first().map_or("", |line| line.as_str());
+        let object = Object::new().with("text", string(text));
+        object.with("picture", picture).end()
+    });
     let names = view
         .names
         .as_ref()
@@ -185,10 +222,11 @@ fn head(title: Option<&str>, short: &[(String, String)], view: &View, notes: &[S
         .with("names", optional(names))
         .with("title", optional(title.map(string)))
         .with("legend", list([short, terms]))
-        .with("notes", list(notes.map(|note| string(note))))
+        .with("notes", list(notes.into_iter().map(|note| string(note))))
+        .with("elsewhere", optional(elsewhere))
 }
 
-fn grid(grid: &Grid, kind: Kind, view: &View) -> String {
+fn grid(grid: &Grid, kind: Kind, view: &View, elsewhere: Option<String>) -> String {
     let log = grid.log.iter().map(|entry| {
         let plain = super::TermOptions::default();
         format!("log  {}", entry.terminal(&grid.labels, &plain))
@@ -198,7 +236,7 @@ fn grid(grid: &Grid, kind: Kind, view: &View) -> String {
         Kind::Text => ("table", table(grid)),
         _ => ("diagram", diagram(grid)),
     };
-    head(grid.title.as_deref(), &grid.short, view, &notes)
+    head(grid.title.as_deref(), &grid.short, view, &notes, elsewhere)
         .with("kind", string(name))
         .with("content", content)
         .end()
@@ -252,7 +290,7 @@ fn diagram(grid: &Grid) -> String {
         .end()
 }
 
-fn curves(picture: &Picture, view: &View) -> String {
+fn curves(picture: &Picture, view: &View, elsewhere: Option<String>) -> String {
     let labels = picture.time_labels();
     let sides = |track: &Track| match track.changed {
         Some((old, new, _)) => [Some(old.w.end()), Some(new.w.end())],
@@ -277,44 +315,50 @@ fn curves(picture: &Picture, view: &View) -> String {
     };
     let mut notes = picture.notes(Some(&visible));
     notes.retain(|note| !says_so(note));
-    head(picture.title.as_deref(), &picture.short, view, &notes)
-        .with("kind", string("curves"))
-        .with(
-            "unit",
-            string(match &labels.axis {
-                Some(axis) => axis.unit.as_deref().unwrap_or_default(),
-                None => labels.unit(),
-            }),
-        )
-        .with("tick", number(tick))
-        .with("zero", picture.zero().to_string())
-        .with("digits", digits.to_string())
-        .with("axis", optional(labels.axis.as_deref().map(x_axis)))
-        .with(
-            "ends",
-            list(ends.map(|end| optional(end.map(|end| end.0.to_string())))),
-        )
-        .with("full", picture.full.end.0.to_string())
-        .with("tracks", list(picture.tracks.iter().map(track)))
-        .with("log", list(picture.placed_log().iter().flat_map(entry)))
-        .with(
-            "markers",
-            list(picture.markers.iter().map(|m| marker(m, &picture.tracks))),
-        )
-        .with("lanes", optional(picture.extras.as_ref().map(lanes)))
-        .with(
-            "parts",
-            optional(picture.extras.as_ref().map(|extras| {
-                list(extras.parts.iter().map(|part| {
-                    let labels = picture.log_labels();
-                    Object::new()
-                        .with("title", string(&labels.stretch(&part.ticks)))
-                        .with("content", diagram(&part.grid))
-                        .end()
-                }))
-            })),
-        )
-        .end()
+    head(
+        picture.title.as_deref(),
+        &picture.short,
+        view,
+        &notes,
+        elsewhere,
+    )
+    .with("kind", string("curves"))
+    .with(
+        "unit",
+        string(match &labels.axis {
+            Some(axis) => axis.unit.as_deref().unwrap_or_default(),
+            None => labels.unit(),
+        }),
+    )
+    .with("tick", number(tick))
+    .with("zero", picture.zero().to_string())
+    .with("digits", digits.to_string())
+    .with("axis", optional(labels.axis.as_deref().map(x_axis)))
+    .with(
+        "ends",
+        list(ends.map(|end| optional(end.map(|end| end.0.to_string())))),
+    )
+    .with("full", picture.full.end.0.to_string())
+    .with("tracks", list(picture.tracks.iter().map(track)))
+    .with("log", list(picture.placed_log().iter().flat_map(entry)))
+    .with(
+        "markers",
+        list(picture.markers.iter().map(|m| marker(m, &picture.tracks))),
+    )
+    .with("lanes", optional(picture.extras.as_ref().map(lanes)))
+    .with(
+        "parts",
+        optional(picture.extras.as_ref().map(|extras| {
+            list(extras.parts.iter().map(|part| {
+                let labels = picture.log_labels();
+                Object::new()
+                    .with("title", string(&labels.stretch(&part.ticks)))
+                    .with("content", diagram(&part.grid))
+                    .end()
+            }))
+        })),
+    )
+    .end()
 }
 
 /// The values along the x-axis, and sets of ticks that can label it.
@@ -736,13 +780,17 @@ mod tests {
         assert!(headings.ends_with("<th>on</th></tr>\n"), "{headings}");
         assert_eq!(table["folds"], json!([]));
         assert!(table["rows"][0].as_str().unwrap().starts_with("<tr>"));
-        assert!(
-            json["notes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|n| { n.as_str().unwrap().starts_with("tank.level: differs") })
+        // What the table leaves out has curves of its own.
+        assert_eq!(json["notes"], json!(["log  20 → 40 ms  filling"]));
+        let elsewhere = &json["elsewhere"];
+        assert_eq!(
+            elsewhere["text"],
+            "also differs, not in this picture: tank.level"
         );
+        let tracks = elsewhere["picture"]["tracks"].as_array().unwrap();
+        let names: Vec<&Json> = tracks.iter().map(|track| &track["name"]).collect();
+        assert_eq!(names, ["tank.level"]);
+        assert_eq!(tracks[0]["fails"], json!([[2, 4]]));
     }
 
     proptest! {

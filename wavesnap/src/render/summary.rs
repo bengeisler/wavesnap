@@ -25,11 +25,35 @@ const MAX_SPANS: usize = 5;
 /// A picture lists at most this many messages that differ.
 const MAX_MESSAGES: usize = 20;
 
+/// How the line starts that names signals with other values that aren't in the picture at all.
+pub(super) const ELSEWHERE: &str = "also differs, not in this picture: ";
+
+/// It names at most this many.
+const MAX_SIGNALS: usize = 20;
+
+/// The signals with other values that aren't `in_picture`. The one on the x-axis is always there.
+pub(super) fn not_in_picture<'a>(
+    new: &Recording,
+    diff: &'a Diff,
+    in_picture: &HashSet<&str>,
+) -> Vec<&'a str> {
+    let axis = new.over().map(|id| new.decl(id).path.as_str());
+    let differs = diff.signals.iter().filter(
+        |signal| matches!(&signal.change, Change::Changed { spans, .. } if !spans.is_empty()),
+    );
+    let paths = differs.map(|signal| signal.path.as_str());
+    paths
+        .filter(|path| !in_picture.contains(path) && axis != Some(*path))
+        .collect()
+}
+
 /// What the picture itself shows of a difference.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct Visible<'a> {
-    /// Paths of signals.
+    /// Paths of signals that say all about their differences.
     pub(super) signals: HashSet<&'a str>,
+    /// Paths of those that aren't in the picture. They only have a common line, as times alone say little.
+    pub(super) elsewhere: Vec<&'a str>,
     /// Positions in [`Diff::messages`].
     pub(super) messages: HashSet<usize>,
     /// The end of the recording.
@@ -55,7 +79,8 @@ pub(super) fn summary(
             Change::Missing => lines.push(format!("{path}: {missing}")),
             Change::Changed { kind, unit, spans } => {
                 lines.extend(declaration(path, kind.as_ref(), unit.as_ref(), sides));
-                if !spans.is_empty() && !visible.signals.contains(path) {
+                let is_shown = visible.signals.contains(path) || visible.elsewhere.contains(&path);
+                if !spans.is_empty() && !is_shown {
                     let most = match unit {
                         None => largest_difference(old, new, path, spans),
                         Some(_) => None,
@@ -65,6 +90,18 @@ pub(super) fn summary(
                 }
             }
         }
+    }
+    if !visible.elsewhere.is_empty() {
+        let (shown, more) = (
+            visible.elsewhere.iter().take(MAX_SIGNALS),
+            visible.elsewhere.len(),
+        );
+        let names = shown.copied().collect::<Vec<_>>().join(", ");
+        let more = match more.checked_sub(MAX_SIGNALS) {
+            Some(more @ 1..) => format!(" and {more} more"),
+            _ => String::new(),
+        };
+        lines.push(format!("{ELSEWHERE}{names}{more}"));
     }
     let all_visible = (0..diff.messages.len()).all(|i| visible.messages.contains(&i));
     // If all messages are shown, so is every field that has a value.
@@ -330,6 +367,40 @@ mod tests {
             &labels,
             &Sides::default(),
         )
+    }
+
+    /// A list of times says little if one can't see the signal.
+    #[test]
+    fn signals_that_are_not_in_the_picture() {
+        let record = |on: bool, count: usize| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            for i in 0..count {
+                let signal = rec.bool(&format!("s{i}"));
+                rec.set(signal, on);
+            }
+            rec.finish()
+        };
+        let line = |count, shown: &[&str]| {
+            let (old, new) = (record(false, count), record(true, count));
+            let (d, labels) = (diff(&old, &new), TimeLabels::new(new.timebase(), new.end()));
+            let visible = Visible {
+                elsewhere: not_in_picture(&new, &d, &shown.iter().copied().collect()),
+                ..Visible::default()
+            };
+            summary(&old, &new, &d, &visible, &labels, &Sides::default())
+        };
+        assert_eq!(
+            line(3, &["s1"]),
+            [
+                "s1: differs tick 0",
+                "also differs, not in this picture: s0, s2"
+            ]
+        );
+        let many = line(23, &[]);
+        assert!(
+            many.len() == 1 && many[0].ends_with(", s19 and 3 more"),
+            "{many:?}"
+        );
     }
 
     /// `temp` in °C with `values` per tick, 100 ms each.

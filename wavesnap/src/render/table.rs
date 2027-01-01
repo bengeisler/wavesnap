@@ -14,7 +14,7 @@ use super::plot::{
 };
 use super::sides::Sides;
 use super::spans::{Measured, Span, spans};
-use super::summary::{Visible, summary, within_tolerance};
+use super::summary::{Visible, not_in_picture, summary, within_tolerance};
 use super::svg::{DARK, LIGHT, NAMED_DARK, NAMED_LIGHT};
 use super::way::{self, Way, ends};
 use super::x_axis::XAxis;
@@ -952,6 +952,8 @@ pub(super) struct Grid {
     pub(super) labels: TimeLabels,
     /// Lines below the table.
     pub(super) notes: Vec<String>,
+    /// The signals that differ, but aren't in the picture.
+    pub(super) elsewhere: Vec<String>,
     pub(super) is_diff: bool,
     /// Of the recording, if there is only one.
     pub(super) mark: Option<String>,
@@ -1076,7 +1078,7 @@ fn visible<'a>(
     a: &Side<'a>,
     b: &Side<'a>,
     columns: &[Column],
-    diff: &Diff,
+    diff: &'a Diff,
     differs: bool,
 ) -> Visible<'a> {
     // A signal needs no line of its own if the cells show all of it.
@@ -1102,8 +1104,10 @@ fn visible<'a>(
         })
         .map(|(k, _)| k)
         .collect();
+    let in_picture: HashSet<&str> = columns.iter().filter_map(Column::signal).collect();
     Visible {
         signals,
+        elsewhere: not_in_picture(b.w, diff, &in_picture),
         messages,
         end: a.shows_end() && b.shows_end(),
     }
@@ -1276,6 +1280,7 @@ impl Grid {
             labels: side.labels,
             notes,
             is_diff: false,
+            elsewhere: Vec::new(),
             mark: (view.output() == Output::Drawing).then(|| mark(w)),
             sides: Sides::of(view),
         }
@@ -1325,6 +1330,11 @@ impl Grid {
             labels: b.labels,
             notes,
             is_diff: true,
+            elsewhere: visible
+                .elsewhere
+                .iter()
+                .map(|path| (*path).to_owned())
+                .collect(),
             mark: None,
             sides,
         }
@@ -1368,6 +1378,7 @@ impl Grid {
             labels,
             notes: Vec::new(),
             is_diff: false,
+            elsewhere: Vec::new(),
             mark: None,
             sides: Sides::of(view),
         }
@@ -2356,6 +2367,7 @@ mod tests {
     use proptest::prelude::*;
     use proptest::sample::Index;
 
+    use super::super::summary::ELSEWHERE;
     use super::*;
     use crate::diff::tests::pair;
     use crate::representation::{Cut, Representation, Row, Section};
@@ -2413,7 +2425,7 @@ mod tests {
                 "  2700   700 → 500  Idle          0",
                 "  3200           ■",
                 // Not in the table, so it is named here.
-                "level: differs 1100–1300 ms (by at most 4.0 l)",
+                "also differs, not in this picture: level",
             ]
         );
         insta::assert_snapshot!("tank_diff.html", grid.html());
@@ -3332,7 +3344,9 @@ mod tests {
             let marked = grid.lines.iter().any(Line::differs);
             for signal in &d.signals {
                 let start = format!("{}: ", signal.path);
-                let named = grid.notes.iter().any(|n| n.starts_with(&start));
+                let mut lines = grid.notes.iter().filter_map(|n| n.strip_prefix(ELSEWHERE));
+                let is_elsewhere = lines.any(|names| names.split(", ").any(|n| n == signal.path.as_str()));
+                let named = is_elsewhere || grid.notes.iter().any(|n| n.starts_with(&start));
                 let heading = |h: &Heading| h.text.split(' ').next() == Some(signal.path.as_str());
                 prop_assert!(named || (marked && grid.headings.iter().any(heading)), "{}", signal.path);
             }

@@ -1748,6 +1748,7 @@ mod tests {
 
     use proptest::prelude::*;
 
+    use super::super::summary::ELSEWHERE;
     use super::*;
     use crate::Interpolation;
     use crate::diff::diff as compute_diff;
@@ -2866,6 +2867,17 @@ mod tests {
             || texts
                 .iter()
                 .any(|t| t.starts_with(&escape(&format!("{path}: differs "))))
+            || is_named_below(&texts, &escape(path))
+    }
+
+    /// Whether the line about signals that aren't in the picture has this one. It can go on in a second line.
+    fn is_named_below(texts: &[String], path: &str) -> bool {
+        let line = texts.iter().position(|text| text.starts_with(ELSEWHERE));
+        line.is_some_and(|i| {
+            let lines = texts[i..].iter().take(2);
+            let mut words = lines.flat_map(|text| text.split(' '));
+            words.any(|word| word.trim_end_matches(',') == path)
+        })
     }
 
     proptest! {

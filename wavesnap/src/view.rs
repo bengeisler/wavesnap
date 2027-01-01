@@ -117,6 +117,18 @@ impl View {
         }
     }
 
+    /// Curves of only these signals, which are called as in this view.
+    pub(crate) fn only(&self, signals: &[&str]) -> Self {
+        Self {
+            title: None,
+            legend: Vec::new(),
+            representation: Arc::new(Plot::of(signals)),
+            replay: None,
+            not_compared: Vec::new(),
+            ..self.clone()
+        }
+    }
+
     /// Writes a title above the picture. Say what the reader should see, such as "The heater keeps the water between 60
     /// and 65 °C".
     ///
