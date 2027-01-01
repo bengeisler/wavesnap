@@ -40,8 +40,8 @@ pub(super) fn summary(
     new: &Recording,
     diff: &Diff,
     visible: &Visible,
+    labels: &TimeLabels,
 ) -> Vec<String> {
-    let labels = TimeLabels::new(new.timebase(), old.end().max(new.end()));
     let mut lines = Vec::new();
     for signal in &diff.signals {
         let path = signal.path.as_str();
@@ -56,7 +56,7 @@ pub(super) fn summary(
                         Some(_) => None,
                     };
                     let most = most.map_or_else(String::new, |m| format!(" (by at most {m})"));
-                    lines.push(format!("{path}: differs {}{most}", places(&labels, spans)));
+                    lines.push(format!("{path}: differs {}{most}", places(labels, spans)));
                 }
             }
         }
@@ -85,13 +85,13 @@ pub(super) fn summary(
         }
     }
     let hidden = || (diff.messages.iter().zip(0..)).filter(|(_, i)| !visible.messages.contains(i));
-    let messages = hidden().map(|(m, _)| message(old, new, m, &labels));
+    let messages = hidden().map(|(m, _)| message(old, new, m, labels));
     lines.extend(messages.take(MAX_MESSAGES));
     if let Some(more @ 1..) = hidden().count().checked_sub(MAX_MESSAGES) {
         lines.push(format!("and {more} more messages that differ"));
     }
     if let Some((from, to)) = diff.end.filter(|_| !visible.end) {
-        let (from, to) = (labels.length(from.0), labels.length(to.0));
+        let (from, to) = (labels.whole(from), labels.whole(to));
         lines.push(format!("end: {from} → {to}"));
     }
     lines.extend(diff.notes.iter().map(note_text));
@@ -267,7 +267,8 @@ mod tests {
     use crate::{Recorder, diff};
 
     fn lines(old: &Recording, new: &Recording) -> Vec<String> {
-        summary(old, new, &diff(old, new), &Visible::default())
+        let labels = TimeLabels::new(new.timebase(), old.end().max(new.end()));
+        summary(old, new, &diff(old, new), &Visible::default(), &labels)
     }
 
     /// `temp` in °C with `values` per tick, 100 ms each.
@@ -484,7 +485,8 @@ mod tests {
                 messages: messages.iter().copied().collect(),
                 ..Visible::default()
             };
-            summary(old, new, &diff(old, new), &visible)
+            let labels = TimeLabels::new(new.timebase(), new.end());
+            summary(old, new, &diff(old, new), &visible, &labels)
         };
         let changed = "a -> b: m at tick 0: x none → 1";
         assert_eq!(shown(&without, &with, &[]), ["field m.x: added", changed]);

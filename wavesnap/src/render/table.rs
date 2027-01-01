@@ -69,6 +69,7 @@ impl Column {
             Block::Bar { signal, .. } => Self::Bar(signal.clone()),
             Block::Note { name, .. } => Self::Note(name.clone()),
             Block::Curve(_)
+            | Block::Axis(_)
             | Block::Annotation(_)
             | Block::Arrow(_)
             | Block::Log(_)
@@ -406,7 +407,8 @@ impl<'a> Side<'a> {
         }
         Side {
             rows,
-            lengths: window.lengths,
+            labels: self.labels.clone(),
+            lengths: window.lengths.clone(),
             // Only those with a message here.
             participants: Vec::new(),
             spans: self.spans.clone(),
@@ -598,6 +600,7 @@ impl<'a> Side<'a> {
             }
             Block::Note { text: note, .. } => text(note.to_string()),
             Block::Curve(_)
+            | Block::Axis(_)
             | Block::Annotation(_)
             | Block::Arrow(_)
             | Block::Log(_)
@@ -1103,16 +1106,17 @@ impl Grid {
     pub(super) fn of_diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> Self {
         let end = old.end().max(new.end());
         let (mut a, mut b) = (Side::new(old, view, end), Side::new(new, view, end));
-        let time_unit = Some(b.labels.unit()).filter(|unit| *unit == a.labels.unit());
-        (a.with_unit, b.with_unit) = (time_unit.is_none(), time_unit.is_none());
+        let has_same_unit = a.labels.unit() == b.labels.unit();
+        (a.with_unit, b.with_unit) = (!has_same_unit, !has_same_unit);
         let (a, b) = (a, b);
+        let time_unit = has_same_unit.then(|| b.labels.unit());
         let columns = columns_of_both(&a, &b);
         let names = Names::new(view, vec![old, new]);
         let who = participants(&[&b, &a]);
         let (lines, spans) = lines_of_both(&a, &b, &columns, &who, &names, b.long_time());
         let differs = lines.iter().any(Line::differs);
         let visible = visible(&a, &b, &columns, diff, differs);
-        let mut notes = summary(old, new, diff, &visible);
+        let mut notes = summary(old, new, diff, &visible, &b.labels);
         let shown: BTreeSet<usize> = (0..b.rows.len())
             .flat_map(|i| b.cells(i, &columns))
             .flatten()
@@ -1161,7 +1165,7 @@ impl Grid {
             }
             [] => (Vec::new(), Vec::new(), (Vec::new(), Vec::new())),
         };
-        let labels = sides[sides.len() - 1].labels;
+        let labels = sides[sides.len() - 1].labels.clone();
         let headings = (columns.iter())
             .map(|c| {
                 let is_after = *c == Column::After;

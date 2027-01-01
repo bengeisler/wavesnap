@@ -1421,6 +1421,9 @@ fn time_axis(frame: &Frame, axis: &Axis, labels: &TimeLabels) -> Vec<Line> {
             let is_alone = !(near.into_iter().flatten()).any(|i| folded.get(i) == Some(&true));
             mark.ch = if is_alone { g.gap } else { g.folded };
         }
+    }
+    let is_placed = frame.is_overview() || labels.axis.is_some();
+    if is_placed {
         for (cell, tick) in overview_labels(frame, labels, &piece_starts, step) {
             marks[cell].ch = g.axis_mark;
             for (number, ch) in numbers[cell..].iter_mut().zip(labels.label(tick).chars()) {
@@ -1433,7 +1436,9 @@ fn time_axis(frame: &Frame, axis: &Axis, labels: &TimeLabels) -> Vec<Line> {
         match column {
             Column::Gap { index: 1, .. } => marks[i].ch = g.gap,
             Column::Tick { tick, first: true }
-                if i >= free && (tick.0 % step == 0 || piece_starts.contains(tick)) =>
+                if !is_placed
+                    && i >= free
+                    && (tick.0 % step == 0 || piece_starts.contains(tick)) =>
             {
                 let text = labels.label(*tick);
                 if i + text.len() > columns.len() {
@@ -1471,8 +1476,8 @@ fn overview_labels(
 ) -> Vec<(usize, Tick)> {
     let ticks: Vec<Label> = (frame.columns.iter().enumerate())
         .filter_map(|(i, column)| match column {
-            Column::Tick { tick, .. } => Some((frame.cell_of(i), *tick)),
-            Column::Gap { .. } => None,
+            Column::Tick { tick, first: true } => Some((frame.cell_of(i), *tick)),
+            _ => None,
         })
         .map(|(cell, tick)| (cell, tick, labels.label(tick).len()))
         .filter(|(cell, _, len)| cell + len <= frame.cells)
@@ -1482,7 +1487,9 @@ fn overview_labels(
             tick,
         })
         .collect();
-    time_labels(&ticks, starts, step)
+    let round = labels.axis.as_ref().and_then(|axis| axis.labels(&ticks));
+    round
+        .unwrap_or_else(|| time_labels(&ticks, starts, step))
         .into_iter()
         .map(|label| ((label.from / CHAR).round() as usize, label.tick))
         .collect()

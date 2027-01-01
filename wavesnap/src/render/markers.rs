@@ -49,9 +49,7 @@ impl Measure {
     fn new(stretch: Stretch, is_point: bool, labels: &TimeLabels) -> Self {
         let (mut time, mut number) = (String::new(), String::new());
         if !is_point {
-            let from = if stretch.is_whole() { "" } else { "at least " };
-            time = format!("{from}{}", labels.length(stretch.len()));
-            number = format!("{from}{}", labels.label(Tick(stretch.len())));
+            [time, number] = labels.between(&stretch.ticks, stretch.is_whole());
         }
         Self {
             stretch,

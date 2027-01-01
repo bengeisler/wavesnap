@@ -10,6 +10,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::iter;
 use std::ops::Range;
+use std::rc::Rc;
 
 use super::layout::Column;
 use super::log::{Entry, entries, that_fit};
@@ -17,6 +18,7 @@ use super::markers::Marker;
 use super::names::Names;
 use super::summary::{Visible, summary, within_tolerance};
 use super::traffic::Extras;
+use super::x_axis::XAxis;
 use crate::annotation::Annotation;
 use crate::diff::{Change, Diff, deviations};
 use crate::format::escape::write_escaped;
@@ -96,6 +98,16 @@ impl<'v> Shown<'v> {
             curves,
             names: Names::new(view, old.into_iter().chain([w]).collect()),
         }
+    }
+
+    /// The signal along the x-axis, if it isn't the time.
+    pub(super) fn axis(&self) -> Option<&str> {
+        self.curves.axis.as_deref()
+    }
+
+    /// The name of a signal as it is next to its plot.
+    pub(super) fn heading(&self, decl: &SignalDecl) -> String {
+        self.names.signal(decl)
     }
 
     pub(super) fn annotations(&self) -> &[Annotation] {
@@ -535,6 +547,8 @@ pub(super) struct Picture<'a> {
     /// Where a window starts (minus context): the first difference.
     pub(super) focus: Tick,
     pub(super) timebase: Timebase,
+    /// What is along the x-axis, if it isn't the time.
+    axis: Option<Rc<XAxis>>,
     /// Log entries, and a line about those there is no room for.
     pub(super) log: Vec<Entry>,
     more_log: Option<String>,
@@ -602,7 +616,9 @@ impl<'a> Picture<'a> {
     pub(super) fn time_labels(&self) -> TimeLabels {
         let step = self.step();
         let end = Tick(self.full.end.0.saturating_mul(step));
-        TimeLabels::new(self.timebase, end).in_steps(step)
+        TimeLabels::new(self.timebase, end)
+            .in_steps(step)
+            .along(self.axis.clone())
     }
 
     /// Labels for the times of log entries.
@@ -668,12 +684,14 @@ impl<'a> Picture<'a> {
             .map(|id| Track::of(Side::new(w, *id, view), Role::Only, view))
             .collect();
         let tracks = attach_references(None, w, view, tracks);
-        let labels = TimeLabels::new(w.timebase(), w.end());
+        let axis = XAxis::of(view, None, w).map(Rc::new);
+        let labels = TimeLabels::new(w.timebase(), w.end()).along(axis.clone());
         let shown = tracks
             .iter()
             .flat_map(Track::signals)
             .flat_map(Track::all_sides)
             .map(|side| side.id)
+            .chain(view.axis().and_then(|path| w.lookup(path)))
             .collect();
         let mut details = left_out(w, view.view, &shown);
         details.extend(message_lines(w, &labels));
@@ -688,6 +706,7 @@ impl<'a> Picture<'a> {
             full: Tick(0)..w.end(),
             focus: Tick(0),
             timebase: w.timebase(),
+            axis,
             log,
             more_log,
             extras: None,
@@ -766,7 +785,8 @@ impl<'a> Picture<'a> {
             tracks.sort_by_key(|t| rank.get(t.path.as_str()).copied().unwrap_or(usize::MAX));
         }
         let tracks = attach_references(Some(old), new, view, tracks);
-        let labels = TimeLabels::new(new.timebase(), old.end().max(new.end()));
+        let axis = XAxis::of(view, Some(old), new).map(Rc::new);
+        let labels = TimeLabels::new(new.timebase(), old.end().max(new.end())).along(axis.clone());
         let (log, more_log) = that_fit(entries(Some(old), new));
         let focus = spans
             .iter()
@@ -790,6 +810,7 @@ impl<'a> Picture<'a> {
             full,
             focus,
             timebase: new.timebase(),
+            axis,
             log,
             more_log,
             extras: None,
@@ -813,6 +834,7 @@ impl<'a> Picture<'a> {
                 d.new,
                 d.diff,
                 visible.unwrap_or(&Visible::default()),
+                &self.log_labels(),
             ));
             if visible.is_none() {
                 notes.extend(d.within.iter().cloned());
@@ -837,6 +859,7 @@ impl<'a> Picture<'a> {
             .chain(self.spans.iter().flat_map(|s| [s.start, s.end]))
             .chain(self.log.iter().flat_map(|e| [e.old, e.new]).flatten())
             .chain(self.markers.iter().flat_map(Marker::ticks))
+            .chain((self.axis.iter()).flat_map(|axis| axis.values.iter().map(|(tick, _)| *tick)))
             .collect();
         events.sort_unstable();
         events.dedup();
@@ -1666,7 +1689,7 @@ pub(super) fn message_text(w: &Recording, index: usize) -> String {
 
 /// A log entry with its time: `27.6 s  raised …`, or `138 cycles  raised …` without a period.
 pub(super) fn log_line(labels: &TimeLabels, tick: Tick, text: &str) -> String {
-    format!("{}  {text}", labels.length(tick.0))
+    format!("{}  {text}", labels.since_start(tick))
 }
 
 /// `tick`, or `cycle (10ms)`.
@@ -1677,14 +1700,16 @@ pub(super) fn timebase_text(tb: Timebase) -> String {
     }
 }
 
-/// Labels of the time axis: tick numbers, or the time in one unit if the tick period is known.
-#[derive(Debug, Clone, Copy)]
+/// Labels of the time axis: tick numbers, or the time in one unit if the tick period is known. Or the values of a signal.
+#[derive(Debug, Clone)]
 pub(crate) struct TimeLabels {
     timebase: Timebase,
     /// Unit name and nanoseconds per unit, if the period is known.
     unit: Option<(&'static str, u128)>,
     /// How many ticks a labelled one stands for.
     step: u64,
+    /// What is there instead of the time.
+    pub(super) axis: Option<Rc<XAxis>>,
 }
 
 impl TimeLabels {
@@ -1710,7 +1735,13 @@ impl TimeLabels {
             timebase,
             unit,
             step: 1,
+            axis: None,
         }
+    }
+
+    /// With the values of a signal instead of the time.
+    fn along(self, axis: Option<Rc<XAxis>>) -> Self {
+        Self { axis, ..self }
     }
 
     /// For an axis on which a tick stands for `step` ones.
@@ -1720,6 +1751,9 @@ impl TimeLabels {
 
     /// `40` (ticks, or ms if the unit is ms), `2.5`.
     pub(super) fn label(&self, tick: Tick) -> String {
+        if let Some(axis) = &self.axis {
+            return axis.label(tick).to_owned();
+        }
         let tick = Tick(tick.0.saturating_mul(self.step));
         let (Some((_, scale)), Some(period)) = (self.unit, self.timebase.period) else {
             return tick.0.to_string();
@@ -1757,13 +1791,46 @@ impl TimeLabels {
     }
 
     /// What [`label`](Self::label) counts: `ms`, or `tick`.
-    pub(super) fn unit(&self) -> &'static str {
+    pub(super) fn unit(&self) -> &str {
+        if let Some(axis) = &self.axis {
+            return axis.unit.as_deref().unwrap_or_default();
+        }
         self.unit
             .map_or(self.timebase.unit.as_str(), |(unit, _)| unit)
     }
 
+    /// From one tick to another, with and without the unit: how long it takes, or from which value to which one.
+    pub(super) fn between(&self, ticks: &Range<Tick>, is_whole: bool) -> [String; 2] {
+        if let Some(axis) = &self.axis {
+            let text = format!("{}–{}", axis.label(ticks.start), axis.label(ticks.end));
+            return [axis.with_unit(&text), text];
+        }
+        let ticks = ticks.end.0 - ticks.start.0;
+        let from = if is_whole { "" } else { "at least " };
+        [self.length(ticks), self.label(Tick(ticks))].map(|length| format!("{from}{length}"))
+    }
+
+    /// The time since the start, or the value there.
+    pub(super) fn since_start(&self, tick: Tick) -> String {
+        match &self.axis {
+            Some(_) => self.point(tick),
+            None => self.length(tick.0),
+        }
+    }
+
+    /// How long a recording is that ends before `end`, or its last value.
+    pub(super) fn whole(&self, end: Tick) -> String {
+        match &self.axis {
+            Some(_) => self.point(Tick(end.0.saturating_sub(1))),
+            None => self.length(end.0),
+        }
+    }
+
     /// A point in time: `50 ms`, or `tick 5` without a period.
     pub(crate) fn point(&self, tick: Tick) -> String {
+        if let Some(axis) = &self.axis {
+            return axis.with_unit(axis.label(tick));
+        }
         match self.unit {
             Some((unit, _)) => format!("{} {unit}", self.label(tick)),
             None => format!("{} {}", self.timebase.unit.as_str(), tick.0),
@@ -1778,6 +1845,14 @@ impl TimeLabels {
     /// From one point in time to another: `110–130 ms`. Without a period, the ticks in it: `tick 3`,
     /// `ticks 3–4`.
     pub(super) fn stretch(&self, ticks: &Range<Tick>) -> String {
+        if let Some(axis) = &self.axis {
+            let [from, to] = [ticks.start, Tick(ticks.end.0 - 1)].map(|tick| axis.label(tick));
+            return if from == to {
+                axis.with_unit(from)
+            } else {
+                axis.with_unit(&format!("{from}–{to}"))
+            };
+        }
         let name = self.timebase.unit.as_str();
         match (self.unit, ticks.end.0 - 1) {
             (Some((unit, _)), _) => {
@@ -1792,8 +1867,19 @@ impl TimeLabels {
         }
     }
 
-    /// `tick`, `cycle`, or `ms (10ms/cycle)`.
+    /// The [caption](Self::caption) without how long a tick is.
+    pub(super) fn short_caption(&self) -> String {
+        match &self.axis {
+            Some(axis) => axis.heading(),
+            None => self.unit().to_owned(),
+        }
+    }
+
+    /// `tick`, `cycle`, `ms (10ms/cycle)`, or `frequency [Hz]`.
     pub(super) fn caption(&self) -> String {
+        if let Some(axis) = &self.axis {
+            return axis.heading();
+        }
         match (self.unit, self.timebase.period) {
             (Some((unit, _)), Some(period)) => format!(
                 "{unit} ({}/{})",

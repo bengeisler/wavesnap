@@ -280,7 +280,7 @@ impl<'a> CloseUp<'a> {
             y = markers.place(marker, &frame, y);
         }
         markers.draw(body, &frame, y);
-        time_axis(body, &axis, &frame, y, labels, labels.unit())
+        time_axis(body, &axis, &frame, y, labels, &labels.short_caption())
     }
 }
 

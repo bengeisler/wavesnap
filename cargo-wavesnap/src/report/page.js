@@ -142,7 +142,7 @@ class Snapshot {
       const showAll = button("Show all", "0", () => plot.showAll());
       this.body.append(element("div", "close-up", label, showAll));
       add(part, showAll, (plot) => {
-        label.textContent = `close-up ${recording.time(plot.from)} – ${recording.time(plot.to)} ${recording.unit}`;
+        label.textContent = `close-up ${recording.stretch(plot.from, plot.to)} ${recording.unit}`;
       });
       const plot = this.plots[this.plots.length - 1];
     }

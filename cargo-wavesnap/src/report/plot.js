@@ -86,6 +86,17 @@ function squeeze(name, placed, leftmost, right) {
   return null;
 }
 
+/** The position of the last of these sorted ticks that isn't after `tick`; -1 if there is none. */
+function lastUpTo(ticks, tick) {
+  let [low, high] = [0, ticks.length];
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (ticks[middle] <= tick) low = middle + 1;
+    else high = middle;
+  }
+  return low - 1;
+}
+
 /** The changes of a signal in one recording. */
 class Side {
   constructor(data, axes) {
@@ -96,13 +107,7 @@ class Side {
 
   /** Which change applies at `tick`; -1 before the first. */
   index(tick) {
-    let [low, high] = [0, this.t.length];
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (this.t[middle] <= tick) low = middle + 1;
-      else high = middle;
-    }
-    return low - 1;
+    return lastUpTo(this.t, tick);
   }
 
   at(tick) {
@@ -199,8 +204,20 @@ class Recording {
     this.log = data.log.map(([tick, text, sign]) => ({ tick, text, sign })).sort((a, b) => a.tick - b.tick);
   }
 
+  /** The time at `tick`, or the value that stands there instead. */
   time(tick) {
+    if (this.axis) return this.axis.text[Math.max(0, lastUpTo(this.axis.t, tick))] ?? "";
     return (tick * this.tick).toFixed(this.digits);
+  }
+
+  /** From one tick to another. */
+  stretch(from, to) {
+    return `${this.time(from)} – ${this.time(this.axis ? to - 1 : to)}`;
+  }
+
+  /** What is selected: how long it takes, or from where to where it goes. */
+  length(from, to) {
+    return this.axis ? this.stretch(from, to) : `Δ ${this.time(to - from)}`;
   }
 
   /** The whole recording, and what of it is too small to see in a plot of `width` pixels. */
@@ -319,6 +336,7 @@ class Plot {
   static columns(recording) {
     const signals = recording.tracks.map((t) => t.name + (t.unit ? ` ${t.unit}` : ""));
     const more = [
+      ...(recording.axis ? [`${recording.axis.name} ${recording.unit}`] : []),
       ...recording.tracks.map((t) => t.sub ?? ""),
       ...recording.markers.map((m) => (m.label.length > MOST_NAME ? "" : m.label)),
       ...(recording.lanes?.rows ?? []).flatMap((row) => [row.name, row.sub]),
@@ -702,8 +720,9 @@ class Plot {
       if (row.track) for (const [y, label] of this.labels(row)) this.text(this.columns.plot - 8, y + 4, label, "m", "end");
     }
     this.line(0, this.bottom + 0.5, this.width, this.bottom + 0.5, "row");
-    this.text(24, this.bottom + 17, "time");
-    this.text(24 + 5 * CHAR, this.bottom + 17, this.recording.unit, "m");
+    const name = this.recording.axis?.name ?? "time";
+    this.text(24, this.bottom + 17, name);
+    this.text(24 + ([...name].length + 1) * CHAR, this.bottom + 17, this.recording.unit, "m");
   }
 
   /** The labels of a y-axis and where they are, as many as there is room for. */
@@ -972,9 +991,36 @@ class Plot {
     return d;
   }
 
+  /** The ticks that label an axis with the values of a signal: of the sets that fit, the one without large gaps. */
+  roundTicks() {
+    const { axis } = this.recording;
+    const isShown = (tick) => tick >= this.from && tick < this.to;
+    const room = (tick) => (this.recording.time(tick).length * CHAR) / 2;
+    let best = [Infinity, null];
+    for (const set of axis.rounds) {
+      const ticks = set.filter(isShown);
+      const fits = ticks.every((tick, i) => !i || this.x(tick) - this.x(ticks[i - 1]) >= room(tick) + room(ticks[i - 1]) + 12);
+      if (ticks.length < 2 || !fits) continue;
+      const places = [this.from, ...ticks, this.to];
+      const largest = Math.max(...places.slice(1).map((place, i) => place - places[i]));
+      if (largest < best[0]) best = [largest, ticks];
+    }
+    if (best[1]) return best[1];
+    const step = Math.max(1, round(((this.to - this.from) * 100) / this.plotWidth));
+    const first = Math.ceil(this.from / step);
+    return Array.from({ length: Math.ceil(this.to / step) - first }, (_, i) => (first + i) * step);
+  }
+
   drawTimes() {
     const { tick: scale, digits } = this.recording;
     const [left, right] = [this.x(this.from), this.x(this.to)];
+    if (this.recording.axis) {
+      for (const tick of this.roundTicks()) {
+        const x = this.x(tick);
+        this.text(x, this.bottom + 17, this.recording.time(tick), "m", x < left + 8 ? "start" : "middle");
+      }
+      return;
+    }
     const step = Math.max(round(((this.to - this.from) * scale) / Math.max(2, this.plotWidth / 100)), scale);
     const shown = Math.min(digits, Math.max(0, Math.ceil(-Math.log10(step) - 1e-9)));
     for (let i = Math.ceil((this.from * scale) / step - 1e-9); i * step <= this.to * scale * (1 + 1e-9); i++) {
@@ -992,7 +1038,7 @@ class Plot {
     if (this.selected) {
       const [from, to] = [...this.selected].sort((a, b) => a - b);
       for (this.side of this.sides) this.rect(this.x(from), 0, this.x(to) - this.x(from), bottom, "selected");
-      value(bottom + 17, `Δ ${recording.time(to - from)}`);
+      value(bottom + 17, recording.length(from, to));
     } else if (this.cursor !== null) {
       const tick = Math.floor(this.cursor);
       const x = () => Math.round(this.x(tick)) + 0.5;

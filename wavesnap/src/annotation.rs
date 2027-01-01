@@ -333,10 +333,6 @@ impl Stretch {
     pub(crate) fn is_whole(&self) -> bool {
         self.starts && self.ends
     }
-
-    pub(crate) fn len(&self) -> u64 {
-        self.ticks.end.0 - self.ticks.start.0
-    }
 }
 
 /// A ruler's measurements: from each occurrence of `from` to the first occurrence of `to` at or after it.

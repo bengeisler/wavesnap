@@ -1,0 +1,37 @@
+---
+version: 1
+source: "a doctest"
+time-unit: tick
+---
+signal frequency int u32 unit=Hz
+signal gain real prec=1 unit=dB
+
+@0
+  frequency=1
+  gain=0.0
+@1
+  frequency=2
+@2
+  frequency=5
+@3
+  frequency=10
+  gain=-0.2
+@4
+  frequency=20
+  gain=-0.6
+@5
+  frequency=50
+  gain=-3.0
+@6
+  frequency=100
+  gain=-7.0
+@7
+  frequency=200
+  gain=-12.3
+@8
+  frequency=500
+  gain=-20.0
+@9
+  frequency=1000
+  gain=-26.0
+end @10

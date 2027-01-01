@@ -111,6 +111,7 @@ mod svg;
 mod table;
 mod term;
 mod traffic;
+mod x_axis;
 
 use std::io::IsTerminal;
 use std::ops::Range;

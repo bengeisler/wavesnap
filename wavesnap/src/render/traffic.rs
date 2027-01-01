@@ -542,7 +542,8 @@ impl<'a> Traffic<'a> {
                 messages: (0..diff.messages.len()).collect(),
                 ..Visible::default()
             };
-            notes.extend(summary(old, self.new, diff, &visible));
+            let labels = TimeLabels::new(self.new.timebase(), self.end());
+            notes.extend(summary(old, self.new, diff, &visible, &labels));
             notes.extend(self.narrow_places(old, diff));
         } else {
             let side = &self.sides[0];

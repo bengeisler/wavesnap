@@ -15,6 +15,7 @@ use super::plot::{Category, Picture, Side, Track, YAxis};
 use super::summary::Visible;
 use super::table::{Grid, Mark};
 use super::traffic::{Extras, Traffic};
+use super::x_axis::XAxis;
 use super::{Kind, plot};
 use crate::diff::Diff;
 use crate::recording::Recording;
@@ -167,6 +168,7 @@ fn curves(picture: &Picture, view: &View) -> String {
         .with("unit", string(labels.unit()))
         .with("tick", number(tick))
         .with("digits", digits.to_string())
+        .with("axis", optional(labels.axis.as_deref().map(x_axis)))
         .with(
             "ends",
             list(ends.map(|end| optional(end.map(|end| end.0.to_string())))),
@@ -190,6 +192,23 @@ fn curves(picture: &Picture, view: &View) -> String {
                         .end()
                 }))
             })),
+        )
+        .end()
+}
+
+/// The values along the x-axis, and sets of ticks that can label it.
+fn x_axis(axis: &XAxis) -> String {
+    let ticks = |ticks: &mut dyn Iterator<Item = Tick>| list(ticks.map(|tick| tick.0.to_string()));
+    Object::new()
+        .with("name", string(&axis.name))
+        .with("t", ticks(&mut axis.values.iter().map(|(tick, _)| *tick)))
+        .with(
+            "text",
+            list(axis.values.iter().map(|(_, text)| string(text))),
+        )
+        .with(
+            "rounds",
+            list((axis.rounds.iter()).map(|set| ticks(&mut set.iter().copied()))),
         )
         .end()
 }

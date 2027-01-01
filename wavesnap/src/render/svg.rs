@@ -1403,7 +1403,8 @@ pub(super) fn time_axis(
         })
         .filter(|label| label.to - CHAR <= right)
         .collect();
-    for label in time_labels(&ticks, &piece_starts, step) {
+    let round = labels.axis.as_ref().and_then(|axis| axis.labels(&ticks));
+    for label in round.unwrap_or_else(|| time_labels(&ticks, &piece_starts, step)) {
         let _ = write!(
             body,
             r#"<line class="axis" x1="{x}" y1="{}" x2="{x}" y2="{}"/>"#,

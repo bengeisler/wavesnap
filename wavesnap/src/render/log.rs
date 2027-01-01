@@ -66,7 +66,7 @@ impl Entry {
     fn times(&self, labels: &TimeLabels) -> (Option<String>, String) {
         let tick = self.new.or(self.old).unwrap_or(Tick(0));
         let old = self.moved().map(|(old, _)| labels.label(old));
-        (old, labels.length(tick.0))
+        (old, labels.since_start(tick))
     }
 
     /// `1500 → 1700 ms  alarm`, or `- 1500 ms  alarm`.
