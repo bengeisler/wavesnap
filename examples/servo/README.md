@@ -342,7 +342,6 @@ position [mm]  accepted 125.4 ┤                             ⡀⡀⣀⣄⣄⡤
                                                           ━━━━━━━━━━━━
                               └┬────┬────┬────┬────┬────┬────┬────┬───
 ms (1ms/cycle)                 0    5    10   15   20   25   30   35
-position: differs 27–39 ms (by at most 4.7 mm)
 ```
 
 The dotted line is the setpoint, and the bar at the bottom marks where the test fails.

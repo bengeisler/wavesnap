@@ -689,7 +689,7 @@ pub(crate) mod tests {
             text.contains("another version of wavesnap, or ran again"),
             "{text}"
         );
-        assert!(text.contains("pump.on: differs ticks 2–3"), "{text}");
+        assert!(text.contains(" ━━━━"), "{text}");
         a.reject().unwrap();
         assert!(!dir.0.join("s/a.review").exists());
     }

@@ -177,6 +177,53 @@ pub(super) fn that_fit(mut entries: Vec<Entry>) -> (Vec<Entry>, Option<String>) 
     )
 }
 
+/// A line of the list below a plot.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Listed {
+    /// The entry at this position.
+    Entry(usize),
+    /// So many entries that are the same, or only all earlier or later by the same time.
+    Others(String),
+}
+
+/// The list of these entries. If some differ, those that say nothing new are summed up, unless `all` are wanted.
+pub(super) fn listed(
+    entries: &[Entry],
+    labels: &TimeLabels,
+    sides: &Sides,
+    all: bool,
+) -> Vec<Listed> {
+    const LEAST: usize = 3;
+    if all || !entries.iter().any(Entry::differs) {
+        return (0..entries.len()).map(Listed::Entry).collect();
+    }
+    // By how many ticks an entry is later. `None`: only one recording has it.
+    let later = |entry: &Entry| Some(i128::from(entry.new?.0) - i128::from(entry.old?.0));
+    let mut out = Vec::new();
+    let mut next = 0;
+    for run in entries.chunk_by(|a, b| later(a).is_some() && later(a) == later(b)) {
+        let positions = next..next + run.len();
+        next = positions.end;
+        let Some(by) = later(&run[0]).filter(|_| run.len() >= LEAST) else {
+            out.extend(positions.map(Listed::Entry));
+            continue;
+        };
+        let count = run.len();
+        out.push(Listed::Others(if by == 0 {
+            if sides.are_named() {
+                format!("{count} entries agree")
+            } else {
+                format!("{count} unchanged entries")
+            }
+        } else {
+            let length = labels.length(u64::try_from(by.unsigned_abs()).unwrap_or(u64::MAX));
+            let how = if by > 0 { "later" } else { "earlier" };
+            format!("{count} entries, {length} {how}")
+        }));
+    }
+    out
+}
+
 /// A number or letter in a circle around `(x, y)`.
 pub(super) fn number(body: &mut String, class: &str, x: f64, y: f64, number: impl Display) {
     let _ = write!(
@@ -327,6 +374,47 @@ mod tests {
             text.contains("check  after 40 → 60 ms: bottle 1 filled\n"),
             "{text}"
         );
+    }
+
+    /// Below a plot, entries that say nothing new are summed up, unless one wants to see all.
+    #[test]
+    fn a_plot_sums_up_what_says_nothing_new() {
+        let (old, new) = (bottles(false, 0), bottles(true, 0));
+        let record = |late: u64, more: &[(u64, &str)]| {
+            let texts = ["a", "b", "c", "d", "e", "f", "g"];
+            let all = (0..)
+                .zip(texts)
+                .map(|(i, text)| (i + if i < 3 { 0 } else { late }, text));
+            let mut all: Vec<(u64, &str)> = all.chain(more.iter().copied()).collect();
+            all.sort_unstable();
+            record(&all)
+        };
+        let listed = |old: &Recording, new: &Recording, opts: &TermOptions| {
+            let text = terminal_diff(old, new, &diff(old, new), &View::default(), opts);
+            let lines = text.lines().skip_while(|line| !line.starts_with("ms"));
+            lines.skip(1).take(4).map(str::to_owned).collect::<Vec<_>>()
+        };
+        let opts = TermOptions::default();
+        let (a, b) = (record(0, &[]), record(5, &[(20, "alarm")]));
+        assert_eq!(
+            listed(&a, &b, &opts)[..3],
+            [
+                "⋯  3 unchanged entries",
+                "⋯  4 entries, 500 ms later",
+                "8  + 2000 ms  alarm"
+            ]
+        );
+        assert_eq!(listed(&b, &a, &opts)[1], "⋯  4 entries, 500 ms earlier");
+        assert_eq!(
+            listed(&a, &b, &opts.clone().ascii(true))[0],
+            ":  3 unchanged entries"
+        );
+        assert_eq!(listed(&a, &b, &opts.clone().context(true))[0], "1  0 ms  a");
+        let svg = document_diff(&a, &b, &diff(&a, &b), &View::default()).text;
+        assert!(svg.contains(">⋯ 4 entries, 500 ms later</text>"), "{svg}");
+        // Two are not worth it.
+        let few = listed(&old, &new, &opts);
+        assert!(!few.iter().any(|line| line.contains('⋯')), "{few:?}");
     }
 
     /// One of two entries with the same text is missing, and not any of them.

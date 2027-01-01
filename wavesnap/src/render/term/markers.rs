@@ -613,7 +613,6 @@ mod tests {
                 "high                       ├─ 20 ──┤",
                 "                  └┬───────┬───────┬───────┬───────┬────────",
                 "tick               0       20      40      60      80",
-                "level: differs ticks 31–69",
             ]
         );
         // In one plot, a tag says which is which, for those who can't tell the colors apart.
@@ -702,7 +701,6 @@ mod tests {
                 "                                     at least 500 ticks │",
                 "                      └┬─────┬─────┬─────┬─────┬─────┬──────",
                 "tick                   0     500   1000  1500  2000  2500",
-                "level: differs ticks 1200–1202",
                 "",
                 "A",
                 "level    accepted 900 ┤",

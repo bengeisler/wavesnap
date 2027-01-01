@@ -484,7 +484,7 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
         signals,
         ..Visible::default()
     };
-    for note in part.into_iter().chain(picture.notes(Some(&visible))) {
+    for note in part.into_iter().chain(picture.notes(&visible, false)) {
         y = wrapped(&mut body, MARGIN, y, width, 4.0, &note);
     }
     y = close_up::draw(&mut body, &close_ups, &labels, y, width);
@@ -703,7 +703,15 @@ fn areas_drawn(
 /// The texts of log entries with their numbers. Returns the y below them.
 fn write_log(body: &mut String, picture: &Picture, mut y: f64, width: f64) -> f64 {
     let (labels, sides) = (picture.log_labels(), &picture.sides);
-    for (entry, number) in picture.log.iter().zip(1..) {
+    for line in log::listed(&picture.log, &labels, sides, false) {
+        let (entry, number) = match line {
+            log::Listed::Entry(i) => (&picture.log[i], i + 1),
+            log::Listed::Others(what) => {
+                y += FONT + 6.0;
+                text(body, MARGIN + 24.0, y, "muted", &format!("⋯ {what}"));
+                continue;
+            }
+        };
         let class = match entry.mark() {
             Mark::Gone => "gone",
             Mark::New => "fresh",

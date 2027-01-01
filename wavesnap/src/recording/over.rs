@@ -2100,7 +2100,7 @@ mod tests {
                 let picture = document_diff(&old, &new, &d, &view).text;
                 prop_assert!(!interactive(Some(&old), &new, &view).is_empty());
                 if !d.is_empty() {
-                    let signs = ["differs", "point", "end", " → ", "\n- ", "\n+ "];
+                    let signs = ["differs", "point", "end", " → ", "\n- ", "\n+ ", "━"];
                     prop_assert!(signs.iter().any(|sign| text.contains(sign)), "{}", text);
                     prop_assert!(!picture.is_empty());
                 }

@@ -11,6 +11,7 @@ mod lanes;
 mod markers;
 mod states;
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -19,7 +20,7 @@ use states::Band;
 
 use super::difference::Differences;
 use super::layout::{Axis, Column, Piece};
-use super::log::Entry;
+use super::log::{Entry, Listed, listed};
 use super::markers::{Marker, Tone};
 use super::names::Columns;
 use super::plot::{
@@ -27,6 +28,7 @@ use super::plot::{
     start_of, starts_sample, ticks_of, truncate,
 };
 use super::sides::Sides;
+use super::summary::Visible;
 use super::svg::{CHAR, Label, MOST_COLUMNS, time_labels};
 use super::traffic::Lane;
 use super::{Drawing, TermOptions};
@@ -476,7 +478,7 @@ fn empty(picture: &Picture, opts: &TermOptions) -> Drawing {
         axis: Vec::new(),
         close_ups: Vec::new(),
         notes: (log_notes(picture, opts, false).into_iter())
-            .chain(picture.notes(None))
+            .chain(picture.notes(&Visible::default(), true))
             .collect(),
         plot_x: 0,
         columns: Vec::new(),
@@ -527,6 +529,10 @@ pub(super) fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
 
     let close_ups = close_ups(picture, &frame, &axis, opts);
     let (mut rows, signals) = all_tracks(picture, &y_axes, &frame, &close_ups);
+    let visible = Visible {
+        signals: visible(picture, &y_axes, &frame, &axis.shown(), &close_ups),
+        ..Visible::default()
+    };
     let mut above = Vec::new();
     for marker in picture.markers.iter().filter(|m| m.track.is_none()) {
         for (i, run) in marker.runs.iter().enumerate() {
@@ -561,7 +567,7 @@ pub(super) fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
     let notes = window_note(&axis, &picture.spans, &picture.time_labels())
         .into_iter()
         .chain(log_notes(picture, opts, true))
-        .chain(picture.notes(None))
+        .chain(picture.notes(&visible, true))
         .collect();
     Drawing {
         title: picture.title.clone(),
@@ -835,19 +841,75 @@ struct CloseUp {
     span: Range<Tick>,
 }
 
+/// Whether a stretch isn't shown, or starts and ends in the same cell.
+fn is_narrow(frame: &Frame, shown: &Range<Tick>, span: &Range<Tick>) -> bool {
+    let is_outside = span.start < shown.start || span.end > shown.end;
+    is_outside || frame.is_overview() && frame.cell_at(span.start) == frame.cell_at(span.end)
+}
+
+/// The signals that need no line below the plots, as one can see all of their differences: in the plots, or if there is only one,
+/// in a close-up.
+fn visible<'a>(
+    picture: &'a Picture,
+    y_axes: &[Vec<TermAxis>],
+    frame: &Frame,
+    shown: &Range<Tick>,
+    close_ups: &[CloseUp],
+) -> HashSet<&'a str> {
+    let mut signals = HashSet::new();
+    for (i, (track, axes)) in picture.tracks.iter().zip(y_axes).enumerate() {
+        let is_close_up = |fails: &[Range<Tick>]| {
+            let own = close_ups.iter().find(|close_up| close_up.track == i);
+            own.is_some_and(|close_up| fails.len() == 1 && fails[0] == close_up.span)
+        };
+        for signal in track.signals() {
+            let Some((old, new, fails)) = signal.changed.filter(|(.., fails)| !fails.is_empty())
+            else {
+                continue;
+            };
+            let is_wide = is_close_up(fails) || !fails.iter().any(|s| is_narrow(frame, shown, s));
+            if is_wide
+                && axes
+                    .last()
+                    .is_some_and(|axis| are_far_apart(frame, axis, old, new, fails))
+            {
+                signals.insert(signal.path.as_str());
+            }
+        }
+    }
+    signals
+}
+
+/// Whether two curves are at least two dots apart somewhere in each place where they differ, or only one of them is there.
+fn are_far_apart(
+    frame: &Frame,
+    axis: &TermAxis,
+    old: Side,
+    new: Side,
+    fails: &[Range<Tick>],
+) -> bool {
+    if old.category() != new.category() || old.category().has_states() {
+        return true;
+    }
+    let row = |side: Side, column: &Column| axis.dot_row_of(side, side.value(column)?);
+    let is_far = |column: &Column| match (row(old, column), row(new, column)) {
+        (Some(a), Some(b)) => a.abs_diff(b) >= 2,
+        (a, b) => a.is_some() != b.is_some(),
+    };
+    let differs = |column: &Column| column_in(column, fails);
+    let places = frame.columns.chunk_by(|a, b| differs(a) == differs(b));
+    places
+        .filter(|place| differs(&place[0]))
+        .all(|place| place.iter().any(is_far))
+}
+
 /// The first such place of each signal, in the order of time.
 fn close_ups(picture: &Picture, frame: &Frame, axis: &Axis, opts: &TermOptions) -> Vec<CloseUp> {
     if !opts.close_ups || opts.range.is_some() || picture.is_dense() {
         return Vec::new();
     }
     let shown = axis.shown();
-    let is_hidden = |span: &&Range<Tick>| {
-        if span.start < shown.start || span.end > shown.end {
-            return true;
-        }
-        // It starts and ends in the same cell.
-        frame.is_overview() && frame.cell_at(span.start) == frame.cell_at(span.end)
-    };
+    let is_hidden = |span: &&Range<Tick>| is_narrow(frame, &shown, span);
     let mut hidden: Vec<(usize, Range<Tick>)> = (picture.tracks.iter().enumerate())
         .filter_map(|(i, track)| Some((i, track.fails().iter().find(is_hidden)?.clone())))
         .collect();
@@ -942,9 +1004,14 @@ fn log_lines(frame: &Frame, log: &[Entry]) -> Vec<Line> {
 fn log_notes(picture: &Picture, opts: &TermOptions, with_numbers: bool) -> Vec<String> {
     let labels = picture.log_labels();
     let width = picture.log.len().to_string().len();
-    (picture.log.iter().zip(1..))
-        .map(|(entry, number)| {
-            let text = entry.terminal(&labels, opts);
+    let gap = if opts.ascii { ":" } else { "⋯" };
+    (listed(&picture.log, &labels, &picture.sides, opts.context).into_iter())
+        .map(|line| {
+            let i = match line {
+                Listed::Entry(i) => i,
+                Listed::Others(what) => return format!("{gap:>width$}  {what}"),
+            };
+            let (text, number) = (picture.log[i].terminal(&labels, opts), i + 1);
             if with_numbers {
                 format!("{number:>width$}  {text}")
             } else {
@@ -1786,6 +1853,37 @@ mod tests {
         insta::assert_snapshot!(diff(&old, &new, &compute_diff(&old, &new), &opts(60)));
     }
 
+    /// A line below says what one can't see.
+    #[test]
+    fn what_cannot_be_seen_has_a_line() {
+        let record = |by: f64, places: &[u64]| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let (x, busy) = (rec.real("x", 1), rec.bool("busy"));
+            for t in 0..2000 {
+                rec.tick(t);
+                rec.set(busy, t % 2 == 0);
+                let is_there = places
+                    .iter()
+                    .any(|place| (*place..place + 400).contains(&t));
+                // Twice as high, so that the axis is the same.
+                let base = if t < 20 { 200.0 } else { 100.0 };
+                rec.set(x, if is_there { base + by } else { base });
+            }
+            rec.finish()
+        };
+        let notes = |by, places: &[u64]| {
+            let (old, new) = (record(0.0, &[]), record(by, places));
+            let text = diff(&old, &new, &compute_diff(&old, &new), &opts(80));
+            let lines = text.lines().filter(|line| line.starts_with("x: "));
+            lines.map(str::to_owned).collect::<Vec<_>>()
+        };
+        assert_eq!(notes(80.0, &[300, 1200]), [""; 0]);
+        assert_eq!(
+            notes(0.1, &[300]),
+            ["x: differs ticks 300–699 (by at most 0.1)"]
+        );
+    }
+
     #[test]
     fn busy_diff_is_an_overview() {
         // A clock that is one tick late from tick 200 on, plus a glitch at 300: changes on
@@ -1951,8 +2049,7 @@ mod tests {
         );
         let axis = TermAxis::new(YAxis::new(&[side]), 4, '…');
         assert_eq!(axis.rows, 8);
-        let positions: std::collections::HashSet<usize> =
-            (0..20).map(|i| axis.dot_row(f64::from(i))).collect();
+        let positions: HashSet<usize> = (0..20).map(|i| axis.dot_row(f64::from(i))).collect();
         assert_eq!(positions.len(), 20, "every level has its own dot row");
     }
 

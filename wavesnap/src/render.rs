@@ -49,8 +49,10 @@
 //!                           ━━━━
 //!                    └┬───┬───┬───┬───┬───┬───
 //! tick                0   2   4   6   8   10
-//! pump.on: differs ticks 3–4
 //! ```
+//!
+//! The bar `━` marks where the test fails. If you can't see a difference in the curves, as it is too small or too short, a line
+//! below names the signal, the times, and by how much it differs.
 //!
 //! With colors, and in images, both are in the same plot: what was accepted is red, what is new is green, and what is the
 //! same is gray. The background is colored where the test fails. A blue band is the
@@ -395,9 +397,6 @@ pub fn terminal(recording: &Recording, view: &View, opts: &TermOptions) -> Strin
 ///     "                               ━━━━",
 ///     "                        └┬───┬───┬───┬───┬───┬───",
 ///     "tick                     0   2   4   6   8   10",
-///     "pump.on: differs ticks 3–4",
-///     "pump.level: differs ticks 4–8",
-///     "pump.state: differs ticks 3–4",
 /// ]);
 /// ```
 #[must_use]

@@ -1070,15 +1070,15 @@ impl<'a> Picture<'a> {
         not_in_picture(d.new, d.diff, &paths)
     }
 
-    /// The lines below the drawing. Those about differences are left out if they are `visible` in it, as
-    /// are those within a tolerance; without it, all have a line.
-    pub(super) fn notes(&self, visible: Option<&Visible>) -> Vec<String> {
+    /// The lines below the drawing. Those about differences are left out if they are `visible` in it. Signals that differ within
+    /// their tolerance aren't drawn if they are `hidden_within`, so they have a line.
+    pub(super) fn notes(&self, visible: &Visible, hidden_within: bool) -> Vec<String> {
         let mut notes: Vec<String> = self.more_log.iter().cloned().collect();
         if let Some(d) = &self.differences {
             let all = Visible {
                 elsewhere: self.elsewhere(),
                 messages_elsewhere: (0..d.diff.messages.len()).collect(),
-                ..visible.cloned().unwrap_or_default()
+                ..visible.clone()
             };
             notes.extend(summary(
                 d.old,
@@ -1088,7 +1088,7 @@ impl<'a> Picture<'a> {
                 &self.log_labels(),
                 &self.sides,
             ));
-            if visible.is_none() {
+            if hidden_within {
                 notes.extend(d.within.iter().cloned());
             }
         }

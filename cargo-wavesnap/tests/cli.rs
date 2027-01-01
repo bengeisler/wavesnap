@@ -185,9 +185,9 @@ fn from_failing_to_accepted() {
 
     let (passed, text) = run(5);
     assert!(!passed, "{text}");
-    assert!(text.contains("pump.on: differs ticks 3–4"), "{text}");
+    assert!(text.contains(" ━━"), "{text}");
     let (_, text) = wavesnap(&dir.0, &["review", "--plain"]);
-    assert!(text.contains("pump.on: differs ticks 3–4"), "{text}");
+    assert!(text.contains(" ━━"), "{text}");
     assert!(run(3).0, "nothing accepted yet");
     assert!(!run(5).0);
     wavesnap(&dir.0, &["accept"]);
@@ -237,10 +237,7 @@ fn two_recordings() {
         out.contains("one 1.0") || out.contains("level one"),
         "{out}"
     );
-    assert!(
-        out.contains("level: differs ticks 0–5 (by at most 1.0)"),
-        "{out}"
-    );
+    assert!(out.contains("━━━━"), "{out}");
     let (_, out) = wavesnap(&dir.0, &["report"]);
     assert!(out.ends_with("(1 pending)\n"), "{out}");
     let page = fs::read_to_string(dir.0.join("target/wavesnap/report.html")).unwrap();

@@ -48,7 +48,6 @@ pub use agree::{assert_agree, draw_pair};
 ///                                 ━━━━━━━━
 ///                    └┬───┬───┬───┬───┬───┬───┬───┬───
 /// tick                0   1   2   3   4   5   6   7
-/// pump.on: differs ticks 3–4
 ///
 /// review with `cargo wavesnap review`, or accept all by rerunning with WAVESNAP_UPDATE=always
 /// ```

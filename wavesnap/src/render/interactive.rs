@@ -336,7 +336,7 @@ fn curves(picture: &Picture, view: &View, elsewhere: Option<String>) -> String {
             .or(of(false))
             .is_some_and(|path| visible.signals.contains(path))
     };
-    let mut notes = picture.notes(Some(&visible));
+    let mut notes = picture.notes(&visible, false);
     notes.retain(|note| !says_so(note));
     head(
         picture.title.as_deref(),

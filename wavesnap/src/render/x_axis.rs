@@ -295,7 +295,6 @@ mod tests {
 
         let new = recording(&[(1.0, 0), (2.5, 8), (5.0, 7), (10.0, 2)]);
         let text = terminal_diff(&w, &new, &diff(&w, &new), &View::of(Over), &plain);
-        assert!(text.contains("y: differs 5–10 Hz"), "{text}");
         assert!(text.contains("end: 20 Hz → 10 Hz"), "{text}");
         // The accepted recording goes on.
         let axis = text
