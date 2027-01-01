@@ -41,8 +41,16 @@
 //!
 //! # Comparing
 //!
-//! Two recordings are the same if all values are the same at each tick. If something happens one tick later, they differ.
-//! [`diff()`] lists all rules. You can loosen them in three ways:
+//! A comparison has two recordings. The expected one says what is right, and the actual one is checked. Where the expected one
+//! comes from depends on the test:
+//!
+//! | The expected recording | Function |
+//! |---|---|
+//! | comes from an earlier run of the same test, and a person has accepted it | [`assert_snapshot`] |
+//! | is a second one that the test makes, such as the measurement of a machine that is compared with its simulation | [`assert_agree`] |
+//!
+//! Both follow the same rules. Two recordings are the same if all values are the same at each tick. If something happens one
+//! tick later, they differ. [`diff()`] lists all rules. You can loosen them in three ways:
 //!
 //! - **With a [tolerance](Recorder::tolerance)**, a number may differ a little. This is for measured and calculated values. It
 //!   can also be a [percentage](Recorder::tolerance_percent) of the value.
@@ -51,11 +59,9 @@
 //! - **Over another signal than the time.** A press has to have the right force at the right position, no matter when it gets
 //!   there. [`Recorder::over`] compares where a signal has the same value, instead of at the same tick.
 //!
-//! What a recording is compared with depends on the test. Usually, it is an accepted one, which the next two sections are
-//! about. But a test can also compare two recordings with each other, such as the measurement of a machine and its
-//! simulation: [`assert_agree`].
-//!
 //! # Accepting
+//!
+//! This is only for [`assert_snapshot`]. If the test has both recordings, there is nothing to accept.
 //!
 //! The first recording can't be compared with anything, so a person has to look at it and accept it. It is then stored as a
 //! text file next to the test. [`assert_snapshot`] compares each new recording with this file, and fails the test if they
@@ -161,6 +167,8 @@
 //!   can do
 //! - [A press, a cam and a Bode plot](https://github.com/bengeisler/wavesnap/tree/main/examples/over), which are compared over
 //!   a position, an angle and a frequency
+//! - [A motor and its simulation](https://github.com/bengeisler/wavesnap/tree/main/examples/simulation), which compares a
+//!   measurement from a CSV or JSON Lines file with a simulation
 //!
 //! # Work on wavesnap itself
 //!

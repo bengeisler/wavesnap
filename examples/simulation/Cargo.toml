@@ -1,0 +1,20 @@
+[package]
+name = "simulation"
+version = "0.0.0"
+description = "A test that compares the measurement of a drive with its simulation"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+
+[dev-dependencies]
+csv = "1.4"
+serde_json.workspace = true
+wavesnap = { path = "../../wavesnap" }
+
+[lints]
+workspace = true

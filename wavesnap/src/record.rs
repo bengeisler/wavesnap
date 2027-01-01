@@ -1190,6 +1190,12 @@ impl Recorder {
     /// The time before the trigger isn't compared. So choose what sets everything off, such as a command or a setpoint. If you
     /// choose the reaction to it, such as the speed of the motor, nobody notices when this reaction comes later.
     ///
+    /// # In a measurement
+    ///
+    /// Use a limit on a ramp, such as `Edge::above("setpoint", 150)`, and not the moment when the ramp begins. This moment is
+    /// somewhere between two time stamps, and nobody knows where. But wavesnap can calculate when the ramp was at the limit. The
+    /// [example with a simulation](https://github.com/bengeisler/wavesnap/tree/main/examples/simulation) explains it in detail.
+    ///
     /// When the recording is finished, the test panics if the trigger never occurs.
     pub fn trigger(&mut self, edge: Edge) -> Trigger<'_> {
         let start = self.trigger.insert(Start {
@@ -1254,7 +1260,9 @@ impl Recorder {
     /// names and units.
     ///
     /// The rows can come from anything that is an iterator. So any crate that reads your format will do, such as `csv` or
-    /// `serde_json`. This example takes a file apart itself:
+    /// `serde_json`. You can copy both from the
+    /// [example with a measurement](https://github.com/bengeisler/wavesnap/tree/main/examples/simulation#read-the-measurement).
+    /// This one takes a file apart itself:
     ///
     /// ```
     /// use std::time::Duration;

@@ -59,6 +59,16 @@ recording in red and the new one in green:
 
 ![](wavesnap/src/snapshots/diff__boiler.svg)
 
+## Two systems instead of one
+
+A test can also make two recordings and compare them with each other: a machine and its simulation, or an old and a new controller.
+Then nobody has to accept anything, and the picture shows where the two don't agree. Here, the simulation of a tank runs empty too
+slowly:
+
+![](wavesnap/src/snapshots/diff__tank.svg)
+
+The [example with a motor](examples/simulation) explains how this works, from a CSV file with a measurement to the picture.
+
 ## Get started
 
 ```sh
@@ -93,6 +103,7 @@ Recordings that wait for a review don't belong into the repository. Add this to 
 | [Concepts and API](https://docs.rs/wavesnap) | from a signal to a review, step by step |
 | [Servo axis](examples/servo) | everything that wavesnap can do, with the tests of one machine |
 | [Press, cam and Bode plot](examples/over) | comparing over a position, an angle or a frequency instead of over time |
+| [Motor and its simulation](examples/simulation) | comparing two recordings with each other, such as a measurement from a CSV file and a simulation |
 | [Small examples](https://docs.rs/wavesnap/latest/wavesnap/examples/) | timers, a PID controller, SPI and others, on one page each |
 | [`cargo-wavesnap`](cargo-wavesnap) | all commands, and how to review a branch |
 | [Design](docs/design.md) | how wavesnap works inside, and why |
