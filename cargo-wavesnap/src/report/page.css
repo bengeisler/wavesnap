@@ -10,6 +10,7 @@
   --old: #c62f30;
   --new: #0b7a1e;
   --moved: #b35900;
+  --blue: #2370cd;
   --del: #ffebe9;
   --add: #e2f8e7;
   --place: #ddf4ff;
@@ -30,6 +31,7 @@
     --old: #f07f80;
     --new: #3fbf52;
     --moved: #f0a050;
+    --blue: #519ced;
     --del: #3a1d20;
     --add: #14301c;
     --place: #13233a;
@@ -232,8 +234,38 @@ section.as-data > :is(.body, .terms, .line, .error) { display: none; }
 /* While one scrolls through a table, its headings stay below the head of the snapshot, and the value of a tall cell below them.
    Not if it is too wide: then it scrolls on its own. */
 .still [rowspan] { vertical-align: top; }
-.still:not(.wide) th { position: sticky; top: calc(var(--top) + 40px); z-index: 1; background: var(--bg); }
+.still:not(.wide) th { position: sticky; top: calc(var(--top) + 40px); z-index: 2; background: var(--bg); }
 .still:not(.wide) .stays { position: sticky; top: calc(var(--top) + 40px + 30px); }
+/* Brackets and markers next to the rows. */
+.still table:has(.beside) { position: relative; isolation: isolate; border: 0; }
+.still table:has(.beside) tr:last-child td:not(.beside) { border-bottom: 1px solid var(--marked); }
+.still tr:is(*, .fold) > .beside { padding: 0 0 0 14px; border: 0; background: var(--bg); box-shadow: none; vertical-align: middle; }
+.still .beside:not(.gone, .fresh) { color: var(--fg); }
+.still .beside.gone { color: var(--old); }
+.still .beside.fresh { color: var(--new); }
+.still tr:not(.gone) > .beside.gone { opacity: var(--is-old); }
+.still tr:not(.fresh) > .beside.fresh { opacity: var(--is-new); }
+.still .beside div { position: relative; z-index: 1; width: max-content; margin-left: 20px; background: var(--bg); }
+.still:not(.wide) .beside div { position: sticky; top: calc(var(--top) + 40px + 34px); bottom: 8px; }
+.still .beside b { margin-right: 4px; padding: 2px 6px; border-radius: 3px; font-weight: 400; background: color-mix(in srgb, var(--blue) 10%, transparent); }
+.still .beside.gone b { background: var(--del); }
+.still .beside.fresh b { background: var(--add); }
+.still .ruler { position: relative; }
+.still .ruler i { position: absolute; left: 14px; top: 4px; bottom: 4px; width: 8px; border: 1.5px solid; border-left: 0; }
+.still .starts-within i { top: 12px; }
+.still .ends-within i { bottom: 12px; }
+.still .starts-within.ends-within[rowspan="1"] i { top: 8px; bottom: 8px; }
+.still .open-start i { border-top: 0; }
+.still .open-end i { border-bottom: 0; }
+.still .ruler i::after { position: absolute; right: -5px; font: 10px/10px sans-serif; }
+.still .open-start i::after { content: "▲"; top: -4px; }
+.still .open-end i::after { content: "▼"; bottom: -4px; }
+.still tr:is(*, .fold) > .marker { padding-top: 3px; vertical-align: top; }
+.still .marker i { position: absolute; left: 0; width: 100%; margin-top: -4px; border-top: 1.5px solid var(--blue); }
+.still .marker.starts-within i { display: none; }
+.still .marker div { margin-left: 0; }
+.still .marker div::before { content: "◂ "; color: var(--blue); }
+.still .marker:not(.gone, .fresh) b { padding: 0; background: none; }
 /* What was logged in a row. */
 .still .log div { width: max-content; margin-left: -4px; padding: 0 4px; border-radius: 3px; }
 .still .log .gone { color: var(--old); background: var(--del); opacity: var(--is-old); }

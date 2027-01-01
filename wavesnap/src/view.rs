@@ -725,14 +725,7 @@ impl Representation for Plot {
                 row.curve(reference).interpolation(*interpolation);
             }
         }
-        for annotation in &self.annotations {
-            match &annotation.kind {
-                AnnotationKind::Marker(at) => row.marker(&annotation.label, at.clone()),
-                AnnotationKind::Ruler(from, to) => {
-                    row.ruler(&annotation.label, from.clone(), to.clone());
-                }
-            }
-        }
+        row.annotations(&self.annotations);
     }
 
     fn check(&self, recording: &Recording) -> Result<(), String> {
@@ -961,8 +954,8 @@ mod tests {
             no_text("curve")
         );
         assert_eq!(
-            text(|row| row.ruler("r", Edge::rise("pump.on"), Edge::fall("pump.on"))),
-            no_text("ruler")
+            text(|row| row.ruler("r", Edge::rise("pump.on"), Edge::fall("state"))).unwrap_err(),
+            "`r`: rise and fall need a bool signal, `state` is enum"
         );
         assert_eq!(
             drawing(|row| {
@@ -978,6 +971,7 @@ mod tests {
                 row.value("state");
                 row.bar("pump.level", 0.0, 1.0);
                 row.note("remark", "fine");
+                row.ruler("r", Edge::rise("pump.on"), Edge::fall("pump.on"));
             }),
             Ok(())
         );

@@ -1,8 +1,10 @@
 //! [`Table`]: a representation with a row per change.
 
+use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::recording::Recording;
 use crate::representation::{Cut, Representation, Row, Section};
-use crate::view::check_names;
+use crate::time::Tick;
+use crate::view::{check_names, one_line};
 
 /// Draws signals as a table, with a new row whenever one of them changes. It suits step sequences, state machines and
 /// timers, where you care about the order of things and how long each one takes.
@@ -45,6 +47,7 @@ use crate::view::check_names;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table {
     signals: Vec<Box<str>>,
+    annotations: Vec<Annotation>,
 }
 
 impl Table {
@@ -53,7 +56,66 @@ impl Table {
     pub fn of<S: AsRef<str>>(signals: impl IntoIterator<Item = S>) -> Self {
         Self {
             signals: signals.into_iter().map(|s| s.as_ref().into()).collect(),
+            annotations: Vec::new(),
         }
+    }
+
+    /// Measures the time from `from` to the next `to`, each time that it happens. A bracket covers the rows that it takes:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__table_ruler.md"))]
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use wavesnap::{Edge, Recorder, Table, Timebase, View, assert_snapshot};
+    ///
+    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(100)));
+    /// let step = rec.enumeration("step", ["Idle", "Fill", "Heat", "Drain"]);
+    /// for t in 0..120 {
+    ///     rec.tick(t);
+    ///     rec.set(step, match t {
+    ///         0..20 => "Idle",
+    ///         20..50 => "Fill",
+    ///         50..90 => "Heat",
+    ///         _ => "Drain",
+    ///     });
+    /// }
+    ///
+    /// let table = Table::of(["step"])
+    ///     .ruler("ready to drain", Edge::becomes("step", "Fill"), Edge::becomes("step", "Drain"))
+    ///     .marker("the valve opens", Edge::becomes("step", "Drain"));
+    /// assert_snapshot("table_ruler", &rec.finish(), &View::of(table));
+    /// ```
+    ///
+    /// The signals don't need a column. If something happens in the middle of a row, the bracket starts or ends there, and the
+    /// time next to it is still exact. If it happens several times within one row, the bracket says how often, such as `12× 20 ms`.
+    ///
+    /// Otherwise, it works as in a [plot](crate::Plot::ruler).
+    ///
+    /// # Panics
+    /// If `label` contains a line break or another control character.
+    #[must_use]
+    #[track_caller]
+    pub fn ruler(mut self, label: &str, from: Edge, to: Edge) -> Self {
+        self.annotations.push(Annotation {
+            label: one_line("label", label),
+            kind: AnnotationKind::Ruler(from, to),
+        });
+        self
+    }
+
+    /// Marks each time that `at` happens, and says what it means: next to the row that starts there, or in which it happens. See
+    /// the example of [`ruler`](Self::ruler).
+    ///
+    /// # Panics
+    /// If `label` contains a line break or another control character.
+    #[must_use]
+    #[track_caller]
+    pub fn marker(mut self, label: &str, at: Edge) -> Self {
+        self.annotations.push(Annotation {
+            label: one_line("label", label),
+            kind: AnnotationKind::Marker(at),
+        });
+        self
     }
 }
 
@@ -102,6 +164,10 @@ impl Representation for Table {
         }
         if !section.recording().log().is_empty() {
             row.log_entries();
+        }
+        // They belong to the whole table.
+        if section.start() == Tick(0) {
+            row.annotations(&self.annotations);
         }
     }
 

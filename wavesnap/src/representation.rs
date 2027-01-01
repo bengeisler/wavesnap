@@ -427,7 +427,8 @@ impl Row {
         self.blocks.push(Block::Participants(names));
     }
 
-    /// A marker, as in [`Plot::marker`](crate::Plot::marker).
+    /// A marker next to curves, as in [`Plot::marker`](crate::Plot::marker), or next to the rows of a table, as in
+    /// [`Table::marker`](crate::Table::marker). One row is enough to name it, as it belongs to the whole picture.
     ///
     /// # Panics
     /// If `label` contains a line break or other control character.
@@ -436,13 +437,19 @@ impl Row {
         self.annotate(label, AnnotationKind::Marker(at));
     }
 
-    /// A ruler, as in [`Plot::ruler`](crate::Plot::ruler).
+    /// A ruler next to curves, as in [`Plot::ruler`](crate::Plot::ruler), or next to the rows of a table, as in
+    /// [`Table::ruler`](crate::Table::ruler). One row is enough to name it, as it belongs to the whole picture.
     ///
     /// # Panics
     /// If `label` contains a line break or other control character.
     #[track_caller]
     pub fn ruler(&mut self, label: &str, from: Edge, to: Edge) {
         self.annotate(label, AnnotationKind::Ruler(from, to));
+    }
+
+    pub(crate) fn annotations(&mut self, all: &[Annotation]) {
+        let blocks = all.iter().cloned().map(Block::Annotation);
+        self.blocks.extend(blocks);
     }
 
     #[track_caller]
@@ -627,12 +634,14 @@ pub(crate) fn check(
     let has_curves = (rows.iter().flat_map(|row| &row.blocks)).any(|b| !b.is_diagram());
     for block in rows.iter().flat_map(|row| &row.blocks) {
         let (name, place) = block.describe();
-        if output == Output::Table && place != Place::Cell {
+        // Markers and rulers can also stand next to the rows of a table.
+        let fits_table = place == Place::Cell || matches!(block, Block::Annotation(_));
+        if output == Output::Table && !fits_table {
             return Err(format!(
                 "a {name} needs `Output::Drawing`, this representation is a text"
             ));
         }
-        if has_curves && place != Place::Curves {
+        if output == Output::Drawing && has_curves && place != Place::Curves {
             return Err(format!("a {name} can't be combined with curves"));
         }
         match block {

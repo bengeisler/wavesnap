@@ -200,7 +200,7 @@ show what it lacks.
 The terminal, the images and the web page all show the same. They get it from one place, called `Picture`, which
 says what there is to draw. `term` and `svg` draw it, and `interactive` hands it to the web page as data. `layout` decides
 about the time axis, `markers` about rulers, `traffic` about very many messages, and `table` and `diagram` about everything with
-rows.
+rows. `beside` is about the rulers and markers next to a table.
 
 **States are boxes with their names.** A curve would suggest that one state is higher than another. A name is never
 cut off without saying so: if there isn't enough room, it is next to its box. If there are too many short states, they are
@@ -210,8 +210,9 @@ drawn a second time below, but larger.
 so you always know which one the plot is about.
 
 **Markers and rulers belong to an event, not to a time.** So they are always in the right place, even if the recording changes.
-A ruler has its time in it. There once was a summary for all of them, such as `2× 800 to 2500 ms`, but it didn't say which one
-took how long.
+A ruler has its time in it. In a table, its bracket covers the rows that it measures. Plots once had a summary for all
+times of a ruler, such as `2× 800 to 2500 ms`, but it didn't say which one took how long. Only a table still has one, if
+they all are within the same row.
 
 **Log entries are numbered lines through all plots**, and their texts are below. So you can see what the signals did at that
 time, and it also works with many entries.

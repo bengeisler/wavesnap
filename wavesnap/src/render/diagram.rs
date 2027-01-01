@@ -347,9 +347,13 @@ fn widen(gaps: &mut [usize], needed: usize) {
 }
 
 /// One line of characters with colors.
-struct Canvas(Vec<(char, &'static str)>);
+pub(super) struct Canvas(Vec<(char, &'static str)>);
 
 impl Canvas {
+    pub(super) fn empty() -> Self {
+        Self(Vec::new())
+    }
+
     fn new(layout: &Layout, lane: char) -> Self {
         let mut cells = vec![(' ', ""); layout.width];
         for &x in &layout.lanes {
@@ -358,7 +362,7 @@ impl Canvas {
         Self(cells)
     }
 
-    fn put(&mut self, x: usize, text: &str, code: &'static str) {
+    pub(super) fn put(&mut self, x: usize, text: &str, code: &'static str) {
         for (i, c) in text.chars().enumerate() {
             if x + i >= self.0.len() {
                 self.0.resize(x + i + 1, (' ', ""));
@@ -367,7 +371,7 @@ impl Canvas {
         }
     }
 
-    fn finish(self, color: bool) -> String {
+    pub(super) fn finish(self, color: bool) -> String {
         let end = self
             .0
             .iter()
@@ -586,7 +590,7 @@ pub(super) fn brackets(
     };
     let (between, around) = terminal_span(opts.ascii);
     let starts = levels(spans, between, around);
-    let mut canvases: Vec<Canvas> = (0..count).map(|_| Canvas(Vec::new())).collect();
+    let mut canvases: Vec<Canvas> = (0..count).map(|_| Canvas::empty()).collect();
     let shown: Vec<(&Span, usize, usize)> = (spans.iter())
         .filter_map(|span| Some((span, lines[span.rows[0]]?, lines[span.rows[1]]?)))
         .collect();

@@ -186,8 +186,14 @@ fn sequence() {
         s.debug("state", axis.drive.state);
         s.field("brake_opens", axis.drive.brake_opens);
     });
-    let view = View::of(Table::of(["step", "state", "brake_opens"]));
-    assert_snapshot("sequence", &recording, &view);
+    let table = Table::of(["step", "state", "brake_opens"])
+        .ruler(
+            "homing",
+            Edge::becomes("step", "FindSwitch"),
+            Edge::becomes("step", "Move"),
+        )
+        .marker("the axis is at zero", Edge::becomes("step", "Move"));
+    assert_snapshot("sequence", &recording, &View::of(table));
 }
 
 /// A row for each step, with its position.

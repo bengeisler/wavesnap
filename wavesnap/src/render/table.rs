@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 use std::rc::Rc;
 
+use super::beside::{self, Allowed, Beside, Found};
 use super::diagram::{self, Arrow, Item, Layout, Tone, brackets};
 use super::names::{Columns, Names};
 use super::plot::{TimeLabels, last_lines, left_out, one_line, same_type, value_text};
@@ -17,6 +18,7 @@ use super::way::{self, Way, ends};
 use super::x_axis::XAxis;
 use super::{Drawing, TermOptions};
 use crate::align::{Pair, align};
+use crate::annotation::{Annotation, AnnotationKind};
 use crate::diff::{Diff, LogDiff, MessageDiff, Near, field_tolerance, same_value};
 use crate::recording::Recording;
 use crate::recording::over::Reach;
@@ -276,6 +278,8 @@ pub(super) struct Side<'a> {
     participants: Vec<Box<str>>,
     /// From one message to another, see [`Block::Span`].
     spans: Vec<(Box<str>, SpanEnds)>,
+    /// The markers and rulers, each once.
+    annotations: Vec<Annotation>,
 }
 
 /// A row of a representation. If it shows several messages, there is one for each.
@@ -352,6 +356,7 @@ impl<'a> Side<'a> {
         let is_drawing = view.output() == Output::Drawing;
         let mut participants = Vec::new();
         let mut spans = Vec::new();
+        let mut annotations = Vec::new();
         let mut rows: Vec<SideRow> = Vec::new();
         for laid in laid {
             let mut events = Vec::new();
@@ -366,6 +371,11 @@ impl<'a> Side<'a> {
                     Block::LogEntries if is_drawing => {}
                     Block::Explanation(i, text) => explanations.push((i, text)),
                     Block::Span(label, ends) => spans.push((label, ends)),
+                    Block::Annotation(annotation) => {
+                        if !annotations.contains(&annotation) {
+                            annotations.push(annotation);
+                        }
+                    }
                     Block::Participants(names) => {
                         for name in names {
                             if !participants.contains(&name) {
@@ -421,26 +431,7 @@ impl<'a> Side<'a> {
                 }
             }
         }
-        // The end has the time columns of the other rows. Without any, it can't be shown.
-        let is_time = |b: &&Block| matches!(b, Block::Start | Block::After | Block::Duration);
-        let mut times: Vec<Block> = Vec::new();
-        for block in rows.iter().flat_map(|row| &row.blocks).filter(is_time) {
-            if !times.iter().any(|b| Column::of(b) == Column::of(block)) {
-                times.push(block.clone());
-            }
-        }
-        if let Some(last) = rows.last().filter(|_| !times.is_empty()) {
-            rows.push(SideRow {
-                ticks: w.end()..w.end(),
-                after: Some(w.end().0.saturating_sub(last.ticks.start.0)),
-                key: "(end)".to_owned(),
-                blocks: times,
-                message: None,
-                log: None,
-                left_out: 0,
-                is_end: true,
-            });
-        }
+        rows.extend(end_row(w, &rows));
         Side {
             w,
             view,
@@ -452,7 +443,14 @@ impl<'a> Side<'a> {
             rows,
             participants,
             spans,
+            annotations,
         }
+    }
+
+    /// Where the markers and rulers are.
+    fn found(&self) -> Vec<Found> {
+        let starts: Vec<Tick> = self.own_rows().map(|row| row.ticks.start).collect();
+        beside::find(&self.annotations, self.w, &starts)
     }
 
     /// The rulers whose messages have rows. `line_of`: the line of a row.
@@ -537,6 +535,7 @@ impl<'a> Side<'a> {
             // Only those with a message here.
             participants: Vec::new(),
             spans: self.spans.clone(),
+            annotations: Vec::new(),
             ..*self
         }
     }
@@ -833,6 +832,28 @@ impl<'a> Side<'a> {
     }
 }
 
+/// The end of the recording. It has the time columns of the other rows; without any, it can't be shown.
+fn end_row<'a>(w: &Recording, rows: &[SideRow<'a>]) -> Option<SideRow<'a>> {
+    let is_time = |b: &&Block| matches!(b, Block::Start | Block::After | Block::Duration);
+    let mut times: Vec<Block> = Vec::new();
+    for block in rows.iter().flat_map(|row| &row.blocks).filter(is_time) {
+        if !times.iter().any(|b| Column::of(b) == Column::of(block)) {
+            times.push(block.clone());
+        }
+    }
+    let last = rows.last().filter(|_| !times.is_empty())?;
+    Some(SideRow {
+        ticks: w.end()..w.end(),
+        after: Some(w.end().0.saturating_sub(last.ticks.start.0)),
+        key: "(end)".to_owned(),
+        blocks: times,
+        message: None,
+        log: None,
+        left_out: 0,
+        is_end: true,
+    })
+}
+
 /// The time from `after` ticks before the start of a row to its start.
 fn after_of(row: &SideRow, after: u64) -> Range<Tick> {
     Tick(row.ticks.start.0 - after)..row.ticks.start
@@ -1023,6 +1044,8 @@ pub(super) struct Grid {
     pub(super) lines: Vec<Line>,
     /// Brackets next to the arrows.
     pub(super) spans: Vec<Span>,
+    /// Brackets and markers next to the rows of a table.
+    pub(super) beside: Vec<Beside>,
     /// Lines below the table.
     pub(super) notes: Vec<String>,
     /// The signals that differ, but aren't in the picture.
@@ -1238,22 +1261,31 @@ fn columns_of_both(a: &Side, b: &Side) -> Vec<Column> {
     with_ways(columns, &[a, b])
 }
 
-/// The rows of the accepted recording (`a`) and the new one, matched, with the brackets next to them.
+/// The rows of two recordings.
+#[derive(Default)]
+struct Matched {
+    lines: Vec<Line>,
+    spans: Vec<Span>,
+    beside: Vec<Beside>,
+}
+
+/// The rows of the accepted recording (`a`) and the new one, matched, with what stands next to them. `late`: from how many
+/// ticks on much time has passed.
 fn lines_of_both(
     a: &Side,
     b: &Side,
     columns: &[Column],
     who: &[Box<str>],
     names: &Names,
-    (late, log): (u64, &[LogDiff]),
-) -> (Vec<Line>, Vec<Span>) {
+    (late, diff): (u64, Option<&Diff>),
+) -> Matched {
     let cells = |side: &Side| -> Vec<Vec<Option<Cell>>> {
         (0..side.rows.len())
             .map(|i| side.cells(i, columns))
             .collect()
     };
     let (old_cells, new_cells) = (cells(a), cells(b));
-    let compare = Compare::new(a, b, log);
+    let compare = Compare::new(a, b, diff.map_or(&[], |diff| &diff.log));
     let scales = scales(columns, &[a.w, b.w]);
     let same = |x: &Option<Cell>, y: &Option<Cell>| compare.same(x.as_ref(), y.as_ref());
     let pairs = align(a.rows.len(), b.rows.len(), |i, j| {
@@ -1279,14 +1311,20 @@ fn lines_of_both(
         cells: only(side, (columns, &scales), cells.to_vec()),
     };
     let line_of = |is_it: &dyn Fn(&Pair) -> bool| pairs.iter().position(is_it);
-    let old = a.measured(|row| {
-        line_of(&|pair| matches!(pair, Pair::Gone(i) | Pair::Both(i, _) if *i == row))
-    });
-    let new = b.measured(|row| {
-        line_of(&|pair| matches!(pair, Pair::New(j) | Pair::Both(_, j) if *j == row))
-    });
+    let old_line =
+        |row: usize| line_of(&|pair| matches!(pair, Pair::Gone(i) | Pair::Both(i, _) if *i == row));
+    let new_line =
+        |row: usize| line_of(&|pair| matches!(pair, Pair::New(j) | Pair::Both(_, j) if *j == row));
+    let (old, new) = (a.measured(old_line), b.measured(new_line));
     let tolerance = (b.w.time_tolerance(), b.view.names.is_some());
     let spans = spans(Some(&old), &new, tolerance, &b.labels);
+    let (old, new) = (found_at(a, old_line), found_at(b, new_line));
+    let allowed = Allowed {
+        ticks: tolerance.0,
+        differs: &|i| diff.is_none_or(|diff| concerns(&b.annotations[i], diff)),
+        sides: &Sides::of(b.view),
+    };
+    let beside = beside::beside_both((&old, &a.labels), (&new, &b.labels), &allowed);
     let lines = pairs
         .into_iter()
         .map(|pair| match pair {
@@ -1315,7 +1353,27 @@ fn lines_of_both(
             },
         })
         .collect();
-    (lines, spans)
+    Matched {
+        lines,
+        spans,
+        beside,
+    }
+}
+
+/// The markers and rulers of a recording, at the lines of their rows.
+fn found_at(side: &Side, line_of: impl Fn(usize) -> Option<usize>) -> Vec<Found> {
+    let found = side.found().into_iter();
+    found.filter_map(|found| found.at(&line_of)).collect()
+}
+
+/// Whether a signal of a marker or ruler differs.
+fn concerns(annotation: &Annotation, diff: &Diff) -> bool {
+    let edges = match &annotation.kind {
+        AnnotationKind::Marker(at) => [at, at],
+        AnnotationKind::Ruler(from, to) => [from, to],
+    };
+    let mut differing = diff.signals.iter().map(|signal| signal.path.as_str());
+    differing.any(|path| edges.iter().any(|edge| edge.path() == path))
 }
 
 impl Grid {
@@ -1339,6 +1397,8 @@ impl Grid {
             notes.push(format!("shown in part: {}", partial.join(", ")));
         }
         notes.extend(side.without_span());
+        let found = side.found();
+        notes.extend(beside::never(&side.annotations, &found));
         notes.extend(last_lines(view));
         let headings = headings(&columns, &[w], view.output(), |c| {
             c.heading(&[w], &names, Some(side.labels.unit()))
@@ -1351,6 +1411,7 @@ impl Grid {
             lanes: participants,
             lines,
             spans: spans(None, &side.measured(Some), (0, false), &side.labels),
+            beside: beside::beside(&found, &side.labels),
             notes,
             is_diff: false,
             elsewhere: Vec::new(),
@@ -1373,8 +1434,11 @@ impl Grid {
         let columns = columns_of_both(&a, &b);
         let names = Names::new(view, vec![old, new]);
         let who = participants(&[&b, &a]);
-        let (lines, spans) =
-            lines_of_both(&a, &b, &columns, &who, &names, (b.long_time(), &diff.log));
+        let Matched {
+            lines,
+            spans,
+            beside,
+        } = lines_of_both(&a, &b, &columns, &who, &names, (b.long_time(), Some(diff)));
         let differs = lines.iter().any(Line::differs);
         let visible = visible(&a, &b, &columns, diff, differs);
         let sides = Sides::of(view);
@@ -1391,6 +1455,9 @@ impl Grid {
             notes.extend(shown.filter_map(|id| within_tolerance(old, new, diff, id)));
         }
         notes.extend(b.without_span());
+        // If only the accepted recording has it, the picture shows that.
+        let found = [a.found(), b.found()].concat();
+        notes.extend(beside::never(&b.annotations, &found));
         notes.extend(last_lines(view));
         let headings = headings(&columns, &[new, old], view.output(), |c| {
             c.heading(&[new, old], &names, time_unit)
@@ -1403,6 +1470,7 @@ impl Grid {
             lanes: participants,
             lines,
             spans,
+            beside,
             notes,
             is_diff: true,
             has_messages_elsewhere: !visible.messages_elsewhere.is_empty(),
@@ -1423,10 +1491,10 @@ impl Grid {
         let parts: Vec<Side> = sides.iter().map(|side| side.part(window)).collect();
         let recordings: Vec<&Recording> = parts.iter().rev().map(|side| side.w).collect();
         let names = Names::new(view, recordings.clone());
-        let (columns, who, (lines, spans)) = match parts.as_slice() {
+        let (columns, who, rows) = match parts.as_slice() {
             [a, b] => {
                 let (columns, who) = (columns_of_both(a, b), participants(&[b, a]));
-                let lines = lines_of_both(a, b, &columns, &who, &names, (window.usual, &[]));
+                let lines = lines_of_both(a, b, &columns, &who, &names, (window.usual, None));
                 (columns, who, lines)
             }
             [side, ..] => {
@@ -1434,9 +1502,14 @@ impl Grid {
                 let who = participants(&[side]);
                 let lines = lines(side, &columns, &who, &names, window.usual);
                 let spans = spans(None, &side.measured(Some), (0, false), &side.labels);
-                (columns, who, (lines, spans))
+                let rows = Matched {
+                    lines,
+                    spans,
+                    beside: Vec::new(),
+                };
+                (columns, who, rows)
             }
-            [] => (Vec::new(), Vec::new(), (Vec::new(), Vec::new())),
+            [] => (Vec::new(), Vec::new(), Matched::default()),
         };
         let labels = sides[sides.len() - 1].labels.clone();
         let headings = headings(&columns, &recordings, view.output(), |c| {
@@ -1449,8 +1522,9 @@ impl Grid {
             headings,
             lanes: who.iter().map(|name| names.short(name)).collect(),
             short: names.legend(),
-            lines,
-            spans,
+            lines: rows.lines,
+            spans: rows.spans,
+            beside: rows.beside,
             notes: Vec::new(),
             is_diff: false,
             elsewhere: Vec::new(),
@@ -1556,12 +1630,16 @@ impl Grid {
                 let _ = writeln!(out, "| {} |", cells.join(" | "));
             };
             let headings = self.headings.iter().map(|h| markdown_text(&h.text));
-            row(&mut out, &headings.collect::<Vec<_>>());
+            let levels = beside::levels(&self.beside);
+            let more = std::iter::repeat_n(String::new(), levels);
+            row(&mut out, &headings.chain(more).collect::<Vec<_>>());
             let lines = self
                 .headings
                 .iter()
                 .map(|h| if h.is_right { "---:|" } else { "---|" });
+            let lines = lines.chain(std::iter::repeat_n("---|", levels));
             let _ = writeln!(out, "|{}", lines.collect::<String>());
+            let beside = beside::markdown(&self.beside, self.lines.len(), &self.sides);
             for (i, line) in self.lines.iter().enumerate() {
                 let cells = self.columns().map(|(c, heading)| {
                     if self.is_repeated(i, (c, heading)) {
@@ -1572,7 +1650,8 @@ impl Grid {
                     let parts: Vec<String> = parts.filter(|part| !part.is_empty()).collect();
                     parts.join(" ")
                 });
-                row(&mut out, &cells.collect::<Vec<_>>());
+                let more = beside[i].iter().cloned();
+                row(&mut out, &cells.chain(more).collect::<Vec<_>>());
             }
         }
         for note in &self.notes {
@@ -1631,9 +1710,10 @@ impl Grid {
         } else {
             String::new()
         };
+        let beside = if self.beside.is_empty() { "" } else { BESIDE };
         let mut out = format!(
             "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>{}</title>\
-             <style>:root{{{LIGHT}}}@media (prefers-color-scheme:dark){{:root{{{DARK}}}}}{CSS}{named}</style></head><body>\n",
+             <style>:root{{{LIGHT}}}@media (prefers-color-scheme:dark){{:root{{{DARK}}}}}{CSS}{beside}{named}</style></head><body>\n",
             html_text(self.title.as_deref().unwrap_or("wavesnap")),
         );
         if let Some(title) = &self.title {
@@ -1668,25 +1748,36 @@ impl Grid {
 
     /// The table of the page.
     fn html_table(&self) -> String {
-        let mut out = format!("<table>\n{}", self.html_headings());
-        let rows = self.html_rows();
-        let mut next = 0;
-        for fold in self.folds() {
-            out.extend(rows[next..fold.start].iter().map(String::as_str));
-            let (count, what) = (fold.len(), self.what_is_in(&fold));
-            let columns = self.width() + usize::from(self.has_signs());
-            let _ = writeln!(
-                out,
-                "<tr class=\"fold\"><td colspan=\"{columns}\">⋯ {count} {what}</td></tr>"
-            );
-            next = fold.end;
-            // Nobody knows what is above it.
-            if let Some(row) = rows.get(next) {
-                out.push_str(&row.replacen("<tr", "<tr data-full", 1));
-                next += 1;
+        let columns = self.width() + usize::from(self.has_signs());
+        let mut rows: Vec<String> = Vec::new();
+        // Where each line is, if it is shown.
+        let mut places = vec![None; self.lines.len()];
+        let folds = self.folds();
+        for (i, row) in self.html_rows().into_iter().enumerate() {
+            if let Some(fold) = folds.iter().find(|fold| fold.contains(&i)) {
+                if fold.start == i {
+                    let (count, what) = (fold.len(), self.what_is_in(fold));
+                    rows.push(format!(
+                        "<tr class=\"fold\"><td colspan=\"{columns}\">⋯ {count} {what}</td></tr>\n"
+                    ));
+                }
+                continue;
             }
+            places[i] = Some(rows.len());
+            // Nobody knows what is above it.
+            let is_after_gap = folds.iter().any(|fold| fold.end == i);
+            rows.push(if is_after_gap {
+                row.replacen("<tr", "<tr data-full", 1)
+            } else {
+                row
+            });
         }
-        out.extend(rows[next..].iter().map(String::as_str));
+        let beside = beside::html(&self.beside, &places, rows.len());
+        let mut out = format!("<table>\n{}", self.html_headings());
+        for (row, beside) in rows.iter().zip(beside) {
+            let cells = row.strip_suffix("</tr>\n").unwrap_or(row);
+            let _ = writeln!(out, "{cells}{beside}</tr>");
+        }
         out + "</table>\n"
     }
 
@@ -1705,6 +1796,9 @@ impl Grid {
                 count => format!(" colspan=\"{count}\""),
             };
             let _ = write!(out, "<th{class}{span}>{}</th>", html_text(&heading.text));
+        }
+        for _ in 0..beside::levels(&self.beside) {
+            out.push_str("<th class=\"beside\"></th>");
         }
         out + "</tr>\n"
     }
@@ -1844,6 +1938,8 @@ impl Grid {
         let mut plots = Vec::new();
         // The line of each row that has its arrow.
         let mut arrow_lines = vec![None; self.lines.len()];
+        // The first and the last line of each row.
+        let mut ends = vec![None; self.lines.len()];
         let mut folds = folds.into_iter().peekable();
         let mut skipped = |out: &mut Vec<String>, before: usize| {
             while let Some(fold) = folds.next_if(|fold| fold.start < before) {
@@ -1859,7 +1955,8 @@ impl Grid {
             if line.is_late {
                 plots.extend(layout.pause(opts).map(|line| " ".repeat(left) + &line));
             }
-            arrow_lines[i] = Some(plots.len() + arrow.map_or(0, |a| layout.arrow_line(a)));
+            let first = plots.len();
+            arrow_lines[i] = Some(first + arrow.map_or(0, |a| layout.arrow_line(a)));
             let drawn = match (arrow, &line.log) {
                 (Some(arrow), _) => layout.lines(arrow, line.mark, opts),
                 (None, Some(text)) => layout.log(text, line.mark, opts),
@@ -1874,10 +1971,15 @@ impl Grid {
                 plots.push((start + &line).trim_end().to_owned());
                 start = " ".repeat(left);
             }
+            ends[i] = Some([first, plots.len() - 1]);
         }
         skipped(&mut plots, self.lines.len());
         let brackets = brackets(&self.spans, &arrow_lines, plots.len(), opts);
-        for (line, bracket) in plots.iter_mut().zip(brackets) {
+        let beside = beside::terminal(&self.beside, &ends, plots.len(), opts);
+        // A table has the one, and a diagram the other.
+        let both = brackets.into_iter().zip(beside);
+        for (line, (mut bracket, beside)) in plots.iter_mut().zip(both) {
+            bracket.push_str(&beside);
             if !bracket.is_empty() {
                 let free = (left + layout.width() + 1).saturating_sub(visible_width(line));
                 line.push_str(&" ".repeat(free));
@@ -1911,7 +2013,7 @@ impl Grid {
     /// The rows that a picture leaves out, as they are the same in both recordings. If nothing differs, the picture is complete.
     pub(super) fn folds(&self) -> Vec<Range<usize>> {
         let differs = self.lines.iter().any(Line::differs);
-        if !self.is_diff || !differs && self.changed_spans().next().is_none() {
+        if !self.is_diff || !differs && self.ends_of_changed().next().is_none() {
             return Vec::new();
         }
         gaps(&self.shown_lines(false, usize::MAX))
@@ -1935,9 +2037,14 @@ impl Grid {
         }
     }
 
-    fn changed_spans(&self) -> impl Iterator<Item = &Span> {
+    /// The first and last lines of all brackets that differ.
+    fn ends_of_changed(&self) -> impl Iterator<Item = usize> {
         let spans = self.spans.iter();
-        spans.filter(|span| span.mark != Mark::Same || span.old.is_some())
+        let spans = spans.filter(|span| span.mark != Mark::Same || span.old.is_some());
+        let beside = self.beside.iter().filter(|beside| beside.differs());
+        (spans.map(|span| span.rows))
+            .chain(beside.map(|beside| beside.rows))
+            .flatten()
     }
 
     /// Which lines are shown if it isn't complete: those near a difference, but only about so many.
@@ -1967,7 +2074,7 @@ impl Grid {
             show(&mut shown, i..i + 1);
         }
         // A bracket needs both of its ends. And always how far it goes.
-        for i in (self.changed_spans().flat_map(|span| span.rows)).chain(rows_with(|l| l.is_end)) {
+        for i in self.ends_of_changed().chain(rows_with(|line| line.is_end)) {
             shown[i] = true;
         }
         for gap in gaps(&shown).iter().filter(|gap| gap.len() < LEAST_FOLDED) {
@@ -2253,6 +2360,20 @@ ins{color:var(--ws-fresh);font-weight:600;text-decoration:none}\
 tr.gone del,tr.fresh ins{padding:0;font-weight:400;text-decoration:none}\
 .fold td{color:var(--ws-muted);background:color-mix(in srgb,var(--ws-muted) 10%,transparent)}\
 .key>*{margin-right:16px}";
+
+/// In addition, for what stands next to the rows.
+const BESIDE: &str = "\
+table{position:relative;isolation:isolate;border:0}tr:last-child td:not(.beside){border-bottom:1px solid var(--ws-grid)}\
+tr>.beside{padding:0 0 0 14px;border:0;background:var(--ws-bg);vertical-align:middle}\
+.beside div{position:relative;z-index:1;margin-left:20px;width:max-content;background:var(--ws-bg)}.beside:not(.gone,.fresh){color:var(--ws-fg)}\
+.beside b{font-weight:400;padding:2px 6px;margin-right:4px;border-radius:3px;background:color-mix(in srgb,var(--ws-blue) 10%,transparent)}\
+.beside.gone b{background:color-mix(in srgb,var(--ws-gone) 12%,transparent)}.beside.fresh b{background:color-mix(in srgb,var(--ws-fresh) 12%,transparent)}\
+.ruler{position:relative}.ruler i{position:absolute;left:14px;top:4px;bottom:4px;width:8px;border:1.5px solid;border-left:0}\
+.starts-within i{top:12px}.ends-within i{bottom:12px}[rowspan='1'].starts-within.ends-within i{top:8px;bottom:8px}\
+.open-start i{border-top:0}.open-end i{border-bottom:0}.ruler i::after{position:absolute;right:-5px;font:10px/10px sans-serif}\
+.open-start i::after{content:'▲';top:-4px}.open-end i::after{content:'▼';bottom:-4px}\
+tr>.marker{vertical-align:top;padding-top:3px}.marker i{position:absolute;left:0;width:100%;margin-top:-4px;border-top:1.5px solid var(--ws-blue)}\
+.marker.starts-within i{display:none}.marker div{margin-left:0}.marker div::before{content:'◂ ';color:var(--ws-blue)}.marker:not(.gone,.fresh) b{background:none;padding:0}";
 
 /// In addition, for two recordings with names.
 const NAMED: &str = "\
@@ -2565,7 +2686,7 @@ fn equal_fields(x: &SideRow, y: &SideRow) -> usize {
 }
 
 /// Text that Markdown shows as it is, on one line.
-fn markdown_text(text: &str) -> String {
+pub(super) fn markdown_text(text: &str) -> String {
     let chars: Vec<char> = one_line(text).chars().collect();
     let mut out = String::new();
     for (i, &c) in chars.iter().enumerate() {
@@ -2604,7 +2725,7 @@ mod tests {
     use super::*;
     use crate::diff::tests::{pair, with_tolerance};
     use crate::representation::{Cut, Representation, Row, Section};
-    use crate::{Recorder, Table, Timebase, diff};
+    use crate::{Edge, Recorder, Table, Timebase, diff};
 
     /// A tank fills, heats and drains, 100 ms per cycle. `fill` in cycles; `stuck`: the heater stays
     /// on while it drains.
@@ -3587,6 +3708,8 @@ mod tests {
                     3 => row.last(signal),
                     4 => row.bar(signal, 0.0, 100.0),
                     5 => row.log_entries(),
+                    6 => row.marker("m", Edge::change(signal)),
+                    7 => row.ruler("r", Edge::change("sig0"), Edge::change(signal)),
                     _ => row.note("remark", "x"),
                 }
             }
@@ -3599,7 +3722,7 @@ mod tests {
             0..4,
         );
         let cuts = prop::collection::vec((any::<Index>(), any::<bool>()), 0..6);
-        let blocks = prop::collection::vec((0..7u8, 0..4usize), 0..6);
+        let blocks = prop::collection::vec((0..9u8, 0..4usize), 0..6);
         prop_oneof![
             table.prop_map(|signals| View::of(Table::of(signals))),
             (cuts, blocks).prop_map(|(cuts, blocks)| View::of(Random { cuts, blocks })),
@@ -3685,7 +3808,8 @@ mod tests {
         fn a_picture_names_its_gaps((w, _) in pair(), view in random()) {
             let same = grid(&w, &w, &view);
             prop_assert!(!same.lines.iter().any(Line::differs));
-            prop_assert_eq!(&same.notes, &Vec::<String>::new());
+            prop_assert!(same.notes.iter().all(|note| note.ends_with(": never")), "{:?}", same.notes);
+            prop_assert!(!same.beside.iter().any(Beside::differs));
             let grid = Grid::of_recording(&w, &view);
             for decl in w.signals() {
                 let path = decl.path.as_str();

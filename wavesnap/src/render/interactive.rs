@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::ops::Range;
 
+use super::beside;
 use super::diagram;
 use super::difference::Differences;
 use super::log::Entry;
@@ -274,6 +275,11 @@ fn folds(grid: &Grid) -> String {
 }
 
 fn table(grid: &Grid) -> String {
+    let beside = grid.beside.iter().map(|beside| {
+        let [first, last] = beside.rows;
+        let html = string(&beside.html());
+        format!("[{first},{last},{},{html}]", beside.level)
+    });
     Object::new()
         .with("headings", string(&grid.html_headings()))
         .with(
@@ -282,6 +288,8 @@ fn table(grid: &Grid) -> String {
         )
         .with("rows", list(grid.html_rows().iter().map(|row| string(row))))
         .with("folds", folds(grid))
+        .with("levels", beside::levels(&grid.beside).to_string())
+        .with("beside", list(beside))
         .end()
 }
 

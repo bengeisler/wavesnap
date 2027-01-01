@@ -683,7 +683,10 @@ mod tests {
             table in any::<bool>(),
         ) {
             let view = if table {
-                View::of(Table::of(["sig0", "grp"])).title("t")
+                let table = Table::of(["sig0", "grp"])
+                    .ruler("r", Edge::change("sig0"), Edge::change("sig2"))
+                    .marker("m", Edge::change("grp.sig1"));
+                View::of(table).title("t")
             } else {
                 view
             };

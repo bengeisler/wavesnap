@@ -388,6 +388,7 @@ class Rows {
 
   fillTable(holder) {
     const out = [this.headings];
+    const places = new Map(); // where each row is, if it is shown
     let isAfterGap = false; // then nobody knows what is above it
     const gap = (fold, i, text) => {
       const buttons = this.waysOf(fold).map(
@@ -396,14 +397,30 @@ class Rows {
       out.push(`<tr class="fold"><td colspan="${this.columns}">${text}${buttons.join("")}</td></tr>`);
       isAfterGap = true;
     };
-    const row = (text) => {
+    const row = (text, i) => {
+      places.set(i, out.length);
       out.push(isAfterGap ? text.replace("<tr", "<tr data-full") : text);
       isAfterGap = false;
     };
     this.walk(row, gap);
+    this.addBeside(out, places);
     holder.innerHTML = `<table>${out.join("")}</table>`;
     pairValues(holder);
     joinRepeated(holder);
+  }
+
+  /** Brackets and markers next to the table. A bracket is a cell that is as tall as all of its rows. */
+  addBeside(out, places) {
+    if (this.levels === 0) return;
+    const cells = out.map(() => Array(this.levels).fill('<td class="beside"></td>'));
+    for (const [first, last, level, html] of this.beside) {
+      const [from, to] = [first, last].map((row) => places.get(row));
+      // Both of its ends have to be there.
+      if (from === undefined || to === undefined) continue;
+      for (let i = from; i <= to; i++) cells[i][level] = "";
+      cells[from][level] = html.replace("<td", `<td rowspan="${to - from + 1}"`);
+    }
+    for (let i = 1; i < out.length; i++) out[i] = out[i].trimEnd().replace(/<\/tr>$/, `${cells[i].join("")}</tr>`);
   }
 
   /** The same as the image, but with rows that can move. */
