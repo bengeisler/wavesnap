@@ -1121,6 +1121,22 @@ fn positions(
         .collect();
     positions.sort_by_key(|(tick, _)| *tick);
     positions.dedup_by(|next, before| next.1 == before.1);
+    // Where it starts and ends, it is at a point if it is shown there: 0.04 is 0.0.
+    for i in 0..positions.len() {
+        let is_inside = |j: Option<usize>| {
+            j.and_then(|j| positions.get(j))
+                .is_some_and(|(_, x)| x.is_some())
+        };
+        if is_inside(i.checked_sub(1)) && is_inside(Some(i + 1)) {
+            continue;
+        }
+        let shown = units(w.value_at(over, positions[i].0)).filter(|x| x % i128::from(step) == 0);
+        if let (Some(x), (_, Some(position))) = (shown, &mut positions[i]) {
+            *position = multiple(x as f64);
+        }
+    }
+    // It can be at the same point as the one next to it now.
+    positions.dedup_by(|next, before| next.1 == before.1);
     unwound(positions, turn)
 }
 
@@ -1472,16 +1488,21 @@ mod tests {
         let passed = |positions: &[f64]| values(&record(positions), "x");
         assert_eq!(passed(&[0.0, 2.0, 0.0]), some(&[0, 1, 2, 1, 0]));
         // It turns around between two points, and trembles at one.
-        assert_eq!(passed(&[0.5, 2.5, 0.5]), some(&[1, 2, 1]));
+        assert_eq!(passed(&[0.6, 2.5, 0.6]), some(&[1, 2, 1]));
+        // At rest, it isn't exactly at 0.
+        assert_eq!(passed(&[0.1, 2.0, 0.1]), some(&[0, 1, 2, 1, 0]));
+        assert_eq!(passed(&[-0.1, 2.0, -0.1]), some(&[0, 1, 2, 1, 0]));
+        assert_eq!(passed(&[0.1, 0.0, 2.0, 2.1]), some(&[0, 1, 2]));
+        assert_eq!(passed(&[0.9, 1.0, 0.2, 0.1]), some(&[1, 0]));
         assert_eq!(passed(&[0.9, 1.1, 0.9, 1.1, 2.0]), some(&[1, 2]));
         // Sums that aren't exact.
         assert_eq!(
             passed(&[0.1 + 0.2 - 0.3, 0.1 * 3.0 * 10.0]),
             some(&[0, 1, 2, 3])
         );
-        assert_eq!(passed(&[-1.5, 1.5]), some(&[-1, 0, 1]));
+        assert_eq!(passed(&[-1.4, 1.4]), some(&[-1, 0, 1]));
         let ticks = |w: &Recording| -> Vec<u64> { w.log().iter().map(|e| e.tick.0).collect() };
-        assert_eq!(ticks(&record(&[0.0, 0.5, 2.0, 2.5])), [0, 0, 2, 2]);
+        assert_eq!(ticks(&record(&[0.0, 0.5, 2.0, 2.4])), [0, 0, 2, 2]);
     }
 
     #[test]

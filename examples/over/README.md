@@ -45,12 +45,20 @@ The three examples below are simulated in [`src`](src), and their tests are in [
 ## Example: a press, over the position
 
 A press goes 50 mm down and up again, and bends a part on its way. The test records position and force in every cycle, and
-compares them over the position. Both have a tolerance:
+compares them over the position.
+
+The press does one stroke after the other, and waits for the next part in between. The test only needs the first stroke. So the
+recording starts when the press leaves the top, and ends when it is there again. `before(1)` adds the last cycle at 0 mm:
 
 ```rust
 let mut rec = Recorder::new(Timebase::cycles(MS));
 rec.over("position").every(0.5);
+rec.trigger(Edge::above("position", 0.0))
+    .before(1)
+    .until(Edge::becomes("position", 0.0));
 ```
+
+Both signals have a tolerance:
 
 ```rust
 sample!(s, press => {

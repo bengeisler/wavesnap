@@ -132,8 +132,12 @@ The numbered line shows when that was, across all signals:
 
 ### Trigger
 
-With a trigger, the recording starts when something happens, as on an oscilloscope. This event is at 0 ms. `before` and `after`
-say how many cycles are recorded around it. Without them, the recording goes from the trigger to the last cycle.
+With a trigger, the recording starts when something happens, as on an oscilloscope. This event is at 0 ms. Without any options,
+the recording goes on to the last cycle. Three options change this:
+
+- `before` also records some cycles before the trigger.
+- `until` ends the recording when something else happens.
+- `after` ends it some cycles after the trigger. With `until`, it is some cycles after this second event.
 
 Use it if the time until the event can change, but doesn't matter for the test. Here we only want to see how the axis stops. How
 long it has needed to find its zero position before, is another question:

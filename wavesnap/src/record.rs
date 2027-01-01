@@ -137,89 +137,131 @@ impl Position {
 }
 
 /// When a recording starts and ends.
+#[derive(Debug)]
 struct Start {
     edge: Edge,
+    /// What ends it, if this happens after the start.
+    until: Option<Edge>,
     /// In ticks; `None`: none before, and all after.
     before: Option<u64>,
     after: Option<u64>,
 }
 
 impl Start {
-    /// The first tick at which it occurs, and for which part of the way from the tick before it hadn't.
-    fn find(&self, w: &Recording) -> Result<(Tick, f64), String> {
+    /// The tick at which it starts, and the one that `after` counts from. This is `None` if the recording goes on to the last
+    /// tick. Both with the part of the way from the tick before for which it hadn't occurred yet.
+    fn find(&self, w: &Recording) -> Result<(Event, Option<Event>), String> {
         let trigger = resolve(w, &self.edge).map_err(|e| format!("trigger: {e}"))?;
-        let tick = (occurrences(w, &trigger).first().copied())
+        let start = (occurrences(w, &trigger).first().copied())
             .ok_or_else(|| format!("the trigger never occurs: {}", self.edge))?;
-        Ok((tick, crossing(w, &trigger, tick)))
+        let start = (start, crossing(w, &trigger, start));
+        let Some(until) = &self.until else {
+            return Ok((start, self.after.map(|_| start)));
+        };
+        let trigger = resolve(w, until).map_err(|e| format!("until: {e}"))?;
+        // If it never comes, the picture shows what happens instead.
+        let end = (occurrences(w, &trigger).into_iter()).find(|tick| *tick > start.0);
+        Ok((start, end.map(|tick| (tick, crossing(w, &trigger, tick)))))
     }
 
     /// The ticks that belong to the recording.
     fn ticks(&self, w: &Recording) -> Result<Range<Tick>, String> {
-        let (tick, _) = self.find(w)?;
+        let ((tick, _), end) = self.find(w)?;
         let start = tick.0.checked_sub(self.before.unwrap_or(0));
-        let start = start.ok_or_else(|| too_short("before", self.before, tick.0))?;
-        let end = match self.after {
+        let start = start.ok_or_else(|| self.too_short(true, tick.0))?;
+        let end = match end {
             None => w.end(),
-            Some(after) => (tick.0.checked_add(after).filter(|last| *last < w.end().0))
+            Some((tick, _)) => (tick.0.checked_add(self.after.unwrap_or(0)))
+                .filter(|last| *last < w.end().0)
                 .map(|last| Tick(last + 1))
-                .ok_or_else(|| too_short("after", self.after, w.end().0 - 1 - tick.0))?,
+                .ok_or_else(|| self.too_short(false, w.end().0 - 1 - tick.0))?,
         };
         Ok(Tick(start)..end)
     }
 
     /// The same if the ticks are at these `times`. It starts between two of them, so the one before belongs to it as well.
-    /// Returns when it starts.
     fn times(
         &self,
         w: &Recording,
         times: &[Duration],
         period: Duration,
-    ) -> Result<(Range<Tick>, Duration), String> {
-        let (tick, part) = self.find(w)?;
-        let i = usize::try_from(tick.0).expect("has a time");
-        let earlier = times[i.saturating_sub(1)];
-        let at = earlier + times[i].saturating_sub(earlier).mul_f64(part);
-        let long = |ticks: Option<u64>| {
-            let periods = u32::try_from(ticks.unwrap_or(0)).unwrap_or(u32::MAX);
-            period.saturating_mul(periods)
+        is_over: bool,
+    ) -> Result<Piece, String> {
+        let (start, end) = self.find(w)?;
+        let time_of = |(tick, part): Event| {
+            let i = usize::try_from(tick.0).expect("has a time");
+            let earlier = times[i.saturating_sub(1)];
+            earlier + times[i].saturating_sub(earlier).mul_f64(part)
         };
+        let long = |periods: u64| period.saturating_mul(u32::try_from(periods).unwrap_or(u32::MAX));
         let fits =
             |time: Duration| u64::try_from(time.as_nanos() / period.as_nanos()).unwrap_or(u64::MAX);
         let (first, last) = (times[0], times[times.len() - 1]);
-        let start = (at
-            .checked_sub(long(self.before))
-            .filter(|start| *start >= first))
-        .ok_or_else(|| too_short("before", self.before, fits(at.saturating_sub(first))))?;
-        let end = at.saturating_add(long(self.after));
-        if self.after.is_some() && end > last {
-            return Err(too_short(
-                "after",
-                self.after,
-                fits(last.saturating_sub(at)),
-            ));
-        }
+        let (before, after) = (self.before.unwrap_or(0), self.after.unwrap_or(0));
+        let at = time_of(start);
+        let start = (at.checked_sub(long(before)))
+            .filter(|start| *start >= first)
+            .ok_or_else(|| self.too_short(true, fits(at.saturating_sub(first))))?;
         let from = times
             .partition_point(|time| *time <= start)
             .saturating_sub(1);
-        // One after the end as well, for the values up to there.
-        let to = match self.after {
-            Some(_) => (times.partition_point(|time| *time < end) + 1).min(times.len()),
-            None => times.len(),
+        let (mut to, mut count) = (times.len(), None);
+        if let Some(end) = end.map(time_of) {
+            if end.saturating_add(long(after)) > last {
+                return Err(self.too_short(false, fits(last.saturating_sub(end))));
+            }
+            // It is visible from the next even time on. A crossing is only known to the nanosecond.
+            let way = end.saturating_sub(at);
+            let periods = fits(way + period.saturating_sub(Duration::from_nanos(2)));
+            count = Some(
+                before
+                    .saturating_add(periods)
+                    .saturating_add(after)
+                    .saturating_add(1),
+            );
+            let end = if is_over {
+                end
+            } else {
+                at.saturating_add(long(periods))
+            };
+            let end = end.saturating_add(long(after));
+            // One after the end as well, for the values up to there.
+            to = (times.partition_point(|time| *time < end) + 1).min(times.len());
+        }
+        Ok(Piece {
+            ticks: Tick(from as u64)..Tick(to as u64),
+            start,
+            count,
+        })
+    }
+
+    fn too_short(&self, is_before: bool, there: u64) -> String {
+        let (wanted, place) = match (is_before, &self.until) {
+            (true, _) => (self.before, "before the trigger"),
+            (false, None) => (self.after, "after the trigger"),
+            (false, Some(_)) => (self.after, "after the end"),
         };
-        Ok((Tick(from as u64)..Tick(to as u64), start))
+        let wanted = wanted.unwrap_or(0);
+        format!("the recording has only {there} cycles {place}, not {wanted}")
     }
 }
 
-fn too_short(what: &str, wanted: Option<u64>, there: u64) -> String {
-    let wanted = wanted.unwrap_or(0);
-    format!("the recording has only {there} cycles {what} the trigger, not {wanted}")
+/// A tick at which something occurs, and for which part of the way from the tick before it hadn't.
+type Event = (Tick, f64);
+
+/// The piece of data with time stamps that belongs to a recording.
+struct Piece {
+    ticks: Range<Tick>,
+    /// The first even time.
+    start: Duration,
+    /// How many even times there are, if it doesn't go on to the end.
+    count: Option<u64>,
 }
 
-/// How much a recording has before and after its trigger, see [`Recorder::trigger`].
+/// When a recording with a trigger starts and ends, see [`Recorder::trigger`].
 #[derive(Debug)]
 pub struct Trigger<'a> {
-    before: &'a mut Option<u64>,
-    after: &'a mut Option<u64>,
+    start: &'a mut Start,
 }
 
 #[allow(
@@ -228,19 +270,48 @@ pub struct Trigger<'a> {
     reason = "it sets an option of the recorder"
 )]
 impl Trigger<'_> {
+    /// Ends the recording when something else happens. Use it if you don't know how long this takes.
+    ///
+    /// The first time after the trigger counts. The tick at which it happens still belongs to the recording.
+    ///
+    /// ```
+    /// use wavesnap::{Edge, Recorder, Recording, Timebase};
+    ///
+    /// /// A door that opens and closes again and again. Only the first time is recorded.
+    /// fn door(opens_for: u64) -> Recording {
+    ///     let mut rec = Recorder::new(Timebase::ticks());
+    ///     rec.trigger(Edge::rise("open")).until(Edge::fall("open"));
+    ///     let open = rec.bool("open");
+    ///     for t in 0..100 {
+    ///         rec.tick(t);
+    ///         rec.set(open, t % 20 >= 20 - opens_for);
+    ///     }
+    ///     rec.finish()
+    /// }
+    /// assert_eq!(door(5).end().0, 5 + 1);
+    /// // How long it takes is still compared.
+    /// assert_ne!(door(5), door(8));
+    /// ```
+    ///
+    /// If it never happens, the recording goes on to the last cycle. So if a machine gets stuck, you see where.
+    pub fn until(self, edge: Edge) -> Self {
+        self.start.until = Some(edge);
+        self
+    }
+
     /// Also keeps so many cycles before the trigger. Their time is negative.
     ///
     /// The test panics if the recording doesn't have so many.
     pub fn before(self, cycles: u64) -> Self {
-        *self.before = Some(cycles);
+        self.start.before = Some(cycles);
         self
     }
 
-    /// Ends the recording so many cycles after the trigger. Otherwise, it goes on to the last cycle.
+    /// Ends the recording so many cycles after the trigger, or after what [`until`](Self::until) says.
     ///
-    /// The test panics if the recording doesn't have so many.
+    /// Without both, it goes on to the last cycle. The test panics if the recording doesn't have so many.
     pub fn after(self, cycles: u64) -> Self {
-        *self.after = Some(cycles);
+        self.start.after = Some(cycles);
         self
     }
 }
@@ -1026,7 +1097,11 @@ impl Recorder {
 
     /// Starts the recording when something happens, and counts the time from there.
     ///
-    /// Everything before is forgotten, unless you ask for some cycles [`before`](Trigger::before) it. Use a trigger if a system
+    /// Everything before is forgotten, unless you ask for some cycles [`before`](Trigger::before) it. The recording goes on to
+    /// the last cycle, or ends some cycles [`after`](Trigger::after) the trigger, or when
+    /// [something else](Trigger::until) happens.
+    ///
+    /// Use a trigger if a system
     /// takes a different time to get ready, or to give two recordings a common start. `edge` can be about any recorded signal.
     /// It counts only if it happens during the recording, and only the first time.
     ///
@@ -1059,13 +1134,11 @@ impl Recorder {
     pub fn trigger(&mut self, edge: Edge) -> Trigger<'_> {
         let start = self.trigger.insert(Start {
             edge,
+            until: None,
             before: None,
             after: None,
         });
-        Trigger {
-            before: &mut start.before,
-            after: &mut start.after,
-        }
+        Trigger { start }
     }
 
     /// Goes to a time. Use it instead of [`tick`](Self::tick) for data with time stamps, such as a measurement.
@@ -1437,11 +1510,12 @@ impl Recorder {
         };
         let mut count = None;
         if let Some(trigger) = self.trigger.take() {
-            let (ticks, at) = ok(trigger.times(&recording, &self.times, period));
+            let piece = ok(trigger.times(&recording, &self.times, period, over.is_some()));
+            let ticks = piece.ticks;
             let first = usize::try_from(ticks.start.0).unwrap_or(usize::MAX);
             let last = usize::try_from(ticks.end.0).unwrap_or(usize::MAX);
             // What happens at the time stamp before the start isn't part of it.
-            let is_before = u64::from(self.times[first] < at);
+            let is_before = u64::from(self.times[first] < piece.start);
             recording = recording.cut(&ticks, Tick(ticks.start.0 + is_before));
             if over.is_none() {
                 recording = recording.with_zero(Tick(trigger.before.unwrap_or(0)));
@@ -1450,11 +1524,7 @@ impl Recorder {
                 position.cut(&ticks);
             }
             self.times = self.times[first..last].to_vec();
-            let before = trigger.before.unwrap_or(0);
-            count = trigger
-                .after
-                .map(|after| before.saturating_add(after).saturating_add(1));
-            start = at;
+            (start, count) = (piece.start, piece.count);
         }
         match over {
             Some(Position {
@@ -1572,6 +1642,110 @@ mod tests {
         assert!(!d.notes.is_empty(), "{d:?}");
     }
 
+    /// The end is between two time stamps as well.
+    #[test]
+    fn a_recording_until_something_happens() {
+        let until = |limit: u32, after: Option<u64>| {
+            move |rec: &mut Recorder| {
+                let trigger = rec.trigger(Edge::above("y", 20));
+                let trigger = trigger.until(Edge::above("y", limit)).before(1);
+                if let Some(after) = after {
+                    trigger.after(after);
+                }
+            }
+        };
+        let every: Vec<u32> = (0..40).collect();
+        let uneven = [0, 3, 7, 12, 13, 18, 22, 25, 31, 39];
+        // It is above 60 after 6 ms, which is 4 ms after the start, and above 70 in the middle of a period.
+        for (limit, after, expected) in [
+            (60, None, &[0, 20, 40, 60][..]),
+            (70, None, &[0, 20, 40, 60, 80]),
+            (60, Some(0), &[0, 20, 40, 60]),
+            (70, Some(2), &[0, 20, 40, 60, 80, 100, 120]),
+        ] {
+            let a = ramp(&every, 6, until(limit, after));
+            let b = ramp(&uneven, 12, until(limit, after));
+            assert_eq!(reals(&a, "y"), expected, "{limit} {after:?}");
+            assert_eq!(reals(&b, "y"), expected, "{limit} {after:?}");
+        }
+        // It never comes, so nothing is cut off.
+        let all = ramp(&every, 6, until(900, Some(3)));
+        let usual = ramp(&every, 6, |rec| {
+            rec.trigger(Edge::above("y", 20)).before(1);
+        });
+        assert_eq!(all, usual);
+    }
+
+    /// One of many strokes of a press, over its position. What ends it can be true before the start.
+    #[test]
+    fn one_of_many_strokes() {
+        let record = |wait: u32, step: u32| {
+            let mut rec = rec();
+            rec.over("x").every(1.0);
+            let trigger = rec.trigger(Edge::above("x", 0.0)).before(1);
+            trigger.until(Edge::becomes("x", 0.0));
+            let (x, stroke) = (rec.real("x", 1), rec.int::<u32>("stroke"));
+            let mut t = 0;
+            for i in 1..5 {
+                let ways = (0..41_i32).step_by(step as usize);
+                let positions = std::iter::repeat_n(0, wait as usize)
+                    .chain(ways.clone())
+                    .chain(ways.rev());
+                for position in positions {
+                    rec.tick(t);
+                    rec.set(x, f64::from(position) / 10.0);
+                    rec.set(stroke, i);
+                    t += 1;
+                }
+            }
+            rec.finish()
+        };
+        let w = record(5, 1);
+        assert_eq!(reals(&w, "x"), [0, 10, 20, 30, 40, 30, 20, 10, 0]);
+        let stroke = w.lookup("stroke").unwrap();
+        assert_eq!(w.trace(stroke).changes(), [(Tick(0), Value::Int(1))]);
+        assert_eq!(w, record(30, 2));
+    }
+
+    /// Then the end never comes, and the test fails, over time and over the position.
+    #[test]
+    fn a_machine_that_gets_stuck() {
+        let record = |is_over: bool, stuck_at: u32| {
+            let mut rec = rec();
+            if is_over {
+                rec.over("x").every(1.0);
+            }
+            rec.trigger(Edge::above("x", 0.0))
+                .until(Edge::becomes("x", 0.0));
+            let x = rec.real("x", 1);
+            for t in 0..50_u32 {
+                rec.tick(t.into());
+                let t = t.min(stuck_at);
+                rec.set(x, f64::from(t.min(20_u32.saturating_sub(t))) / 2.0);
+            }
+            rec.finish()
+        };
+        for is_over in [false, true] {
+            let (accepted, stuck) = (record(is_over, 50), record(is_over, 15));
+            let d = crate::diff(&accepted, &stuck);
+            assert!(!d.is_empty());
+            assert!(crate::diff(&accepted, &record(is_over, 50)).is_empty());
+        }
+    }
+
+    /// It starts at 0.04 and ends at 1.96.
+    #[test]
+    fn a_recording_starts_and_ends_at_a_point() {
+        let mut rec = rec();
+        rec.over("x").every(1.0);
+        let x = rec.real("x", 1);
+        for t in 0..9_u32 {
+            rec.tick(t.into());
+            rec.set(x, 0.04 + 0.24 * f64::from(t));
+        }
+        assert_eq!(reals(&rec.finish(), "x"), [0, 10, 20]);
+    }
+
     #[test]
     fn a_trigger_forgets_what_was_before() {
         let mut rec = rec();
@@ -1657,6 +1831,19 @@ mod tests {
                 rec.trigger(Edge::above("y", 20)).after(9);
             }),
             "wavesnap: the recording has only 5 cycles after the trigger, not 9"
+        );
+        assert_eq!(
+            text(|rec| {
+                let trigger = rec.trigger(Edge::above("y", 20));
+                trigger.until(Edge::above("y", 40)).after(9);
+            }),
+            "wavesnap: the recording has only 4 cycles after the end, not 9"
+        );
+        assert_eq!(
+            text(|rec| {
+                rec.trigger(Edge::above("y", 20)).until(Edge::rise("z"));
+            }),
+            "wavesnap: until: there is no signal `z`"
         );
     }
 

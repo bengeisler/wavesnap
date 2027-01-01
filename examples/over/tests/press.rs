@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use common::change;
 use over::press::Press;
-use wavesnap::{Recorder, Recording, Timebase, View, assert_snapshot, diff, sample};
+use wavesnap::{Edge, Recorder, Recording, Timebase, View, assert_snapshot, diff, sample};
 
 /// All code in the README is from the three tests.
 #[test]
@@ -26,28 +26,25 @@ fn readme() {
 
 const MS: Duration = Duration::from_millis(1);
 
-fn over_time(mut press: Press) -> Recording {
-    let mut rec = Recorder::new(Timebase::cycles(MS));
-    for t in 0.. {
-        rec.tick(t);
-        rec.sample_with("", &press, |s, press| {
-            sample!(s, press => {
-                position: prec(1).unit("mm").tolerance(0.2),
-                force: prec(1).unit("kN").tolerance(0.5),
-            });
-        });
-        if press.is_done() {
-            break;
-        }
-        press.cycle();
-    }
-    rec.finish()
-}
-
-fn stroke(mut press: Press) -> Recording {
+/// The first of several strokes.
+fn stroke(press: Press) -> Recording {
     let mut rec = Recorder::new(Timebase::cycles(MS));
     rec.over("position").every(0.5);
-    for t in 0.. {
+    rec.trigger(Edge::above("position", 0.0))
+        .before(1)
+        .until(Edge::becomes("position", 0.0));
+    record(rec, press)
+}
+
+fn over_time(press: Press) -> Recording {
+    let mut rec = Recorder::new(Timebase::cycles(MS));
+    rec.trigger(Edge::above("position", 0.0))
+        .until(Edge::becomes("position", 0.0));
+    record(rec, press)
+}
+
+fn record(mut rec: Recorder, mut press: Press) -> Recording {
+    for t in 0..10_000 {
         rec.tick(t);
         rec.sample_with("", &press, |s, press| {
             sample!(s, press => {
@@ -55,9 +52,6 @@ fn stroke(mut press: Press) -> Recording {
                 force: prec(1).unit("kN").tolerance(0.5),
             });
         });
-        if press.is_done() {
-            break;
-        }
         press.cycle();
     }
     rec.finish()

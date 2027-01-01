@@ -37,6 +37,7 @@
 //!
 //! A recording can also start when something happens, for example when a motor gets its command. This event is its
 //! [trigger](Recorder::trigger), and the time counts from there.
+//! It can end in the same way.
 //!
 //! # Comparing
 //!
