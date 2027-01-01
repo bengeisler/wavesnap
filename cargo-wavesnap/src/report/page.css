@@ -188,13 +188,13 @@ section.as-data > :is(.body, .terms, .line, .error) { display: none; }
 .mostly-old .plot .fail { fill: var(--del); }
 
 /* Diagrams and tables, as wavesnap draws them. What is gone and what is new can fade. */
-.stills { display: grid; }
+.stills { display: grid; grid-template-columns: minmax(0, 1fr); } /* not wider than the page */
 .still { padding: 16px 12px 16px 24px; }
 .still.wide { overflow-x: auto; }
 .still.new { display: none; }
 .still { --is-old: 1; --is-new: 1; color: inherit; }
 .overlay .can-differ .still { --is-old: var(--strong-old); --is-new: var(--strong-new); }
-.split .can-differ .stills { grid-template-columns: 1fr 1fr; }
+.split .can-differ .stills { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .split .can-differ .still.old { --is-new: 0; }
 .split .can-differ .still.new { display: block; --is-old: 0; border-left: 1px solid var(--line); }
 .still svg { display: block; max-width: 100%; height: auto; margin: -12px 0 -4px -12px; }
