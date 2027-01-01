@@ -103,6 +103,8 @@ impl<'a> CloseUp<'a> {
         // one letter.
         let (mut seen, mut without) = (HashSet::new(), HashSet::new());
         let mut hidden: Vec<(&Track, Range<Tick>)> = (tracks.iter())
+            // The signal itself has one already.
+            .filter(|(track, _)| track.difference.is_none())
             .flat_map(|plots| {
                 let mut of_plot: Vec<(&Track, Range<Tick>)> = Vec::new();
                 for (track, specs, height) in signals(plots) {

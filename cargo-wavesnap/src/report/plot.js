@@ -144,7 +144,7 @@ class Track {
     const [from, to] = [Math.min(...ends), Math.max(...ends)];
     if (this.old && this.new && from < to) this.fails = [...this.fails, [from, to]];
     if (!this.both && !(this.old && this.new)) this.fails = [[0, to]];
-    if (names) this.diff = joined(this.fails);
+    if (names || this.isDifference) this.diff = joined(this.fails);
   }
 
   /** Where the values aren't the same, within the tolerance or not. */
@@ -234,7 +234,7 @@ class Recording {
     if (this.isNew || this.parts_of_diagram) return [all, ...crowds];
     const least = (6 / width) * this.full;
     // What fails matters most: within a tolerance, there may be differences all the time.
-    const signals = this.tracks.flatMap((track) => track.signals());
+    const signals = this.tracks.filter((track) => !track.isDifference).flatMap((track) => track.signals());
     const narrow = signals.flatMap((track) =>
       joined(track.fails.length ? track.fails : track.diff, least).filter(([from, to]) => to - from < least),
     );
@@ -716,6 +716,8 @@ class Plot {
 
   /** The sign that a row has in the current plot; `null` if it has nothing there. */
   signOf(row) {
+    // The difference between both is only there once.
+    if (row.track?.isDifference && this.isSplit && !this.side) return null;
     if (!this.isSplit || row.sign === " ") return row.sign;
     const own = "-+"[this.side];
     return row.sign === "both" || row.sign === own ? own : null;
@@ -774,8 +776,8 @@ class Plot {
   drawFailing() {
     for (const row of this.rows.filter((row) => row.track && !row.plots)) {
       const sign = this.signOf(row);
-      if (sign === " " || sign === null) continue;
-      const name = sign === "both" ? "add fail" : OF_SIGN[sign].area;
+      if (sign === null || (sign === " " && !row.track.isDifference)) continue;
+      const name = sign === "both" || sign === " " ? "add fail" : OF_SIGN[sign].area;
       const top = row.y ? row.y + 1 : 0;
       for (const [from, to] of joined(row.track.signals().flatMap((signal) => signal.fails))) {
         this.rect(this.x(from), top, Math.max(2, this.x(to) - this.x(from)), row.y + row.height - top, name);
@@ -908,6 +910,15 @@ class Plot {
   drawCurvesOf(row, track, kind) {
     const sign = this.signOf(row);
     if (sign === null) return;
+    if (track.isDifference) {
+      let from = 0;
+      for (const [start, end] of [...track.diff, [Infinity, Infinity]]) {
+        this.path(this.curve(row, track.both, from, Math.min(start, track.both.end)), "same");
+        this.path(this.curve(row, track.both, start, Math.min(end, track.both.end), true), "fresh");
+        from = end;
+      }
+      return;
+    }
     if (!track.old || !track.new) {
       const side = track.both ?? track.old ?? track.new;
       const isFresh = track.both ? this.recording.isNew && !kind.includes("reference") : !track.old;
@@ -1000,7 +1011,8 @@ class Plot {
     return d;
   }
 
-  band(row, { band, old }) {
+  band(row, { band, old, both }) {
+    old ??= both; // of a difference
     let d = "";
     // One area for each stretch with values.
     let [above, below] = [[], []];

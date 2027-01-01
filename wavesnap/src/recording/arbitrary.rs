@@ -384,7 +384,7 @@ pub(crate) fn recording_with_one_event_changed() -> impl Strategy<Value = (Recor
 
 /// A recording with a view of it: any selection of signals, all options, some of which don't fit.
 pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
-    let looks = vec((any::<Index>(), 0..6u8, any::<Index>()), 0..6);
+    let looks = vec((any::<Index>(), 0..7u8, any::<Index>()), 0..6);
     let edges = vec(
         (
             prop::sample::select(vec!["start", "a b", "x", ""]),
@@ -420,6 +420,7 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
                         1 => plot.interpolation(signal, Interpolation::Linear),
                         2 => plot.reference(signal, path(other)),
                         5 => plot.range(signal, -3.0, 200.0),
+                        6 => plot.difference(signal),
                         _ => {
                             radix =
                                 Some((signal, if option == 3 { Radix::Hex } else { Radix::Bin }));

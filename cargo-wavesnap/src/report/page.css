@@ -40,16 +40,16 @@
 .named {
   --old: #1f66bd;
   --new: #b5179e;
-  --del: #ffe9a3;
-  --add: #ffe9a3;
+  --del: #fff3cf;
+  --add: #fff3cf;
   --band: #dfe9f7;
 }
 @media (prefers-color-scheme: dark) {
   .named {
     --old: #58a6ff;
     --new: #ea6ad6;
-    --del: #3c3107;
-    --add: #3c3107;
+    --del: #2e2708;
+    --add: #2e2708;
     --band: #1d2c42;
   }
 }

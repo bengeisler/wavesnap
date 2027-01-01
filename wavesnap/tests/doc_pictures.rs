@@ -6,7 +6,7 @@ use std::{env, fs};
 
 use wavesnap::render::{Document, document_diff};
 use wavesnap::review::draw_pair;
-use wavesnap::{Recorder, Recording, SequenceDiagram, Timebase, View, diff, sample};
+use wavesnap::{Plot, Recorder, Recording, SequenceDiagram, Timebase, View, diff, sample};
 
 fn draw(name: &str, accepted: &Recording, new: &Recording, view: &View) {
     let diff = diff(accepted, new);
@@ -92,6 +92,34 @@ fn tank() {
         &View::default(),
     );
     write("tank", &picture);
+}
+
+/// A motor that speeds up and gets a load later on, and its simulation without the friction.
+#[test]
+fn difference() {
+    let record = |friction: f64| {
+        let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
+        let (speed, torque) = (rec.real("speed", 0), rec.real("torque", 2));
+        rec.unit(speed, "rpm");
+        rec.unit(torque, "Nm");
+        rec.tolerance(torque, 0.2);
+        for t in 0..100_u32 {
+            let speed_now = f64::from(t.saturating_sub(10).min(20)) * 75.0;
+            let accelerates = if (10..30).contains(&t) { 2.0 } else { 0.0 };
+            let load = if t >= 65 { 1.5 } else { 0.0 };
+            rec.tick(t.into());
+            rec.set(speed, speed_now);
+            let turns = if speed_now > 0.0 { friction } else { 0.0 };
+            let ripple = 0.05 * f64::from(t).sin() * f64::from(u8::from(friction > 0.0));
+            rec.set(torque, accelerates + load + turns + ripple);
+        }
+        rec.finish()
+    };
+    let (measured, simulated) = (record(0.4), record(0.0));
+    let plot = Plot::of(["speed", "torque"]).difference("torque");
+    let view = View::of(plot);
+    let picture = draw_pair(("measured", &measured), ("simulated", &simulated), &view);
+    write("difference", &picture);
 }
 
 /// A pressure that settles at another value.

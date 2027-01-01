@@ -361,6 +361,7 @@ impl Row {
         self.blocks.push(Block::Curve(CurveBlock {
             signal: signal.into(),
             look: Look::default(),
+            has_difference: false,
             references: Vec::new(),
         }));
         match self.blocks.last_mut() {
@@ -475,6 +476,12 @@ impl Curve<'_> {
         self
     }
 
+    /// Draws the difference between two recordings in a plot of its own, as in [`Plot::difference`](crate::Plot::difference).
+    pub fn difference(self) -> Self {
+        self.block.has_difference = true;
+        self
+    }
+
     /// Draws another signal in the same plot to compare it with, as in [`Plot::reference`](crate::Plot::reference).
     pub fn reference(self, signal: &str) -> Self {
         self.block.references.push(signal.into());
@@ -552,6 +559,8 @@ pub(crate) struct CurveBlock {
     pub(crate) signal: Box<str>,
     /// Without the radix, which belongs to the view.
     pub(crate) look: Look,
+    /// Whether the difference between two recordings is drawn as well.
+    pub(crate) has_difference: bool,
     pub(crate) references: Vec<Box<str>>,
 }
 
@@ -645,6 +654,9 @@ pub(crate) fn check(
                 if curve.look.scale != Scale::default() {
                     number(recording, "scale", &curve.signal)?;
                 }
+                if curve.has_difference {
+                    number(recording, "difference", &curve.signal)?;
+                }
                 if curve.look.interpolation.is_some() {
                     number(recording, "interpolation", &curve.signal)?;
                 }
@@ -690,6 +702,8 @@ pub(crate) struct Curves {
     looks: BTreeMap<Box<str>, Look>,
     /// Each reference with a signal in whose plot it is drawn.
     references: BTreeSet<(Box<str>, Box<str>)>,
+    /// Those with a curve of their difference.
+    pub(crate) differences: BTreeSet<Box<str>>,
     pub(crate) annotations: Vec<Annotation>,
 }
 
@@ -699,6 +713,9 @@ impl Curves {
         for block in rows.into_iter().flat_map(|row| row.blocks) {
             match block {
                 Block::Curve(curve) => {
+                    if curve.has_difference {
+                        curves.differences.insert(curve.signal.clone());
+                    }
                     for reference in curve.references {
                         curves.references.insert((reference, curve.signal.clone()));
                     }

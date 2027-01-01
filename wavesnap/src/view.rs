@@ -381,6 +381,8 @@ pub struct Plot {
     scale: BTreeMap<Box<str>, Scale>,
     range: BTreeMap<Box<str>, [f64; 2]>,
     interpolation: BTreeMap<Box<str>, Interpolation>,
+    /// Those with a curve of their difference.
+    differences: BTreeSet<Box<str>>,
     /// Each reference with a signal in whose plot it is drawn.
     references: BTreeSet<(Box<str>, Box<str>)>,
     annotations: Vec<Annotation>,
@@ -542,6 +544,30 @@ impl Plot {
         self
     }
 
+    /// Draws how far the two recordings are apart, in a plot of its own below the one of `signal`. It has to be a number.
+    ///
+    /// This helps to find the cause, because you see whether the difference is always the same, grows or comes and goes. Here,
+    /// the simulation of a motor is missing the friction. So its torque is too low by the same amount all the time, but only
+    /// while the motor turns:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__difference.svg"))]
+    ///
+    /// ```
+    /// use wavesnap::{Plot, View};
+    ///
+    /// let view = View::of(Plot::of(["speed", "torque"]).difference("torque"));
+    /// ```
+    ///
+    /// The blue band is what the tolerance allows. With a [tolerance of the time](crate::Recorder::time_tolerance), it is wider
+    /// where the curve is steep.
+    ///
+    /// The curve is only in pictures of two recordings, i.e. if a test fails, and for [`assert_agree`](crate::assert_agree).
+    #[must_use]
+    pub fn difference(mut self, signal: &str) -> Self {
+        self.differences.insert(signal.into());
+        self
+    }
+
     /// Marks each time that `at` happens, and says what it means. The marker is tied to the event, so it moves with it when
     /// the recording changes.
     ///
@@ -653,6 +679,9 @@ impl Representation for Plot {
             if let Some(interpolation) = self.interpolation.get(path.as_str()) {
                 curve = curve.interpolation(*interpolation);
             }
+            if self.differences.contains(path.as_str()) {
+                curve = curve.difference();
+            }
             for (reference, _) in self
                 .references
                 .iter()
@@ -687,6 +716,9 @@ impl Representation for Plot {
         }
         for path in self.range.keys() {
             number(recording, "range", path)?;
+        }
+        for path in &self.differences {
+            number(recording, "difference", path)?;
         }
         for path in self.interpolation.keys() {
             number(recording, "interpolation", path)?;

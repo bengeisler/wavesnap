@@ -18,17 +18,18 @@ use std::ops::Range;
 
 pub(super) use markers::Markers;
 use markers::{Rect, STYLES, line_around};
-use states::Band;
+use states::Band as Strips;
 pub(super) use states::plots_on;
 
 use super::close_up::{self, CloseUp};
 use super::diagram::COLORS;
 use super::diagram::{self, legend_svg};
+use super::difference::Differences;
 use super::layout::{Axis, Column, GAP_WIDTH, Piece};
 use super::log::{self, Entry, RADIUS};
 use super::names::Columns;
 use super::plot::{
-    Numbers, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, nice_step,
+    Band, Numbers, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, nice_step,
     start_of, starts_sample, ticks_of, truncate,
 };
 use super::sides::Sides;
@@ -36,7 +37,7 @@ use super::summary::Visible;
 use super::table::Mark;
 use crate::diff::Diff;
 use crate::recording::Recording;
-use crate::recording::over::{Reach, align};
+use crate::recording::over::align;
 use crate::review::mark;
 use crate::time::Tick;
 use crate::view::View;
@@ -110,9 +111,9 @@ const REFERENCES: &str = "\
 .wavesnap .main{stroke-width:1.6}";
 /// For two recordings with names, in addition to [`LIGHT`] and [`DARK`]: none is gone or new.
 pub(super) const NAMED_LIGHT: &str =
-    "--ws-gone:#1f66bd;--ws-fresh:#b5179e;--ws-outside:#ffe9a3;--ws-band:#dfe9f7";
+    "--ws-gone:#1f66bd;--ws-fresh:#b5179e;--ws-outside:#fff3cf;--ws-band:#dfe9f7";
 pub(super) const NAMED_DARK: &str =
-    "--ws-gone:#58a6ff;--ws-fresh:#ea6ad6;--ws-outside:#3c3107;--ws-band:#21303f";
+    "--ws-gone:#58a6ff;--ws-fresh:#ea6ad6;--ws-outside:#2e2708;--ws-band:#21303f";
 const NAMED: &str = "\
 .wavesnap .gone-line,.wavesnap .ruler.gone,.wavesnap .arrow.gone{stroke-dasharray:none}.wavesnap .struck{text-decoration:none}\
 .wavesnap .differs,.wavesnap .differs.gone,.wavesnap .area{fill:var(--ws-outside);fill-opacity:1}\
@@ -171,14 +172,16 @@ pub(super) struct PlotSpec<'a> {
     apart: Vec<Range<Tick>>,
     /// Whether the recordings have names. Then both curves are drawn also where they agree.
     is_named: bool,
+    /// Whether it is a curve of the difference between both.
+    is_difference: bool,
     /// Where the test fails, as the values differ by more than the tolerance. The background is colored there.
     pub(super) fails: &'a [Range<Tick>],
-    /// The accepted and the new side, if values may differ by a tolerance.
-    tolerance: Option<(Side<'a>, Side<'a>)>,
+    /// What is allowed, if values may differ by a tolerance.
+    tolerance: Option<Band<'a>>,
     /// Its only label, if it is low.
     low: Option<(f64, String)>,
     /// States are strips instead of curves.
-    band: Option<Band>,
+    band: Option<Strips>,
     /// The signals to compare with, on the same axis.
     references: Vec<PlotSpec<'a>>,
     /// Of a reference: what stands at the end of its line.
@@ -237,7 +240,9 @@ pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -
     let (old, new) = align(old, new);
     // If the recordings have names, one also wants to see what agrees.
     let context = view.names.is_some();
-    draw(&Picture::of_diff(&old, &new, diff, view, context), None)
+    let differences = Differences::of(&old, &new, view);
+    let picture = Picture::of_diff(&old, &new, diff, view, context);
+    draw(&picture.with_differences(&differences, diff), None)
 }
 
 /// The plots of a track, see [`PlotSpec`].
@@ -253,8 +258,10 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
             track.names.alone(is_old)
         }
     };
+    let difference = track.difference;
     for (side, role) in &track.sides {
         let (style, caption) = match role {
+            _ if difference.is_some() => (Style::New, None),
             Role::Only | Role::Same => (Style::Only, None),
             Role::Removed => (Style::Gone, Some(alone(true))),
             Role::Added => (Style::Fresh, Some(alone(false))),
@@ -263,10 +270,11 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
             axis: axes.next().expect("one axis per side"),
             curves: vec![(*side, style)],
             caption,
-            apart: Vec::new(),
+            apart: difference.map_or_else(Vec::new, |d| d.fails.to_vec()),
             is_named,
-            fails: &[],
-            tolerance: None,
+            is_difference: difference.is_some(),
+            fails: difference.map_or(&[], |d| d.fails),
+            tolerance: difference.and_then(|_| track.band()),
             low: None,
             band: None,
             references: Vec::new(),
@@ -282,8 +290,9 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
                 caption: None,
                 apart: track.apart(),
                 is_named,
+                is_difference: false,
                 fails: spans,
-                tolerance: track.has_band().then_some((old, new)),
+                tolerance: track.band(),
                 low: None,
                 band: None,
                 references: Vec::new(),
@@ -297,6 +306,7 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
                     caption: Some(track.names.name(style == Style::Old).to_owned()),
                     apart: spans.to_vec(),
                     is_named,
+                    is_difference: false,
                     fails: spans,
                     tolerance: None,
                     low: None,
@@ -339,6 +349,7 @@ fn plot_height(spec: &PlotSpec) -> f64 {
     }
     match axis.level_count() {
         None if axis.is_flat() => LEVEL_GAP,
+        None if spec.is_difference => NUMBER_HEIGHT,
         None if !spec.references.is_empty() || spec.has_tolerance() => 2.0 * NUMBER_HEIGHT,
         None => NUMBER_HEIGHT,
         Some(n) => ((n.max(2) - 1) as f64 * LEVEL_GAP).min(MAX_DISCRETE_HEIGHT),
@@ -520,7 +531,7 @@ fn names_end(tracks: &[Plots], plot_width: f64) -> f64 {
     let references = specs().flat_map(|spec| &spec.references);
     let names = (references.filter_map(|reference| reference.name.as_ref()))
         .map(|name| plot_width + TO_NAME + name.chars().count() as f64 * CHAR);
-    bands.map(Band::right).chain(names).fold(0.0, f64::max)
+    bands.map(Strips::right).chain(names).fold(0.0, f64::max)
 }
 
 /// The plots of all tracks, and close-ups where states have too many names.
@@ -885,18 +896,18 @@ fn curve(
 
 /// What the tolerance allows around the accepted values.
 fn draw_tolerance(body: &mut String, frame: &Frame, spec: &PlotSpec, y_of: impl Fn(f64) -> f64) {
-    let Some((old, new)) = spec.tolerance else {
+    let Some(allowed) = spec.tolerance else {
         return;
     };
-    let linear = old.look.is_linear();
-    let reach = Reach::new(old.w, new.w);
+    let linear = allowed.side().look.is_linear();
+    let reach = allowed.reach();
     let d = band(
         frame.columns,
         frame.column_width,
         frame.plot_x,
         linear,
         |c| {
-            let (low, high) = spec.axis.tolerated(old, new, reach.as_ref(), start_of(c))?;
+            let (low, high) = spec.axis.tolerated(&allowed, reach.as_ref(), start_of(c))?;
             Some((y_of(high), y_of(low)))
         },
     );

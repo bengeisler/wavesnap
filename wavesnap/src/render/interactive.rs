@@ -9,9 +9,10 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use super::diagram;
+use super::difference::Differences;
 use super::log::Entry;
 use super::markers::{Marker, Tone};
-use super::plot::{Category, Picture, Side, Track, YAxis};
+use super::plot::{Band, Category, Picture, Side, Track, YAxis};
 use super::summary::Visible;
 use super::table::{Grid, Mark};
 use super::traffic::{Extras, Traffic};
@@ -19,7 +20,7 @@ use super::x_axis::XAxis;
 use super::{Kind, plot};
 use crate::diff::Diff;
 use crate::recording::Recording;
-use crate::recording::over::{Reach, align};
+use crate::recording::over::align;
 use crate::signal::Kind as SignalKind;
 use crate::time::Tick;
 use crate::value::Value;
@@ -42,7 +43,9 @@ pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -
     match Kind::of(view, &[old, new]) {
         Kind::Curves => {
             let (old, new) = align(old, new);
-            curves(&Picture::of_diff(&old, &new, diff, view, true), view)
+            let differences = Differences::of(&old, &new, view);
+            let picture = Picture::of_diff(&old, &new, diff, view, true);
+            curves(&picture.with_differences(&differences, diff), view)
         }
         kind => grid(
             &Grid::of_diff(old.original(), new.original(), diff, view),
@@ -260,7 +263,7 @@ fn track(track: &Track) -> String {
     };
     let mut sides: Vec<(&str, Side)> =
         (track.sides.iter().map(|(s, r)| (name_of(*r), *s))).collect();
-    let mut spans: &[Range<Tick>] = &[];
+    let mut spans: &[Range<Tick>] = track.difference.map_or(&[], |d| d.fails);
     if let Some((old, new, differ)) = track.changed {
         sides.extend([("old", old), ("new", new)]);
         spans = differ;
@@ -290,11 +293,11 @@ fn track(track: &Track) -> String {
     for (i, (name, side)) in sides.iter().enumerate() {
         out = out.with(name, curve(*side, &axes[i.min(last)], i.min(last)));
     }
-    if let Some((old, new, _)) = track.changed
-        && axes.len() == 1
-        && track.has_band()
-    {
-        out = out.with("band", band(old, new, &axes[0]));
+    if let Some(allowed) = track.band().filter(|_| axes.len() == 1) {
+        out = out.with("band", band(&allowed, &axes[0]));
+    }
+    if track.difference.is_some() {
+        out = out.with("isDifference", "true");
     }
     let references = (track.references.iter()).map(|r| reference(r, track, &axes[last]));
     out.with("references", list(references)).end()
@@ -308,8 +311,8 @@ fn reference(track: &Track, target: &Track, axis: &YAxis) -> String {
             .with("fails", ranges(spans))
             .with("old", curve(old, axis, 0))
             .with("new", curve(new, axis, 0));
-        if track.has_band() {
-            out = out.with("band", band(old, new, axis));
+        if let Some(allowed) = track.band() {
+            out = out.with("band", band(&allowed, axis));
         }
         return out.end();
     }
@@ -419,14 +422,13 @@ fn curve(side: Side, axis: &YAxis, index: usize) -> String {
 }
 
 /// What the tolerance allows around the accepted curve: from each tick on, the lowest and highest position.
-fn band(old: Side, new: Side, axis: &YAxis) -> String {
-    let reach = Reach::new(old.w, new.w);
+fn band(allowed: &Band, axis: &YAxis) -> String {
+    let (reach, end) = (allowed.reach(), allowed.side().w.end());
     list(
-        plot::band_ticks(old, new, reach.as_ref())
-            .into_iter()
-            .filter(|tick| *tick < old.w.end())
+        (allowed.ticks(reach.as_ref()).into_iter())
+            .filter(|tick| *tick < end)
             .map(|tick| {
-                let (low, high) = match axis.tolerated(old, new, reach.as_ref(), tick) {
+                let (low, high) = match axis.tolerated(allowed, reach.as_ref(), tick) {
                     Some((low, high)) => (number(low), number(high)),
                     None => ("null".to_owned(), "null".to_owned()),
                 };

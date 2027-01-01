@@ -17,6 +17,7 @@ use std::ops::Range;
 use markers::Rows;
 use states::Band;
 
+use super::difference::Differences;
 use super::layout::{Axis, Column, Piece};
 use super::log::Entry;
 use super::markers::{Marker, Tone};
@@ -455,7 +456,9 @@ pub(super) fn diff(
     opts: &TermOptions,
 ) -> Drawing {
     let (old, new) = align(old, new);
-    let picture = Picture::of_diff(&old, &new, diff, view, opts.context);
+    let differences = Differences::of(&old, &new, view);
+    let picture =
+        Picture::of_diff(&old, &new, diff, view, opts.context).with_differences(&differences, diff);
     if picture.tracks.is_empty() {
         return empty(&picture, opts);
     }
@@ -976,11 +979,12 @@ fn track_lines<'a>(
             let side = (*side, *role == Role::Removed, tag);
             first = push_band(out, frame, &band, axis, track, &[side], &mut take_label);
         } else {
-            out.add_plot(axis, *side, track, *role == Role::Removed);
-            let references = References::new(frame, axis, track, &[*role == Role::Removed]);
-            let rows = plot(frame, axis, *side, &references, &|_| paint);
-            push_rows(&mut out.lines, &mut take_label, tag, rows);
-            references.push_names(out);
+            let fails = track.difference.map_or(&[][..], |d| d.fails);
+            let is_failing = |column: &Column| column_in(column, fails);
+            let painted = painted(&is_failing, Paint::Green, paint);
+            let side = (*side, *role == Role::Removed, tag);
+            one_plot(out, frame, axis, track, side, &painted, &mut take_label);
+            out.lines.extend(failing(frame, &is_failing));
         }
         push_legend(&mut out.lines, frame, axis);
     }
@@ -993,26 +997,12 @@ fn track_lines<'a>(
         let common = old.w.end().min(new.w.end());
         let apart = |column: &Column| column_in(column, spans) || start_of(column) >= common;
         let is_one = one_axis && track.agrees() && fails.is_empty();
-        let old_paint = |columns: &[Column]| {
-            if columns.iter().any(apart) {
-                Paint::Red
-            } else {
-                Paint::Dim
-            }
-        };
-        let new_paint = |columns: &[Column]| {
-            if columns.iter().any(apart) {
-                Paint::Green
-            } else {
-                Paint::Plain
-            }
-        };
         let old_axis = next_axis();
         let mut band = next_band();
-        if let (Some(band), true) = (&band, one_axis) {
+        let last_axis = if let (Some(band), true) = (&band, one_axis) {
             let sides = [(old, true, Tag::Old), (new, false, Tag::New)];
             first = push_band(out, frame, band, old_axis, track, &sides, &mut take_label);
-            push_legend(&mut out.lines, frame, old_axis);
+            old_axis
         } else if one_axis && frame.color && frame.overlay {
             out.add_plot(old_axis, old, track, true);
             out.add_plot(old_axis, new, track, false);
@@ -1020,25 +1010,28 @@ fn track_lines<'a>(
             let rows = overlay(frame, old_axis, old, new, &references, &apart);
             push_rows(&mut out.lines, &mut take_label, Tag::None, rows);
             references.push_names(out);
-            push_legend(&mut out.lines, frame, old_axis);
+            old_axis
         } else if is_one {
             // What agrees needs only one plot.
-            out.add_plot(old_axis, new, track, false);
-            let references = References::new(frame, old_axis, track, &[false]);
-            let rows = plot(frame, old_axis, new, &references, &|_| Paint::Plain);
-            push_rows(&mut out.lines, &mut take_label, Tag::None, rows);
-            references.push_names(out);
-            push_legend(&mut out.lines, frame, old_axis);
+            let side = (new, false, Tag::None);
+            one_plot(
+                out,
+                frame,
+                old_axis,
+                track,
+                side,
+                &|_| Paint::Plain,
+                &mut take_label,
+            );
+            old_axis
         } else {
             if let Some(band) = band.take() {
                 let side = (old, true, Tag::Old);
                 first = push_band(out, frame, &band, old_axis, track, &[side], &mut take_label);
             } else {
-                out.add_plot(old_axis, old, track, true);
-                let references = References::new(frame, old_axis, track, &[true]);
-                let rows = plot(frame, old_axis, old, &references, &old_paint);
-                push_rows(&mut out.lines, &mut take_label, Tag::Old, rows);
-                references.push_names(out);
+                let painted = painted(&apart, Paint::Red, Paint::Dim);
+                let side = (old, true, Tag::Old);
+                one_plot(out, frame, old_axis, track, side, &painted, &mut take_label);
             }
             let new_axis = if one_axis { old_axis } else { next_axis() };
             if !one_axis {
@@ -1050,19 +1043,50 @@ fn track_lines<'a>(
                 let side = (new, false, Tag::New);
                 push_band(out, frame, &band, new_axis, track, &[side], &mut take_label);
             } else {
-                out.add_plot(new_axis, new, track, false);
-                let references = References::new(frame, new_axis, track, &[false]);
-                let rows = plot(frame, new_axis, new, &references, &new_paint);
-                push_rows(&mut out.lines, &mut take_label, Tag::New, rows);
-                references.push_names(out);
+                let painted = painted(&apart, Paint::Green, Paint::Plain);
+                let side = (new, false, Tag::New);
+                one_plot(out, frame, new_axis, track, side, &painted, &mut take_label);
             }
-            push_legend(&mut out.lines, frame, new_axis);
-        }
+            new_axis
+        };
+        push_legend(&mut out.lines, frame, last_axis);
         out.lines.extend(failing(frame, &in_span));
     }
     let is_one_plot = track.changed.is_some() && tones.contains(&Tone::Gone);
     out.add_markers(frame, markers, &tones, is_one_plot);
     first
+}
+
+/// `own` in columns where `is_apart`, and otherwise `same`.
+fn painted(
+    is_apart: &dyn Fn(&Column) -> bool,
+    own: Paint,
+    same: Paint,
+) -> impl Fn(&[Column]) -> Paint {
+    move |columns| {
+        if columns.iter().any(is_apart) {
+            own
+        } else {
+            same
+        }
+    }
+}
+
+/// Appends the plot of one side, given with whether it is the accepted one, and its tag.
+fn one_plot<'a>(
+    out: &mut Rows<'a>,
+    frame: &Frame,
+    axis: &'a TermAxis,
+    track: &Track<'a>,
+    (side, is_old, tag): (Side<'a>, bool, Tag),
+    paint: &dyn Fn(&[Column]) -> Paint,
+    label: &mut impl FnMut() -> String,
+) {
+    out.add_plot(axis, side, track, is_old);
+    let references = References::new(frame, axis, track, &[is_old]);
+    let rows = plot(frame, axis, side, &references, paint);
+    push_rows(&mut out.lines, label, tag, rows);
+    references.push_names(out);
 }
 
 /// A line below the columns that fail, if there are any.

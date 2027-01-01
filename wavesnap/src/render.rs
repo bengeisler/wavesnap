@@ -96,6 +96,7 @@
 
 mod close_up;
 mod diagram;
+mod difference;
 mod interactive;
 mod layout;
 mod log;

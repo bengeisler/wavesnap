@@ -287,6 +287,11 @@ impl Lines {
                     },
                     &low,
                     &high,
+                    if curve.has_difference {
+                        "difference"
+                    } else {
+                        ""
+                    },
                 ];
                 fields.extend(curve.references.iter().map(|g| &**g));
                 self.line(&fields);
@@ -445,6 +450,7 @@ fn block(fields: &[&str]) -> Option<Block> {
             interpolation,
             low,
             high,
+            difference,
             ref references @ ..,
         ] => Block::Curve(CurveBlock {
             signal: signal.into(),
@@ -466,6 +472,7 @@ fn block(fields: &[&str]) -> Option<Block> {
                     _ => return None,
                 },
             },
+            has_difference: difference == "difference",
             references: references.iter().map(|&g| g.into()).collect(),
         }),
         ["marker", label, on, path, value] => Block::Annotation(Annotation {

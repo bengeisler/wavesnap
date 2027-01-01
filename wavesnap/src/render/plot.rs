@@ -7,11 +7,12 @@
 //!   long texts, the `#n` legend. Accepted and new share one axis if they are of one category.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::iter;
 use std::ops::Range;
 use std::rc::Rc;
 
+use super::difference::{Difference, Differences};
 use super::layout::Column;
 use super::log::{Entry, entries, that_fit};
 use super::markers::Marker;
@@ -120,6 +121,11 @@ impl<'v> Shown<'v> {
         &self.curves.annotations
     }
 
+    /// The signals with a curve of their difference.
+    pub(super) fn differences(&self) -> impl Iterator<Item = &str> {
+        self.curves.differences.iter().map(|path| &**path)
+    }
+
     /// What the two recordings are called.
     pub(super) fn names_of_sides(&self) -> &Sides {
         &self.sides
@@ -176,6 +182,19 @@ impl<'a> Side<'a> {
     /// The value at `tick`; `None` at or after the recording's end.
     pub(super) fn value_at(&self, tick: Tick) -> Option<&'a Value> {
         (tick < self.w.end()).then(|| self.w.value_at(self.id, tick))
+    }
+
+    /// 0 as a value of this number.
+    fn zero(&self) -> Value {
+        match self.decl().kind {
+            Kind::Real { .. } => Value::Real(0),
+            _ => Value::Int(0),
+        }
+    }
+
+    /// The number at `tick`, in units of this decimal place.
+    pub(super) fn units_at(&self, tick: Tick, prec: u8) -> Option<i128> {
+        Number::of(self.decl(), self.value_at(tick)?)?.units_at(prec)
     }
 
     /// The value shown in `column`; values are constant inside a folded stretch.
@@ -248,8 +267,70 @@ fn has_band(old: Side, new: Side) -> bool {
         && !spans_apart(old, new, &[]).is_empty()
 }
 
+/// What is allowed.
+#[derive(Clone, Copy)]
+pub(super) enum Band<'a> {
+    /// The tolerance around an accepted signal, and the new one.
+    Around(Side<'a>, Side<'a>),
+    /// From the value of one signal to that of another one.
+    Between(Side<'a>, Side<'a>),
+}
+
+impl<'a> Band<'a> {
+    /// If something may be earlier or later, or at another position.
+    pub(super) fn reach(&self) -> Option<Reach<'a>> {
+        match self {
+            Self::Around(old, new) => Reach::new(old.w, new.w),
+            Self::Between(..) => None,
+        }
+    }
+
+    /// The signal whose curve it follows.
+    pub(super) fn side(&self) -> Side<'a> {
+        let (Self::Around(side, _) | Self::Between(side, _)) = self;
+        *side
+    }
+
+    /// The ticks at which it can change.
+    pub(super) fn ticks(&self, reach: Option<&Reach>) -> Vec<Tick> {
+        match self {
+            Self::Around(old, new) => band_ticks(*old, *new, reach),
+            Self::Between(low, high) => {
+                let changes = [low, high].map(|side| side.w.trace(side.id).changes());
+                let ticks = changes.into_iter().flatten().map(|(tick, _)| *tick);
+                ticks.collect::<BTreeSet<Tick>>().into_iter().collect()
+            }
+        }
+    }
+
+    /// The lowest and highest number at `tick`.
+    pub(super) fn at(&self, reach: Option<&Reach>, tick: Tick) -> Option<[Number; 2]> {
+        match self {
+            Self::Around(old, new) => allowed(*old, *new, reach, tick),
+            Self::Between(low, high) => {
+                let number = |side: &Side| Number::of(side.decl(), side.value_at(tick)?);
+                Some([number(low)?, number(high)?])
+            }
+        }
+    }
+
+    /// All numbers that it starts or ends at, each with a side that can write it.
+    fn limits(&self) -> Vec<(Side<'a>, Value)> {
+        match self {
+            Self::Around(old, new) => allowed_values(*old, *new),
+            Self::Between(low, high) => [low, high]
+                .into_iter()
+                .flat_map(|side| {
+                    let changes = side.w.trace(side.id).changes().iter();
+                    changes.map(|(_, value)| (*side, value.clone()))
+                })
+                .collect(),
+        }
+    }
+}
+
 /// The ticks at which what is allowed can change.
-pub(super) fn band_ticks(old: Side, new: Side, reach: Option<&Reach>) -> Vec<Tick> {
+fn band_ticks(old: Side, new: Side, reach: Option<&Reach>) -> Vec<Tick> {
     let values = old.w.trace(old.id).changes().iter().map(|(t, _)| *t);
     let tolerance = new.decl().tolerance.changes().iter().map(|(t, _)| *t);
     let points = reach.into_iter().flat_map(|reach| reach.ticks(old.id));
@@ -315,6 +396,8 @@ pub(super) struct Track<'a> {
     pub(super) is_low: bool,
     /// What the recordings are called.
     pub(super) names: Sides,
+    /// It is the difference of a signal.
+    pub(super) difference: Option<Difference<'a>>,
 }
 
 impl<'a> Track<'a> {
@@ -330,6 +413,7 @@ impl<'a> Track<'a> {
             usual: None,
             is_low: false,
             names: view.sides.clone(),
+            difference: None,
         }
     }
 
@@ -351,6 +435,7 @@ impl<'a> Track<'a> {
             usual: None,
             is_low: false,
             names: Sides::default(),
+            difference: None,
         }
     }
 
@@ -370,6 +455,7 @@ impl<'a> Track<'a> {
             usual: None,
             is_low: false,
             names: self.names.clone(),
+            difference: None,
         }
     }
 
@@ -385,6 +471,7 @@ impl<'a> Track<'a> {
             usual: None,
             is_low: false,
             names: view.sides.clone(),
+            difference: None,
         }
     }
 
@@ -407,9 +494,30 @@ impl<'a> Track<'a> {
         }
     }
 
-    /// Whether it shows what the tolerance allows. Around the time between messages, this would hide more than it tells.
-    pub(super) fn has_band(&self) -> bool {
-        self.usual.is_none() && self.changed.is_some_and(|(old, new, _)| has_band(old, new))
+    /// How far `target` is apart in two recordings.
+    fn difference_of(target: &Self, curve: Side<'a>, difference: Difference<'a>) -> Self {
+        Track {
+            path: format!("Δ {}", target.path),
+            label: format!("Δ {}", target.label),
+            sides: vec![(curve, Role::Same)],
+            changed: None,
+            references: Vec::new(),
+            sub: None,
+            usual: None,
+            is_low: false,
+            names: target.names.clone(),
+            difference: Some(difference),
+        }
+    }
+
+    /// What the tolerance allows, if there is something to show. Around the time between messages, it would hide more than it
+    /// tells.
+    pub(super) fn band(&self) -> Option<Band<'a>> {
+        if let Some(Difference { low, high, .. }) = self.difference {
+            return Some(Band::Between(low, high));
+        }
+        let (old, new, _) = self.changed.filter(|_| self.usual.is_none())?;
+        has_band(old, new).then_some(Band::Around(old, new))
     }
 
     /// Whether both recordings have the signal, and the tolerance allows all that isn't the same.
@@ -453,8 +561,9 @@ impl<'a> Track<'a> {
     /// Where the test fails because of the signal or one of its references. Not where the whole signal was added or
     /// removed.
     pub(super) fn fails(&self) -> Vec<Range<Tick>> {
-        let own = self.changed.map_or(&[][..], |(_, _, spans)| spans);
-        let mut all = own.to_vec();
+        let own = self.changed.map(|(_, _, spans)| spans);
+        let own = own.or(self.difference.map(|difference| difference.fails));
+        let mut all = own.unwrap_or_default().to_vec();
         for reference in &self.references {
             all.extend(reference.fails());
             if let (None, false, Some((side, _))) = (
@@ -506,8 +615,8 @@ impl<'a> Track<'a> {
             let numeric = sides.iter().all(|s| s.category() == Category::Number);
             let references = if numeric { &references[..] } else { &[] };
             if numeric && for_image {
-                let changed = self.references.iter().filter_map(|r| r.changed);
-                limits.extend(changed.flat_map(|(old, new, _)| allowed_values(old, new)));
+                let bands = self.references.iter().filter_map(Track::band);
+                limits.extend(bands.flat_map(|band| band.limits()));
             }
             let all = [references, sides].concat();
             let mut axis = YAxis::with_limits(&all, &limits, for_image, longest);
@@ -520,15 +629,20 @@ impl<'a> Track<'a> {
         let mut axes: Vec<YAxis> = self
             .sides
             .iter()
-            .map(|(s, _)| with_references(&[*s], Vec::new()))
+            .map(|(s, _)| {
+                let limits = match self.band().filter(|_| self.difference.is_some()) {
+                    Some(band) if for_image => band.limits(),
+                    // One wants to see how far it is from there.
+                    Some(_) => vec![(*s, s.zero())],
+                    None => Vec::new(),
+                };
+                with_references(&[*s], limits)
+            })
             .collect();
         if let Some((old, new, _)) = self.changed {
             if old.category() == new.category() {
-                let limits = if for_image && self.has_band() {
-                    allowed_values(old, new)
-                } else {
-                    Vec::new()
-                };
+                let band = self.band().filter(|_| for_image);
+                let limits = band.map_or_else(Vec::new, |band| band.limits());
                 axes.push(with_references(&[old, new], limits));
             } else {
                 axes.push(with_references(&[old], Vec::new()));
@@ -638,7 +752,7 @@ pub(super) struct Picture<'a> {
     pub(super) extras: Option<Extras>,
     /// Lines below the drawing: what is not shown, messages, the legend. See [`notes`](Self::notes).
     details: Vec<String>,
-    differences: Option<Differences<'a>>,
+    differences: Option<Compared<'a>>,
     /// What the two recordings are called.
     pub(super) sides: Sides,
 }
@@ -687,7 +801,7 @@ impl Numbers {
 }
 
 /// What the lines about differences are made from.
-struct Differences<'a> {
+struct Compared<'a> {
     old: &'a Recording,
     new: &'a Recording,
     diff: &'a Diff,
@@ -915,7 +1029,7 @@ impl<'a> Picture<'a> {
             more_log,
             extras: None,
             details: last_lines(view.view).collect(),
-            differences: Some(Differences {
+            differences: Some(Compared {
                 old,
                 new,
                 diff,
@@ -923,6 +1037,17 @@ impl<'a> Picture<'a> {
             }),
             sides: view.sides.clone(),
         }
+    }
+
+    /// With the curves of differences, each below its signal if that one is shown.
+    pub(super) fn with_differences(mut self, differences: &'a Differences, diff: &'a Diff) -> Self {
+        for (path, curve, difference) in differences.tracks(diff) {
+            if let Some(i) = self.tracks.iter().position(|track| track.path == path) {
+                let track = Track::difference_of(&self.tracks[i], curve, difference);
+                self.tracks.insert(i + 1, track);
+            }
+        }
+        self
     }
 
     /// The lines below the drawing. Those about differences are left out if they are `visible` in it, as
@@ -1078,7 +1203,7 @@ pub(super) fn legend(view: &View) -> impl Iterator<Item = String> + '_ {
 /// An int or real value, exactly: `units / 10^prec`. Differences are computed before converting
 /// to `f64`, so neighbouring values stay apart even beyond 2^53.
 #[derive(Debug, Clone, Copy)]
-struct Number {
+pub(super) struct Number {
     units: i128,
     prec: u8,
 }
@@ -1097,7 +1222,7 @@ impl Number {
     }
 
     /// The units at `prec` decimals (at least the number's own); `None` if they don't fit.
-    fn units_at(self, prec: u8) -> Option<i128> {
+    pub(super) fn units_at(self, prec: u8) -> Option<i128> {
         self.units
             .checked_mul(10i128.pow(u32::from(prec - self.prec)))
     }
@@ -1463,15 +1588,14 @@ impl YAxis {
         }
     }
 
-    /// The lowest and highest position that is [`allowed`] at `tick`.
+    /// The lowest and highest position that is allowed at `tick`.
     pub(super) fn tolerated(
         &self,
-        old: Side,
-        new: Side,
+        band: &Band,
         reach: Option<&Reach>,
         tick: Tick,
     ) -> Option<(f64, f64)> {
-        let [low, high] = allowed(old, new, reach, tick)?;
+        let [low, high] = band.at(reach, tick)?;
         Some((self.place(low), self.place(high)))
     }
 
