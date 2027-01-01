@@ -12,7 +12,7 @@ use super::TermOptions;
 use super::log::{RADIUS, number};
 use super::names::Columns;
 use super::sides::Sides;
-use super::spans::{Span, levels};
+use super::spans::{Place, Span, levels};
 use super::svg::{CHAR, FONT, MARGIN, n, page, text, wrap, wrapped};
 use super::table::{ASCII_EXCEEDED, EXCEEDED, Grid, Line, Mark, Shown};
 use super::way;
@@ -562,6 +562,9 @@ impl Layout {
     }
 }
 
+/// From a message to something before it.
+const BETWEEN: f64 = 18.0;
+
 /// Between two lengths of a ruler, and what a bracket needs with the room after it.
 const SVG_SPAN: (usize, usize) = (1, 7);
 
@@ -583,21 +586,28 @@ pub(super) fn brackets(
     count: usize,
     opts: &TermOptions,
 ) -> Vec<String> {
-    let [down, up, both, line, open, reach] = if opts.ascii {
-        ["+", "+", "+", "|", "v", "."]
+    let [down, up, both, line, open, reach, single] = if opts.ascii {
+        ["+", "+", "+", "|", "v", ".", "]"]
     } else {
-        ["┐", "┘", "┤", "│", "▼", "┄"]
+        ["┐", "┘", "┤", "│", "▼", "┄", "]"]
     };
     let (between, around) = terminal_span(opts.ascii);
     let starts = levels(spans, between, around);
     let mut canvases: Vec<Canvas> = (0..count).map(|_| Canvas::empty()).collect();
     let shown: Vec<(&Span, usize, usize)> = (spans.iter())
-        .filter_map(|span| Some((span, lines[span.rows[0]]?, lines[span.rows[1]]?)))
+        .filter_map(|span| {
+            let [from, to] = span.ends.map(|end| lines[end.row()]);
+            Some((span, from?, to?))
+        })
         .collect();
     // From the arrows to the brackets, below everything else.
     for (span, from, to) in &shown {
         let len = starts[span.level] + 1;
-        let ends = [Some(*from), span.is_whole.then_some(*to)];
+        // What is between two messages has no line to one of them.
+        let ends = [
+            span.is_at_row[0].then_some(*from),
+            (span.is_whole && span.is_at_row[1]).then_some(*to),
+        ];
         for i in ends.into_iter().flatten() {
             let canvas = &mut canvases[i];
             if canvas.0.len() < len {
@@ -607,15 +617,31 @@ pub(super) fn brackets(
     }
     let mut taken: Vec<(usize, usize)> = Vec::new();
     let [first, second] = opts.sides.colors();
-    for (span, from, to) in shown {
+    let (points, rulers): (Vec<_>, Vec<_>) = shown.into_iter().partition(|(s, ..)| s.is_point);
+    for (span, from, to) in rulers.into_iter().chain(points) {
         let code = match span.mark {
             Mark::Same => "",
             Mark::Gone => first,
             Mark::New => second,
         };
         let x = starts[span.level] + 1;
+        if span.is_point {
+            let sign = if opts.ascii { "<" } else { "◂" };
+            // A bracket can end there.
+            let x = x + 2 * usize::from(taken.contains(&(x, from)));
+            canvases[from].put(x, sign, code);
+            canvases[from].put(x + 1, &format!(" {}  ", span.label), code);
+            continue;
+        }
         for (i, canvas) in canvases.iter_mut().enumerate().take(to + 1).skip(from) {
             let ch = match i {
+                _ if i == to && from == to => {
+                    if span.is_whole {
+                        single
+                    } else {
+                        open
+                    }
+                }
                 _ if i == from && taken.contains(&(x, i)) => both,
                 _ if i == from => down,
                 _ if i == to && !span.is_whole => open,
@@ -664,6 +690,12 @@ const CSS: &str = "\
 .wavesnap .arrow.fresh{stroke:var(--ws-fresh);fill:none}.wavesnap .head.fresh{fill:var(--ws-fresh)}\
 .wavesnap .ruler.gone{fill:none;stroke:var(--ws-gone);stroke-dasharray:4 3}.wavesnap .ruler.fresh{fill:none;stroke:var(--ws-fresh)}\
 .wavesnap .reach{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-dasharray:1 3}";
+
+/// Style of markers. Most images have none.
+const MOMENT_CSS: &str = "\
+.wavesnap path.moment{fill:none;stroke:var(--ws-blue);stroke-width:1.5}.wavesnap text.moment{fill:var(--ws-blue)}\
+.wavesnap path.moment.gone{stroke:var(--ws-gone)}.wavesnap path.moment.fresh{stroke:var(--ws-fresh)}\
+.wavesnap text.moment.gone{fill:var(--ws-gone)}.wavesnap text.moment.fresh{fill:var(--ws-fresh)}";
 
 /// Style of the band in place of rows that are left out. Most images have none.
 const FOLD_CSS: &str = ".wavesnap .fold{fill:var(--ws-muted);fill-opacity:.1}";
@@ -760,7 +792,7 @@ pub(super) fn svg(grid: &Grid) -> String {
     for note in &grid.notes {
         y = wrapped(&mut body, MARGIN, y, width, 4.0, note);
     }
-    let mut styles = styles();
+    let mut styles = styles(grid.has_markers());
     if !places.folds.is_empty() {
         styles.push_str(FOLD_CSS);
     }
@@ -796,11 +828,13 @@ pub(super) struct Piece {
 
 /// The bracket of a [`Span`], which the page draws from one row to another.
 pub(super) struct Ruler {
-    pub(super) rows: [usize; 2],
+    pub(super) ends: [Place; 2],
+    /// A marker is complete in `label`.
+    pub(super) is_point: bool,
     pub(super) is_whole: bool,
     pub(super) class: &'static str,
-    /// Where the dotted lines start that go to it: from one of its rows, or from both.
-    pub(super) reached: Vec<f64>,
+    /// Where the dotted lines start that go to it, and whether it starts there.
+    pub(super) reached: Vec<(f64, bool)>,
     pub(super) x: f64,
     /// Its text, as if it were at y = 0.
     pub(super) label: String,
@@ -813,13 +847,18 @@ pub(super) fn pieces(grid: &Grid) -> Pieces {
     let width = 2.0 * MARGIN + places.width() as f64 * CHAR;
     let mut body = String::new();
     let lane_x = headings(&mut body, grid, &places, 22.0);
-    let end_of = |row: &usize| end_of(grid, &places, &lane_x, *row);
+    let end_of = |(row, is_start): (usize, bool)| (end_of(grid, &places, &lane_x, row), is_start);
     let ruler = |span: &Span| {
         let x = ruler_x(&places, span);
         let mut label = String::new();
-        ruler_label(&mut label, grid, span, [x, 0.0]);
+        if span.is_point {
+            marker(&mut label, grid, &places, span, (&lane_x, x));
+        } else {
+            ruler_label(&mut label, grid, span, [x, 0.0]);
+        }
         Ruler {
-            rows: span.rows,
+            ends: span.ends,
+            is_point: span.is_point,
             is_whole: span.is_whole,
             class: ruler_class(span),
             reached: reached(span).map(end_of).collect(),
@@ -866,7 +905,7 @@ pub(super) fn pieces(grid: &Grid) -> Pieces {
         }
     }
     Pieces {
-        shell: page([width, 0.0], &body, &styles(), None, &grid.sides),
+        shell: page([width, 0.0], &body, &styles(true), None, &grid.sides),
         width,
         top: 28.0,
         rulers: grid.spans.iter().map(ruler).collect(),
@@ -875,8 +914,10 @@ pub(super) fn pieces(grid: &Grid) -> Pieces {
     }
 }
 
-pub(super) fn styles() -> String {
-    format!("{COLORS}{CSS}")
+/// The styles of a diagram, `with_markers` or without.
+pub(super) fn styles(with_markers: bool) -> String {
+    let markers = if with_markers { MOMENT_CSS } else { "" };
+    format!("{COLORS}{CSS}{markers}")
 }
 
 /// Parts of a diagram with their letters from `y` on, next to each other if two are at most `width` wide.
@@ -1036,13 +1077,19 @@ fn spans_svg(
     bases: &[Option<f64>],
 ) {
     for span in &grid.spans {
-        let [Some(from), Some(to)] = span.rows.map(|row| bases[row]) else {
+        let [Some(from), Some(to)] = span.ends.map(|end| height_of(end, bases)) else {
             continue;
         };
         let x = ruler_x(places, span);
-        for row in reached(span) {
-            let end = end_of(grid, places, lane_x, *row);
-            let y = if *row == span.rows[0] { from } else { to };
+        if span.is_point {
+            let _ = write!(body, r#"<g transform="translate(0 {})">"#, n(from));
+            marker(body, grid, places, span, (lane_x, x));
+            body.push_str("</g>");
+            continue;
+        }
+        for (row, is_start) in reached(span) {
+            let end = end_of(grid, places, lane_x, row);
+            let y = if is_start { from } else { to };
             let _ = write!(
                 body,
                 r#"<path class="reach" d="M{} {}H{}"/>"#,
@@ -1095,9 +1142,72 @@ fn ruler_class(span: &Span) -> &'static str {
     }
 }
 
-/// The rows from which a dotted line goes to the ruler.
-fn reached(span: &Span) -> impl Iterator<Item = &usize> {
-    (span.rows.iter()).filter(|row| span.is_whole || **row == span.rows[0])
+/// The rows from which a dotted line goes to the ruler, and whether it starts there.
+fn reached(span: &Span) -> impl Iterator<Item = (usize, bool)> {
+    let ends = span.ends.into_iter().zip([true, false]);
+    ends.filter_map(|(end, is_start)| match end {
+        Place::Row(row) if span.is_whole || is_start => Some((row, is_start)),
+        _ => None,
+    })
+}
+
+/// How high a place is, if its row is at `bases`.
+fn height_of(place: Place, bases: &[Option<f64>]) -> Option<f64> {
+    let base = bases[place.row()]?;
+    Some(match place {
+        Place::Row(_) => base,
+        Place::Before(_) => base - BETWEEN,
+        Place::After(row) => match bases.get(row + 1) {
+            Some(Some(next)) => f64::midpoint(base, *next),
+            _ => base + BETWEEN / 2.0,
+        },
+    })
+}
+
+/// A marker at y = 0: a line from the cells to its name, but not through the messages.
+fn marker(
+    body: &mut String,
+    grid: &Grid,
+    places: &Places,
+    span: &Span,
+    (lane_x, x): (&[f64], f64),
+) {
+    let class = ruler_class(span);
+    if let Place::Row(row) = span.ends[0] {
+        // It happens together with the message.
+        let from = end_of(grid, places, lane_x, row);
+        let _ = write!(body, r#"<path class="reach" d="M{} 0H{}"/>"#, n(from), n(x));
+        text(
+            body,
+            x + 8.0,
+            4.0,
+            format!("moment {class}").trim_end(),
+            "◂",
+        );
+        text(body, x + 22.0, 4.0, class, &span.label);
+        return;
+    }
+    let (first, last) = (lane_x.first(), lane_x.last());
+    let mut d = String::new();
+    if let Some(first) = first.filter(|_| !places.columns.is_empty()) {
+        let _ = write!(d, "M{} 0H{}", n(MARGIN), n(first - 8.0));
+    }
+    if let Some(last) = last {
+        let _ = write!(d, "M{} 0H{}", n(last + 8.0), n(x));
+    }
+    let _ = write!(
+        body,
+        r#"<path class="{}" d="{d}"/>"#,
+        format!("moment {class}").trim_end()
+    );
+    text(
+        body,
+        x + 8.0,
+        4.0,
+        format!("moment {class}").trim_end(),
+        "◂",
+    );
+    text(body, x + 22.0, 4.0, class, &span.label);
 }
 
 /// Where a dotted line to a ruler can start in a row.
@@ -1565,7 +1675,8 @@ mod tests {
     use super::super::summary::ELSEWHERE;
     use super::*;
     use crate::diff::tests::pair;
-    use crate::{Radix, Recorder, Recording, SequenceDiagram, Timebase, View, diff};
+    use crate::representation::{Cut, Output, Representation, Row, Section};
+    use crate::{Edge, Radix, Recorder, Recording, SequenceDiagram, Timebase, View, diff};
 
     /// A valve that is opened: `ramp` in ms, `opened` in cycles of 10 ms.
     fn valve(ramp: u16, opened: u64, last: &str) -> Recording {
@@ -1834,18 +1945,14 @@ mod tests {
         /// The level next to the messages.
         #[derive(Debug)]
         struct WithLevel;
-        impl crate::representation::Representation for WithLevel {
-            fn output(&self) -> crate::representation::Output {
-                crate::representation::Output::Drawing
+        impl Representation for WithLevel {
+            fn output(&self) -> Output {
+                Output::Drawing
             }
-            fn sections(&self, recording: &Recording) -> Vec<crate::representation::Cut> {
+            fn sections(&self, recording: &Recording) -> Vec<Cut> {
                 recording.cuts_at_messages()
             }
-            fn draw(
-                &self,
-                section: &crate::representation::Section,
-                row: &mut crate::representation::Row,
-            ) {
+            fn draw(&self, section: &Section, row: &mut Row) {
                 row.value("level");
                 row.value("on");
                 for (index, _) in section.messages() {
@@ -2025,6 +2132,80 @@ mod tests {
         rec.finish()
     }
 
+    /// Messages with the state of the drive next to them, and events of signals.
+    #[derive(Debug)]
+    struct Drive;
+
+    impl Representation for Drive {
+        fn output(&self) -> Output {
+            Output::Drawing
+        }
+
+        fn sections(&self, recording: &Recording) -> Vec<Cut> {
+            recording.cuts_at_messages()
+        }
+
+        fn draw(&self, section: &Section, row: &mut Row) {
+            for (i, _) in section.messages() {
+                row.start();
+                row.value("state");
+                row.arrow(i);
+            }
+            row.marker("the brake opens", Edge::rise("brake"));
+            row.marker("ready", Edge::becomes("state", "ready"));
+            row.ruler("ramp", Edge::becomes("state", "ready"), Edge::rise("brake"));
+            row.marker("it jams", Edge::fall("brake"));
+        }
+    }
+
+    /// `brake`: when it opens. There are messages at 2, 6, 10 and 14.
+    fn drive(brake: u64) -> Recording {
+        let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
+        let (state, open) = (rec.text("state"), rec.bool("brake"));
+        for t in 0..18 {
+            rec.tick(t);
+            rec.set(state, if t < 6 { "off" } else { "ready" });
+            rec.set(open, t >= brake);
+            if t % 4 == 2 {
+                rec.message("plc", "drive", "status");
+            }
+        }
+        rec.finish()
+    }
+
+    #[test]
+    fn events_of_signals_between_messages() {
+        let (old, new) = (drive(8), drive(12));
+        let view = View::of(Drive);
+        assert_eq!(view.check(&old), Ok(()));
+        let opts = TermOptions::default().width(90);
+        insta::assert_snapshot!(crate::render::terminal(&old, &view, &opts));
+        let svg = crate::render::document(&old, &view).text;
+        // One between two messages has a line, one at a message a dotted line to it, and the ruler as well.
+        assert_eq!(svg.matches("<path class=\"moment\"").count(), 1, "{svg}");
+        assert_eq!(svg.matches("<path class=\"reach\"").count(), 2, "{svg}");
+        assert!(svg.contains(">not found: it jams<"), "{svg}");
+
+        let d = diff(&old, &new);
+        let text = crate::render::terminal_diff(&old, &new, &d, &view, &opts);
+        assert!(text.contains("ramp  2 → 6 ms"), "{text}");
+        assert_eq!(text.matches("the brake opens").count(), 2, "{text}");
+        let svg = crate::render::document_diff(&old, &new, &d, &view).text;
+        for class in ["moment gone", "moment fresh"] {
+            assert_eq!(
+                svg.matches(&format!("<path class=\"{class}\"")).count(),
+                1,
+                "{svg}"
+            );
+        }
+        // Before the first and after the last message.
+        for brake in [0, 1, 17] {
+            let w = drive(brake);
+            assert!(crate::render::document(&w, &view).text.contains("</svg>"));
+            let _ = crate::render::terminal(&w, &view, &opts.clone().ascii(true));
+        }
+    }
+
     #[test]
     fn rulers_between_messages() {
         let view = View::of(
@@ -2114,15 +2295,11 @@ mod tests {
     fn spans_need_a_message() {
         #[derive(Debug)]
         struct Measured(usize, Option<usize>);
-        impl crate::representation::Representation for Measured {
-            fn output(&self) -> crate::representation::Output {
-                crate::representation::Output::Drawing
+        impl Representation for Measured {
+            fn output(&self) -> Output {
+                Output::Drawing
             }
-            fn draw(
-                &self,
-                section: &crate::representation::Section,
-                row: &mut crate::representation::Row,
-            ) {
+            fn draw(&self, section: &Section, row: &mut Row) {
                 for (i, _) in section.messages() {
                     row.arrow(i);
                 }
@@ -2158,15 +2335,11 @@ mod tests {
         let row = |i: usize| {
             #[derive(Debug)]
             struct Explained(usize);
-            impl crate::representation::Representation for Explained {
-                fn output(&self) -> crate::representation::Output {
-                    crate::representation::Output::Drawing
+            impl Representation for Explained {
+                fn output(&self) -> Output {
+                    Output::Drawing
                 }
-                fn draw(
-                    &self,
-                    _: &crate::representation::Section,
-                    row: &mut crate::representation::Row,
-                ) {
+                fn draw(&self, _: &Section, row: &mut Row) {
                     row.explain(self.0, "why");
                 }
             }

@@ -314,7 +314,12 @@ impl Lines {
                 self.line(&fields);
             }
             Block::Xy(path) => {
-                let fields: Vec<&str> = ["xy"].into_iter().chain(path.signals()).collect();
+                let ends = |range: Option<[f64; 2]>| {
+                    range.map_or(String::new(), |[low, high]| format!("{low} {high}"))
+                };
+                let [x, y] = path.ranges.map(ends);
+                let signals = path.signals();
+                let fields: Vec<&str> = ["xy", &x, &y].into_iter().chain(signals).collect();
                 self.line(&fields);
             }
             Block::Annotation(Annotation { label, kind }) => {
@@ -497,7 +502,8 @@ fn block(fields: &[&str]) -> Option<Block> {
             has_difference: difference == "difference",
             references: references.iter().map(|&g| g.into()).collect(),
         }),
-        ["xy", x, y, ref references @ ..] => Block::Xy(XyBlock {
+        ["xy", range_x, range_y, x, y, ref references @ ..] => Block::Xy(XyBlock {
+            ranges: [range_of(range_x).ok()?, range_of(range_y).ok()?],
             x: x.into(),
             y: y.into(),
             references: references.iter().map(|&r| r.into()).collect(),
@@ -515,6 +521,14 @@ fn block(fields: &[&str]) -> Option<Block> {
         }),
         _ => return None,
     })
+}
+
+/// `0 10`, or nothing.
+fn range_of(field: &str) -> Result<Option<[f64; 2]>, std::num::ParseFloatError> {
+    let Some((low, high)) = field.split_once(' ') else {
+        return Ok(None);
+    };
+    Ok(Some([low.parse()?, high.parse()?]))
 }
 
 fn unescape(field: &str) -> Option<String> {

@@ -35,7 +35,7 @@ use super::plot::{
 };
 use super::sides::Sides;
 use super::summary::Visible;
-use super::table::Mark;
+use super::table::{Grid, Mark};
 use crate::diff::Diff;
 use crate::recording::Recording;
 use crate::recording::over::align;
@@ -557,7 +557,9 @@ fn styles_of(picture: &Picture, tracks: &[Plots], has_close_ups: bool) -> String
         } else {
             ""
         };
-        return format!("{markers}{}{states}", diagram::styles());
+        let parts = picture.extras.iter().flat_map(|extras| &extras.parts);
+        let has_markers = parts.map(|part| &part.grid).any(Grid::has_markers);
+        return format!("{markers}{}{states}", diagram::styles(has_markers));
     }
     let has_colors = has_markers || !picture.log.is_empty() || has_close_ups || has_states;
     let states = if has_states || has_markers {

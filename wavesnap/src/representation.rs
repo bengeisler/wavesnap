@@ -12,6 +12,7 @@ use crate::recording::{LogEntry, Message, Recording};
 use crate::render::value_text;
 use crate::signal::{Kind, SignalId};
 use crate::time::Tick;
+use crate::value::Value;
 use crate::view::{Interpolation, Look, Radix, Scale, check_range, one_line, valid_range};
 
 /// How a recording is shown. [`Plot`](crate::Plot), [`XyPlot`](crate::XyPlot), [`Table`](crate::Table) and
@@ -104,7 +105,8 @@ pub enum Output {
     /// - Curves, with [`curve`](Row::curve), [`marker`](Row::marker) and [`ruler`](Row::ruler). They always show the whole
     ///   recording, so you don't need more than one row. Above them, [`xy`](Row::xy) draws one signal over another.
     /// - Messages, with [`arrow`](Row::arrow) and [`span`](Row::span). The cells of a table can be next to them, such as the
-    ///   step in which a message is sent.
+    ///   step in which a message is sent, and so can markers and rulers. With very many messages, you see all this in the
+    ///   sequence diagrams below the overview.
     Drawing,
 }
 
@@ -278,6 +280,97 @@ impl<'a> Section<'a> {
         self.ticks.end
     }
 
+    /// The value of a signal at the start of the row, to decide what the row shows or to write a [`note`](Row::note). `None` if it
+    /// has none, or if the recording doesn't have the signal: an older one may not.
+    ///
+    /// ```
+    /// use wavesnap::representation::{Cut, Representation, Row, Section};
+    /// use wavesnap::{Radix, Recorder, Recording, Timebase, View, assert_snapshot};
+    ///
+    /// /// The state of a drive, as its statusword says.
+    /// #[derive(Debug)]
+    /// struct States;
+    ///
+    /// impl Representation for States {
+    ///     fn sections(&self, recording: &Recording) -> Vec<Cut> {
+    ///         recording.cuts_at_changes(["statusword"])
+    ///     }
+    ///
+    ///     fn draw(&self, section: &Section, row: &mut Row) {
+    ///         row.start();
+    ///         row.value("statusword");
+    ///         let state = match section.int("statusword").map(|word| word & 0x6F) {
+    ///             Some(0x21) => "ready to switch on",
+    ///             Some(0x27) => "operation enabled",
+    ///             _ => "",
+    ///         };
+    ///         row.note("state", state);
+    ///     }
+    /// }
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// let word = rec.int::<u16>("statusword");
+    /// for (t, value) in (0..).zip([0x0250, 0x0231, 0x0237]) {
+    ///     rec.tick(t);
+    ///     rec.set(word, value);
+    /// }
+    /// let view = View::of(States).radix("statusword", Radix::Hex);
+    /// assert_snapshot("section", &rec.finish(), &view);
+    /// ```
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__section.md"))]
+    #[must_use]
+    pub fn value(&self, signal: &str) -> Option<&'a Value> {
+        let id = self.recording.lookup(signal)?;
+        let value = self.recording.value_at(id, self.ticks.start);
+        (!value.is_undefined()).then_some(value)
+    }
+
+    /// The same for a bool. `None` if it is something else.
+    #[must_use]
+    pub fn bool(&self, signal: &str) -> Option<bool> {
+        match self.value(signal)? {
+            Value::Bool(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// The same for a whole number. `None` if it is something else.
+    #[must_use]
+    pub fn int(&self, signal: &str) -> Option<i128> {
+        match self.value(signal)? {
+            Value::Int(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// The same for a number, also for a whole one. `None` if it is something else.
+    #[must_use]
+    pub fn real(&self, signal: &str) -> Option<f64> {
+        let value = self.value(signal)?;
+        let kind = &self.recording.decl(self.recording.lookup(signal)?).kind;
+        #[allow(clippy::cast_precision_loss, reason = "a picture doesn't need more")]
+        match (value, kind) {
+            (Value::Int(value), _) => Some(*value as f64),
+            (Value::Real(units), Kind::Real { prec }) => {
+                Some(*units as f64 / 10_f64.powi((*prec).into()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The same for a text or the name of a state. `None` if it is something else.
+    #[must_use]
+    pub fn text(&self, signal: &str) -> Option<&'a str> {
+        let value = self.value(signal)?;
+        let kind = &self.recording.decl(self.recording.lookup(signal)?).kind;
+        match (value, kind) {
+            (Value::Text(text), _) => Some(text),
+            (Value::Enum(i), Kind::Enum { variants }) => Some(&variants[*i as usize]),
+            _ => None,
+        }
+    }
+
     /// The messages in this section, with their positions in [`Recording::messages`].
     pub fn messages(&self) -> impl Iterator<Item = (usize, &'a Message)> {
         let ticks = self.ticks.clone();
@@ -435,6 +528,7 @@ impl Row {
             x: x.into(),
             y: y.into(),
             references: Vec::new(),
+            ranges: [None; 2],
         }));
         match self.blocks.last_mut() {
             Some(Block::Xy(block)) => Xy { block },
@@ -443,7 +537,8 @@ impl Row {
     }
 
     /// A marker next to curves, as in [`Plot::marker`](crate::Plot::marker), or next to the rows of a table, as in
-    /// [`Table::marker`](crate::Table::marker). One row is enough to name it, as it belongs to the whole picture.
+    /// [`Table::marker`](crate::Table::marker). Next to messages, it is a line between two of them if it happens there. One row is
+    /// enough to name it, as it belongs to the whole picture.
     ///
     /// # Panics
     /// If `label` contains a line break or other control character.
@@ -453,7 +548,8 @@ impl Row {
     }
 
     /// A ruler next to curves, as in [`Plot::ruler`](crate::Plot::ruler), or next to the rows of a table, as in
-    /// [`Table::ruler`](crate::Table::ruler). One row is enough to name it, as it belongs to the whole picture.
+    /// [`Table::ruler`](crate::Table::ruler). Next to messages, it can start and end between two of them, other than a
+    /// [`span`](Self::span). One row is enough to name it, as it belongs to the whole picture.
     ///
     /// # Panics
     /// If `label` contains a line break or other control character.
@@ -490,6 +586,26 @@ impl Xy<'_> {
     /// Draws another signal over the same `x`, as in [`XyPlot::reference`](crate::XyPlot::reference).
     pub fn reference(self, signal: &str) -> Self {
         self.block.references.push(signal.into());
+        self
+    }
+
+    /// From where to where the x-axis goes, as in [`XyPlot::range_x`](crate::XyPlot::range_x).
+    ///
+    /// # Panics
+    /// If `low` isn't smaller than `high`.
+    #[track_caller]
+    pub fn range_x(self, low: f64, high: f64) -> Self {
+        self.block.ranges[0] = Some(valid_range(low, high));
+        self
+    }
+
+    /// From where to where the y-axis goes, as in [`XyPlot::range_y`](crate::XyPlot::range_y).
+    ///
+    /// # Panics
+    /// If `low` isn't smaller than `high`.
+    #[track_caller]
+    pub fn range_y(self, low: f64, high: f64) -> Self {
+        self.block.ranges[1] = Some(valid_range(low, high));
         self
     }
 }
@@ -604,9 +720,14 @@ impl Block {
         }
     }
 
-    /// Whether it makes a drawing a diagram of messages instead of curves.
+    /// Whether it needs an axis of the time, which a diagram of messages doesn't have.
+    pub(crate) fn is_curve(&self) -> bool {
+        matches!(self, Block::Curve(_) | Block::Xy(_))
+    }
+
+    /// Whether it makes a drawing a diagram of messages. Markers and rulers fit both.
     pub(crate) fn is_diagram(&self) -> bool {
-        self.describe().1 != Place::Curves
+        !self.is_curve() && !matches!(self, Block::Annotation(_))
     }
 }
 
@@ -620,12 +741,14 @@ pub(crate) struct CurveBlock {
     pub(crate) references: Vec<Box<str>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct XyBlock {
     pub(crate) x: Box<str>,
     pub(crate) y: Box<str>,
     /// Other signals over the same `x`.
     pub(crate) references: Vec<Box<str>>,
+    /// Of both axes.
+    pub(crate) ranges: [Option<[f64; 2]>; 2],
 }
 
 impl XyBlock {
@@ -683,17 +806,17 @@ pub(crate) fn check(
     representation.check(recording)?;
     let output = representation.output();
     let rows = lay_out(representation, recording);
-    let has_curves = (rows.iter().flat_map(|row| &row.blocks)).any(|b| !b.is_diagram());
+    let has_curves = (rows.iter().flat_map(|row| &row.blocks)).any(Block::is_curve);
     for block in rows.iter().flat_map(|row| &row.blocks) {
         let (name, place) = block.describe();
-        // Markers and rulers can also stand next to the rows of a table.
-        let fits_table = place == Place::Cell || matches!(block, Block::Annotation(_));
-        if output == Output::Table && !fits_table {
+        // Markers and rulers fit everything.
+        let is_annotation = matches!(block, Block::Annotation(_));
+        if output == Output::Table && place != Place::Cell && !is_annotation {
             return Err(format!(
                 "a {name} needs `Output::Drawing`, this representation is a text"
             ));
         }
-        if output == Output::Drawing && has_curves && place != Place::Curves {
+        if output == Output::Drawing && has_curves && block.is_diagram() {
             return Err(format!("a {name} can't be combined with curves"));
         }
         match block {
@@ -742,6 +865,11 @@ pub(crate) fn check(
             Block::Xy(path) => {
                 for signal in path.signals() {
                     number(recording, "xy", signal)?;
+                }
+                for (signal, range) in [&path.x, &path.y].into_iter().zip(path.ranges) {
+                    if let Some(range) = range {
+                        check_range(recording, signal, range)?;
+                    }
                 }
             }
             Block::Annotation(annotation) => {
@@ -903,6 +1031,43 @@ mod tests {
         rec.bool("on");
         rec.tick(5);
         rec.finish()
+    }
+
+    #[test]
+    fn values_of_a_section() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let (on, n, x) = (rec.bool("on"), rec.int::<i8>("n"), rec.real("x", 2));
+        let (mode, text) = (rec.enumeration("mode", ["Auto", "Hand"]), rec.text("text"));
+        rec.int::<u8>("unknown");
+        rec.set(on, true);
+        rec.set(n, -3);
+        rec.set(x, 1.25);
+        rec.set(mode, "Hand");
+        rec.set(text, "a b");
+        rec.tick(5);
+        rec.set(n, 4);
+        let recording = rec.finish();
+        let section = |from: u64| Section {
+            recording: &recording,
+            ticks: Tick(from)..Tick(6),
+            key: "".into(),
+        };
+        let all = section(0);
+        assert_eq!(
+            (all.bool("on"), all.int("n"), section(5).int("n")),
+            (Some(true), Some(-3), Some(4))
+        );
+        assert_eq!((all.real("x"), all.real("n")), (Some(1.25), Some(-3.0)));
+        assert_eq!(
+            (all.text("mode"), all.text("text")),
+            (Some("Hand"), Some("a b"))
+        );
+        // Something else, no value, and no such signal.
+        assert_eq!(
+            (all.bool("n"), all.int("x"), all.text("on")),
+            (None, None, None)
+        );
+        assert_eq!((all.int("unknown"), all.int("nope")), (None, None));
     }
 
     #[test]

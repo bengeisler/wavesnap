@@ -11,7 +11,7 @@ use super::diagram::{self, Arrow, Item, Layout, Tone, brackets};
 use super::names::{Columns, Names};
 use super::plot::{TimeLabels, last_lines, left_out, one_line, same_type, value_text};
 use super::sides::Sides;
-use super::spans::{Measured, Span, spans};
+use super::spans::{Measured, Place, Span, in_lines, spans};
 use super::summary::{Visible, not_in_picture, summary, within_tolerance};
 use super::svg::{DARK, LIGHT, NAMED_DARK, NAMED_LIGHT};
 use super::way::{self, Way, ends};
@@ -281,6 +281,8 @@ pub(super) struct Side<'a> {
     spans: Vec<(Box<str>, SpanEnds)>,
     /// The markers and rulers, each once.
     annotations: Vec<Annotation>,
+    /// If it is only a part: these ticks.
+    within: Option<Vec<Range<u64>>>,
 }
 
 /// A row of a representation. If it shows several messages, there is one for each.
@@ -445,38 +447,103 @@ impl<'a> Side<'a> {
             participants,
             spans,
             annotations,
+            within: None,
         }
     }
 
-    /// Where the markers and rulers are.
+    /// Where the markers and rulers of a table are.
     fn found(&self) -> Vec<Found> {
         let starts: Vec<Tick> = self.own_rows().map(|row| row.ticks.start).collect();
         beside::find(&self.annotations, self.w, &starts)
     }
 
-    /// The rulers whose messages have rows. `line_of`: the line of a row.
-    fn measured(&self, line_of: impl Fn(usize) -> Option<usize>) -> Vec<Measured> {
+    /// What stands next to the rows of a diagram: rulers whose messages have rows, and markers and rulers of signals.
+    /// `line_of`: the line of a row. `differs`: whether a signal of a marker or ruler does.
+    fn measured(
+        &self,
+        line_of: impl Fn(usize) -> Option<usize>,
+        differs: impl Fn(&Annotation) -> bool,
+    ) -> Vec<Measured> {
         let row_of = |message: usize| {
             let is_it = |row: &SideRow| row.message.as_ref().is_some_and(|m| m.index == message);
             self.rows.iter().position(is_it)
         };
         let messages = self.w.messages();
-        (self.spans.iter())
-            .filter_map(|(label, ends)| {
-                let (from, to) = (*ends)?;
-                let end = match to {
-                    Some(to) => row_of(to)?,
-                    None => self.rows.iter().position(|row| row.is_end)?,
-                };
-                let until = to.map_or(self.w.end(), |to| messages[to].tick);
-                Some(Measured {
-                    label: label.clone(),
-                    rows: [line_of(row_of(from)?)?, line_of(end)?],
-                    ticks: until.0.saturating_sub(messages[from].tick.0),
-                    is_whole: to.is_some(),
-                })
+        let of_messages = (self.spans.iter()).filter_map(|(label, ends)| {
+            let (from, to) = (*ends)?;
+            let end = match to {
+                Some(to) => row_of(to)?,
+                None => self.rows.iter().position(|row| row.is_end)?,
+            };
+            let until = to.map_or(self.w.end(), |to| messages[to].tick);
+            Some(Measured {
+                label: label.clone(),
+                ends: [line_of(row_of(from)?)?, line_of(end)?].map(Place::Row),
+                is_point: false,
+                ticks: until.0.saturating_sub(messages[from].tick.0),
+                is_whole: to.is_some(),
+                can_fail: true,
             })
-            .collect()
+        });
+        let mut all: Vec<Measured> = of_messages.collect();
+        if self.view.output() == Output::Drawing {
+            all.extend(self.events(line_of, differs));
+        }
+        all
+    }
+
+    /// Markers and rulers of signals. Such an event can also be between two rows.
+    fn events(
+        &self,
+        line_of: impl Fn(usize) -> Option<usize>,
+        differs: impl Fn(&Annotation) -> bool,
+    ) -> Vec<Measured> {
+        let starts: Vec<Tick> = self.own_rows().map(|row| row.ticks.start).collect();
+        let place = |tick: Tick| {
+            let after = starts.partition_point(|start| *start <= tick);
+            let Some(row) = after.checked_sub(1) else {
+                return Place::Before(0);
+            };
+            if starts[row] == tick {
+                // Of several messages at the same time, the first one.
+                Place::Row(starts.partition_point(|start| *start < tick))
+            } else {
+                Place::After(row)
+            }
+        };
+        let mut all = Vec::new();
+        for annotation in self.annotations.iter().filter(|_| !starts.is_empty()) {
+            let can_fail = differs(annotation);
+            for stretch in beside::stretches(self.w, &annotation.kind) {
+                // Of a part, only what is in it completely.
+                let is_here = |tick: Tick| {
+                    let mut all = self.within.iter().flatten();
+                    self.within.is_none() || all.any(|ticks| ticks.contains(&tick.0))
+                };
+                if !is_here(stretch.ticks.start) || !is_here(stretch.ticks.end) {
+                    continue;
+                }
+                let end = if stretch.ends {
+                    place(stretch.ticks.end)
+                } else {
+                    Place::Row(self.rows.len() - 1)
+                };
+                let ends = [place(stretch.ticks.start), end];
+                let lines = ends.map(|end| Some(end.at(line_of(end.row())?)));
+                let [Some(from), Some(to)] = lines else {
+                    continue;
+                };
+                all.push(Measured {
+                    label: annotation.label.clone(),
+                    ends: [from, to],
+                    is_point: matches!(annotation.kind, AnnotationKind::Marker(_)),
+                    ticks: stretch.ticks.end.0 - stretch.ticks.start.0,
+                    is_whole: stretch.ends,
+                    can_fail,
+                });
+            }
+        }
+        all
     }
 
     /// The labels of markers and rulers that the recording doesn't have. Else one wouldn't notice a wrong name, or that the
@@ -490,12 +557,15 @@ impl<'a> Side<'a> {
         (!labels.is_empty()).then(|| format!("not found: {}", labels.join(", ")))
     }
 
-    /// Whether every row is a message or a log entry, with nothing next to it but times.
+    /// Whether every row is a message or a log entry. There can be cells next to it.
     pub(super) fn has_only_messages(&self) -> bool {
-        self.own_rows().all(|row| {
-            let is_time = |b: &Block| matches!(b, Block::Start | Block::After);
-            (row.message.is_some() || row.log.is_some()) && row.blocks.iter().all(is_time)
-        })
+        self.own_rows()
+            .all(|row| row.message.is_some() || row.log.is_some())
+    }
+
+    /// The names of its markers and rulers.
+    pub(super) fn names_of_annotations(&self) -> impl Iterator<Item = &str> {
+        self.annotations.iter().map(|annotation| &*annotation.label)
     }
 
     /// When the rows start that are in a part.
@@ -541,7 +611,8 @@ impl<'a> Side<'a> {
             // Only those with a message here.
             participants: Vec::new(),
             spans: self.spans.clone(),
-            annotations: Vec::new(),
+            annotations: self.annotations.clone(),
+            within: Some(window.ticks.clone()),
             ..*self
         }
     }
@@ -1322,16 +1393,21 @@ fn lines_of_both(
         |row: usize| line_of(&|pair| matches!(pair, Pair::Gone(i) | Pair::Both(i, _) if *i == row));
     let new_line =
         |row: usize| line_of(&|pair| matches!(pair, Pair::New(j) | Pair::Both(_, j) if *j == row));
-    let (old, new) = (a.measured(old_line), b.measured(new_line));
+    let differs = |annotation: &Annotation| diff.is_none_or(|diff| concerns(annotation, diff));
+    let (old, new) = (a.measured(old_line, differs), b.measured(new_line, differs));
     let tolerance = (b.w.time_tolerance(), b.view.names.is_some());
     let spans = spans(Some(&old), &new, tolerance, &b.labels);
     let (old, new) = (found_at(a, old_line), found_at(b, new_line));
     let allowed = Allowed {
         ticks: tolerance.0,
-        differs: &|i| diff.is_none_or(|diff| concerns(&b.annotations[i], diff)),
+        differs: &|i| differs(&b.annotations[i]),
         sides: &Sides::of(b.view),
     };
-    let beside = beside::beside_both((&old, &a.labels), (&new, &b.labels), &allowed);
+    let beside = if b.view.output() == Output::Table {
+        beside::beside_both((&old, &a.labels), (&new, &b.labels), &allowed)
+    } else {
+        Vec::new()
+    };
     let lines = pairs
         .into_iter()
         .map(|pair| match pair {
@@ -1416,8 +1492,17 @@ impl Grid {
             headings,
             lanes: participants,
             lines,
-            spans: spans(None, &side.measured(Some), (0, false), &side.labels),
-            beside: beside::beside(&found, &side.labels),
+            spans: spans(
+                None,
+                &side.measured(Some, |_| true),
+                (0, false),
+                &side.labels,
+            ),
+            beside: if view.output() == Output::Table {
+                beside::beside(&found, &side.labels)
+            } else {
+                Vec::new()
+            },
             notes,
             is_diff: false,
             elsewhere: Vec::new(),
@@ -1503,7 +1588,12 @@ impl Grid {
                 let columns = with_ways(side.columns(), &[side]);
                 let who = participants(&[side]);
                 let lines = lines(side, &columns, &who, &names, window.usual);
-                let spans = spans(None, &side.measured(Some), (0, false), &side.labels);
+                let spans = spans(
+                    None,
+                    &side.measured(Some, |_| true),
+                    (0, false),
+                    &side.labels,
+                );
                 let rows = Matched {
                     lines,
                     spans,
@@ -1536,6 +1626,11 @@ impl Grid {
             sides: Sides::of(view),
         }
         .on_the_left()
+    }
+
+    /// Whether there are markers next to messages.
+    pub(super) fn has_markers(&self) -> bool {
+        self.spans.iter().any(|span| span.is_point)
     }
 
     /// Whether rows have a sign in front, as some are gone or new.
@@ -1929,10 +2024,11 @@ impl Grid {
         // Rows that are gone or new have a sign in front, as colors may be missing.
         let gap = if opts.ascii { ":" } else { "⋯" };
         let left = cells.width();
+        let spans = in_lines(&self.spans);
         let layout = Layout::terminal(
             self,
             opts.width
-                .saturating_sub(left + diagram::brackets_width(&self.spans, opts.ascii)),
+                .saturating_sub(left + diagram::brackets_width(&spans, opts.ascii)),
         );
         let lanes = (cells.headings().into_iter())
             .map(|line| (line + &layout.heading(&self.lanes)).trim_end().to_owned())
@@ -1976,7 +2072,7 @@ impl Grid {
             ends[i] = Some([first, plots.len() - 1]);
         }
         skipped(&mut plots, self.lines.len());
-        let brackets = brackets(&self.spans, &arrow_lines, plots.len(), opts);
+        let brackets = brackets(&spans, &arrow_lines, plots.len(), opts);
         let beside = beside::terminal(&self.beside, &ends, plots.len(), opts);
         // A table has the one, and a diagram the other.
         let both = brackets.into_iter().zip(beside);
@@ -2045,7 +2141,7 @@ impl Grid {
         let spans = self.spans.iter();
         let spans = spans.filter(|span| span.mark != Mark::Same || span.old.is_some());
         let beside = self.beside.iter().filter(|beside| beside.differs());
-        (spans.map(|span| span.rows))
+        (spans.map(|span| span.ends.map(Place::row)))
             .chain(beside.map(|beside| beside.rows))
             .flatten()
     }

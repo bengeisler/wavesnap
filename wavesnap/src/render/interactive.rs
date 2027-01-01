@@ -16,6 +16,7 @@ use super::log::Entry;
 use super::markers::{Marker, Tone};
 use super::path::Path;
 use super::plot::{Band, Category, Picture, Side, Track, YAxis};
+use super::spans::Place;
 use super::summary::{ELSEWHERE, Visible, not_in_picture};
 use super::table::{Grid, Mark};
 use super::traffic::{Extras, Traffic};
@@ -303,10 +304,21 @@ fn diagram(grid: &Grid) -> String {
     });
     let rulers = pieces.rulers.iter().map(|ruler| {
         Object::new()
-            .with("rows", format!("[{},{}]", ruler.rows[0], ruler.rows[1]))
+            .with(
+                "ends",
+                list(ruler.ends.map(|end| match end {
+                    Place::Row(row) => format!("[{row},0]"),
+                    Place::Before(row) => format!("[{row},-1]"),
+                    Place::After(row) => format!("[{row},1]"),
+                })),
+            )
+            .with("isPoint", ruler.is_point.to_string())
             .with("whole", ruler.is_whole.to_string())
             .with("class", string(ruler.class))
-            .with("reached", numbers(ruler.reached.iter().map(|x| Some(*x))))
+            .with(
+                "reached",
+                list((ruler.reached.iter()).map(|(x, is_start)| format!("[{x},{is_start}]"))),
+            )
             .with("x", number(ruler.x))
             .with("label", string(&ruler.label))
             .end()

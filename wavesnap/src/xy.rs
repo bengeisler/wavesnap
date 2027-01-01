@@ -3,7 +3,7 @@
 use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::recording::Recording;
 use crate::representation::{Cut, Output, Representation, Row, Section};
-use crate::view::one_line;
+use crate::view::{one_line, valid_range};
 
 /// Draws one signal over another, such as the path of a gantry, or the torque of a motor over its speed.
 ///
@@ -40,12 +40,14 @@ use crate::view::one_line;
 /// The path can't show this. Then the curves of both signals over time are below it.
 ///
 /// If only the path matters to you and not how fast it is, record over the distance along the path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct XyPlot {
     x: Box<str>,
     y: Box<str>,
     references: Vec<Box<str>>,
     annotations: Vec<Annotation>,
+    /// Of both axes.
+    ranges: [Option<[f64; 2]>; 2],
 }
 
 impl XyPlot {
@@ -57,6 +59,7 @@ impl XyPlot {
             y: y.into(),
             references: Vec::new(),
             annotations: Vec::new(),
+            ranges: [None; 2],
         }
     }
 
@@ -66,6 +69,31 @@ impl XyPlot {
     #[must_use]
     pub fn reference(mut self, signal: &str) -> Self {
         self.references.push(signal.into());
+        self
+    }
+
+    /// Sets from where to where the x-axis goes, as [`Plot::range`](crate::Plot::range) does for the y-axis of a plot. With the same
+    /// ranges, you can compare two pictures with each other.
+    ///
+    /// Nothing is cut off: if a value is beyond the range, the axis goes further.
+    ///
+    /// # Panics
+    /// If `low` isn't smaller than `high`.
+    #[must_use]
+    #[track_caller]
+    pub fn range_x(mut self, low: f64, high: f64) -> Self {
+        self.ranges[0] = Some(valid_range(low, high));
+        self
+    }
+
+    /// Sets from where to where the y-axis goes, see [`range_x`](Self::range_x).
+    ///
+    /// # Panics
+    /// If `low` isn't smaller than `high`.
+    #[must_use]
+    #[track_caller]
+    pub fn range_y(mut self, low: f64, high: f64) -> Self {
+        self.ranges[1] = Some(valid_range(low, high));
         self
     }
 
@@ -142,6 +170,12 @@ impl Representation for XyPlot {
         let mut path = row.xy(&self.x, &self.y);
         for reference in &self.references {
             path = path.reference(reference);
+        }
+        if let Some([low, high]) = self.ranges[0] {
+            path = path.range_x(low, high);
+        }
+        if let Some([low, high]) = self.ranges[1] {
+            path.range_y(low, high);
         }
         row.annotations(&self.annotations);
     }

@@ -420,6 +420,8 @@ pub struct Plot {
     /// Each reference with a signal in whose plot it is drawn.
     references: BTreeSet<(Box<str>, Box<str>)>,
     annotations: Vec<Annotation>,
+    /// Signals over each other, above the curves.
+    paths: Vec<(Box<str>, Box<str>)>,
 }
 
 impl Plot {
@@ -683,6 +685,43 @@ impl Plot {
         self
     }
 
+    /// Also draws the signal `y` over the signal `x`, above all curves. It looks like an [`XyPlot`](crate::XyPlot), and all options of
+    /// the plot are there as well: the curves below it say when something happens.
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__plot_xy.svg"))]
+    ///
+    /// ```
+    /// use wavesnap::{Plot, Recorder, Timebase, View, assert_snapshot};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// let (speed, torque) = (rec.real("speed", 0), rec.real("torque", 0));
+    /// let limit = rec.real("limit", 0);
+    /// let step = rec.enumeration("step", ["Accelerate", "Constant", "Brake"]);
+    /// for t in 0..120_u32 {
+    ///     let (name, load) = match t {
+    ///         0..50 => ("Accelerate", 60.0),
+    ///         50..70 => ("Constant", 20.0),
+    ///         _ => ("Brake", -40.0),
+    ///     };
+    ///     let now = if t < 50 { 60 * t } else { (120 - t).min(50) * 60 };
+    ///     rec.tick(t.into());
+    ///     rec.set(speed, now.into());
+    ///     rec.set(torque, load);
+    ///     rec.set(limit, 100.0 - f64::from(now) / 100.0);
+    ///     rec.set(step, name);
+    /// }
+    ///
+    /// let plot = Plot::of(["step", "torque"]).reference("limit", "torque").xy("speed", "torque");
+    /// assert_snapshot("plot_xy", &rec.finish(), &View::of(plot));
+    /// ```
+    ///
+    /// The references and the range of both signals count there as well.
+    #[must_use]
+    pub fn xy(mut self, x: &str, y: &str) -> Self {
+        self.paths.push((x.into(), y.into()));
+        self
+    }
+
     /// The paths of the signals it shows, in its order, each once.
     fn paths(&self, recording: &Recording) -> Vec<String> {
         match &self.signals {
@@ -731,6 +770,18 @@ impl Representation for Plot {
                 && paths.contains(&target.to_string())
             {
                 row.curve(reference).interpolation(*interpolation);
+            }
+        }
+        for (x, y) in &self.paths {
+            let mut path = row.xy(x, y);
+            for (reference, _) in self.references.iter().filter(|(_, target)| target == y) {
+                path = path.reference(reference);
+            }
+            if let Some([low, high]) = self.range.get(x) {
+                path = path.range_x(*low, *high);
+            }
+            if let Some([low, high]) = self.range.get(y) {
+                path.range_y(*low, *high);
             }
         }
         row.annotations(&self.annotations);

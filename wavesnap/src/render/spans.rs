@@ -1,22 +1,61 @@
-//! Rulers of a sequence diagram: how long it takes from one message to another, as brackets to the right of the
-//! arrows. The rows of a diagram aren't to scale, so a bracket only says from where to where, and the time is a text.
+//! Rulers of a sequence diagram: how long it takes from one message or event to another, as brackets to the right of the
+//! arrows. Markers are there as well. The rows of a diagram aren't to scale, so a bracket only says from where to where, and the time is a text.
 
 use super::plot::TimeLabels;
 use super::table::Mark;
 
-/// A ruler in one recording, from row to row.
+/// Where something is: at a row, or between it and the one next to it, as only messages have rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Place {
+    Row(usize),
+    Before(usize),
+    After(usize),
+}
+
+impl Place {
+    pub(super) fn row(self) -> usize {
+        let (Self::Row(row) | Self::Before(row) | Self::After(row)) = self;
+        row
+    }
+
+    /// The same at another row.
+    pub(super) fn at(self, row: usize) -> Self {
+        match self {
+            Self::Row(_) => Self::Row(row),
+            Self::Before(_) => Self::Before(row),
+            Self::After(_) => Self::After(row),
+        }
+    }
+
+    /// For comparing them: each row has one in front of it and one after it.
+    fn order(self) -> usize {
+        match self {
+            Self::Before(row) => 2 * row,
+            Self::Row(row) => 2 * row + 1,
+            Self::After(row) => 2 * row + 2,
+        }
+    }
+}
+
+/// A ruler or a marker in one recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Measured {
     pub(super) label: Box<str>,
-    /// The rows of a [`Grid`](super::table::Grid) where it starts and ends.
-    pub(super) rows: [usize; 2],
+    /// Where it starts and ends in a [`Grid`](super::table::Grid). A marker has the same place twice.
+    pub(super) ends: [Place; 2],
+    pub(super) is_point: bool,
     pub(super) ticks: u64,
     /// Whether it ends. If not, the recording ended first.
     pub(super) is_whole: bool,
+    /// Whether the test can fail because of it, as one of its signals or messages differs.
+    pub(super) can_fail: bool,
 }
 
 impl Measured {
     fn length(&self, labels: &TimeLabels) -> String {
+        if self.is_point {
+            return String::new();
+        }
         let length = labels.length(self.ticks);
         if self.is_whole {
             length
@@ -26,11 +65,12 @@ impl Measured {
     }
 }
 
-/// A bracket of the picture.
+/// A bracket of the picture, or the place of a marker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Span {
     pub(super) label: Box<str>,
-    pub(super) rows: [usize; 2],
+    pub(super) ends: [Place; 2],
+    pub(super) is_point: bool,
     pub(super) is_whole: bool,
     /// Whether it starts in both recordings.
     pub(super) mark: Mark,
@@ -39,15 +79,47 @@ pub(super) struct Span {
     /// Whether they differ by more than the tolerance of the time.
     pub(super) fails: bool,
     pub(super) length: String,
+    /// Whether it starts and ends at a row, and not between two of them.
+    pub(super) is_at_row: [bool; 2],
     /// Brackets on the same level don't overlap. The first level is next to the arrows.
     pub(super) level: usize,
 }
 
 impl Span {
+    /// Whether both can be on the same level. A marker can be where a bracket ends.
+    fn is_apart_from(&self, other: &Self) -> bool {
+        let [from, to] = self.ends.map(Place::order);
+        let [start, end] = other.ends.map(Place::order);
+        let are_points = from == to && start == end;
+        end < from || to < start || (end == from || to == start) && !are_points
+    }
+
+    /// The same if each of them takes whole lines.
+    fn is_apart_in_lines(&self, other: &Self) -> bool {
+        let rows = |span: &Self| span.ends.map(Place::row);
+        let ([from, to], [start, end]) = (rows(self), rows(other));
+        if end < from || to < start {
+            return true;
+        }
+        if end != from && to != start {
+            return false;
+        }
+        // Next to the end of a bracket is room for a marker, but not next to its text.
+        let has_room = |point: &Self, bracket: &Self| {
+            let [from, to] = rows(bracket);
+            point.is_point && from < to && rows(point)[0] != usize::midpoint(from, to)
+        };
+        (from < to && start < end) || has_room(self, other) || has_room(other, self)
+    }
+
     /// How many characters its text has, with `between` two lengths.
     pub(super) fn width(&self, between: usize) -> usize {
         let chars = |text: &str| text.chars().count();
         let old = self.old.as_ref().map_or(0, |old| chars(old) + between);
+        if self.is_point {
+            // In the terminal, a bracket can end in front of it.
+            return chars(&self.label) + 2;
+        }
         chars(&self.label) + 2 + old + chars(&self.length)
     }
 }
@@ -62,7 +134,9 @@ pub(super) fn spans(
 ) -> Vec<Span> {
     let span = |m: &Measured, mark| Span {
         label: m.label.clone(),
-        rows: m.rows,
+        ends: m.ends,
+        is_at_row: m.ends.map(|end| matches!(end, Place::Row(_))),
+        is_point: m.is_point,
         is_whole: m.is_whole,
         mark,
         old: None,
@@ -72,7 +146,9 @@ pub(super) fn spans(
     };
     let mut spans: Vec<Span> = Vec::new();
     // One that ends elsewhere, or no longer, has the new end. The accepted one is a row that is gone.
-    let is_same = |a: &Measured, b: &Measured| a.label == b.label && a.rows[0] == b.rows[0];
+    let is_same = |a: &Measured, b: &Measured| {
+        a.label == b.label && a.is_point == b.is_point && a.ends[0] == b.ends[0]
+    };
     for m in new {
         let accepted = old
             .unwrap_or_default()
@@ -81,14 +157,16 @@ pub(super) fn spans(
         spans.push(match accepted {
             Some(accepted)
                 if is_same_within
-                    && accepted.is_whole == m.is_whole
-                    && accepted.ticks.abs_diff(m.ticks) <= tolerance =>
+                    && (!m.can_fail
+                        || accepted.is_whole == m.is_whole
+                            && accepted.ticks.abs_diff(m.ticks) <= tolerance) =>
             {
                 span(m, Mark::Same)
             }
             Some(accepted) => Span {
-                fails: accepted.is_whole != m.is_whole
-                    || accepted.ticks.abs_diff(m.ticks) > tolerance,
+                fails: m.can_fail
+                    && (accepted.is_whole != m.is_whole
+                        || accepted.ticks.abs_diff(m.ticks) > tolerance),
                 // The unit is written once.
                 old: (accepted.length(labels) != m.length(labels)).then(|| {
                     if accepted.is_whole {
@@ -105,20 +183,35 @@ pub(super) fn spans(
     }
     let gone = (old.unwrap_or_default().iter()).filter(|m| !new.iter().any(|n| is_same(m, n)));
     spans.extend(gone.map(|m| span(m, Mark::Gone)));
-    // Short ones are next to the arrows, so that no line goes through a bracket if they are in longer ones.
-    spans.sort_by_key(|span| (span.rows[1] - span.rows[0], span.rows[0]));
+    with_levels(spans, Span::is_apart_from)
+}
+
+/// Short ones are next to the arrows, so that no line goes through a bracket if they are in longer ones.
+fn with_levels(mut spans: Vec<Span>, are_apart: impl Fn(&Span, &Span) -> bool) -> Vec<Span> {
+    spans.sort_by_key(|span| {
+        let [from, to] = span.ends.map(Place::order);
+        (to - from, from)
+    });
     for i in 0..spans.len() {
-        let [from, to] = spans[i].rows;
         let is_free = |level: &usize| {
-            let on_level = spans[..i].iter().filter(|other| other.level == *level);
-            on_level
-                .map(|other| other.rows)
-                .all(|[start, end]| end <= from || to <= start)
+            let mut on_level = spans[..i].iter().filter(|other| other.level == *level);
+            on_level.all(|other| are_apart(other, &spans[i]))
         };
         let level = (0..i).find(is_free).unwrap_or(i);
         spans[i].level = level;
     }
     spans
+}
+
+/// The same brackets for the terminal. It has no line between two rows, so what is there is at the row before it.
+pub(super) fn in_lines(spans: &[Span]) -> Vec<Span> {
+    let spans = spans.iter().cloned().map(|span| Span {
+        ends: span.ends.map(|end| Place::Row(end.row())),
+        // What has a dotted line.
+        is_at_row: span.ends.map(|end| matches!(end, Place::Row(_))),
+        ..span
+    });
+    with_levels(spans.collect(), Span::is_apart_in_lines)
 }
 
 /// Where each level starts, and the end of the last one. `around`: what a bracket needs in addition to its text.
@@ -139,12 +232,40 @@ mod tests {
     use crate::Timebase;
     use crate::time::Tick;
 
+    /// An event between two messages is next to a bracket that ends there, but not next to another one at the same place.
+    #[test]
+    fn markers_next_to_brackets() {
+        let labels = TimeLabels::new(Timebase::ticks(), Tick(99));
+        let marker = |label: &str, place: Place| Measured {
+            ends: [place; 2],
+            is_point: true,
+            ..measured(label, [0, 0], 0)
+        };
+        let ruler = Measured {
+            ends: [Place::Row(0), Place::After(3)],
+            ..measured("ruler", [0, 0], 7)
+        };
+        let all = [
+            ruler,
+            marker("end", Place::After(3)),
+            marker("same", Place::After(3)),
+            marker("within", Place::Row(2)),
+            marker("later", Place::Row(4)),
+        ];
+        let spans = spans(None, &all, (0, false), &labels);
+        let level = |name: &str| spans.iter().find(|s| *s.label == *name).unwrap().level;
+        assert_eq!((level("end"), level("same"), level("within")), (0, 1, 0));
+        assert_eq!((level("later"), level("ruler")), (0, 1));
+    }
+
     fn measured(label: &str, rows: [usize; 2], ticks: u64) -> Measured {
         Measured {
             label: label.into(),
-            rows,
+            ends: rows.map(Place::Row),
+            is_point: false,
             ticks,
             is_whole: true,
+            can_fail: true,
         }
     }
 

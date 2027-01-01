@@ -129,7 +129,7 @@ use std::ops::Range;
 
 use crate::diff::Diff;
 use crate::recording::Recording;
-use crate::representation::Output;
+use crate::representation::{Block, Output};
 pub use crate::runtime::document_pair;
 use crate::time::Tick;
 use crate::view::View;
@@ -152,8 +152,9 @@ impl Kind {
             return Self::Text;
         }
         let rows = recordings.iter().flat_map(|w| view.lay_out(w));
-        let mut blocks = rows.flat_map(|row| row.blocks).peekable();
-        if blocks.peek().is_some() && blocks.all(|b| b.is_diagram()) {
+        let blocks: Vec<Block> = rows.flat_map(|row| row.blocks).collect();
+        let has_curves = blocks.iter().any(Block::is_curve);
+        if !has_curves && blocks.iter().any(Block::is_diagram) {
             Self::Diagram
         } else {
             Self::Curves

@@ -67,7 +67,8 @@ pub(super) fn find(annotations: &[Annotation], w: &Recording, starts: &[Tick]) -
     found
 }
 
-fn stretches(w: &Recording, kind: &AnnotationKind) -> Vec<Stretch> {
+/// All occurrences of a marker or ruler.
+pub(super) fn stretches(w: &Recording, kind: &AnnotationKind) -> Vec<Stretch> {
     let trigger = |edge: &Edge| resolve(w, edge).ok();
     let all = match kind {
         AnnotationKind::Marker(at) => trigger(at).map(|at| {

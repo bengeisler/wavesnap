@@ -473,11 +473,21 @@ class Rows {
     };
     this.walk(row, gap);
     for (const ruler of this.rulers) {
-      const [from, to] = ruler.rows.map((i) => bases[i]);
+      // At a row, or if an event isn't a message, between two of them.
+      const [from, to] = ruler.ends.map(([row, side]) => {
+        const base = bases[row];
+        if (base === undefined || side === 0) return base;
+        if (side < 0) return base - 18;
+        return bases[row + 1] === undefined ? base + 9 : (base + bases[row + 1]) / 2;
+      });
       // Both of its ends have to be there.
       if (from === undefined || to === undefined) continue;
+      if (ruler.isPoint) {
+        out.push(`<g transform="translate(0 ${from})">${ruler.label}</g>`);
+        continue;
+      }
       const { x } = ruler;
-      ruler.reached.forEach((start, i) => out.push(`<path class="reach ${ruler.class}" d="M${start} ${[from, to][i]}H${x - 8}"/>`));
+      for (const [start, isStart] of ruler.reached) out.push(`<path class="reach ${ruler.class}" d="M${start} ${isStart ? from : to}H${x - 8}"/>`);
       const last = ruler.whole ? `H${x - 6}` : `M${x - 4} ${to - 7}L${x} ${to}L${x + 4} ${to - 7}`;
       out.push(`<path class="ruler ${ruler.class}" d="M${x - 6} ${from}H${x}V${to}${last}"/>`);
       out.push(`<g transform="translate(0 ${(from + to) / 2 + 4})">${ruler.label}</g>`);

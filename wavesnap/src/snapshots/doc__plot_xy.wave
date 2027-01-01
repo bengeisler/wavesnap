@@ -1,0 +1,278 @@
+---
+version: 1
+source: "a doctest"
+time-unit: tick
+---
+signal limit real prec=0
+signal speed real prec=0
+signal step enum
+signal torque real prec=0
+
+@0
+  limit=100
+  speed=0
+  step=Accelerate
+  torque=60
+@1
+  limit=99
+  speed=60
+@2
+  speed=120
+@3
+  limit=98
+  speed=180
+@4
+  speed=240
+@5
+  limit=97
+  speed=300
+@6
+  limit=96
+  speed=360
+@7
+  speed=420
+@8
+  limit=95
+  speed=480
+@9
+  speed=540
+@10
+  limit=94
+  speed=600
+@11
+  limit=93
+  speed=660
+@12
+  speed=720
+@13
+  limit=92
+  speed=780
+@14
+  speed=840
+@15
+  limit=91
+  speed=900
+@16
+  limit=90
+  speed=960
+@17
+  speed=1020
+@18
+  limit=89
+  speed=1080
+@19
+  speed=1140
+@20
+  limit=88
+  speed=1200
+@21
+  limit=87
+  speed=1260
+@22
+  speed=1320
+@23
+  limit=86
+  speed=1380
+@24
+  speed=1440
+@25
+  limit=85
+  speed=1500
+@26
+  limit=84
+  speed=1560
+@27
+  speed=1620
+@28
+  limit=83
+  speed=1680
+@29
+  speed=1740
+@30
+  limit=82
+  speed=1800
+@31
+  limit=81
+  speed=1860
+@32
+  speed=1920
+@33
+  limit=80
+  speed=1980
+@34
+  speed=2040
+@35
+  limit=79
+  speed=2100
+@36
+  limit=78
+  speed=2160
+@37
+  speed=2220
+@38
+  limit=77
+  speed=2280
+@39
+  speed=2340
+@40
+  limit=76
+  speed=2400
+@41
+  limit=75
+  speed=2460
+@42
+  speed=2520
+@43
+  limit=74
+  speed=2580
+@44
+  speed=2640
+@45
+  limit=73
+  speed=2700
+@46
+  limit=72
+  speed=2760
+@47
+  speed=2820
+@48
+  limit=71
+  speed=2880
+@49
+  speed=2940
+@50
+  limit=70
+  speed=3000
+  step=Constant
+  torque=20
+@70
+  step=Brake
+  torque=-40
+@71
+  limit=71
+  speed=2940
+@72
+  speed=2880
+@73
+  limit=72
+  speed=2820
+@74
+  speed=2760
+@75
+  limit=73
+  speed=2700
+@76
+  limit=74
+  speed=2640
+@77
+  speed=2580
+@78
+  limit=75
+  speed=2520
+@79
+  speed=2460
+@80
+  limit=76
+  speed=2400
+@81
+  limit=77
+  speed=2340
+@82
+  speed=2280
+@83
+  limit=78
+  speed=2220
+@84
+  speed=2160
+@85
+  limit=79
+  speed=2100
+@86
+  limit=80
+  speed=2040
+@87
+  speed=1980
+@88
+  limit=81
+  speed=1920
+@89
+  speed=1860
+@90
+  limit=82
+  speed=1800
+@91
+  limit=83
+  speed=1740
+@92
+  speed=1680
+@93
+  limit=84
+  speed=1620
+@94
+  speed=1560
+@95
+  limit=85
+  speed=1500
+@96
+  limit=86
+  speed=1440
+@97
+  speed=1380
+@98
+  limit=87
+  speed=1320
+@99
+  speed=1260
+@100
+  limit=88
+  speed=1200
+@101
+  limit=89
+  speed=1140
+@102
+  speed=1080
+@103
+  limit=90
+  speed=1020
+@104
+  speed=960
+@105
+  limit=91
+  speed=900
+@106
+  limit=92
+  speed=840
+@107
+  speed=780
+@108
+  limit=93
+  speed=720
+@109
+  speed=660
+@110
+  limit=94
+  speed=600
+@111
+  limit=95
+  speed=540
+@112
+  speed=480
+@113
+  limit=96
+  speed=420
+@114
+  speed=360
+@115
+  limit=97
+  speed=300
+@116
+  limit=98
+  speed=240
+@117
+  speed=180
+@118
+  limit=99
+  speed=120
+@119
+  speed=60
+end @120

@@ -105,7 +105,10 @@ impl<'a> Path<'a> {
         y.references = (block.references.iter())
             .filter_map(|signal| track_of(signal))
             .collect();
-        let axes = [x.axis_of_path()?, y.axis_of_path()?];
+        let axes = [
+            x.axis_of_path(block.ranges[0])?,
+            y.axis_of_path(block.ranges[1])?,
+        ];
         let has_same_unit = match (x.all_sides().last(), y.all_sides().last()) {
             (Some(x), Some(y)) => x.decl().unit.is_some() && x.decl().unit == y.decl().unit,
             _ => false,
@@ -565,7 +568,7 @@ mod tests {
         TermOptions, document, document_diff, interactive, terminal, terminal_diff,
     };
     use crate::representation::{Cut, Output, Representation, Row, Section};
-    use crate::{Edge, Recorder, Timebase, View, XyPlot, diff};
+    use crate::{Edge, Plot, Recorder, Timebase, View, XyPlot, diff};
 
     /// A path, one point per ms. Both signals may be off by 0.5 mm.
     fn record(points: impl IntoIterator<Item = (f64, f64)>) -> Recording {
@@ -791,6 +794,53 @@ mod tests {
             let text = terminal_diff(old, new, &d, &view(), &plain());
             assert!(text.contains("removed") || text.contains("added"), "{text}");
         }
+    }
+
+    /// With a range, the axes don't depend on the values, unless these are beyond it.
+    #[test]
+    fn ranges() {
+        let w = ellipse([40.0, 20.0], |part| part);
+        let labels = |plot: XyPlot| {
+            let svg = document(&w, &View::of(plot)).text;
+            let (_, rest) = svg.split_once("class=\"scale\"").unwrap();
+            let (scale, _) = rest.split_once("</g>").unwrap();
+            let texts = scale
+                .split("</text>")
+                .filter_map(|text| text.rsplit_once('>'));
+            let mut numbers: Vec<&str> = (texts.map(|(_, text)| text))
+                .filter(|text| text.parse::<f64>().is_ok())
+                .collect();
+            numbers.sort_by(|a, b| {
+                let [a, b] = [a, b].map(|text| text.parse::<f64>().unwrap());
+                a.total_cmp(&b)
+            });
+            [numbers[0].to_owned(), numbers[numbers.len() - 1].to_owned()]
+        };
+        let plot = || XyPlot::of("x", "y");
+        assert_eq!(labels(plot()), ["-40.00", "40.00"]);
+        assert_eq!(labels(plot().range_x(-100.0, 100.0)), ["-100.00", "100.00"]);
+        assert_eq!(labels(plot().range_y(-30.0, 90.0)), ["-40.00", "90.00"]);
+        // The values go down to -20.
+        assert_eq!(labels(plot().range_y(-10.0, 90.0)), ["-50.00", "90.00"]);
+        let error = View::of(plot().range_x(0.0, 0.001)).check(&w).unwrap_err();
+        assert!(error.contains("is too small for `x`"), "{error}");
+    }
+
+    /// A path above the curves of a plot, with its references and its ranges.
+    #[test]
+    fn part_of_a_plot() {
+        let w = ellipse([40.0, 20.0], |part| part);
+        let plot = Plot::of(["y"]).xy("x", "y").range("y", 0.0, 90.0);
+        let svg = document(&w, &View::of(plot)).text;
+        assert!(
+            svg.contains("class=\"scale\"") && svg.contains("ms (1ms/cycle)"),
+            "{svg}"
+        );
+        assert!(
+            svg.matches(">90.00<").count() == 2,
+            "both have the range: {svg}"
+        );
+        assert!(!svg.contains("not shown"), "{svg}");
     }
 
     /// A path and a curve in one picture.

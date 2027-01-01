@@ -29,7 +29,7 @@ use crate::format::escape::write_escaped;
 use crate::format::write::{format_duration, write_message};
 use crate::recording::over::{Reach, align};
 use crate::recording::{Reader, Recording};
-use crate::representation::{Curves, Laid, Output, lay_out};
+use crate::representation::{Block, Curves, Laid, Output, lay_out};
 use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::{Tick, Timebase, merged};
 use crate::value::{Value, format_fixed, quantize};
@@ -94,16 +94,15 @@ impl<'v> Shown<'v> {
             Output::Drawing => view.lay_out(w),
             Output::Table => Vec::new(),
         };
-        let has_curves =
-            |rows: &[Laid]| rows.iter().flat_map(|r| &r.blocks).any(|b| !b.is_diagram());
+        let has_curves = |rows: &[Laid]| rows.iter().flat_map(|r| &r.blocks).any(Block::is_curve);
         let is_empty = rows.iter().all(|row| row.blocks.is_empty());
-        let curves = Curves::of(
-            if view.output() == Output::Drawing && (is_empty || has_curves(&rows)) {
-                rows
-            } else {
-                lay_out(&Plot::all(), w)
-            },
-        );
+        let curves = if view.output() == Output::Drawing && (is_empty || has_curves(&rows)) {
+            Curves::of(rows)
+        } else {
+            let mut curves = Curves::of(lay_out(&Plot::all(), w));
+            curves.annotations = Curves::of(rows).annotations;
+            curves
+        };
         let words = words(view, &curves, &[Some(w), old]);
         Self {
             title: view.title.as_deref(),
@@ -665,9 +664,13 @@ impl<'a> Track<'a> {
 
     /// The axis of a [path](super::path) for the track and its references, from one round value to another. `None` if it isn't a
     /// number.
-    pub(super) fn axis_of_path(&self) -> Option<YAxis> {
+    /// `range`: where it should start and end, if not as in the plot of the signal.
+    pub(super) fn axis_of_path(&self, range: Option<[f64; 2]>) -> Option<YAxis> {
         let references = self.references.iter().flat_map(Track::all_sides);
-        let all: Vec<Side> = references.chain(self.all_sides()).collect();
+        let mut all: Vec<Side> = references.chain(self.all_sides()).collect();
+        for side in &mut all {
+            side.look.range = range.or(side.look.range);
+        }
         (all.last()?.category() == Category::Number)
             .then(|| YAxis::with_limits(&all, &[], true, MAX_TEXT_LABEL))
     }

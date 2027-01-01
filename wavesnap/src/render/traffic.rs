@@ -570,6 +570,16 @@ impl<'a> Traffic<'a> {
                 notes.push(format!("constant: {}", constant.join(", ")));
             }
         }
+        let sides = self.sides.iter();
+        let mut names: Vec<&str> = sides.flat_map(Side::names_of_annotations).collect();
+        names.sort_unstable();
+        names.dedup();
+        if !names.is_empty() {
+            notes.push(format!(
+                "only in the sequence diagrams: {}",
+                names.join(", ")
+            ));
+        }
         notes.extend(last_lines(self.view));
         notes
     }
@@ -909,7 +919,8 @@ mod tests {
 
     use super::*;
     use crate::render::{document, document_diff, terminal, terminal_diff};
-    use crate::{Recorder, SequenceDiagram, Timebase};
+    use crate::representation::{Cut, Output, Representation, Row, Section};
+    use crate::{Edge, Recorder, SequenceDiagram, Timebase};
 
     /// A controller asks every 10 ticks, and gets an answer 2 ticks later: the next number, in tens.
     fn polled(count: u64, is_lost: impl Fn(u64) -> bool, drives: u64) -> Recording {
@@ -986,6 +997,63 @@ mod tests {
                 "   450     8         │────────────── ask ──────────────►│",
                 "   452     2         │◄─ actual  speed 40 rpm  mode 3 ──│",
             ]
+        );
+    }
+
+    /// Columns next to the messages are in the sequence diagrams, and so are markers.
+    #[test]
+    fn with_columns() {
+        #[derive(Debug)]
+        struct WithState;
+        impl Representation for WithState {
+            fn output(&self) -> Output {
+                Output::Drawing
+            }
+
+            fn sections(&self, recording: &Recording) -> Vec<Cut> {
+                recording.cuts_at_messages()
+            }
+
+            fn draw(&self, section: &Section, row: &mut Row) {
+                for (i, _) in section.messages() {
+                    row.start();
+                    row.value("state");
+                    row.arrow(i);
+                }
+                row.marker("it stops", Edge::becomes("state", "stop"));
+            }
+        }
+        let record = |lost: u64| {
+            let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
+            let state = rec.text("state");
+            for t in 0..1000 {
+                rec.tick(t);
+                rec.set(state, if t < 505 { "run" } else { "stop" });
+                if t % 5 == 0 && t != lost {
+                    rec.message("plc", "drive", "cyclic");
+                }
+            }
+            rec.finish()
+        };
+        let (old, new, view) = (record(1), record(500), View::of(WithState));
+        let text = terminal_diff(
+            &old,
+            &new,
+            &crate::diff(&old, &new),
+            &view,
+            &TermOptions::default(),
+        );
+        assert!(text.contains("cyclic Δ [ms]"), "an overview: {text}");
+        assert!(text.contains("@ [ms]  state"), "{text}");
+        assert!(text.contains("◂ it stops"), "{text}");
+        assert!(
+            text.contains("only in the sequence diagrams: it stops"),
+            "{text}"
+        );
+        let svg = document_diff(&old, &new, &crate::diff(&old, &new), &view).text;
+        assert!(
+            svg.contains(">it stops<") && svg.contains(".moment"),
+            "{svg}"
         );
     }
 
