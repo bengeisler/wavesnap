@@ -130,6 +130,7 @@ use std::ops::Range;
 use crate::diff::Diff;
 use crate::recording::Recording;
 use crate::representation::Output;
+pub use crate::runtime::document_pair;
 use crate::time::Tick;
 use crate::view::View;
 use sides::Sides;

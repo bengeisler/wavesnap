@@ -15,7 +15,7 @@ use crate::render::{self, TermOptions, terminal, terminal_diff};
 use crate::review;
 use crate::view::View;
 
-pub use agree::{assert_agree, draw_pair};
+pub use agree::{assert_agree, document_pair};
 
 /// Compares a recording with the accepted one, and fails the test if they differ.
 ///

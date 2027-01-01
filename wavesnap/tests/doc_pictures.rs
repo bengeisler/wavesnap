@@ -4,8 +4,8 @@
 use std::time::Duration;
 use std::{env, fs};
 
+use wavesnap::render::document_pair;
 use wavesnap::render::{Document, document_diff};
-use wavesnap::review::draw_pair;
 use wavesnap::{Plot, Recorder, Recording, SequenceDiagram, Timebase, View, diff, sample};
 
 fn draw(name: &str, accepted: &Recording, new: &Recording, view: &View) {
@@ -86,7 +86,7 @@ fn tank() {
     let level = |t: f64| 100.0 * (1.0 - t / 45.0).powi(2);
     let simulated: Vec<(f64, f64)> = (0..=30).map(f64::from).map(|t| (t, level(t))).collect();
     let (measured, simulated) = (record(&measured), record(&simulated));
-    let picture = draw_pair(
+    let picture = document_pair(
         ("measured", &measured),
         ("simulated", &simulated),
         &View::default(),
@@ -118,7 +118,7 @@ fn difference() {
     let (measured, simulated) = (record(0.4), record(0.0));
     let plot = Plot::of(["speed", "torque"]).difference("torque");
     let view = View::of(plot);
-    let picture = draw_pair(("measured", &measured), ("simulated", &simulated), &view);
+    let picture = document_pair(("measured", &measured), ("simulated", &simulated), &view);
     write("difference", &picture);
 }
 

@@ -56,6 +56,8 @@ enum Condition {
     Becomes(String),
     Above(String),
     Below(String),
+    Defined,
+    Undefined,
     /// These bits become this value, which has no others.
     Bits {
         mask: u64,
@@ -120,6 +122,42 @@ impl Edge {
     #[must_use]
     pub fn below(path: &str, limit: impl fmt::Display) -> Self {
         Self::new(path, Condition::Below(limit.to_string()))
+    }
+
+    /// A signal that had no value gets one, for example the position of an axis when it has found its zero.
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__defined.svg"))]
+    ///
+    /// ```
+    /// use wavesnap::{Edge, Plot, Recorder, Timebase, View, assert_snapshot};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// let (homing, position) = (rec.bool("homing"), rec.real("position", 1));
+    /// for t in 0..60_u32 {
+    ///     rec.tick(t.into());
+    ///     rec.set(homing, (10..35).contains(&t));
+    ///     // Nobody knows it before.
+    ///     if t >= 35 {
+    ///         rec.set(position, f64::from(t - 35));
+    ///     }
+    /// }
+    ///
+    /// let plot = Plot::all().ruler("until homed", Edge::rise("homing"), Edge::defined("position"));
+    /// assert_snapshot("defined", &rec.finish(), &View::of(plot));
+    /// ```
+    ///
+    /// All other events need a value before and after them. So the first value of a signal isn't a [`change`](Self::change), and
+    /// it doesn't [become](Self::becomes) anything, because nobody knows how it was before.
+    #[must_use]
+    pub fn defined(path: &str) -> Self {
+        Self::new(path, Condition::Defined)
+    }
+
+    /// A signal loses its value, for example as its sensor is broken. See [`defined`](Self::defined), and
+    /// [`set_undefined`](crate::Recorder::set_undefined).
+    #[must_use]
+    pub fn undefined(path: &str) -> Self {
+        Self::new(path, Condition::Undefined)
     }
 
     /// A bit of a whole number turns on, for example the one in a controlword that resets a fault. Bit 0 is the lowest.
@@ -202,6 +240,8 @@ impl Edge {
             Condition::Becomes(value) => ("becomes", value.clone()),
             Condition::Above(limit) => ("above", limit.clone()),
             Condition::Below(limit) => ("below", limit.clone()),
+            Condition::Defined => ("defined", String::new()),
+            Condition::Undefined => ("undefined", String::new()),
             Condition::Bits { mask, value } => ("bits", format!("{mask} {value}")),
         };
         [on.to_owned(), self.path.clone(), value]
@@ -215,6 +255,8 @@ impl Edge {
             "becomes" => Self::becomes(path, value),
             "above" => Self::above(path, value),
             "below" => Self::below(path, value),
+            "defined" => Self::defined(path),
+            "undefined" => Self::undefined(path),
             "bits" => {
                 let (mask, value) = value.split_once(' ')?;
                 let (mask, value) = (mask.parse().ok()?, value.parse().ok()?);
@@ -241,6 +283,8 @@ impl fmt::Display for Edge {
             Condition::Becomes(value) => write!(f, "{}={value}", self.path),
             Condition::Above(limit) => write!(f, "{}>{limit}", self.path),
             Condition::Below(limit) => write!(f, "{}<{limit}", self.path),
+            Condition::Defined => write!(f, "{}:defined", self.path),
+            Condition::Undefined => write!(f, "{}:undefined", self.path),
             Condition::Bits { mask, value } => write!(f, "{}&{mask:#x}={value:#x}", self.path),
         }
     }
@@ -265,6 +309,8 @@ enum On {
     Rise,
     Fall,
     Change,
+    Defined,
+    Undefined,
     Becomes(Value),
     Above(i128),
     Below(i128),
@@ -321,6 +367,8 @@ pub(crate) fn resolve(w: &Recording, edge: &Edge) -> Result<Trigger, String> {
         Condition::Rise => On::Rise,
         Condition::Fall => On::Fall,
         Condition::Change => On::Change,
+        Condition::Defined => On::Defined,
+        Condition::Undefined => On::Undefined,
         Condition::Becomes(text) => match value(kind, text)? {
             Some(value) => On::Becomes(value),
             // Labels are known only once they have occurred.
@@ -404,6 +452,8 @@ impl Trigger {
             } => {
                 matches!(value, Value::Int(i) if i & mask == *wanted)
             }
+            On::Defined => !value.is_undefined(),
+            On::Undefined => value.is_undefined(),
             On::Change | On::Never => false,
         }
     }
@@ -415,11 +465,15 @@ pub(crate) fn occurrences(w: &Recording, trigger: &Trigger) -> Vec<Tick> {
     changes
         .iter()
         .enumerate()
-        .filter(|&(i, (_, value))| {
-            let Some((_, before)) = i.checked_sub(1).map(|j| &changes[j]) else {
-                return false;
+        .filter(|&(i, (tick, value))| {
+            let before = match i.checked_sub(1) {
+                Some(j) => &changes[j].1,
+                // It had no value until then.
+                None if *tick > Tick(0) => &Value::Undefined,
+                None => return false,
             };
-            let is_edge = !before.is_undefined() && !value.is_undefined();
+            let is_edge = matches!(trigger.on, On::Defined | On::Undefined)
+                || !before.is_undefined() && !value.is_undefined();
             // Every change is to another value, but not always to the other side of a limit, or to other bits.
             let is_new = matches!(trigger.on, On::Change) || !trigger.is_met_by(before);
             is_edge && is_new && (trigger.on == On::Change || trigger.is_met_by(value))
@@ -484,7 +538,10 @@ pub(crate) fn measure(w: &Recording, from: &Trigger, to: &Trigger) -> Vec<Stretc
     let is_period = from == to;
     let one_signal = from.id == to.id;
     let is_limit = matches!(from.on, On::Above(_) | On::Below(_));
-    let at_first = (w.trace(from.id).changes().first())
+    let first = w.trace(from.id).changes().first();
+    let is_unknown = from.on == On::Undefined && first.is_none_or(|(tick, _)| *tick > Tick(0));
+    let unknown = (Tick(0), Value::Undefined);
+    let at_first = (if is_unknown { Some(&unknown) } else { first })
         .filter(|(_, value)| one_signal && !is_period && from.is_met_by(value));
     let mut starts: Vec<(Tick, bool)> = at_first
         .map(|(tick, _)| (*tick, false))
@@ -559,6 +616,46 @@ mod tests {
 
     fn ticks(ts: &[u64]) -> Vec<Tick> {
         ts.iter().map(|&t| Tick(t)).collect()
+    }
+
+    #[test]
+    fn values_that_nobody_knows() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let (x, ready) = (rec.int::<u8>("x"), rec.bool("ready"));
+        for (t, value) in (0..).zip([None, None, Some(1), Some(2), None, Some(2)]) {
+            rec.tick(t);
+            rec.set(ready, t > 0);
+            match value {
+                Some(value) => rec.set(x, value),
+                None => rec.set_undefined(x),
+            }
+        }
+        let w = rec.finish();
+        let trigger = |edge: Edge| resolve(&w, &edge).unwrap();
+        let at = |edge: Edge| occurrences(&w, &trigger(edge));
+        assert_eq!(at(Edge::defined("x")), ticks(&[2, 5]));
+        assert_eq!(at(Edge::undefined("x")), ticks(&[4]));
+        // Nobody knows what it was before.
+        assert_eq!(at(Edge::change("x")), ticks(&[3]));
+        assert_eq!(at(Edge::becomes("x", 2)), ticks(&[3]));
+        // `ready` always has a value.
+        assert_eq!(at(Edge::defined("ready")), []);
+        let measured = measure(
+            &w,
+            &trigger(Edge::undefined("x")),
+            &trigger(Edge::defined("x")),
+        );
+        let ticks: Vec<_> = measured
+            .iter()
+            .map(|m| (m.ticks.clone(), m.starts))
+            .collect();
+        // It was unknown from the beginning.
+        assert_eq!(ticks, [(Tick(0)..Tick(2), false), (Tick(4)..Tick(5), true)]);
+        for edge in [Edge::defined("x"), Edge::undefined("x")] {
+            let fields = edge.fields();
+            let fields = [&*fields[0], &*fields[1], &*fields[2]];
+            assert_eq!(Edge::from_fields(fields), Some(edge));
+        }
     }
 
     #[test]

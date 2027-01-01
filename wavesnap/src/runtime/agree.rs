@@ -121,9 +121,34 @@ pub fn assert_agree(
     assert!(report.is_none(), "{}", report.unwrap_or_default());
 }
 
-/// The picture that [`assert_agree`] makes of two recordings, for the documentation of wavesnap.
+/// The picture that [`assert_agree`](crate::assert_agree) makes of two recordings, for example for your documentation. The first
+/// one says how it should be.
+///
+/// ```
+/// use wavesnap::render::document_pair;
+/// use wavesnap::{Recorder, Recording, Timebase, View};
+///
+/// fn step(delay: u64) -> Recording {
+///     let mut rec = Recorder::new(Timebase::ticks());
+///     let speed = rec.int::<u16>("speed");
+///     for t in 0..20 {
+///         rec.tick(t);
+///         rec.set(speed, if t < delay { 0 } else { 100 });
+///     }
+///     rec.finish()
+/// }
+///
+/// let (simulated, measured) = (step(5), step(8));
+/// let picture = document_pair(("simulated", &simulated), ("measured", &measured), &View::default());
+/// assert_eq!(picture.extension, "svg");
+/// assert!(picture.text.contains(">simulated</text>"));
+/// ```
+///
+/// # Panics
+/// For the same reasons as `assert_agree`, but not if the recordings don't agree.
 #[must_use]
-pub fn draw_pair(
+#[track_caller]
+pub fn document_pair(
     expected: (&str, &Recording),
     actual: (&str, &Recording),
     view: &View,

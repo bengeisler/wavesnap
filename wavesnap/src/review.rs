@@ -11,7 +11,6 @@ mod less;
 
 use std::ops::Range;
 
-pub use crate::runtime::draw_pair;
 pub use less::checks_less;
 pub(crate) use less::{as_strict_as, with_tolerances_of};
 

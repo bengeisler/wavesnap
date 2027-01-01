@@ -4,7 +4,7 @@ use std::time::Duration;
 use std::{env, fs};
 
 use simulation::{Motor, Row, simulate};
-use wavesnap::review::draw_pair;
+use wavesnap::render::document_pair;
 use wavesnap::{Edge, Plot, Recorder, Recording, Timebase, View, assert_agree, sample};
 
 /// All code in the README is from this file.
@@ -80,7 +80,7 @@ fn both_files_have_the_same_measurement() {
 fn without_friction() {
     let measured = record(&from_csv("data/start.csv"));
     let simulated = record(&simulate(Motor { friction: 0.0 }));
-    let picture = draw_pair(("measured", &measured), ("simulated", &simulated), &view());
+    let picture = document_pair(("measured", &measured), ("simulated", &simulated), &view());
     let path = "changes/without_friction.svg";
     if fs::read_to_string(path).is_ok_and(|text| text == picture.text) {
         return;

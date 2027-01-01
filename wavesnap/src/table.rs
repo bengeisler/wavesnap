@@ -46,16 +46,29 @@ use crate::view::{check_names, one_line};
 /// The test panics if the table names a signal that isn't recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table {
-    signals: Vec<Box<str>>,
+    /// Signals and groups, in order; `None`: all signals.
+    signals: Option<Vec<Box<str>>>,
     annotations: Vec<Annotation>,
 }
 
 impl Table {
+    /// Shows all signals, in the order in which the test declares them.
+    ///
+    /// Put the one first that says where the process is, such as the step: wavesnap uses it to find the rows that belong
+    /// together. If another one should be first, name them with [`of`](Self::of).
+    #[must_use]
+    pub fn all() -> Self {
+        Self {
+            signals: None,
+            annotations: Vec::new(),
+        }
+    }
+
     /// Shows these signals, one column each, in this order. The name of a group stands for all signals in it.
     #[must_use]
     pub fn of<S: AsRef<str>>(signals: impl IntoIterator<Item = S>) -> Self {
         Self {
-            signals: signals.into_iter().map(|s| s.as_ref().into()).collect(),
+            signals: Some(signals.into_iter().map(|s| s.as_ref().into()).collect()),
             annotations: Vec::new(),
         }
     }
@@ -120,6 +133,18 @@ impl Table {
     }
 }
 
+impl Table {
+    /// The paths of its signals, each once.
+    fn paths(&self, recording: &Recording) -> Vec<String> {
+        match &self.signals {
+            Some(names) => recording.expand(names),
+            None => (recording.signals().iter())
+                .map(|decl| decl.path.to_string())
+                .collect(),
+        }
+    }
+}
+
 /// Only the log, with a row for each entry.
 #[derive(Debug)]
 pub(crate) struct LogTable;
@@ -144,7 +169,7 @@ impl Representation for LogTable {
 
 impl Representation for Table {
     fn sections(&self, recording: &Recording) -> Vec<Cut> {
-        let signals = recording.expand(&self.signals);
+        let signals = self.paths(recording);
         // Noise would start rows that the other recording doesn't have.
         let is_exact = |path: &&String| {
             (recording.lookup(path)).is_some_and(|id| recording.decl(id).tolerance.is_zero())
@@ -160,7 +185,7 @@ impl Representation for Table {
     fn draw(&self, section: &Section, row: &mut Row) {
         row.start();
         row.duration();
-        for signal in section.recording().expand(&self.signals) {
+        for signal in self.paths(section.recording()) {
             row.value(&signal);
         }
         if !section.recording().log().is_empty() {
@@ -173,6 +198,28 @@ impl Representation for Table {
     }
 
     fn check(&self, recording: &Recording) -> Result<(), String> {
-        check_names(recording, &self.signals)
+        check_names(recording, self.signals.iter().flatten())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::render::document;
+    use crate::{Recorder, Table, Timebase, View};
+
+    #[test]
+    fn all_signals() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let (step, pump) = (rec.text("step"), rec.bool("station.pump"));
+        for t in 0..4_u32 {
+            rec.tick(t.into());
+            rec.set(step, if t < 2 { "Fill" } else { "Drain" });
+            rec.set(pump, t < 2);
+        }
+        let w = rec.finish();
+        let all = document(&w, &View::of(Table::all()));
+        let named = document(&w, &View::of(Table::of(["step", "station"])));
+        assert_eq!(all, named);
+        assert!(all.text.contains("| step | station.pump |"), "{}", all.text);
     }
 }
