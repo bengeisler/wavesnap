@@ -416,7 +416,7 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
                     plot = match option {
                         0 => plot.scale(signal, Scale::SymLog),
                         1 => plot.interpolation(signal, Interpolation::Linear),
-                        2 => plot.guide(signal, path(other)),
+                        2 => plot.reference(signal, path(other)),
                         _ => {
                             radix =
                                 Some((signal, if option == 3 { Radix::Hex } else { Radix::Bin }));

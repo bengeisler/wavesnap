@@ -59,9 +59,10 @@
 //!   Up to 8 levels get a row each; more share rows (4 levels per row, at most 32 rows), and with
 //!   very many, only some are labelled. Undefined values (`x`) leave a gap. With
 //!   [`TermOptions::ascii`], plots use `*`.
-//! - **Guides** (see [`Plot::guide`](crate::Plot::guide)) are drawn as dotted lines in the
-//!   plot of their target, which grows to include them, with their values labelled (up to 16) and
-//!   their names below.
+//! - **References** (see [`Plot::reference`](crate::Plot::reference)) are thin lines in the plot of the signal
+//!   they belong to, which grows to include them. Their names are at the ends of the lines, and their values are
+//!   labelled (up to 16). In a diff, the accepted and the new one are drawn if they differ. In the terminal they are
+//!   dotted, and their names are below the plot if there is no room next to it.
 //! - **Markers and rulers** stand below the plot of their signal, with lines from the curve (`●`) to a
 //!   bracket: `├── press 50 ms ──┤`. A ruler between two signals is above all plots.
 //!   - If one occurs several times, it says how often and how long: `7× 8 to 31 ms`.

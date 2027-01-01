@@ -119,7 +119,7 @@ const ASCII: Glyphs = Glyphs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Paint {
     Plain,
-    /// Axes, guides, the difference bar, and accepted values that are the same.
+    /// Axes, references, the difference bar, and accepted values that are the same.
     Dim,
     /// Accepted values where they differ.
     Red,
@@ -184,6 +184,7 @@ impl Line {
 }
 
 /// Everything plots need to draw.
+#[allow(clippy::struct_excessive_bools, reason = "independent options")]
 struct Frame<'a> {
     /// As many as there are cells, or more.
     columns: Vec<Column>,
@@ -193,6 +194,8 @@ struct Frame<'a> {
     color: bool,
     ascii: bool,
     overlay: bool,
+    /// Whether there is room for the names of references on the right of the plots.
+    has_names: bool,
 }
 
 impl<'a> Frame<'a> {
@@ -205,6 +208,7 @@ impl<'a> Frame<'a> {
             color: opts.color,
             ascii: opts.ascii,
             overlay: opts.overlay,
+            has_names: false,
         }
     }
 
@@ -439,9 +443,14 @@ pub(super) fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
         gutter_width,
         plot_x,
         wave_width,
+        has_names,
     } = Layout::new(picture, opts, glyphs);
     let axis = axis_of(picture, opts, wave_width);
-    let frame = Frame::new(&axis, wave_width, glyphs, opts);
+    let frame_of = |axis: &Axis| Frame {
+        has_names,
+        ..Frame::new(axis, wave_width, glyphs, opts)
+    };
+    let frame = frame_of(&axis);
     let format = |line: &Line| format_line(line, label_width, tag_width, gutter_width, &frame);
 
     let close_ups = close_ups(picture, &frame, &axis, opts);
@@ -465,7 +474,7 @@ pub(super) fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
     let mut close_up_lines = Vec::new();
     for close_up in &close_ups {
         let axis = close_up.axis(picture, wave_width);
-        let frame = Frame::new(&axis, wave_width, glyphs, opts);
+        let frame = frame_of(&axis);
         let lines = close_up.lines(picture, &frame, &y_axes[close_up.track]);
         let axis = time_axis(&frame, &axis, &picture.time_labels());
         close_up_lines.extend(lines.iter().chain(&axis).map(format));
@@ -507,6 +516,8 @@ struct Layout {
     /// Where the plots start, and how wide they are.
     plot_x: usize,
     wave_width: usize,
+    /// Whether the names of references are on the right of them.
+    has_names: bool,
 }
 
 impl Layout {
@@ -517,9 +528,15 @@ impl Layout {
         let mut with_strips: Vec<bool> = (picture.tracks.iter())
             .map(|track| track.has_states() && track.usual.is_none())
             .collect();
-        let (mut free, mut attempts) = (0, 0);
+        let names = names_width(picture);
+        let has_names = names > 0 && names <= opts.width / 4;
+        let least = if has_names { names } else { 0 };
+        let (mut free, mut attempts) = (least, 0);
         loop {
-            let layout = Self::with(picture, opts, glyphs, &with_strips, free);
+            let layout = Self {
+                has_names,
+                ..Self::with(picture, opts, glyphs, &with_strips, free)
+            };
             let axis = axis_of(picture, opts, layout.wave_width);
             let frame = Frame::new(&axis, layout.wave_width, glyphs, opts);
             let is_last = attempts == ATTEMPTS || layout.wave_width == MIN_WAVE;
@@ -554,7 +571,7 @@ impl Layout {
                 }
             }
             if !has_all {
-                (free, attempts) = (0, 0);
+                (free, attempts) = (least, 0);
             } else if missing > 0 {
                 free += missing;
                 attempts += 1;
@@ -604,8 +621,19 @@ impl Layout {
             gutter_width,
             plot_x,
             wave_width: opts.width.saturating_sub(plot_x + free).max(MIN_WAVE),
+            has_names: false,
         }
     }
+}
+
+/// How wide the names of references are, with the space before them.
+fn names_width(picture: &Picture) -> usize {
+    let names = (picture.tracks.iter())
+        .flat_map(|track| track.references.iter().map(|r| r.name_for(track)));
+    names
+        .map(|name| name.chars().count() + 1)
+        .max()
+        .unwrap_or(0)
 }
 
 /// The strips of a track, for each of its axes that has them.
@@ -740,7 +768,7 @@ fn close_ups(picture: &Picture, frame: &Frame, axis: &Axis, opts: &TermOptions) 
         frame.is_overview() && frame.cell_at(span.start) == frame.cell_at(span.end)
     };
     let mut hidden: Vec<(usize, Range<Tick>)> = (picture.tracks.iter().enumerate())
-        .filter_map(|(i, track)| Some((i, track.changed?.2.iter().find(is_hidden)?.clone())))
+        .filter_map(|(i, track)| Some((i, track.fails().iter().find(is_hidden)?.clone())))
         .collect();
     hidden.sort_by_key(|(_, span)| span.start);
     (hidden.into_iter().zip('A'..).take(MAX_CLOSE_UPS))
@@ -871,17 +899,16 @@ fn track_lines<'a>(
             first = push_band(out, frame, &band, axis, track, &[side], &mut take_label);
         } else {
             out.add_plot(axis, *side, track, *role == Role::Removed);
-            push_rows(
-                &mut out.lines,
-                &mut take_label,
-                tag,
-                plot(frame, axis, *side, &track.guides, &|_| paint),
-            );
+            let references = References::new(frame, axis, track, &[*role == Role::Removed]);
+            let rows = plot(frame, axis, *side, &references, &|_| paint);
+            push_rows(&mut out.lines, &mut take_label, tag, rows);
+            references.push_names(out);
         }
         push_legend(&mut out.lines, frame, axis);
     }
     if let Some((old, new, spans)) = track.changed {
-        let in_span = |column: &Column| column_in(column, spans);
+        let fails = track.fails();
+        let in_span = |column: &Column| column_in(column, &fails);
         let spans = &spans_apart(old, new, spans);
         // Also where only one of them goes on.
         let common = old.w.end().min(new.w.end());
@@ -910,8 +937,10 @@ fn track_lines<'a>(
         } else if one_axis && frame.color && frame.overlay {
             out.add_plot(old_axis, old, track, true);
             out.add_plot(old_axis, new, track, false);
-            let rows = overlay(frame, old_axis, old, new, &track.guides, &apart);
+            let references = References::new(frame, old_axis, track, &[true, false]);
+            let rows = overlay(frame, old_axis, old, new, &references, &apart);
             push_rows(&mut out.lines, &mut take_label, "", rows);
+            references.push_names(out);
             push_legend(&mut out.lines, frame, old_axis);
         } else {
             if let Some(band) = band.take() {
@@ -919,8 +948,10 @@ fn track_lines<'a>(
                 first = push_band(out, frame, &band, old_axis, track, &[side], &mut take_label);
             } else {
                 out.add_plot(old_axis, old, track, true);
-                let rows = plot(frame, old_axis, old, &track.guides, &old_paint);
+                let references = References::new(frame, old_axis, track, &[true]);
+                let rows = plot(frame, old_axis, old, &references, &old_paint);
                 push_rows(&mut out.lines, &mut take_label, "accepted", rows);
+                references.push_names(out);
             }
             let new_axis = if one_axis { old_axis } else { next_axis() };
             if !one_axis {
@@ -933,8 +964,10 @@ fn track_lines<'a>(
                 push_band(out, frame, &band, new_axis, track, &[side], &mut take_label);
             } else {
                 out.add_plot(new_axis, new, track, false);
-                let rows = plot(frame, new_axis, new, &track.guides, &new_paint);
+                let references = References::new(frame, new_axis, track, &[false]);
+                let rows = plot(frame, new_axis, new, &references, &new_paint);
                 push_rows(&mut out.lines, &mut take_label, "new", rows);
+                references.push_names(out);
             }
             push_legend(&mut out.lines, frame, new_axis);
         }
@@ -1105,37 +1138,142 @@ fn line(set: &mut impl FnMut(usize, usize), a: (usize, usize), b: (usize, usize)
     }
 }
 
-/// Dots of guide lines on a number axis: dotted (left dot column of each cell only), so they
-/// stay distinct from curves without colors. Empty on other axes.
-fn guide_dots(frame: &Frame, axis: &TermAxis, guides: &[Side]) -> Vec<Vec<u8>> {
-    const LEFT: u8 = 0x01 | 0x02 | 0x04 | 0x40;
-    let mut dots = vec![vec![0u8; frame.cells]; axis.rows];
-    if axis.y.level_count().is_some() {
-        return dots;
-    }
-    for guide in guides {
-        for (row, cells) in canvas(frame, axis, *guide).into_iter().enumerate() {
-            for (col, bits) in cells.into_iter().enumerate() {
-                dots[row][col] |= bits & LEFT;
-            }
-        }
-    }
-    dots
+/// The lines of references in one plot, and their names.
+struct References {
+    /// By row and cell: the dots and their color.
+    dots: Vec<Vec<(u8, Paint)>>,
+    /// The rows with names at their ends, from top to bottom.
+    names: Vec<(usize, String, Paint)>,
+    has_room: bool,
+    rows: usize,
+    cells: usize,
 }
 
-/// One side's plot, over its track's guides (dim where the curve leaves a cell empty).
+impl References {
+    /// Those of the accepted recording, of the new one or of both: `from` has whether it is the accepted one.
+    /// They are dotted (left dot column of each cell only), so they stay distinct from curves without colors.
+    fn new(frame: &Frame, axis: &TermAxis, track: &Track, from: &[bool]) -> Self {
+        const LEFT: u8 = 0x01 | 0x02 | 0x04 | 0x40;
+        let mut out = References {
+            dots: vec![vec![(0, Paint::Dim); frame.cells]; axis.rows],
+            names: Vec::new(),
+            has_room: frame.has_names,
+            rows: axis.rows,
+            cells: frame.cells,
+        };
+        if axis.y.level_count().is_some() {
+            return out;
+        }
+        for reference in &track.references {
+            let apart = reference
+                .changed
+                .map(|(old, new, spans)| spans_apart(old, new, spans));
+            let is_apart = |column: &Column| match &apart {
+                Some(apart) => column_in(column, apart),
+                None => (reference.sides.iter())
+                    .any(|(_, role)| matches!(role, Role::Removed | Role::Added)),
+            };
+            let name = reference.name_for(track);
+            let mut last: Option<f64> = None;
+            for &is_old in from {
+                let Some(side) = reference.side(is_old) else {
+                    continue;
+                };
+                let own = if is_old { Paint::Red } else { Paint::Green };
+                for (row, cells) in canvas(frame, axis, side).into_iter().enumerate() {
+                    for (cell, bits) in cells.into_iter().enumerate() {
+                        let dot = &mut out.dots[row][cell];
+                        if bits & LEFT == 0 {
+                            continue;
+                        }
+                        dot.0 |= bits & LEFT;
+                        if frame.columns_in(cell).iter().any(is_apart) {
+                            dot.1 = own;
+                        }
+                    }
+                }
+                let at = |column: &Column| {
+                    let value = side.value(column)?;
+                    Some((
+                        axis.y.position(side.decl(), value)?,
+                        axis.dot_row_of(side, value)?,
+                    ))
+                };
+                let Some((position, row)) = frame.columns.iter().rev().find_map(at) else {
+                    continue;
+                };
+                // Both end at the same value.
+                if last == Some(position) {
+                    if let Some(name) = out.names.last_mut() {
+                        name.2 = Paint::Dim;
+                    }
+                    continue;
+                }
+                last = Some(position);
+                let is_same = reference.changed.is_none()
+                    && reference.side(true).is_some() == reference.side(false).is_some();
+                let paint = if is_same { Paint::Dim } else { own };
+                out.names.push((row, name.to_owned(), paint));
+            }
+        }
+        out.names.sort_by_key(|(row, ..)| *row);
+        for name in &mut out.names {
+            name.0 /= 4;
+        }
+        out
+    }
+
+    /// Writes the names at the ends of the last rows, one in each, or in a line below them if there is no room.
+    fn push_names(self, out: &mut Rows) {
+        if self.names.is_empty() {
+            return;
+        }
+        if !self.has_room || self.names.len() > self.rows {
+            let names: Vec<String> = self.names.into_iter().map(|(_, name, _)| name).collect();
+            let text = format!("references: {}", names.join(", "));
+            let cells = text.chars().map(|ch| Cell {
+                ch,
+                paint: Paint::Text,
+            });
+            out.lines.push(Line {
+                cells: cells.collect(),
+                ..Line::empty()
+            });
+            return;
+        }
+        let mut places: Vec<usize> = Vec::new();
+        for (row, ..) in &self.names {
+            places.push(places.last().map_or(*row, |last| (*row).max(last + 1)));
+        }
+        let mut free = self.rows;
+        for place in places.iter_mut().rev() {
+            *place = (*place).min(free - 1);
+            free = *place;
+        }
+        let first = out.lines.len() - self.rows;
+        for ((_, name, paint), place) in self.names.into_iter().zip(places) {
+            let cells = &mut out.lines[first + place].cells;
+            cells.resize(self.cells + 1, BLANK);
+            cells.extend(name.chars().map(|ch| Cell { ch, paint }));
+        }
+    }
+}
+
+/// One side's plot, over its track's references (dim where the curve leaves a cell empty).
 fn plot(
     frame: &Frame,
     axis: &TermAxis,
     side: Side,
-    guides: &[Side],
+    references: &References,
     paint: &dyn Fn(&[Column]) -> Paint,
 ) -> Vec<(String, Vec<Cell>)> {
     let dots = canvas(frame, axis, side);
-    let guide = guide_dots(frame, axis, guides);
     plot_rows(frame, axis, |row, col| match dots[row][col] {
-        0 => (guide[row][col], Paint::Dim),
-        bits => (bits | guide[row][col], paint(frame.columns_in(col))),
+        0 => references.dots[row][col],
+        bits => (
+            bits | references.dots[row][col].0,
+            paint(frame.columns_in(col)),
+        ),
     })
 }
 
@@ -1146,18 +1284,17 @@ fn overlay(
     axis: &TermAxis,
     old: Side,
     new: Side,
-    guides: &[Side],
+    references: &References,
     apart: &dyn Fn(&Column) -> bool,
 ) -> Vec<(String, Vec<Cell>)> {
     let old_dots = canvas(frame, axis, old);
     let new_dots = canvas(frame, axis, new);
-    let guide = guide_dots(frame, axis, guides);
     plot_rows(frame, axis, |row, col| {
         let (o, n) = (old_dots[row][col], new_dots[row][col]);
         match (o, n, frame.columns_in(col).iter().any(apart)) {
-            (0, 0, _) => (guide[row][col], Paint::Dim),
+            (0, 0, _) => references.dots[row][col],
             (_, 0, true) => (o, Paint::Red),
-            (_, 0, false) => (o | guide[row][col], Paint::Dim),
+            (_, 0, false) => (o | references.dots[row][col].0, Paint::Dim),
             (_, _, true) => (n, Paint::Green),
             (_, _, false) => (n, Paint::Plain),
         }

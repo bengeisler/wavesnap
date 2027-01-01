@@ -235,7 +235,8 @@ pub(super) struct Placed<'a> {
 impl Placed<'_> {
     /// Where the curve of `path` is at `tick`, or at `instead` if it has straight lines.
     fn on_curve(&self, path: &str, tone: Tone, tick: Tick, instead: Tick) -> Option<f64> {
-        let mut sides = self.spec.curves.iter().filter(|(side, style)| {
+        let references = self.spec.references.iter().flat_map(|r| &r.curves);
+        let mut sides = (self.spec.curves.iter().chain(references)).filter(|(side, style)| {
             let is_old = matches!(style, Style::Old | Style::Gone);
             side.decl().path.as_str() == path && is_old == (tone == Tone::Gone)
         });

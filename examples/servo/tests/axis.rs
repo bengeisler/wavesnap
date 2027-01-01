@@ -94,7 +94,7 @@ fn signals() {
         });
     });
     let plot = Plot::of(["drive.state", "drive.torque", "drive.position"])
-        .guide("controller.setpoint", "drive.position");
+        .reference("controller.setpoint", "drive.position");
     assert_snapshot("signals", &recording, &View::of(plot));
 }
 

@@ -8,6 +8,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::iter;
 use std::ops::Range;
 
 use super::layout::Column;
@@ -45,8 +46,8 @@ const MAX_LEVEL_LABELS: usize = 64;
 const MAX_LEGEND: usize = 32;
 /// Most messages listed below a picture that doesn't draw them.
 const MAX_MESSAGES: usize = 50;
-/// Guides with more values than this are curves, not limits: their values get no labels.
-const MAX_GUIDE_LABELS: usize = 16;
+/// References with more values than this are curves, not limits: their values get no labels.
+const MAX_REFERENCE_LABELS: usize = 16;
 
 /// What a signal's y-axis shows. Sides of different categories never share an axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,7 +201,7 @@ pub(super) fn has_band(old: Side, new: Side) -> bool {
 }
 
 /// All that the tolerance of a changed signal allows, each with a side that can write it.
-fn limits<'a>(old: Side<'a>, new: Side<'a>) -> Vec<(Side<'a>, Value)> {
+fn allowed_values<'a>(old: Side<'a>, new: Side<'a>) -> Vec<(Side<'a>, Value)> {
     if !has_band(old, new) {
         return Vec::new();
     }
@@ -244,8 +245,9 @@ pub(super) struct Track<'a> {
     pub(super) sides: Vec<(Side<'a>, Role)>,
     /// Changed signals: `(accepted, new, differing spans)`. Without spans, all is within the tolerance.
     pub(super) changed: Option<(Side<'a>, Side<'a>, &'a [Range<Tick>])>,
-    /// Signals drawn as guide lines in this track's plots (int and real tracks only).
-    pub(super) guides: Vec<Side<'a>>,
+    /// Signals to compare this one with, such as a setpoint, drawn as thin lines in its plot (int and real tracks
+    /// only). Each can differ by itself.
+    pub(super) references: Vec<Track<'a>>,
     /// A second line below the label.
     pub(super) sub: Option<String>,
     /// What a time between messages usually is, with its label.
@@ -262,7 +264,7 @@ impl<'a> Track<'a> {
             label: view.names.signal(side.decl()),
             sides: vec![(side, role)],
             changed: None,
-            guides: Vec::new(),
+            references: Vec::new(),
             sub: None,
             usual: None,
             is_low: false,
@@ -282,7 +284,7 @@ impl<'a> Track<'a> {
             label: name.to_owned(),
             sides: Vec::new(),
             changed: Some((old, new, spans)),
-            guides: Vec::new(),
+            references: Vec::new(),
             sub: None,
             usual: None,
             is_low: false,
@@ -300,7 +302,7 @@ impl<'a> Track<'a> {
             label: self.label.clone(),
             sides,
             changed,
-            guides: Vec::new(),
+            references: Vec::new(),
             sub: None,
             usual: None,
             is_low: false,
@@ -314,11 +316,70 @@ impl<'a> Track<'a> {
             label: view.names.signal(new.decl()),
             sides: Vec::new(),
             changed: Some((old, new, spans)),
-            guides: Vec::new(),
+            references: Vec::new(),
             sub: None,
             usual: None,
             is_low: false,
         }
+    }
+
+    /// The track and its references.
+    pub(super) fn signals(&self) -> impl Iterator<Item = &Track<'a>> {
+        iter::once(self).chain(&self.references)
+    }
+
+    /// What stands at the end of the line of a reference for `target`: the unit only if it isn't the same.
+    pub(super) fn name_for(&self, target: &Track) -> &str {
+        match (self.label.rsplit_once(" ["), target.label.rsplit_once(" [")) {
+            (Some((name, own)), Some((_, unit))) if own == unit => name,
+            _ => &self.label,
+        }
+    }
+
+    /// The signal in the accepted or in the new recording, if it is there.
+    pub(super) fn side(&self, is_old: bool) -> Option<Side<'a>> {
+        if let Some((old, new, _)) = self.changed {
+            return Some(if is_old { old } else { new });
+        }
+        let (side, role) = self.sides.first()?;
+        let is_there = match role {
+            Role::Only | Role::Same => true,
+            Role::Removed => is_old,
+            Role::Added => !is_old,
+        };
+        is_there.then_some(*side)
+    }
+
+    /// Whether the signal is the same in both recordings, or there is only one.
+    fn is_same(&self) -> bool {
+        (self.changed.is_none())
+            && (self.sides.iter()).all(|(_, role)| matches!(role, Role::Only | Role::Same))
+    }
+
+    /// Where the test fails because of the signal or one of its references. Not where the whole signal was added or
+    /// removed.
+    pub(super) fn fails(&self) -> Vec<Range<Tick>> {
+        let own = self.changed.map_or(&[][..], |(_, _, spans)| spans);
+        let mut all = own.to_vec();
+        for reference in &self.references {
+            all.extend(reference.fails());
+            if let (None, false, Some((side, _))) = (
+                reference.changed,
+                reference.is_same(),
+                reference.sides.first(),
+            ) {
+                all.push(Tick(0)..side.w.end());
+            }
+        }
+        all.sort_by_key(|span| span.start);
+        let mut out: Vec<Range<Tick>> = Vec::new();
+        for span in all {
+            match out.last_mut() {
+                Some(last) if span.start <= last.end => last.end = last.end.max(span.end),
+                _ => out.push(span),
+            }
+        }
+        out
     }
 
     /// The label, and what is below or next to it.
@@ -343,47 +404,41 @@ impl<'a> Track<'a> {
     }
 
     fn axes_for(&self, for_image: bool, longest: usize) -> Vec<YAxis> {
-        // Guides share the axis of number plots, so they fit in; they come first, because the
+        // References share the axis of number plots, so they fit in; they come first, because the
         // last side decides the scale.
-        let with_guides = |sides: &[Side<'a>], limits: &[(Side<'a>, Value)]| -> YAxis {
+        let references: Vec<Side<'a>> =
+            (self.references.iter().flat_map(Track::all_sides)).collect();
+        let with_references = |sides: &[Side<'a>], mut limits: Vec<(Side<'a>, Value)>| -> YAxis {
             let numeric = sides.iter().all(|s| s.category() == Category::Number);
-            let mut all = if numeric {
-                self.guides.clone()
-            } else {
-                Vec::new()
-            };
-            all.extend_from_slice(sides);
-            let mut axis = YAxis::with_limits(&all, limits, for_image, longest);
-            axis.label_guides(if numeric { &self.guides } else { &[] });
+            let references = if numeric { &references[..] } else { &[] };
+            if numeric && for_image {
+                let changed = self.references.iter().filter_map(|r| r.changed);
+                limits.extend(changed.flat_map(|(old, new, _)| allowed_values(old, new)));
+            }
+            let all = [references, sides].concat();
+            let mut axis = YAxis::with_limits(&all, &limits, for_image, longest);
+            axis.label_references(references);
             if self.usual.is_some() {
                 axis.shorten_labels();
-            }
-            if numeric && !self.guides.is_empty() {
-                let paths: Vec<String> = self
-                    .guides
-                    .iter()
-                    .map(|g| g.decl().path.to_string())
-                    .collect();
-                axis.legend.push(format!("guides: {}", paths.join(", ")));
             }
             axis
         };
         let mut axes: Vec<YAxis> = self
             .sides
             .iter()
-            .map(|(s, _)| with_guides(&[*s], &[]))
+            .map(|(s, _)| with_references(&[*s], Vec::new()))
             .collect();
         if let Some((old, new, _)) = self.changed {
             if old.category() == new.category() {
                 let limits = if for_image {
-                    limits(old, new)
+                    allowed_values(old, new)
                 } else {
                     Vec::new()
                 };
-                axes.push(with_guides(&[old, new], &limits));
+                axes.push(with_references(&[old, new], limits));
             } else {
-                axes.push(with_guides(&[old], &[]));
-                axes.push(with_guides(&[new], &[]));
+                axes.push(with_references(&[old], Vec::new()));
+                axes.push(with_references(&[new], Vec::new()));
             }
         }
         axes
@@ -394,7 +449,7 @@ impl<'a> Track<'a> {
         (self.all_sides().iter()).any(|side| side.category().has_states())
     }
 
-    /// Whether the track's plots are numbers, so guides can be drawn in them.
+    /// Whether the track's plots are numbers, so references can be drawn in them.
     fn is_numeric(&self) -> bool {
         self.all_sides()
             .iter()
@@ -411,50 +466,59 @@ impl<'a> Track<'a> {
     }
 }
 
-/// The signal `side` is a guide for, if it can be drawn as one: both are ints or reals, and the
-/// target exists, is a different signal and no guide itself.
-fn guide_target<'a>(side: Side<'a>, view: &Shown) -> Option<Side<'a>> {
-    let path = view.curves.guide_target(side.decl().path.as_str())?;
-    let target = Side::find(side.w, path, view)?;
-    let fits = target.id != side.id
-        && side.category() == Category::Number
-        && target.category() == Category::Number
-        && view.curves.guide_target(path).is_none();
-    fits.then_some(target)
+/// The signal that the one at `path` is a reference for. Not if that one is a reference itself.
+fn reference_target<'v>(path: &str, view: &'v Shown) -> Option<&'v str> {
+    let target = view.curves.reference_target(path)?;
+    (target != path && view.curves.reference_target(target).is_none()).then_some(target)
 }
 
-/// Moves the guides of `w` into the tracks of their targets. A guide's own track goes away
-/// when it shows nothing else (a plain or unchanged view of it) and its target is shown.
-fn attach_guides<'a>(w: &'a Recording, view: &Shown, tracks: Vec<Track<'a>>) -> Vec<Track<'a>> {
-    let shown: Vec<String> = tracks
-        .iter()
+/// Moves references into the tracks of their targets: those among `tracks`, and the others that `new` has. A
+/// reference whose target isn't shown, or that isn't a number, stays a track of its own.
+fn attach_references<'a>(
+    old: Option<&'a Recording>,
+    new: &'a Recording,
+    view: &Shown,
+    tracks: Vec<Track<'a>>,
+) -> Vec<Track<'a>> {
+    let numeric: HashSet<String> = (tracks.iter())
         .filter(|t| t.is_numeric())
         .map(|t| t.path.clone())
         .collect();
-    let guides: Vec<(Side<'a>, String)> = w
-        .ids()
-        .map(|id| Side::new(w, id, view))
-        .filter_map(|g| guide_target(g, view).map(|t| (g, t.decl().path.to_string())))
-        .filter(|(_, target)| shown.contains(target))
+    let is_reference =
+        |path: &str| reference_target(path, view).is_some_and(|target| numeric.contains(target));
+    let (mut references, mut tracks): (Vec<Track>, Vec<Track>) =
+        (tracks.into_iter()).partition(|t| t.is_numeric() && is_reference(&t.path));
+    let known: HashSet<String> = (references.iter().chain(&tracks))
+        .map(|t| t.path.clone())
         .collect();
+    let role = if old.is_some() {
+        Role::Same
+    } else {
+        Role::Only
+    };
+    let others = new.ids().map(|id| Side::new(new, id, view)).filter(|side| {
+        let path = side.decl().path.as_str();
+        side.category() == Category::Number && is_reference(path) && !known.contains(path)
+    });
+    references.extend(others.map(|side| Track::of(side, role, view)));
+    // Those that only the accepted recording has come last.
+    references.sort_by_key(|t| new.lookup(&t.path).map_or(usize::MAX, SignalId::index));
+    for reference in references {
+        let target = reference_target(&reference.path, view);
+        let Some(track) = tracks.iter_mut().find(|t| Some(t.path.as_str()) == target) else {
+            continue;
+        };
+        // Then both recordings are drawn, each with its own reference.
+        if !reference.is_same()
+            && let [(new, Role::Same)] = track.sides[..]
+            && let Some(old) = old.and_then(|old| Side::find(old, &track.path, view))
+        {
+            track.sides.clear();
+            track.changed = Some((old, new, &[]));
+        }
+        track.references.push(reference);
+    }
     tracks
-        .into_iter()
-        .filter(|t| {
-            let plain = t.changed.is_none()
-                && t.sides
-                    .iter()
-                    .all(|(_, r)| matches!(r, Role::Only | Role::Same));
-            !(plain && guides.iter().any(|(g, _)| g.decl().path.as_str() == t.path))
-        })
-        .map(|mut t| {
-            t.guides = guides
-                .iter()
-                .filter(|(_, target)| *target == t.path)
-                .map(|(g, _)| *g)
-                .collect();
-            t
-        })
-        .collect()
 }
 
 /// Everything a renderer draws.
@@ -604,11 +668,12 @@ impl<'a> Picture<'a> {
             .iter()
             .map(|id| Track::of(Side::new(w, *id, view), Role::Only, view))
             .collect();
-        let tracks = attach_guides(w, view, tracks);
+        let tracks = attach_references(None, w, view, tracks);
         let labels = TimeLabels::new(w.timebase(), w.end());
         let shown = tracks
             .iter()
-            .flat_map(|t| t.all_sides().into_iter().chain(t.guides.iter().copied()))
+            .flat_map(Track::signals)
+            .flat_map(Track::all_sides)
             .map(|side| side.id)
             .collect();
         let mut details = left_out(w, view.view, &shown);
@@ -665,7 +730,9 @@ impl<'a> Picture<'a> {
         }
         let shown = view.curves.select(new);
         let mut within = Vec::new();
-        for &id in &shown {
+        let references =
+            (new.ids()).filter(|id| !shown.contains(id) && view.shows(new.decl(*id).path.as_str()));
+        for id in shown.iter().copied().chain(references) {
             let n = Side::new(new, id, view);
             let path = n.decl().path.as_str();
             let Some(line) = within_tolerance(old, new, diff, id) else {
@@ -678,8 +745,19 @@ impl<'a> Picture<'a> {
         }
         // Something else differs, such as the log: the signals say what was going on.
         let context = context || tracks.is_empty();
-        let others: &[SignalId] = if context { &shown } else { &[] };
-        let mut tracks = in_order(old, new, view, others, tracks);
+        // A reference that differs is shown with the signal it is for, also if that one is the same.
+        let has_reference = |id: &SignalId| {
+            let target = Side::new(new, *id, view);
+            (tracks.iter()).any(|(path, reference)| {
+                reference_target(path, view) == Some(target.decl().path.as_str())
+                    && reference.is_numeric()
+                    && target.category() == Category::Number
+            })
+        };
+        let others: Vec<SignalId> = (shown.iter().copied())
+            .filter(|id| context || has_reference(id))
+            .collect();
+        let mut tracks = in_order(old, new, view, &others, tracks);
         let rank: HashMap<&str, usize> = shown
             .iter()
             .map(|id| new.decl(*id).path.as_str())
@@ -688,7 +766,7 @@ impl<'a> Picture<'a> {
         if shown.len() < new.signals().len() {
             tracks.sort_by_key(|t| rank.get(t.path.as_str()).copied().unwrap_or(usize::MAX));
         }
-        let tracks = attach_guides(new, view, tracks);
+        let tracks = attach_references(Some(old), new, view, tracks);
         let labels = TimeLabels::new(new.timebase(), old.end().max(new.end()));
         let (log, more_log) = that_fit(entries(Some(old), new));
         let focus = spans
@@ -751,7 +829,8 @@ impl<'a> Picture<'a> {
         let mut events: Vec<Tick> = self
             .tracks
             .iter()
-            .flat_map(|t| t.all_sides().into_iter().chain(t.guides.iter().copied()))
+            .flat_map(Track::signals)
+            .flat_map(Track::all_sides)
             .flat_map(|s| {
                 let values = s.w.trace(s.id).changes().iter().map(|(t, _)| *t);
                 values.chain(s.decl().tolerance.changes().iter().map(|(t, _)| *t))
@@ -895,6 +974,7 @@ impl Number {
 }
 
 /// A y-axis: how values map to positions, and the labels to show.
+#[derive(Clone)]
 pub(super) struct YAxis {
     /// Positions of the bottom and top of the axis. Linear axes start at 0.
     pub(super) low: f64,
@@ -912,8 +992,8 @@ pub(super) struct YAxis {
     pub(super) ticks: Vec<(f64, String)>,
     /// How many of `ticks` (at the start) label the ends of a continuous axis.
     ends: usize,
-    /// How many of `ticks` (after the ends) label guide values.
-    guides: usize,
+    /// How many of `ticks` (after the ends) label reference values.
+    references: usize,
     /// Lines below the plot (`#n` → text).
     pub(super) legend: Vec<String>,
 }
@@ -995,7 +1075,7 @@ impl YAxis {
             numbered: false,
             ticks: Vec::new(),
             ends: 0,
-            guides: 0,
+            references: 0,
             legend: Vec::new(),
         };
         // The smallest and largest number, with the value as recorded for its label.
@@ -1094,7 +1174,7 @@ impl YAxis {
             numbered,
             ticks,
             ends: 0,
-            guides: 0,
+            references: 0,
             legend,
         }
     }
@@ -1125,27 +1205,27 @@ impl YAxis {
         self.levels.is_none() && self.high <= self.low
     }
 
-    /// Labels in the order renderers place them, skipping those too close to placed ones: guide
+    /// Labels in the order renderers place them, skipping those too close to placed ones: reference
     /// values (what a reader checks against), then the ends, then the round values in between,
     /// each from the top.
     pub(super) fn ticks_by_priority(&self) -> Vec<(f64, String)> {
         let (ends, rest) = self.ticks.split_at(self.ends);
-        let (guides, rest) = rest.split_at(self.guides);
+        let (references, rest) = rest.split_at(self.references);
         let from_top = |ticks: &[(f64, String)]| {
             let mut ticks = ticks.to_vec();
             ticks.sort_by(|a, b| b.0.total_cmp(&a.0));
             ticks
         };
-        from_top(guides)
+        from_top(references)
             .into_iter()
             .chain(ends.iter().cloned())
             .chain(from_top(rest))
             .collect()
     }
 
-    /// Labels the values of `guides` on a number axis (other than the ends), replacing round
-    /// values at the same position. More than [`MAX_GUIDE_LABELS`] values get no labels.
-    fn label_guides(&mut self, guides: &[Side]) {
+    /// Labels the values of `references` on a number axis (other than the ends), replacing round
+    /// values at the same position. More than [`MAX_REFERENCE_LABELS`] values get no labels.
+    fn label_references(&mut self, references: &[Side]) {
         if self.levels.is_some() {
             return;
         }
@@ -1154,33 +1234,28 @@ impl YAxis {
             .map(|(p, _)| p.to_bits())
             .collect();
         let mut values = Vec::new();
-        for guide in guides {
-            for (_, value) in guide.w.trace(guide.id).changes() {
-                let Some(x) = Number::of(guide.decl(), value) else {
+        for reference in references {
+            for (_, value) in reference.w.trace(reference.id).changes() {
+                let Some(x) = Number::of(reference.decl(), value) else {
                     continue;
                 };
                 let position = self.place(x);
                 if taken.insert(position.to_bits()) {
-                    values.push((position, *guide, value.clone()));
-                    if values.len() > MAX_GUIDE_LABELS {
+                    values.push((position, *reference, value.clone()));
+                    if values.len() > MAX_REFERENCE_LABELS {
                         return;
                     }
                 }
             }
         }
         let rounds = self.ticks.split_off(self.ends);
-        self.guides = values.len();
+        self.references = values.len();
         self.ticks.extend(number_labels(&values));
         self.ticks.extend(
             rounds
                 .into_iter()
                 .filter(|(p, _)| !taken.contains(&p.to_bits())),
         );
-    }
-
-    /// Whether guide values are labelled; such plots get more height, so the labels fit.
-    pub(super) fn has_guides(&self) -> bool {
-        self.guides > 0
     }
 
     /// How a value on a discrete axis is called; `None` for undefined values.
@@ -1351,7 +1426,7 @@ fn round_values(side: Side, low: Number, high: Number, near_ends: bool) -> Vec<V
     } else {
         step.unsigned_abs().div_ceil(2)
     };
-    std::iter::successors(first.checked_mul(step), |x| x.checked_add(step))
+    iter::successors(first.checked_mul(step), |x| x.checked_add(step))
         .take_while(|x| *x <= high)
         .filter(|x| x.abs_diff(low) >= least && x.abs_diff(high) >= least)
         .filter_map(|x| value_of(side, x, finest))
@@ -1397,7 +1472,7 @@ fn round_ends(side: Side, low: Number, high: Number) -> Option<[(Number, Value);
 
 /// The smallest of …, -100, -10, -1, 0, 1, 10, 100, … times `one` that is at least `x`.
 fn power_above(x: i128, one: i128) -> Option<i128> {
-    let powers = || std::iter::successors(Some(one), |power| power.checked_mul(10));
+    let powers = || iter::successors(Some(one), |power| power.checked_mul(10));
     if x > 0 {
         powers().find(|power| *power >= x)
     } else {
@@ -1771,13 +1846,16 @@ mod tests {
                 "b: the button"
             ]
         );
-        // A guide is shown in the plot of its target.
-        let guide = View::of(Plot::of(["n"]).guide("limit", "n"));
+        // A reference is shown in the plot of its target.
+        let reference = View::of(Plot::of(["n"]).reference("limit", "n"));
         let mut rec = Recorder::new(Timebase::ticks());
         rec.int::<u8>("n");
         rec.int::<u8>("limit");
         let w = rec.finish();
-        assert_eq!(Picture::of_recording(&w, &guide).details, [] as [&str; 0]);
+        assert_eq!(
+            Picture::of_recording(&w, &reference).details,
+            [] as [&str; 0]
+        );
     }
 
     #[test]
@@ -1832,34 +1910,37 @@ mod tests {
         assert_eq!(picture.focus, Tick(25));
     }
 
-    /// `value` (1) and `limit` (5), and a view with `limit` as a guide for `target`.
-    fn guided(target: &str) -> (Recording, View) {
+    /// `value` (1) and `limit` (5), and a view with `limit` as a reference for `target`.
+    fn with_reference(target: &str) -> (Recording, View) {
         let mut rec = Recorder::new(Timebase::ticks());
         let value = rec.int::<i32>("value");
         let limit = rec.int::<i32>("limit");
         rec.set(value, 1);
         rec.set(limit, 5);
-        (rec.finish(), View::of(Plot::all().guide("limit", target)))
+        (
+            rec.finish(),
+            View::of(Plot::all().reference("limit", target)),
+        )
     }
 
     #[test]
-    fn guides_move_into_their_target_plot() {
-        let (w, view) = guided("value");
+    fn references_move_into_their_target_plot() {
+        let (w, view) = with_reference("value");
         let picture = Picture::of_recording(&w, &view);
         let paths: Vec<&str> = picture.tracks.iter().map(|t| t.path.as_str()).collect();
         assert_eq!(paths, ["value"]);
-        assert_eq!(picture.tracks[0].guides.len(), 1);
+        assert_eq!(picture.tracks[0].references.len(), 1);
         let axis = &picture.tracks[0].axes(false)[0];
         assert_eq!(
             (axis.low, axis.high),
             (0.0, 4.0),
-            "the axis covers the guide, from 1 to 5"
+            "the axis covers the reference, from 1 to 5"
         );
-        assert_eq!(axis.legend, ["guides: limit"]);
+        assert!(axis.legend.is_empty(), "the name is at its line");
     }
 
     #[test]
-    fn guide_values_are_labelled_first() {
+    fn reference_values_are_labelled_first() {
         let mut rec = Recorder::new(Timebase::ticks());
         let value = rec.int::<i32>("value");
         let limit = rec.int::<i32>("limit");
@@ -1869,7 +1950,7 @@ mod tests {
             rec.set(value, v);
         }
         let w = rec.finish();
-        let view = View::of(Plot::all().guide("limit", "value"));
+        let view = View::of(Plot::all().reference("limit", "value"));
         let picture = Picture::of_recording(&w, &view);
         let axis = &picture.tracks[0].axes(false)[0];
         let labels: Vec<String> = axis
@@ -1880,14 +1961,14 @@ mod tests {
         assert_eq!(
             labels[..3],
             ["4", "0", "10"],
-            "guide, then the ends: {labels:?}"
+            "reference, then the ends: {labels:?}"
         );
         assert_eq!(
             labels.iter().filter(|l| *l == "4").count(),
             1,
             "no round 4 twice"
         );
-        assert!(axis.has_guides());
+        assert_eq!(axis.references, 1);
     }
 
     #[test]
@@ -1908,17 +1989,17 @@ mod tests {
 
     /// Such views don't pass the check, but an accepted recording may have other kinds.
     #[test]
-    fn only_numbers_are_guides() {
-        let tracks = |target_is_bool: bool, guide_is_bool: bool| {
+    fn only_numbers_are_references() {
+        let tracks = |target_is_bool: bool, reference_is_bool: bool| {
             let mut rec = Recorder::new(Timebase::ticks());
-            for (path, is_bool) in [("target", target_is_bool), ("limit", guide_is_bool)] {
+            for (path, is_bool) in [("target", target_is_bool), ("limit", reference_is_bool)] {
                 if is_bool {
                     rec.bool(path);
                 } else {
                     rec.int::<u8>(path);
                 }
             }
-            let view = View::of(Plot::all().guide("limit", "target"));
+            let view = View::of(Plot::all().reference("limit", "target"));
             Picture::of_recording(&rec.finish(), &view).tracks.len()
         };
         assert_eq!(tracks(false, false), 1);
@@ -1926,11 +2007,11 @@ mod tests {
     }
 
     #[test]
-    fn a_guide_for_itself_is_a_plain_signal() {
-        let (w, view) = guided("limit");
+    fn a_reference_for_itself_is_a_plain_signal() {
+        let (w, view) = with_reference("limit");
         let picture = Picture::of_recording(&w, &view);
         assert_eq!(picture.tracks.len(), 2);
-        assert!(picture.tracks.iter().all(|t| t.guides.is_empty()));
+        assert!(picture.tracks.iter().all(|t| t.references.is_empty()));
     }
 
     #[test]
@@ -2245,19 +2326,19 @@ mod tests {
     }
 
     #[test]
-    fn a_guide_that_keeps_changing_is_not_labelled() {
+    fn a_reference_that_keeps_changing_is_not_labelled() {
         let labels = |changes: u64| {
             let mut rec = Recorder::new(Timebase::ticks());
             let value = rec.int::<u32>("value");
-            let guide = rec.int::<u32>("guide");
+            let reference = rec.int::<u32>("reference");
             rec.set(value, 0);
             for t in 0..changes {
                 rec.tick(t);
-                rec.set(guide, u32::try_from(t).unwrap() + 1);
+                rec.set(reference, u32::try_from(t).unwrap() + 1);
             }
             let w = rec.finish();
-            let view = View::of(Plot::all().guide("guide", "value"));
-            Picture::of_recording(&w, &view).tracks[0].axes(false)[0].guides
+            let view = View::of(Plot::all().reference("reference", "value"));
+            Picture::of_recording(&w, &view).tracks[0].axes(false)[0].references
         };
         assert_eq!(labels(5), 4, "the largest is the end of the axis");
         assert_eq!(labels(1000), 0);

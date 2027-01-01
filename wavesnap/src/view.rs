@@ -306,7 +306,7 @@ pub(crate) struct Look {
 ///
 /// let plot = Plot::of(["tank.level", "pump"])          // a signal, and all signals of a group
 ///     .scale("tank.level", Scale::SymLog)
-///     .guide("tank.limit", "tank.level")
+///     .reference("tank.limit", "tank.level")
 ///     .marker("start", Edge::rise("pump.on"))
 ///     .ruler("run-up", Edge::rise("pump.on"), Edge::becomes("pump.state", "Run"));
 /// ```
@@ -319,8 +319,8 @@ pub struct Plot {
     signals: Option<Vec<Box<str>>>,
     scale: BTreeMap<Box<str>, Scale>,
     interpolation: BTreeMap<Box<str>, Interpolation>,
-    /// Guide → the signal in whose plot it is drawn.
-    guides: BTreeMap<Box<str>, Box<str>>,
+    /// Reference → the signal in whose plot it is drawn.
+    references: BTreeMap<Box<str>, Box<str>>,
     annotations: Vec<Annotation>,
 }
 
@@ -356,11 +356,13 @@ impl Plot {
         self
     }
 
-    /// Draws `guide` as a dashed line in the plot of `target` instead of in its own plot, e.g. a
-    /// limit or setpoint next to the measured value. Both are ints or reals.
+    /// Draws the signal `reference` as a thin line in the plot of `target`, with its name at the end, instead of in a
+    /// plot of its own. So you can compare a measured value with its setpoint or a limit. Both are ints or reals.
+    ///
+    /// A reference is compared like any other signal. If it differs, the plot shows the accepted and the new one.
     #[must_use]
-    pub fn guide(mut self, guide: &str, target: &str) -> Self {
-        self.guides.insert(guide.into(), target.into());
+    pub fn reference(mut self, reference: &str, target: &str) -> Self {
+        self.references.insert(reference.into(), target.into());
         self
     }
 
@@ -461,17 +463,21 @@ impl Representation for Plot {
             if let Some(interpolation) = self.interpolation.get(path.as_str()) {
                 curve = curve.interpolation(*interpolation);
             }
-            for (guide, _) in self.guides.iter().filter(|(_, target)| ***target == *path) {
-                curve = curve.guide(guide);
+            for (reference, _) in self
+                .references
+                .iter()
+                .filter(|(_, target)| ***target == *path)
+            {
+                curve = curve.reference(reference);
             }
         }
-        // A guide has its own interpolation, also if it is only shown in the plot of its target.
-        for (guide, target) in &self.guides {
-            if let Some(interpolation) = self.interpolation.get(guide)
-                && !paths.contains(&guide.to_string())
+        // A reference has its own interpolation, also if it is only shown in the plot of its target.
+        for (reference, target) in &self.references {
+            if let Some(interpolation) = self.interpolation.get(reference)
+                && !paths.contains(&reference.to_string())
                 && paths.contains(&target.to_string())
             {
-                row.curve(guide).interpolation(*interpolation);
+                row.curve(reference).interpolation(*interpolation);
             }
         }
         for annotation in &self.annotations {
@@ -492,9 +498,9 @@ impl Representation for Plot {
         for path in self.interpolation.keys() {
             number(recording, "interpolation", path)?;
         }
-        for (guide, target) in &self.guides {
-            number(recording, "guide", guide)?;
-            number(recording, "guide", target)?;
+        for (reference, target) in &self.references {
+            number(recording, "reference", reference)?;
+            number(recording, "reference", target)?;
         }
         Ok(())
     }
@@ -560,7 +566,7 @@ mod tests {
 
     /// Only what can't be drawn in the plot of another signal gets a curve of its own.
     #[test]
-    fn a_guide_keeps_its_interpolation() {
+    fn a_reference_keeps_its_interpolation() {
         let linear = |plot: Plot| {
             let plot = plot.interpolation("limit", Interpolation::Linear);
             let mut rec = Recorder::new(Timebase::ticks());
@@ -569,9 +575,11 @@ mod tests {
             let curves = Curves::of(representation::lay_out(&plot, &rec.finish()));
             curves.look("limit").interpolation == Interpolation::Linear
         };
-        assert!(linear(Plot::of(["level"]).guide("limit", "level")));
-        assert!(linear(Plot::all().guide("limit", "level")));
-        assert!(!linear(Plot::of([] as [&str; 0]).guide("limit", "level")));
+        assert!(linear(Plot::of(["level"]).reference("limit", "level")));
+        assert!(linear(Plot::all().reference("limit", "level")));
+        assert!(!linear(
+            Plot::of([] as [&str; 0]).reference("limit", "level")
+        ));
         assert!(!linear(Plot::of(["level"])));
     }
 
@@ -609,7 +617,7 @@ mod tests {
         );
         assert_eq!(
             drawing(|row| {
-                row.curve("pump.level").guide("nope");
+                row.curve("pump.level").reference("nope");
             }),
             missing
         );
@@ -624,9 +632,9 @@ mod tests {
         );
         assert_eq!(
             drawing(|row| {
-                row.curve("pumps").guide("pump.level");
+                row.curve("pumps").reference("pump.level");
             }),
-            error("guide", "pumps", "bool")
+            error("reference", "pumps", "bool")
         );
         assert_eq!(
             drawing(|row| {
@@ -773,8 +781,8 @@ mod tests {
             "there is no signal `nope`"
         );
         assert_eq!(
-            error(View::of(plot().guide("pump.level", "pump.on"))),
-            "guide needs an int or real signal, `pump.on` is bool"
+            error(View::of(plot().reference("pump.level", "pump.on"))),
+            "reference needs an int or real signal, `pump.on` is bool"
         );
         assert_eq!(
             error(View::of(plot().marker("m", Edge::rise("state")))),
@@ -789,7 +797,7 @@ mod tests {
             "`r`: `high` is not a value of `pump.level`, which is int"
         );
         let fits = plot()
-            .guide("pump.level", "pump.level")
+            .reference("pump.level", "pump.level")
             .marker("m", Edge::becomes("state", "never seen"));
         assert_eq!(View::of(fits).check(&recording()), Ok(()));
     }

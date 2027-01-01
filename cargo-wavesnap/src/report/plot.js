@@ -130,7 +130,8 @@ class Track {
       const { text, ...rest } = data[name];
       this[name] = new Side({ ...rest, text_of: text }, data.axes);
     }
-    this.guides = data.guides.map((guide) => new Side({ ...guide, text_of: guide.text }, data.axes));
+    // Signals to compare this one with, on the same axis. Each can differ by itself.
+    this.references = (data.references ?? []).map((reference) => new Track({ ...reference, axes: data.axes }, ends));
     // A signal that turned from a number into a word, say, can't be drawn on one axis.
     this.apart = data.axes.length > 1;
     this.diff = this.differing(ends);
@@ -178,7 +179,12 @@ class Track {
   }
 
   sides() {
-    return [this.old, this.new, this.both, ...this.guides].filter(Boolean);
+    return [this.old, this.new, this.both, ...this.references.flatMap((reference) => reference.sides())].filter(Boolean);
+  }
+
+  /** The signal and its references. */
+  signals() {
+    return [this, ...this.references];
   }
 }
 
@@ -204,14 +210,15 @@ class Recording {
     if (this.isNew || this.parts_of_diagram) return [all, ...crowds];
     const least = (6 / width) * this.full;
     // What fails matters most: within a tolerance, there may be differences all the time.
-    const narrow = this.tracks.flatMap((track) =>
+    const signals = this.tracks.flatMap((track) => track.signals());
+    const narrow = signals.flatMap((track) =>
       joined(track.fails.length ? track.fails : track.diff, least).filter(([from, to]) => to - from < least),
     );
     const around = joined(narrow, least).map(([from, to]) => {
       const room = Math.max(4, (to - from) * 0.6);
       return [Math.floor(from - room), Math.ceil(to + room)];
     });
-    const flat = this.tracks.map((track) => this.hardlyApart(track)).filter(Boolean);
+    const flat = signals.map((track) => this.hardlyApart(track)).filter(Boolean);
     const closeUps = joined([...around, ...flat]).map(([from, to]) => [Math.max(0, from), Math.min(this.full, to)]);
     const isMost = ([from, to]) => to - from > this.full * 0.6;
     const isIn = ([from, to]) => crowds.some(([start, end]) => start <= from && to <= end);
@@ -331,6 +338,7 @@ class Plot {
       t.sides().flatMap((side) => (t.axes[side.axis].states ? t.states(side) : [])),
     );
     const names = states.filter((state) => state.name !== null && isShort(state)).map((state) => state.name);
+    names.push(...recording.tracks.flatMap((t) => t.references.map((reference) => `${reference.name}  `)));
     return {
       value,
       plot: value + 20 + Math.min(longest(labels), 20 * CHAR),
@@ -401,7 +409,8 @@ class Plot {
   }
 
   rowsOf(track) {
-    const isChanged = track.diff.some(([from, to]) => from < this.all[1] && to > this.all[0]);
+    const isShown = ([from, to]) => from < this.all[1] && to > this.all[0];
+    const isChanged = track.signals().some((signal) => signal.diff.some(isShown));
     const signs = isChanged && track.old && track.new && (track.apart || this.mode() === "Unified") ? ["-", "+"] : null;
     const sign = track.both ? " " : !track.old ? "+" : !track.new ? "-" : "both";
     return (signs ?? [sign]).map((sign) => {
@@ -548,9 +557,11 @@ class Plot {
     if (track.levels || track.axes[axis].digits === undefined) return null;
     const sides = track.sides().filter((side) => side.axis === axis);
     let [low, high] = extent(sides, this.from, this.to);
-    for (const [i, [tick, from, to]] of (track.band ?? []).entries()) {
-      const isShown = tick <= this.to && (track.band[i + 1]?.[0] ?? Infinity) >= this.from;
-      if (isShown && from !== null) [low, high] = [Math.min(low, from), Math.max(high, to)];
+    for (const { band } of track.signals()) {
+      for (const [i, [tick, from, to]] of (band ?? []).entries()) {
+        const isShown = tick <= this.to && (band[i + 1]?.[0] ?? Infinity) >= this.from;
+        if (isShown && from !== null) [low, high] = [Math.min(low, from), Math.max(high, to)];
+      }
     }
     return low < high ? [low, high] : [low - 1, high + 1];
   }
@@ -654,7 +665,9 @@ class Plot {
       }
       const tracks = this.rows.filter((row) => row.track);
       tracks.filter((row) => row.plots).forEach((row) => this.drawStrips(row));
-      this.clipped(() => tracks.filter((row) => !row.plots).forEach((row) => this.drawCurves(row)));
+      const curves = tracks.filter((row) => !row.plots);
+      this.clipped(() => curves.forEach((row) => this.drawCurves(row)));
+      curves.forEach((row) => this.drawReferences(row));
       this.drawTimes();
     }
     this.side = 0;
@@ -726,7 +739,7 @@ class Plot {
       if (sign === " " || sign === null) continue;
       const name = sign === "both" ? "add fail" : OF_SIGN[sign].area;
       const top = row.y ? row.y + 1 : 0;
-      for (const [from, to] of row.track.fails) {
+      for (const [from, to] of joined(row.track.signals().flatMap((signal) => signal.fails))) {
         this.rect(this.x(from), top, Math.max(2, this.x(to) - this.x(from)), row.y + row.height - top, name);
       }
     }
@@ -838,17 +851,24 @@ class Plot {
     return track.diff.some(([from, to]) => from <= tick && tick < to);
   }
 
+  /** The curves of a signal, over those of its references. */
   drawCurves(row) {
     const { track } = row;
+    for (const reference of track.references) this.drawCurvesOf(row, reference, " reference");
+    this.drawCurvesOf(row, track, track.references.length ? " main" : "");
+  }
+
+  drawCurvesOf(row, track, kind) {
     const sign = this.signOf(row);
     if (sign === null) return;
-    for (const guide of track.guides) this.path(this.curve(row, guide, 0, guide.end), "guide");
-    if (track.band && sign !== "-") this.path(this.band(row), "band");
+    if (track.band && sign !== "-") this.path(this.band(row, track), "band");
     if (!track.old || !track.new) {
       const side = track.both ?? track.old ?? track.new;
-      const isFresh = track.both ? this.recording.isNew : !track.old;
+      const isFresh = track.both ? this.recording.isNew && !kind.includes("reference") : !track.old;
       const isGone = !track.both && !track.new;
-      this.path(this.curve(row, side, 0, side.end), isGone ? "gone old" : isFresh ? "fresh new" : "same");
+      // A reference that only the other recording has.
+      if ((isGone && sign === "+") || (!track.both && !track.old && sign === "-")) return;
+      this.path(this.curve(row, side, 0, side.end), `${isGone ? "gone old" : isFresh ? "fresh new" : "same"}${kind}`);
       return;
     }
     let [same, gone, fresh] = ["", "", ""];
@@ -860,9 +880,45 @@ class Plot {
       if (sign !== "-") fresh += this.curve(row, track.new, start, Math.min(end, track.new.end), true);
       from = end;
     }
-    this.path(same, "same");
-    this.path(gone, `gone old${sign === "both" ? " dashed" : ""}`);
-    this.path(fresh, "fresh new");
+    this.path(same, `same${kind}`);
+    this.path(gone, `gone old${sign === "both" ? " dashed" : ""}${kind}`);
+    this.path(fresh, `fresh new${kind}`);
+  }
+
+  /** The names of references at the ends of their lines. They go down if they would cover each other. */
+  drawReferences(row) {
+    const sign = this.signOf(row);
+    if (sign === null) return;
+    const names = [];
+    for (const { name, old, new: now, both } of row.track.references) {
+      const end = (side) => side && this.lastOf(row, side);
+      const [gone, fresh] = [sign === "+" ? null : end(old), sign === "-" ? null : end(now)];
+      const isSame = (old && now && end(old) === end(now)) || both;
+      if (isSame) names.push({ name, y: end(both ?? now), sign: " " });
+      else {
+        names.push({ name, y: gone, sign: "-" }, { name, y: fresh, sign: "+" });
+      }
+    }
+    const placed = names.filter(({ y }) => typeof y === "number").sort((a, b) => a.y - b.y);
+    placed.forEach((place, i) => (place.at = Math.max(place.y, i ? placed[i - 1].at + 13 : 0)));
+    let lowest = row.y + row.height - 6;
+    for (const place of [...placed].reverse()) {
+      place.at = Math.min(place.at, lowest);
+      lowest = place.at - 13;
+    }
+    const right = this.x(this.to);
+    for (const { name, y, at, sign } of placed) {
+      const { curve, text, side } = OF_SIGN[sign];
+      this.path(`M${right} ${y.toFixed(1)}L${right + 8} ${at.toFixed(1)}`, `${curve} ${side} reference`);
+      this.text(right + 12, at + 4, name, `${text || "m"} ${side}`);
+    }
+  }
+
+  /** Where the last value of `side` is that is shown, if there is one. */
+  lastOf(row, side) {
+    let i = side.index(Math.min(this.to, side.end) - 1);
+    while (i >= 0 && side.y[i] === null) i--;
+    return i < 0 ? null : this.y(row, side.y[i], side.axis);
   }
 
   /** The path of a curve from one tick to another; with `edges`, up to its values before and after. */
@@ -892,8 +948,7 @@ class Plot {
     return d;
   }
 
-  band(row) {
-    const { band, old } = row.track;
+  band(row, { band, old }) {
     let d = "";
     // One area for each stretch with values.
     let [above, below] = [[], []];

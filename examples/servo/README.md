@@ -101,11 +101,11 @@ s.nest_with("controller", &axis.controller, |s, controller| {
 ```
 
 The names of the signals then start with the group, such as `controller.setpoint`. `Plot::of` picks three signals of the
-drive, in this order. `guide` draws the setpoint as a dashed line into the plot of the position, so you can compare them:
+drive, in this order. `reference` draws the setpoint as a thin line into the plot of the position, so you can compare them:
 
 ```rust
 let plot = Plot::of(["drive.state", "drive.torque", "drive.position"])
-    .guide("controller.setpoint", "drive.position");
+    .reference("controller.setpoint", "drive.position");
 ```
 
 In this test, something blocks the axis at 120 mm. The setpoint moves on without it, until the drive reports an error:

@@ -283,10 +283,11 @@ well: one representation is easier to read than several.
 - Accepted and new share one y-axis. They are drawn on top of each other with colors, and one above
   the other without.
 - **Step is the default interpolation**, as a value computed once per cycle holds for the cycle.
-- **Guides** draw a limit or setpoint in the plot of the measured value. They are ordinary signals
-  and compared like them.
+- **References** draw a setpoint or a limit in the plot of the measured value. They are ordinary signals and
+  compared like them: if the setpoint differs, the plot shows both, as the accepted value belongs to the
+  accepted setpoint. The value itself has the thicker line, and the names are at the ends of the thin ones.
 
-In the images, every plot has one signal, so color doesn't tell signals apart. In pictures of differences,
+In the images, every plot has one signal and maybe its references, so color doesn't tell signals apart. In pictures of differences,
 it means the same everywhere, as in any other diff: **red is gone, green is new**, and what both have looks
 as usual. Curves are split where they part, so only what differs is red and green. Signs, dashes and
 strikethrough say the same without colors. Lines are 1 px wide, as steps are about where exactly they

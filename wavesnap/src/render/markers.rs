@@ -130,10 +130,7 @@ impl Marker {
         labels: &TimeLabels,
     ) -> Vec<Self> {
         let track_of = |path: &str| {
-            let is_in = |track: &&Track| {
-                let sides = track.all_sides();
-                (sides.iter().chain(&track.guides)).any(|s| s.decl().path.as_str() == path)
-            };
+            let is_in = |track: &&Track| track.signals().any(|signal| signal.path == path);
             tracks.iter().find(is_in).map(|track| track.path.clone())
         };
         (view.annotations().iter())
@@ -292,13 +289,19 @@ mod tests {
         };
         assert_eq!(track(Plot::all(), "on", "on").as_deref(), Some("on"));
         assert_eq!(track(Plot::all(), "on", "out"), None);
-        // A guide is in the plot of its target.
-        let guided = || Plot::of(["level"]).guide("limit", "level");
-        assert_eq!(track(guided(), "limit", "limit").as_deref(), Some("level"));
-        assert_eq!(track(guided(), "limit", "level").as_deref(), Some("level"));
+        // A reference is in the plot of its target.
+        let with_reference = || Plot::of(["level"]).reference("limit", "level");
+        assert_eq!(
+            track(with_reference(), "limit", "limit").as_deref(),
+            Some("level")
+        );
+        assert_eq!(
+            track(with_reference(), "limit", "level").as_deref(),
+            Some("level")
+        );
         // It isn't in the view.
-        assert_eq!(track(guided(), "on", "on"), None);
-        assert_eq!(track(guided(), "on", "level"), None);
+        assert_eq!(track(with_reference(), "on", "on"), None);
+        assert_eq!(track(with_reference(), "on", "level"), None);
     }
 
     /// Signals that aren't in the view can have markers in a diff too.

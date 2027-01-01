@@ -206,7 +206,7 @@ They are a toolbox: usually one of them is right for a test, and the others add 
 Every test names its view: choosing the representation is part of writing the test.
 
 Options of a drawing belong to the representation, not to the recorder: `Plot` has the logarithmic
-scale, interpolation, guide lines, markers and rulers, and a view has the radix of integers.
+scale, interpolation, references, markers and rulers, and a view has the radix of integers.
 
 ### Many names
 
@@ -522,7 +522,7 @@ parallel. Hence the separate list.
 |---|---|
 | `Waveform` | `Recording` |
 | `assert_waveform(name, &waveform)` | `assert_snapshot(name, &recording, &view)` |
-| `rec.radix`, `scale`, `interpolation`, `guide`, `describe`, `marker`, `ruler` | options of the view or of `Plot` |
+| `rec.radix`, `scale`, `interpolation`, `reference`, `describe`, `marker`, `ruler` | options of the view or of `Plot` |
 | the same options in `sample!` | also there; `prec`, `unit` and `tolerance` stay |
 | `rec.unit`, `tolerance`, `log` | stay |
 | | `rec.message`, `rec.message_with` |

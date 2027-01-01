@@ -319,7 +319,7 @@ fn class_of(state: &State, style: Style) -> &'static str {
         _ if !state.differs => "",
         Style::Old | Style::Gone => "gone",
         Style::New | Style::Fresh => "fresh",
-        Style::Only | Style::Guide => "",
+        Style::Only => "",
     }
 }
 
@@ -368,7 +368,7 @@ fn boxes(
     let own = match style {
         Style::Old | Style::Gone => "gone-line",
         Style::New | Style::Fresh => "fresh-line",
-        Style::Only | Style::Guide => "new",
+        Style::Only => "new",
     };
     for (class, lines) in [
         ("new", [same, is_shared].concat()),

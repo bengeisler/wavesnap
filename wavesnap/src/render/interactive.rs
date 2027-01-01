@@ -146,7 +146,8 @@ fn curves(picture: &Picture, view: &View) -> String {
     // Without a changed signal, both may still end at different times.
     let ends = (picture.tracks.iter().map(sides)).find(|ends| ends[0].is_some());
     let ends = ends.unwrap_or([None, Some(picture.full.end)]);
-    let signals: Vec<&str> = picture.tracks.iter().map(|t| t.path.as_str()).collect();
+    let signals = picture.tracks.iter().flat_map(Track::signals);
+    let signals: Vec<&str> = signals.map(|t| t.path.as_str()).collect();
     let visible = Visible {
         signals: signals.into_iter().collect(),
         ..Visible::default()
@@ -218,12 +219,8 @@ fn track(track: &Track) -> String {
     } else {
         track.axes(true)
     };
-    let name = |role: plot::Role| match role {
-        plot::Role::Removed => "old",
-        plot::Role::Added => "new",
-        plot::Role::Only | plot::Role::Same => "both",
-    };
-    let mut sides: Vec<(&str, Side)> = track.sides.iter().map(|(s, r)| (name(*r), *s)).collect();
+    let mut sides: Vec<(&str, Side)> =
+        (track.sides.iter().map(|(s, r)| (name_of(*r), *s))).collect();
     let mut spans: &[Range<Tick>] = &[];
     if let Some((old, new, differ)) = track.changed {
         sides.extend([("old", old), ("new", new)]);
@@ -260,11 +257,36 @@ fn track(track: &Track) -> String {
     {
         out = out.with("band", band(old, new, &axes[0]));
     }
-    let guides = track
-        .guides
-        .iter()
-        .map(|side| curve(*side, &axes[last], last));
-    out.with("guides", list(guides)).end()
+    let references = (track.references.iter()).map(|r| reference(r, track, &axes[last]));
+    out.with("references", list(references)).end()
+}
+
+/// A reference has the axis of its `target`.
+fn reference(track: &Track, target: &Track, axis: &YAxis) -> String {
+    let mut out = Object::new().with("name", string(track.name_for(target)));
+    if let Some((old, new, spans)) = track.changed {
+        out = out
+            .with("fails", ranges(spans))
+            .with("old", curve(old, axis, 0))
+            .with("new", curve(new, axis, 0));
+        if plot::has_band(old, new) {
+            out = out.with("band", band(old, new, axis));
+        }
+        return out.end();
+    }
+    out = out.with("fails", ranges(&[]));
+    for (side, role) in &track.sides {
+        out = out.with(name_of(*role), curve(*side, axis, 0));
+    }
+    out.end()
+}
+
+fn name_of(role: plot::Role) -> &'static str {
+    match role {
+        plot::Role::Removed => "old",
+        plot::Role::Added => "new",
+        plot::Role::Only | plot::Role::Same => "both",
+    }
 }
 
 /// The side whose numbers an axis has.

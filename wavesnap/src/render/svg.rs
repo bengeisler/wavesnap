@@ -13,6 +13,7 @@ mod states;
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::iter;
 use std::ops::Range;
 
 pub(super) use markers::Markers;
@@ -98,9 +99,15 @@ const RULES: &str = "\
 .wavesnap .tolerance{fill:var(--ws-blue);fill-opacity:.15}\
 .wavesnap .axis{stroke:var(--ws-muted);stroke-width:1}\
 .wavesnap .guide{stroke:var(--ws-muted);stroke-width:1;stroke-dasharray:3 3;opacity:.7}\
-.wavesnap .guide-line{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-dasharray:4 3}\
 .wavesnap .ruler{fill:none;stroke:var(--ws-fg);stroke-width:1}\
 .wavesnap .mark{font-size:10px;fill:var(--ws-muted);fill-opacity:.7}";
+
+/// For plots with references: these are thin and pale, and the curve itself is thicker.
+const REFERENCES: &str = "\
+.wavesnap .reference{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-opacity:.6}\
+.wavesnap .main{stroke-width:1.6}";
+/// Between a plot and the names of its references.
+const TO_NAME: f64 = 15.0;
 
 /// In front of the [mark](crate::review::mark) of a recording.
 const MARK: &str = "data ";
@@ -132,8 +139,6 @@ enum Style {
     Gone,
     /// The whole signal is new.
     Fresh,
-    /// A guide line (see [`Plot::guide`](crate::Plot::guide)).
-    Guide,
 }
 
 /// One plot: an axis, the curves on it, and an optional caption under the track label.
@@ -151,6 +156,10 @@ pub(super) struct PlotSpec<'a> {
     low: Option<(f64, String)>,
     /// States are strips instead of curves.
     band: Option<Band>,
+    /// The signals to compare with, on the same axis.
+    references: Vec<PlotSpec<'a>>,
+    /// Of a reference: what stands at the end of its line.
+    name: Option<String>,
 }
 
 /// A track with its plots.
@@ -181,8 +190,19 @@ impl PlotSpec<'_> {
 
     /// Whether it shows only the accepted values.
     fn is_accepted(&self) -> bool {
-        (self.curves.iter())
-            .all(|(_, style)| matches!(style, Style::Old | Style::Gone | Style::Guide))
+        (self.curves.iter()).all(|(_, style)| matches!(style, Style::Old | Style::Gone))
+    }
+
+    /// Whether the test fails in a column, because of the signal or one of its references.
+    fn is_failing(&self, column: &Column) -> bool {
+        self.is_alone()
+            || column_in(column, self.fails)
+            || self.references.iter().any(|r| r.is_failing(column))
+    }
+
+    /// Whether a tolerance of the signal or of one of its references is drawn.
+    fn has_tolerance(&self) -> bool {
+        self.tolerance.is_some() || self.references.iter().any(Self::has_tolerance)
     }
 }
 
@@ -213,6 +233,8 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
             tolerance: None,
             low: None,
             band: None,
+            references: Vec::new(),
+            name: None,
         });
     }
     if let Some((old, new, spans)) = track.changed {
@@ -227,6 +249,8 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
                 tolerance: has_band(old, new).then_some((old, new)),
                 low: None,
                 band: None,
+                references: Vec::new(),
+                name: None,
             });
         } else {
             for (side, style, caption) in [(old, Style::Old, "accepted"), (new, Style::New, "new")]
@@ -240,6 +264,8 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
                     tolerance: None,
                     low: None,
                     band: None,
+                    references: Vec::new(),
+                    name: None,
                 });
             }
         }
@@ -250,17 +276,21 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
             Some((spec.axis.position(side.decl(), usual)?, label.clone()))
         });
     }
-    // Guides go under the curves of number plots.
-    for spec in &mut specs {
-        if spec.axis.level_count().is_none() {
-            let guides = track.guides.iter().map(|g| (*g, Style::Guide));
-            spec.curves = guides.chain(spec.curves.drain(..)).collect();
+    // Only numbers have references, and then there is one plot.
+    if let [spec] = &mut specs[..] {
+        for reference in &track.references {
+            let of_reference = plots(reference).into_iter().map(|own| PlotSpec {
+                axis: spec.axis.clone(),
+                name: Some(reference.name_for(track).to_owned()),
+                ..own
+            });
+            spec.references.extend(of_reference);
         }
     }
     specs
 }
 
-/// Height of a plot's drawing area. Guides and tolerances get more, as distances matter there.
+/// Height of a plot's drawing area. References and tolerances get more, as distances matter there.
 #[allow(clippy::cast_precision_loss, reason = "a few levels")]
 fn plot_height(spec: &PlotSpec) -> f64 {
     if let Some(band) = &spec.band {
@@ -272,7 +302,7 @@ fn plot_height(spec: &PlotSpec) -> f64 {
     }
     match axis.level_count() {
         None if axis.is_flat() => LEVEL_GAP,
-        None if axis.has_guides() || spec.tolerance.is_some() => 2.0 * NUMBER_HEIGHT,
+        None if !spec.references.is_empty() || spec.has_tolerance() => 2.0 * NUMBER_HEIGHT,
         None => NUMBER_HEIGHT,
         Some(n) => ((n.max(2) - 1) as f64 * LEVEL_GAP).min(MAX_DISCRETE_HEIGHT),
     }
@@ -318,7 +348,7 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
     let (tracks, wide) = tracks_on(picture, &columns, column_width);
 
     let plot_x = plot_start(picture, &tracks);
-    let mut width = plot_x + names_end(&tracks).max(plot_width) + MARGIN;
+    let mut width = plot_x + names_end(&tracks, plot_width).max(plot_width) + MARGIN;
     if columns.is_empty() {
         width = width.max(2.0 * MARGIN + MIN_TEXT as f64 * CHAR);
     }
@@ -362,9 +392,11 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
     for (k, (track, specs)) in tracks.iter().enumerate() {
         y = draw_lanes(&mut plots, picture, &frame, k, y);
         // The letters stand above the plot.
-        y += (close_ups.iter().filter(|c| c.is_of(track)))
-            .map(|close_up| close_up.mark(&mut letters, &frame, y))
-            .fold(0.0, f64::max);
+        y += (close_ups
+            .iter()
+            .filter(|c| track.signals().any(|signal| c.is_of(signal))))
+        .map(|close_up| close_up.mark(&mut letters, &frame, y))
+        .fold(0.0, f64::max);
         for (i, spec) in specs.iter().enumerate() {
             let label = (i == 0).then_some(track.label.as_str());
             let top = y;
@@ -434,14 +466,25 @@ fn styles_of(picture: &Picture, tracks: &[Plots], has_close_ups: bool) -> String
     } else {
         ""
     };
-    format!("{markers}{}{states}", if has_colors { COLORS } else { "" })
+    let has_references = (tracks.iter()).any(|(track, _)| !track.references.is_empty());
+    let references = if has_references { REFERENCES } else { "" };
+    let colors = if has_colors || has_references {
+        COLORS
+    } else {
+        ""
+    };
+    format!("{markers}{colors}{states}{references}")
 }
 
-/// How far to the right the names of states go, from the start of the plots.
-fn names_end(tracks: &[Plots]) -> f64 {
-    let specs = tracks.iter().flat_map(|(_, specs)| specs);
-    let bands = specs.filter_map(|spec| spec.band.as_ref());
-    bands.map(Band::right).fold(0.0, f64::max)
+/// How far to the right the names of states and references go, from the start of the plots.
+#[allow(clippy::cast_precision_loss, reason = "a few characters")]
+fn names_end(tracks: &[Plots], plot_width: f64) -> f64 {
+    let specs = || tracks.iter().flat_map(|(_, specs)| specs);
+    let bands = specs().filter_map(|spec| spec.band.as_ref());
+    let references = specs().flat_map(|spec| &spec.references);
+    let names = (references.filter_map(|reference| reference.name.as_ref()))
+        .map(|name| plot_width + TO_NAME + name.chars().count() as f64 * CHAR);
+    bands.map(Band::right).chain(names).fold(0.0, f64::max)
 }
 
 /// The plots of all tracks, and close-ups where states have too many names.
@@ -602,9 +645,11 @@ fn areas_drawn(
     log: &[Entry],
 ) -> impl Iterator<Item = &'static str> {
     let specs = || tracks.iter().flat_map(|(_, specs)| specs);
-    let fails =
-        specs().any(|s| !s.fails.is_empty() || s.is_alone()) || log.iter().any(Entry::differs);
-    let tolerance = specs().any(|s| s.tolerance.is_some());
+    let fails = specs().any(|s| {
+        let mut all = iter::once(s).chain(&s.references);
+        all.any(|s| !s.fails.is_empty() || s.is_alone())
+    }) || log.iter().any(Entry::differs);
+    let tolerance = specs().any(PlotSpec::has_tolerance);
     (fails.then_some("differs").into_iter()).chain(tolerance.then_some("tolerance"))
 }
 
@@ -711,7 +756,7 @@ pub(super) fn draw_plot(
     } else {
         "differs"
     };
-    for (from, to) in areas(frame, spec, |c| spec.is_alone() || column_in(c, spec.fails)) {
+    for (from, to) in areas(frame, spec, |c| spec.is_failing(c)) {
         let _ = write!(
             body,
             r#"<rect class="{class}" x="{}" y="{}" width="{}" height="{}"/>"#,
@@ -750,23 +795,54 @@ pub(super) fn draw_plot(
             cut(tick_label, spec.axis.label_width()),
         );
     }
-    if let Some((old, new)) = spec.tolerance {
-        let linear = old.look.interpolation == Interpolation::Linear;
-        let d = band(columns, column_width, plot_x, linear, |c| {
+    for spec in spec.references.iter().chain([spec]) {
+        draw_tolerance(body, frame, spec, y_of);
+    }
+    // The signal itself is on top.
+    for reference in &spec.references {
+        draw_curves(body, frame, reference, y_of);
+    }
+    draw_curves(body, frame, spec, y_of);
+    let bottom = y + height + 2.0 * PAD;
+    write_names(body, frame, spec, y_of, bottom);
+    texts_below(body, spec, plot_x, bottom, width)
+}
+
+/// What the tolerance allows around the accepted values.
+fn draw_tolerance(body: &mut String, frame: &Frame, spec: &PlotSpec, y_of: impl Fn(f64) -> f64) {
+    let Some((old, new)) = spec.tolerance else {
+        return;
+    };
+    let linear = old.look.interpolation == Interpolation::Linear;
+    let d = band(
+        frame.columns,
+        frame.column_width,
+        frame.plot_x,
+        linear,
+        |c| {
             let (low, high) =
                 spec.axis
                     .tolerated(old.decl(), old.value(c)?, new.decl(), start_of(c))?;
             Some((y_of(high), y_of(low)))
-        });
-        let _ = write!(body, r#"<path class="tolerance" d="{d}"/>"#);
-    }
+        },
+    );
+    let _ = write!(body, r#"<path class="tolerance" d="{d}"/>"#);
+}
+
+fn draw_curves(body: &mut String, frame: &Frame, spec: &PlotSpec, y_of: impl Fn(f64) -> f64) {
+    let Frame {
+        columns,
+        column_width,
+        plot_x,
+        ..
+    } = *frame;
     let apart = apart(frame, spec);
     // Accepted first, new on top.
     for (side, style) in &spec.curves {
         let y_at = |c: &Column| {
             side.value(c)
                 .and_then(|v| spec.axis.position(side.decl(), v))
-                .map(y_of)
+                .map(&y_of)
         };
         let linear = side.look.interpolation == Interpolation::Linear;
         let curve = if linear {
@@ -781,12 +857,85 @@ pub(super) fn draw_plot(
                 lines
             };
             let d = path(&lines);
-            if !d.is_empty() {
-                let _ = write!(body, r#"<path class="{class}" d="{d}"/>"#);
+            if d.is_empty() {
+                continue;
             }
+            let class = match class {
+                "new" if spec.name.is_some() => "reference",
+                class => class,
+            };
+            let main = if spec.references.is_empty() {
+                ""
+            } else {
+                " main"
+            };
+            let _ = write!(body, r#"<path class="{class}{main}" d="{d}"/>"#);
         }
     }
-    texts_below(body, spec, plot_x, y + height + 2.0 * PAD, width)
+}
+
+/// The names of references, at the ends of their lines. They go down if they would cover each other.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn write_names(
+    body: &mut String,
+    frame: &Frame,
+    spec: &PlotSpec,
+    y_of: impl Fn(f64) -> f64,
+    bottom: f64,
+) {
+    let mut names = Vec::new();
+    for reference in &spec.references {
+        let name = reference.name.as_deref().unwrap_or_default();
+        let mut ends: Vec<(f64, &str)> = Vec::new();
+        for (side, style) in &reference.curves {
+            let position = |c: &Column| {
+                reference
+                    .axis
+                    .position(side.decl(), side.value(c)?)
+                    .map(&y_of)
+            };
+            let Some(y) = frame.columns.iter().rev().find_map(position) else {
+                continue;
+            };
+            let class = match style {
+                Style::Only => "muted",
+                Style::Old | Style::Gone => "gone",
+                Style::New | Style::Fresh => "fresh",
+            };
+            match ends.last_mut() {
+                Some(last) if (last.0 - y).abs() < 0.1 => last.1 = "muted",
+                _ => ends.push((y, class)),
+            }
+        }
+        names.extend(ends.into_iter().map(|(y, class)| (y, class, name)));
+    }
+    names.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut places: Vec<f64> = Vec::new();
+    for (y, ..) in &names {
+        places.push(places.last().map_or(*y, |last| y.max(last + FONT)));
+    }
+    let mut lowest = bottom - FONT * 0.35;
+    for place in places.iter_mut().rev() {
+        *place = place.min(lowest);
+        lowest = *place - FONT;
+    }
+    let right = frame.plot_x + frame.columns.len() as f64 * frame.column_width;
+    for ((y, class, name), place) in names.into_iter().zip(places) {
+        let line = match class {
+            "gone" => "gone-line",
+            "fresh" => "fresh-line",
+            _ => "reference",
+        };
+        let _ = write!(
+            body,
+            r#"<path class="{line}" d="M{} {}L{} {}"/>"#,
+            n(right),
+            n(y),
+            n(right + TO_NAME - 4.0),
+            n(place),
+        );
+        text(body, right + TO_NAME, place + FONT * 0.35, class, name);
+    }
 }
 
 /// What the short names of a plot mean. Returns the y below that.
@@ -868,15 +1017,25 @@ fn apart(frame: &Frame, spec: &PlotSpec) -> Vec<(f64, f64)> {
 }
 
 /// The changed signals that need no line below the plots, as all of their differences can be seen.
-fn visible<'a>(
-    tracks: &'a [(&Track, Vec<PlotSpec>)],
-    frame: &Frame,
-    shown: &Range<Tick>,
-) -> HashSet<&'a str> {
-    (tracks.iter())
-        .filter(|(_, specs)| specs.iter().any(|spec| !spec.fails.is_empty()))
-        .filter(|(_, specs)| hidden(specs, frame, shown, MIN_VISIBLE).is_none())
-        .map(|(track, _)| track.path.as_str())
+fn visible<'a>(tracks: &'a [Plots], frame: &Frame, shown: &Range<Tick>) -> HashSet<&'a str> {
+    let is_visible = |(_, specs, height): &(&Track, Vec<&PlotSpec>, f64)| {
+        specs.iter().any(|spec| !spec.fails.is_empty())
+            && hidden_in(specs, *height, frame, shown, MIN_VISIBLE).is_none()
+    };
+    (tracks.iter().flat_map(signals))
+        .filter(is_visible)
+        .map(|(track, ..)| track.path.as_str())
+        .collect()
+}
+
+/// The signal of a track and its references, each with its curves and the height of their plot.
+pub(super) fn signals<'a, 'b>(
+    (track, specs): &'b Plots<'a>,
+) -> Vec<(&'a Track<'a>, Vec<&'b PlotSpec<'a>>, f64)> {
+    let height = specs.first().map_or(0.0, plot_height);
+    let references = specs.iter().flat_map(|spec| &spec.references);
+    iter::once((*track, specs.iter().collect(), height))
+        .chain((track.references.iter().zip(references)).map(|(t, spec)| (t, vec![spec], height)))
         .collect()
 }
 
@@ -888,11 +1047,24 @@ pub(super) fn hidden(
     shown: &Range<Tick>,
     least: f64,
 ) -> Option<Range<Tick>> {
-    let of_spec = |spec: &PlotSpec| {
+    let height = specs.first().map_or(0.0, plot_height);
+    let specs: Vec<&PlotSpec> = specs.iter().collect();
+    hidden_in(&specs, height, frame, shown, least)
+}
+
+/// The same for plots of this height.
+pub(super) fn hidden_in(
+    specs: &[&PlotSpec],
+    height: f64,
+    frame: &Frame,
+    shown: &Range<Tick>,
+    least: f64,
+) -> Option<Range<Tick>> {
+    let of_spec = |spec: &&PlotSpec| {
         let is_drawn = |span: &&Range<Tick>| shown.start <= span.start && span.end <= shown.end;
         let missing = spec.fails.iter().find(|span| !is_drawn(span)).cloned();
         let fails = |c: &Column| column_in(c, spec.fails);
-        let far = far_apart(spec, least);
+        let far = far_apart(spec, height, least);
         let unclear = (areas(frame, spec, fails).into_iter())
             .zip(runs(frame.columns, fails))
             .find(|((from, to), run)| {
@@ -915,8 +1087,7 @@ pub(super) fn hidden(
 }
 
 /// Whether the curves of a plot are at least `least` pixels apart in a column, or only one is there.
-fn far_apart(spec: &PlotSpec, least: f64) -> impl Fn(&Column) -> bool {
-    let height = plot_height(spec);
+fn far_apart(spec: &PlotSpec, height: f64, least: f64) -> impl Fn(&Column) -> bool {
     let sides: Vec<Side> = (spec.curves.iter())
         .filter(|(_, style)| matches!(style, Style::Old | Style::New))
         .map(|(side, _)| *side)
@@ -968,7 +1139,6 @@ fn classes(
         Style::Only => "new",
         Style::Gone => "gone-line",
         Style::Fresh => "fresh-line",
-        Style::Guide => "guide-line",
         Style::Old | Style::New => {
             let (differs, same) = split(&curve, apart);
             let is_old = style == Style::Old;
@@ -2341,7 +2511,7 @@ mod tests {
                 ("p", 96.0)
             ])
         );
-        let view = View::of(Plot::of(["level", "limit"]).guide("limit", "level"));
+        let view = View::of(Plot::of(["level", "limit"]).reference("limit", "level"));
         assert_eq!(
             heights(&Picture::of_recording(&w, &view)),
             named(&[("level", 192.0)])

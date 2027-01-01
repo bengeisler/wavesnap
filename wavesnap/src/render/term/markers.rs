@@ -48,7 +48,8 @@ impl<'a> Rows<'a> {
         track: &Track<'a>,
         is_old: bool,
     ) {
-        for side in [side].into_iter().chain(track.guides.iter().copied()) {
+        let references = track.references.iter().filter_map(|r| r.side(is_old));
+        for side in [side].into_iter().chain(references) {
             self.plots.push(PlotAt {
                 row,
                 axis,

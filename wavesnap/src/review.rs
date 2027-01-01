@@ -181,7 +181,7 @@ impl Lines {
                         Interpolation::Linear => "linear",
                     },
                 ];
-                fields.extend(curve.guides.iter().map(|g| &**g));
+                fields.extend(curve.references.iter().map(|g| &**g));
                 self.line(&fields);
             }
             Block::Annotation(Annotation { label, kind }) => {
@@ -323,7 +323,7 @@ fn block(fields: &[&str]) -> Option<Block> {
             name: name.into(),
             text: text.into(),
         },
-        ["curve", signal, scale, interpolation, ref guides @ ..] => Block::Curve(CurveBlock {
+        ["curve", signal, scale, interpolation, ref references @ ..] => Block::Curve(CurveBlock {
             signal: signal.into(),
             look: Look {
                 radix: Radix::default(),
@@ -338,7 +338,7 @@ fn block(fields: &[&str]) -> Option<Block> {
                     _ => return None,
                 },
             },
-            guides: guides.iter().map(|&g| g.into()).collect(),
+            references: references.iter().map(|&g| g.into()).collect(),
         }),
         ["marker", label, on, path, value] => Block::Annotation(Annotation {
             label: label.into(),

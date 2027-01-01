@@ -9,8 +9,8 @@ use super::log;
 use super::markers::Marker;
 use super::plot::{Picture, Side, TimeLabels, Track, column_of, start_of, ticks_of};
 use super::svg::{
-    CHAR, FONT, Frame, MARGIN, MIN_VISIBLE, MOST_COLUMNS, Markers, PlotSpec, draw_plot, hidden, n,
-    plots, plots_on, text, time_axis,
+    CHAR, FONT, Frame, MARGIN, MIN_VISIBLE, MOST_COLUMNS, Markers, PlotSpec, draw_plot, hidden,
+    hidden_in, n, plots, plots_on, signals, text, time_axis,
 };
 use crate::recording::Recording;
 use crate::signal::SignalId;
@@ -94,7 +94,21 @@ impl<'a> CloseUp<'a> {
         full: &Range<Tick>,
     ) -> Vec<Self> {
         let mut hidden: Vec<(&Track, Range<Tick>)> = (tracks.iter())
-            .filter_map(|(track, specs)| Some((*track, hidden(specs, frame, shown, MIN_VISIBLE)?)))
+            .flat_map(|plots| {
+                let mut of_plot: Vec<(&Track, Range<Tick>)> = Vec::new();
+                for (track, specs, height) in signals(plots) {
+                    let span = hidden_in(&specs, height, frame, shown, MIN_VISIBLE);
+                    // At the same place of a plot, there is room for one letter.
+                    let is_taken = |span: &Range<Tick>| {
+                        (of_plot.iter()).any(|(_, o)| o.start < span.end && span.start < o.end)
+                    };
+                    of_plot.extend(
+                        span.filter(|span| !is_taken(span))
+                            .map(|span| (track, span)),
+                    );
+                }
+                of_plot
+            })
             .collect();
         hidden.sort_by_key(|(_, span)| span.start);
         let is_in = |track: &Track, span: &Range<Tick>, other: &Self| {
@@ -661,7 +675,7 @@ mod tests {
 
     /// Kinds that can't share a plot have one each, with a caption.
     #[test]
-    fn captions_and_guides() {
+    fn captions_and_references() {
         let mut old = Recorder::new(Timebase::ticks());
         let p = old.int::<u8>("p");
         let mut new = Recorder::new(Timebase::ticks());

@@ -360,13 +360,13 @@ impl Row {
     /// ```
     /// # use wavesnap::Row;
     /// # let row = &mut Row::default();
-    /// row.curve("tank.level").guide("tank.limit");
+    /// row.curve("tank.level").reference("tank.limit");
     /// ```
     pub fn curve(&mut self, signal: &str) -> Curve<'_> {
         self.blocks.push(Block::Curve(CurveBlock {
             signal: signal.into(),
             look: Look::default(),
-            guides: Vec::new(),
+            references: Vec::new(),
         }));
         match self.blocks.last_mut() {
             Some(Block::Curve(block)) => Curve { block },
@@ -473,9 +473,10 @@ impl Curve<'_> {
         self
     }
 
-    /// Draws `signal` as a dashed line in the same plot, such as a limit. Both are ints or reals.
-    pub fn guide(self, signal: &str) -> Self {
-        self.block.guides.push(signal.into());
+    /// Draws `signal` as a thin line in the same plot, such as a setpoint or a limit, with its name at the end. Both
+    /// are ints or reals.
+    pub fn reference(self, signal: &str) -> Self {
+        self.block.references.push(signal.into());
         self
     }
 }
@@ -550,7 +551,7 @@ pub(crate) struct CurveBlock {
     pub(crate) signal: Box<str>,
     /// Without the radix, which belongs to the view.
     pub(crate) look: Look,
-    pub(crate) guides: Vec<Box<str>>,
+    pub(crate) references: Vec<Box<str>>,
 }
 
 /// A row with the ticks it covers.
@@ -636,9 +637,9 @@ pub(crate) fn check(
             Block::Bar { signal, .. } => number(recording, "bar", signal)?,
             Block::Curve(curve) => {
                 kind(recording, &curve.signal)?;
-                for guide in &curve.guides {
-                    number(recording, "guide", guide)?;
-                    number(recording, "guide", &curve.signal)?;
+                for reference in &curve.references {
+                    number(recording, "reference", reference)?;
+                    number(recording, "reference", &curve.signal)?;
                 }
                 if curve.look.scale != Scale::default() {
                     number(recording, "scale", &curve.signal)?;
@@ -686,8 +687,8 @@ pub(crate) struct Curves {
     /// Each signal once, in order.
     signals: Vec<Box<str>>,
     looks: BTreeMap<Box<str>, Look>,
-    /// Guide → the signal in whose plot it is drawn.
-    guides: BTreeMap<Box<str>, Box<str>>,
+    /// Reference → the signal in whose plot it is drawn.
+    references: BTreeMap<Box<str>, Box<str>>,
     pub(crate) annotations: Vec<Annotation>,
 }
 
@@ -697,8 +698,8 @@ impl Curves {
         for block in rows.into_iter().flat_map(|row| row.blocks) {
             match block {
                 Block::Curve(curve) => {
-                    for guide in curve.guides {
-                        curves.guides.insert(guide, curve.signal.clone());
+                    for reference in curve.references {
+                        curves.references.insert(reference, curve.signal.clone());
                     }
                     if !curves.looks.contains_key(&curve.signal) {
                         curves.signals.push(curve.signal.clone());
@@ -721,18 +722,18 @@ impl Curves {
             .collect()
     }
 
-    /// Whether there is a curve of the signal, or it is a guide.
+    /// Whether there is a curve of the signal, or it is a reference.
     pub(crate) fn shows(&self, path: &str) -> bool {
-        self.looks.contains_key(path) || self.guides.contains_key(path)
+        self.looks.contains_key(path) || self.references.contains_key(path)
     }
 
     pub(crate) fn look(&self, path: &str) -> Look {
         self.looks.get(path).copied().unwrap_or_default()
     }
 
-    /// The path of the signal in whose plot the signal at `path` is drawn, if it is a guide.
-    pub(crate) fn guide_target(&self, path: &str) -> Option<&str> {
-        self.guides.get(path).map(|target| &**target)
+    /// The path of the signal in whose plot the signal at `path` is drawn, if it is a reference.
+    pub(crate) fn reference_target(&self, path: &str) -> Option<&str> {
+        self.references.get(path).map(|target| &**target)
     }
 }
 
@@ -762,7 +763,7 @@ mod tests {
             let key = section.key().to_owned();
             let ticks = (section.start(), section.end(), key);
             self.0.lock().unwrap().push(ticks);
-            row.curve("on").guide("limit");
+            row.curve("on").reference("limit");
             row.curve("on").scale(Scale::SymLog);
             row.marker("m", Edge::rise("on"));
             row.ruler("r", Edge::rise("on"), Edge::fall("on"));
@@ -793,7 +794,7 @@ mod tests {
         let curves = Curves::of(lay_out(&Repeating::default(), &six_ticks()));
         assert_eq!(curves.signals, ["on".into()]);
         assert_eq!(curves.annotations.len(), 2);
-        assert_eq!(curves.guide_target("limit"), Some("on"));
+        assert_eq!(curves.reference_target("limit"), Some("on"));
         assert_eq!(
             curves.look("on").scale,
             Scale::Linear,
