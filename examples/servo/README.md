@@ -7,6 +7,7 @@ switched on, finds its zero position, moves 200 mm up and stops. The controller 
 - [Record signals](#record-signals)
 - [See what changed](#see-what-changed)
 - [Choose what to show](#choose-what-to-show)
+- [Compare with a setpoint](#compare-with-a-setpoint)
 - [Measure times](#measure-times)
 - [Allow small differences](#allow-small-differences)
 - [Show messages](#show-messages)
@@ -101,18 +102,34 @@ s.nest_with("controller", &axis.controller, |s, controller| {
 ```
 
 The names of the signals then start with the group, such as `controller.setpoint`. `Plot::of` picks three signals of the
-drive, in this order. `reference` draws the setpoint as a thin line into the plot of the position, so you can compare them:
+drive, in this order:
 
 ```rust
-let plot = Plot::of(["drive.state", "drive.torque", "drive.position"])
-    .reference("controller.setpoint", "drive.position");
+let view = View::of(Plot::of(["drive.state", "drive.torque", "drive.position"]));
 ```
 
-In this test, something blocks the axis at 120 mm. The setpoint moves on without it, until the drive reports an error:
+In this test, something blocks the axis at 120 mm. The motor pushes with all it has, until the drive reports an error:
 
 ![](tests/snapshots/axis__signals.svg)
 
 The test still compares the signals that aren't shown. If one of them changes, the test fails and draws it as well.
+
+## Compare with a setpoint
+
+Whether a position is right often depends on another signal, such as the setpoint. A reference is drawn as a thin line in
+the plot of the signal you compare it with:
+
+```rust
+let view = View::of(Plot::of(["position"]).reference("setpoint", "position"));
+```
+
+Here the axis is blocked at 120 mm again. The setpoint is gray because it is the same as before. The axis used to follow
+it closely (red), but now it stays behind (green):
+
+![](changes/setpoint.svg)
+
+If the setpoint itself changes, you see the accepted and the new one, like for any other signal. A limit can be a
+reference too, and you can draw the same one in several plots, for example in those of all zones of an oven.
 
 ## Measure times
 

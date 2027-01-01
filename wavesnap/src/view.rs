@@ -1,6 +1,6 @@
 //! How a recording is shown: [`View`] and [`Plot`]. Nothing here can make a test fail.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::annotation::{Annotation, AnnotationKind, Edge};
@@ -319,8 +319,8 @@ pub struct Plot {
     signals: Option<Vec<Box<str>>>,
     scale: BTreeMap<Box<str>, Scale>,
     interpolation: BTreeMap<Box<str>, Interpolation>,
-    /// Reference → the signal in whose plot it is drawn.
-    references: BTreeMap<Box<str>, Box<str>>,
+    /// Each reference with a signal in whose plot it is drawn.
+    references: BTreeSet<(Box<str>, Box<str>)>,
     annotations: Vec<Annotation>,
 }
 
@@ -360,9 +360,19 @@ impl Plot {
     /// plot of its own. So you can compare a measured value with its setpoint or a limit. Both are ints or reals.
     ///
     /// A reference is compared like any other signal. If it differs, the plot shows the accepted and the new one.
+    ///
+    /// It can be drawn in several plots, such as the same limit for all zones of an oven:
+    ///
+    /// ```
+    /// use wavesnap::Plot;
+    ///
+    /// let plot = Plot::of(["zone_1", "zone_2"])
+    ///     .reference("limit", "zone_1")
+    ///     .reference("limit", "zone_2");
+    /// ```
     #[must_use]
     pub fn reference(mut self, reference: &str, target: &str) -> Self {
-        self.references.insert(reference.into(), target.into());
+        self.references.insert((reference.into(), target.into()));
         self
     }
 
@@ -466,7 +476,7 @@ impl Representation for Plot {
             for (reference, _) in self
                 .references
                 .iter()
-                .filter(|(_, target)| ***target == *path)
+                .filter(|(_, target)| **target == **path)
             {
                 curve = curve.reference(reference);
             }

@@ -236,6 +236,7 @@ pub(super) enum Role {
 }
 
 /// One signal.
+#[derive(Clone)]
 pub(super) struct Track<'a> {
     /// The signal's path.
     pub(super) path: String,
@@ -351,7 +352,7 @@ impl<'a> Track<'a> {
     }
 
     /// Whether the signal is the same in both recordings, or there is only one.
-    fn is_same(&self) -> bool {
+    pub(super) fn is_same(&self) -> bool {
         (self.changed.is_none())
             && (self.sides.iter()).all(|(_, role)| matches!(role, Role::Only | Role::Same))
     }
@@ -466,10 +467,9 @@ impl<'a> Track<'a> {
     }
 }
 
-/// The signal that the one at `path` is a reference for. Not if that one is a reference itself.
-fn reference_target<'v>(path: &str, view: &'v Shown) -> Option<&'v str> {
-    let target = view.curves.reference_target(path)?;
-    (target != path && view.curves.reference_target(target).is_none()).then_some(target)
+/// Whether the signal at `path` is a reference for `target`. Not if that one is a reference itself.
+fn is_reference_for(path: &str, target: &str, view: &Shown) -> bool {
+    !view.curves.is_reference(target) && view.curves.reference_targets(path).any(|t| t == target)
 }
 
 /// Moves references into the tracks of their targets: those among `tracks`, and the others that `new` has. A
@@ -480,12 +480,12 @@ fn attach_references<'a>(
     view: &Shown,
     tracks: Vec<Track<'a>>,
 ) -> Vec<Track<'a>> {
-    let numeric: HashSet<String> = (tracks.iter())
+    let numeric: Vec<String> = (tracks.iter())
         .filter(|t| t.is_numeric())
         .map(|t| t.path.clone())
         .collect();
     let is_reference =
-        |path: &str| reference_target(path, view).is_some_and(|target| numeric.contains(target));
+        |path: &str| (numeric.iter()).any(|target| is_reference_for(path, target, view));
     let (mut references, mut tracks): (Vec<Track>, Vec<Track>) =
         (tracks.into_iter()).partition(|t| t.is_numeric() && is_reference(&t.path));
     let known: HashSet<String> = (references.iter().chain(&tracks))
@@ -503,20 +503,19 @@ fn attach_references<'a>(
     references.extend(others.map(|side| Track::of(side, role, view)));
     // Those that only the accepted recording has come last.
     references.sort_by_key(|t| new.lookup(&t.path).map_or(usize::MAX, SignalId::index));
-    for reference in references {
-        let target = reference_target(&reference.path, view);
-        let Some(track) = tracks.iter_mut().find(|t| Some(t.path.as_str()) == target) else {
-            continue;
-        };
+    for track in tracks.iter_mut().filter(|t| t.is_numeric()) {
+        track.references = (references.iter())
+            .filter(|reference| is_reference_for(&reference.path, &track.path, view))
+            .cloned()
+            .collect();
         // Then both recordings are drawn, each with its own reference.
-        if !reference.is_same()
+        if !track.references.iter().all(Track::is_same)
             && let [(new, Role::Same)] = track.sides[..]
             && let Some(old) = old.and_then(|old| Side::find(old, &track.path, view))
         {
             track.sides.clear();
             track.changed = Some((old, new, &[]));
         }
-        track.references.push(reference);
     }
     tracks
 }
@@ -749,7 +748,7 @@ impl<'a> Picture<'a> {
         let has_reference = |id: &SignalId| {
             let target = Side::new(new, *id, view);
             (tracks.iter()).any(|(path, reference)| {
-                reference_target(path, view) == Some(target.decl().path.as_str())
+                is_reference_for(path, target.decl().path.as_str(), view)
                     && reference.is_numeric()
                     && target.category() == Category::Number
             })

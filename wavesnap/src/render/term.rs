@@ -269,6 +269,9 @@ struct TermAxis {
     row_per_level: bool,
     /// Gutter label per row, top to bottom; placed in [`YAxis::ticks_by_priority`] order.
     labels: Vec<Option<String>>,
+    /// The same for a plot of only the accepted and of only the new recording, if their references differ: without
+    /// the values that only references of the other one have.
+    own_labels: Option<[Vec<Option<String>>; 2]>,
     /// What is lower is drawn here: a curve that goes up and down all the time would be an area.
     least: Option<f64>,
     /// Whether there are strips with states instead of curves.
@@ -290,18 +293,50 @@ impl TermAxis {
             y,
             rows,
             row_per_level,
-            labels: vec![None; rows],
+            labels: Vec::new(),
+            own_labels: None,
             least: None,
             has_strips: false,
         };
-        let ticks = axis.y.ticks_by_priority();
-        for (position, text) in ticks {
-            let row = axis.dot_row(position) / 4;
-            if axis.labels[row].is_none() {
-                axis.labels[row] = Some(truncate(&text, axis.y.label_width(), ellipsis));
+        axis.labels = axis.place_labels(ellipsis, |_| true);
+        axis
+    }
+
+    /// Those at positions that `fits`, one per row.
+    fn place_labels(&self, ellipsis: char, fits: impl Fn(f64) -> bool) -> Vec<Option<String>> {
+        let mut labels = vec![None; self.rows];
+        for (position, text) in self.y.ticks_by_priority() {
+            let row = self.dot_row(position) / 4;
+            if labels[row].is_none() && fits(position) {
+                labels[row] = Some(truncate(&text, self.y.label_width(), ellipsis));
             }
         }
-        axis
+        labels
+    }
+
+    /// For each recording, if the references of the track differ.
+    fn add_own_labels(&mut self, track: &Track, ellipsis: char) {
+        if track.references.iter().all(Track::is_same) {
+            return;
+        }
+        let y = &self.y;
+        let positions = |is_old: bool| -> Vec<f64> {
+            let references = track.references.iter().filter_map(|r| r.side(is_old));
+            let own = track
+                .changed
+                .map(|(old, new, _)| if is_old { old } else { new });
+            (references.chain(own))
+                .flat_map(|side| {
+                    let values = side.w.trace(side.id).changes().iter();
+                    values.filter_map(move |(_, value)| y.position(side.decl(), value))
+                })
+                .collect()
+        };
+        let [old, new] = [true, false].map(positions);
+        let has = |positions: &[f64], at: f64| positions.iter().any(|p| (p - at).abs() < 1e-9);
+        let labels = [(&old, &new), (&new, &old)]
+            .map(|(own, other)| self.place_labels(ellipsis, |at| has(own, at) || !has(other, at)));
+        self.own_labels = Some(labels);
     }
 
     /// The axes of a track, `with_strips` if it has states.
@@ -322,6 +357,7 @@ impl TermAxis {
                         rows: 1,
                         row_per_level: true,
                         labels: vec![None],
+                        own_labels: None,
                         least: None,
                         has_strips: true,
                     }
@@ -332,6 +368,7 @@ impl TermAxis {
         let sides = track.all_sides();
         let axis = |y: YAxis| {
             let mut axis = Self::new(y, plot_rows, ellipsis);
+            axis.add_own_labels(track, ellipsis);
             if let (Some((usual, label)), Some(side)) = (&track.usual, sides.first()) {
                 axis.least = axis.y.position(side.decl(), usual);
                 if track.is_low {
@@ -609,7 +646,8 @@ impl Layout {
         let gutter_width = y_axes
             .iter()
             .flatten()
-            .flat_map(|a| a.labels.iter().flatten())
+            .flat_map(|a| a.own_labels.iter().flatten().chain([&a.labels]))
+            .flat_map(|labels| labels.iter().flatten())
             .map(|l| l.chars().count() + 2)
             .max()
             .unwrap_or(1);
@@ -1147,6 +1185,8 @@ struct References {
     has_room: bool,
     rows: usize,
     cells: usize,
+    /// Of the y-axis.
+    labels: Vec<Option<String>>,
 }
 
 impl References {
@@ -1160,6 +1200,11 @@ impl References {
             has_room: frame.has_names,
             rows: axis.rows,
             cells: frame.cells,
+            labels: match (&axis.own_labels, from) {
+                (Some([old, _]), [true]) => old.clone(),
+                (Some([_, new]), [false]) => new.clone(),
+                _ => axis.labels.clone(),
+            },
         };
         if axis.y.level_count().is_some() {
             return out;
@@ -1268,7 +1313,7 @@ fn plot(
     paint: &dyn Fn(&[Column]) -> Paint,
 ) -> Vec<(String, Vec<Cell>)> {
     let dots = canvas(frame, axis, side);
-    plot_rows(frame, axis, |row, col| match dots[row][col] {
+    plot_rows(frame, &references.labels, |row, col| match dots[row][col] {
         0 => references.dots[row][col],
         bits => (
             bits | references.dots[row][col].0,
@@ -1289,7 +1334,7 @@ fn overlay(
 ) -> Vec<(String, Vec<Cell>)> {
     let old_dots = canvas(frame, axis, old);
     let new_dots = canvas(frame, axis, new);
-    plot_rows(frame, axis, |row, col| {
+    plot_rows(frame, &references.labels, |row, col| {
         let (o, n) = (old_dots[row][col], new_dots[row][col]);
         match (o, n, frame.columns_in(col).iter().any(apart)) {
             (0, 0, _) => references.dots[row][col],
@@ -1304,13 +1349,13 @@ fn overlay(
 /// Plot rows with the axis labels in the gutter; `cell(row, column)` gives bits and paint.
 fn plot_rows(
     frame: &Frame,
-    axis: &TermAxis,
+    labels: &[Option<String>],
     cell: impl Fn(usize, usize) -> (u8, Paint),
 ) -> Vec<(String, Vec<Cell>)> {
     let g = frame.glyphs;
-    (0..axis.rows)
-        .map(|row| {
-            let gutter = match &axis.labels[row] {
+    (labels.iter().enumerate())
+        .map(|(row, label)| {
+            let gutter = match label {
                 Some(label) => format!("{label} {}", g.y_mark),
                 None => g.y_line.to_string(),
             };

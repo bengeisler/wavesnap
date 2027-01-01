@@ -102,6 +102,19 @@ fn each_recording_has_its_own() {
     assert_eq!((row(accepted), row(rest)), (Some(0), Some(1)), "{text}");
 }
 
+/// 21 and 19 are in the same row, and its label is the setpoint that is drawn there.
+#[test]
+fn the_axis_has_the_values_of_its_own_reference() {
+    let (old, new) = (tank(18, 21), tank(18, 19));
+    let options = TermOptions::default().width(50);
+    let text = terminal_diff(&old, &new, &diff(&old, &new), &view(), &options);
+    let labels: Vec<&str> = (text.lines())
+        .filter(|line| line.ends_with(" setpoint"))
+        .filter_map(|line| line.split_once(" ┤")?.0.split_whitespace().last())
+        .collect();
+    assert_eq!(labels, ["21", "19"], "{text}");
+}
+
 /// A setpoint without the value says little, so the value is there even if it is the same.
 #[test]
 fn a_reference_that_differs_is_shown_with_its_signal() {
@@ -121,6 +134,39 @@ fn a_reference_of_one_recording_only() {
     let names = |old, new| classes(&image(old, new, &view()), "setpoint").join(" ");
     assert_eq!(names(&without, &with), "fresh");
     assert_eq!(names(&with, &without), "gone");
+}
+
+/// Such as the same limit for all zones of an oven.
+#[test]
+fn a_reference_in_several_plots() {
+    let slow = |t: u64| i32::try_from(t / 30).unwrap();
+    let run = |limit: i32, glitch: i32| {
+        let at = move |t: u64| limit + if t == 500 { glitch } else { 0 };
+        record(
+            &[("zone_1", &slow), ("zone_2", &slow), ("limit", &at)],
+            3000,
+        )
+    };
+    let plot = Plot::of(["zone_1", "zone_2"])
+        .reference("limit", "zone_1")
+        .reference("limit", "zone_2");
+    let view = View::of(plot);
+    assert_eq!(
+        classes(&document(&run(50, 0), &view).text, "limit"),
+        ["muted"; 2]
+    );
+    let svg = image(&run(50, 0), &run(70, 0), &view);
+    assert_eq!(classes(&svg, "limit"), ["fresh", "gone", "fresh", "gone"]);
+    // One close-up, with its letter above both plots.
+    let svg = image(&run(50, 0), &run(50, -40), &view);
+    assert_eq!(
+        (
+            svg.matches("<g transform").count(),
+            classes(&svg, "A").len()
+        ),
+        (1, 3),
+        "{svg}"
+    );
 }
 
 #[test]

@@ -93,9 +93,29 @@ fn signals() {
             });
         });
     });
-    let plot = Plot::of(["drive.state", "drive.torque", "drive.position"])
-        .reference("controller.setpoint", "drive.position");
-    assert_snapshot("signals", &recording, &View::of(plot));
+    let view = View::of(Plot::of(["drive.state", "drive.torque", "drive.position"]));
+    assert_snapshot("signals", &recording, &view);
+}
+
+#[test]
+fn setpoint() {
+    let run = |setup| {
+        record(setup, Step::Move, 370..409, |s, axis| {
+            s.field("setpoint", axis.controller.setpoint)
+                .prec(1)
+                .unit("mm");
+            s.field("position", axis.drive.position).prec(1).unit("mm");
+        })
+    };
+    let view = View::of(Plot::of(["position"]).reference("setpoint", "position"));
+    let accepted = run(Setup::default());
+    assert_snapshot("setpoint", &accepted, &view);
+
+    let setup = Setup {
+        obstacle: Some(120.0),
+        ..Setup::default()
+    };
+    change("setpoint", &accepted, &run(setup), &view);
 }
 
 #[test]

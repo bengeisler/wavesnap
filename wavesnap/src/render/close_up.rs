@@ -1,6 +1,7 @@
 //! Close-ups below an image: places where a signal differs, but where that can't be seen well in the picture
 //! of the whole recording.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -93,23 +94,31 @@ impl<'a> CloseUp<'a> {
         shown: &Range<Tick>,
         full: &Range<Tick>,
     ) -> Vec<Self> {
+        // A reference can be in several plots, but has one close-up. At the same place of a plot, there is room for
+        // one letter.
+        let (mut seen, mut without) = (HashSet::new(), HashSet::new());
         let mut hidden: Vec<(&Track, Range<Tick>)> = (tracks.iter())
             .flat_map(|plots| {
                 let mut of_plot: Vec<(&Track, Range<Tick>)> = Vec::new();
                 for (track, specs, height) in signals(plots) {
                     let span = hidden_in(&specs, height, frame, shown, MIN_VISIBLE);
-                    // At the same place of a plot, there is room for one letter.
                     let is_taken = |span: &Range<Tick>| {
                         (of_plot.iter()).any(|(_, o)| o.start < span.end && span.start < o.end)
                     };
-                    of_plot.extend(
-                        span.filter(|span| !is_taken(span))
-                            .map(|span| (track, span)),
-                    );
+                    match span {
+                        Some(span) if is_taken(&span) => {
+                            without.insert(track.path.as_str());
+                        }
+                        span => of_plot.extend(span.map(|span| (track, span))),
+                    }
                 }
                 of_plot
             })
             .collect();
+        hidden.retain(|(track, _)| {
+            let path = track.path.as_str();
+            !without.contains(path) && seen.insert(path)
+        });
         hidden.sort_by_key(|(_, span)| span.start);
         let is_in = |track: &Track, span: &Range<Tick>, other: &Self| {
             let ticks = &other.span;

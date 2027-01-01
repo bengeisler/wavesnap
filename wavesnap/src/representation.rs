@@ -1,7 +1,7 @@
 //! The interface for representations: [`Representation`] and what it works with. The included ones
 //! ([`Plot`](crate::Plot), [`Table`](crate::Table)) use nothing else.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::ops::Range;
 
@@ -687,8 +687,8 @@ pub(crate) struct Curves {
     /// Each signal once, in order.
     signals: Vec<Box<str>>,
     looks: BTreeMap<Box<str>, Look>,
-    /// Reference → the signal in whose plot it is drawn.
-    references: BTreeMap<Box<str>, Box<str>>,
+    /// Each reference with a signal in whose plot it is drawn.
+    references: BTreeSet<(Box<str>, Box<str>)>,
     pub(crate) annotations: Vec<Annotation>,
 }
 
@@ -699,7 +699,7 @@ impl Curves {
             match block {
                 Block::Curve(curve) => {
                     for reference in curve.references {
-                        curves.references.insert(reference, curve.signal.clone());
+                        curves.references.insert((reference, curve.signal.clone()));
                     }
                     if !curves.looks.contains_key(&curve.signal) {
                         curves.signals.push(curve.signal.clone());
@@ -724,16 +724,22 @@ impl Curves {
 
     /// Whether there is a curve of the signal, or it is a reference.
     pub(crate) fn shows(&self, path: &str) -> bool {
-        self.looks.contains_key(path) || self.references.contains_key(path)
+        self.looks.contains_key(path) || self.is_reference(path)
     }
 
     pub(crate) fn look(&self, path: &str) -> Look {
         self.looks.get(path).copied().unwrap_or_default()
     }
 
-    /// The path of the signal in whose plot the signal at `path` is drawn, if it is a reference.
-    pub(crate) fn reference_target(&self, path: &str) -> Option<&str> {
-        self.references.get(path).map(|target| &**target)
+    /// The signals in whose plots the signal at `path` is drawn, if it is a reference.
+    pub(crate) fn reference_targets(&self, path: &str) -> impl Iterator<Item = &str> {
+        (self.references.iter())
+            .filter(move |(reference, _)| &**reference == path)
+            .map(|(_, target)| &**target)
+    }
+
+    pub(crate) fn is_reference(&self, path: &str) -> bool {
+        self.reference_targets(path).next().is_some()
     }
 }
 
@@ -794,7 +800,7 @@ mod tests {
         let curves = Curves::of(lay_out(&Repeating::default(), &six_ticks()));
         assert_eq!(curves.signals, ["on".into()]);
         assert_eq!(curves.annotations.len(), 2);
-        assert_eq!(curves.reference_target("limit"), Some("on"));
+        assert!(curves.reference_targets("limit").eq(["on"]));
         assert_eq!(
             curves.look("on").scale,
             Scale::Linear,
