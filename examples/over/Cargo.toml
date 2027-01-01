@@ -1,7 +1,7 @@
 [package]
-name = "bode"
+name = "over"
 version = "0.0.0"
-description = "A Bode plot as a representation of your own for wavesnap"
+description = "Tests that compare over position, angle or frequency with wavesnap"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

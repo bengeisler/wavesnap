@@ -1,0 +1,602 @@
+---
+version: 1
+source: examples/over/tests/cam.rs:47
+time-unit: tick
+over: master
+---
+signal cam real prec=1 unit=mm
+signal master real prec=1 unit=°
+signal slave real prec=1 unit=mm
+
+@0
+  cam=0.0
+  master=0.0
+  slave=0.0
+@1
+  master=2.0
+@2
+  master=4.0
+@3
+  master=6.0
+@4
+  master=8.0
+@5
+  master=10.0
+@6
+  master=12.0
+@7
+  master=14.0
+@8
+  master=16.0
+@9
+  master=18.0
+@10
+  master=20.0
+@11
+  master=22.0
+@12
+  master=24.0
+@13
+  master=26.0
+@14
+  master=28.0
+@15
+  master=30.0
+@16
+  master=32.0
+@17
+  master=34.0
+@18
+  master=36.0
+@19
+  master=38.0
+@20
+  master=40.0
+@21
+  master=42.0
+@22
+  master=44.0
+@23
+  master=46.0
+@24
+  master=48.0
+@25
+  master=50.0
+@26
+  master=52.0
+@27
+  master=54.0
+@28
+  master=56.0
+@29
+  master=58.0
+@30
+  master=60.0
+@31
+  master=62.0
+@32
+  master=64.0
+@33
+  cam=0.1
+  master=66.0
+@34
+  cam=0.3
+  master=68.0
+  slave=0.1
+@35
+  cam=0.5
+  master=70.0
+  slave=0.3
+@36
+  cam=0.9
+  master=72.0
+  slave=0.5
+@37
+  cam=1.4
+  master=74.0
+  slave=0.9
+@38
+  cam=1.9
+  master=76.0
+  slave=1.4
+@39
+  cam=2.7
+  master=78.0
+  slave=2.0
+@40
+  cam=3.5
+  master=80.0
+  slave=2.7
+@41
+  cam=4.6
+  master=82.0
+  slave=3.7
+@42
+  cam=5.8
+  master=84.0
+  slave=4.7
+@43
+  cam=7.2
+  master=86.0
+  slave=5.9
+@44
+  cam=8.6
+  master=88.0
+  slave=7.3
+@45
+  cam=10.4
+  master=90.0
+  slave=8.8
+@46
+  cam=12.2
+  master=92.0
+  slave=10.6
+@47
+  cam=14.1
+  master=94.0
+  slave=12.3
+@48
+  cam=16.3
+  master=96.0
+  slave=14.4
+@49
+  cam=18.6
+  master=98.0
+  slave=16.5
+@50
+  cam=21.0
+  master=100.0
+  slave=18.8
+@51
+  cam=23.5
+  master=102.0
+  slave=21.2
+@52
+  cam=26.1
+  master=104.0
+  slave=23.8
+@53
+  cam=28.9
+  master=106.0
+  slave=26.4
+@54
+  cam=31.7
+  master=108.0
+  slave=29.2
+@55
+  cam=34.7
+  master=110.0
+  slave=32.0
+@56
+  cam=37.7
+  master=112.0
+  slave=35.0
+@57
+  cam=40.7
+  master=114.0
+  slave=37.9
+@58
+  cam=43.7
+  master=116.0
+  slave=41.0
+@59
+  cam=46.9
+  master=118.0
+  slave=44.1
+@60
+  cam=50.0
+  master=120.0
+  slave=47.2
+@61
+  cam=53.1
+  master=122.0
+  slave=50.3
+@62
+  cam=56.2
+  master=124.0
+  slave=53.4
+@63
+  cam=59.3
+  master=126.0
+  slave=56.5
+@64
+  cam=62.4
+  master=128.0
+  slave=59.6
+@65
+  cam=65.4
+  master=130.0
+  slave=62.7
+@66
+  cam=68.2
+  master=132.0
+  slave=65.6
+@67
+  cam=71.1
+  master=134.0
+  slave=68.5
+@68
+  cam=73.8
+  master=136.0
+  slave=71.4
+@69
+  cam=76.5
+  master=138.0
+  slave=74.1
+@70
+  cam=79.0
+  master=140.0
+  slave=76.7
+@71
+  cam=81.4
+  master=142.0
+  slave=79.3
+@72
+  cam=83.7
+  master=144.0
+  slave=81.7
+@73
+  cam=85.8
+  master=146.0
+  slave=83.9
+@74
+  cam=87.8
+  master=148.0
+  slave=86.0
+@75
+  cam=89.7
+  master=150.0
+  slave=88.0
+@76
+  cam=91.4
+  master=152.0
+  slave=89.9
+@77
+  cam=92.8
+  master=154.0
+  slave=91.5
+@78
+  cam=94.2
+  master=156.0
+  slave=93.0
+@79
+  cam=95.4
+  master=158.0
+  slave=94.4
+@80
+  cam=96.4
+  master=160.0
+  slave=95.5
+@81
+  cam=97.3
+  master=162.0
+  slave=96.5
+@82
+  cam=98.1
+  master=164.0
+  slave=97.4
+@83
+  cam=98.7
+  master=166.0
+  slave=98.1
+@84
+  cam=99.2
+  master=168.0
+  slave=98.8
+@85
+  cam=99.5
+  master=170.0
+  slave=99.2
+@86
+  cam=99.7
+  master=172.0
+  slave=99.5
+@87
+  cam=99.9
+  master=174.0
+  slave=99.7
+@88
+  cam=100.0
+  master=176.0
+  slave=99.9
+@89
+  master=178.0
+  slave=100.0
+@90
+  master=180.0
+@91
+  master=182.0
+@92
+  master=184.0
+@93
+  master=186.0
+@94
+  master=188.0
+@95
+  master=190.0
+@96
+  master=192.0
+@97
+  master=194.0
+@98
+  master=196.0
+@99
+  master=198.0
+@100
+  master=200.0
+@101
+  master=202.0
+@102
+  master=204.0
+@103
+  master=206.0
+@104
+  master=208.0
+@105
+  master=210.0
+@106
+  master=212.0
+@107
+  master=214.0
+@108
+  master=216.0
+@109
+  master=218.0
+@110
+  master=220.0
+@111
+  master=222.0
+@112
+  master=224.0
+@113
+  cam=99.9
+  master=226.0
+@114
+  cam=99.7
+  master=228.0
+  slave=99.9
+@115
+  cam=99.5
+  master=230.0
+  slave=99.7
+@116
+  cam=99.2
+  master=232.0
+  slave=99.5
+@117
+  cam=98.7
+  master=234.0
+  slave=99.1
+@118
+  cam=98.0
+  master=236.0
+  slave=98.6
+@119
+  cam=97.4
+  master=238.0
+  slave=98.0
+@120
+  cam=96.5
+  master=240.0
+  slave=97.3
+@121
+  cam=95.4
+  master=242.0
+  slave=96.4
+@122
+  cam=94.2
+  master=244.0
+  slave=95.3
+@123
+  cam=92.8
+  master=246.0
+  slave=94.1
+@124
+  cam=91.3
+  master=248.0
+  slave=92.7
+@125
+  cam=89.7
+  master=250.0
+  slave=91.2
+@126
+  cam=87.8
+  master=252.0
+  slave=89.5
+@127
+  cam=85.8
+  master=254.0
+  slave=87.6
+@128
+  cam=83.7
+  master=256.0
+  slave=85.7
+@129
+  cam=81.4
+  master=258.0
+  slave=83.4
+@130
+  cam=79.0
+  master=260.0
+  slave=81.2
+@131
+  cam=76.5
+  master=262.0
+  slave=78.8
+@132
+  cam=73.8
+  master=264.0
+  slave=76.2
+@133
+  cam=71.1
+  master=266.0
+  slave=73.6
+@134
+  cam=68.3
+  master=268.0
+  slave=70.8
+@135
+  cam=65.3
+  master=270.0
+  slave=68.0
+@136
+  cam=62.4
+  master=272.0
+  slave=65.0
+@137
+  cam=59.3
+  master=274.0
+  slave=62.0
+@138
+  cam=56.2
+  master=276.0
+  slave=59.0
+@139
+  cam=53.1
+  master=278.0
+  slave=55.9
+@140
+  cam=50.0
+  master=280.0
+  slave=52.8
+@141
+  cam=46.9
+  master=282.0
+  slave=49.7
+@142
+  cam=43.8
+  master=284.0
+  slave=46.6
+@143
+  cam=40.7
+  master=286.0
+  slave=43.4
+@144
+  cam=37.6
+  master=288.0
+  slave=40.4
+@145
+  cam=34.7
+  master=290.0
+  slave=37.3
+@146
+  cam=31.7
+  master=292.0
+  slave=34.3
+@147
+  cam=28.9
+  master=294.0
+  slave=31.5
+@148
+  cam=26.2
+  master=296.0
+  slave=28.6
+@149
+  cam=23.5
+  master=298.0
+  slave=25.9
+@150
+  cam=21.0
+  master=300.0
+  slave=23.3
+@151
+  cam=18.6
+  master=302.0
+  slave=20.7
+@152
+  cam=16.3
+  master=304.0
+  slave=18.3
+@153
+  cam=14.2
+  master=306.0
+  slave=16.1
+@154
+  cam=12.2
+  master=308.0
+  slave=14.0
+@155
+  cam=10.4
+  master=310.0
+  slave=12.0
+@156
+  cam=8.7
+  master=312.0
+  slave=10.2
+@157
+  cam=7.2
+  master=314.0
+  slave=8.5
+@158
+  cam=5.8
+  master=316.0
+  slave=7.0
+@159
+  cam=4.6
+  master=318.0
+  slave=5.6
+@160
+  cam=3.5
+  master=320.0
+  slave=4.5
+@161
+  cam=2.7
+  master=322.0
+  slave=3.5
+@162
+  cam=1.9
+  master=324.0
+  slave=2.6
+@163
+  cam=1.3
+  master=326.0
+  slave=1.8
+@164
+  cam=0.9
+  master=328.0
+  slave=1.3
+@165
+  cam=0.5
+  master=330.0
+  slave=0.8
+@166
+  cam=0.3
+  master=332.0
+  slave=0.5
+@167
+  cam=0.1
+  master=334.0
+  slave=0.2
+@168
+  cam=0.0
+  master=336.0
+  slave=0.1
+@169
+  master=338.0
+  slave=0.0
+@170
+  master=340.0
+@171
+  master=342.0
+@172
+  master=344.0
+@173
+  master=346.0
+@174
+  master=348.0
+@175
+  master=350.0
+@176
+  master=352.0
+@177
+  master=354.0
+@178
+  master=356.0
+@179
+  master=358.0
+@180
+  master=360.0
+end @181
+
+tolerance signal cam 0.1
+tolerance signal slave 2.0

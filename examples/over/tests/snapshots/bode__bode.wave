@@ -1,7 +1,8 @@
 ---
 version: 1
-source: examples/bode/tests/speed.rs:88
+source: examples/over/tests/bode.rs:82
 time-unit: tick
+over: frequency
 ---
 signal frequency real prec=2 unit=Hz
 signal gain real prec=1 unit=dB

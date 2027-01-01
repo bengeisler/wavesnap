@@ -156,7 +156,8 @@ The [servo example](examples/servo) goes through all of this, with pictures:
 - review everything in the browser
 - check in CI whether a branch has weakened a test
 
-The [Bode plot](examples/bode) shows how to write a plot of your own, if none of the included pictures fits.
+If the time isn't what matters, you can compare over something else: a press over its position, a cam over the angle of the
+master, or a controller over the frequency, as a Bode plot. The [example for this](examples/over) shows all three.
 
 The [small examples](https://docs.rs/wavesnap/latest/wavesnap/examples/) show one thing each, such as timers, a PID
 controller or SPI.
