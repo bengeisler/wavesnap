@@ -88,6 +88,7 @@ impl Table {
     ///
     /// The signals don't need a column. If something happens in the middle of a row, the bracket starts or ends there, and the
     /// time next to it is still exact. If it happens several times within one row, the bracket says how often, such as `12× 20 ms`.
+    /// If `from` never happens, a line below the table says `not found: ready to drain`.
     ///
     /// Otherwise, it works as in a [plot](crate::Plot::ruler).
     ///

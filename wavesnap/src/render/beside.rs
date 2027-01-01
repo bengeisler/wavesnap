@@ -81,16 +81,14 @@ fn stretches(w: &Recording, kind: &AnnotationKind) -> Vec<Stretch> {
     all.unwrap_or_default()
 }
 
-/// Lines about those that don't occur.
-pub(super) fn never(annotations: &[Annotation], found: &[Found]) -> Vec<String> {
-    let is_missing = |(i, a): &(usize, &Annotation)| {
-        let mut same = found.iter().filter(|f| f.label == a.label);
-        !same.any(|f| f.index == *i)
-    };
-    let missing = annotations.iter().enumerate().filter(is_missing);
-    missing
-        .map(|(_, a)| format!("{}: never", a.label))
-        .collect()
+/// The labels of those that weren't found.
+pub(super) fn without<'a>(
+    annotations: &'a [Annotation],
+    found: &[Found],
+) -> impl Iterator<Item = &'a str> {
+    let all = annotations.iter().enumerate();
+    all.filter(|(i, _)| !found.iter().any(|f| f.index == *i))
+        .map(|(_, annotation)| &*annotation.label)
 }
 
 impl Found {
@@ -584,7 +582,7 @@ mod tests {
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }
-        assert!(!text.contains("never"), "{text}");
+        assert!(!text.contains("not found"), "{text}");
     }
 
     /// The signals of a ruler don't need a column, so it can start in the middle of a row, and be there several times.
@@ -636,15 +634,16 @@ mod tests {
 
     #[test]
     fn one_that_never_happens() {
-        let (w, table) = (
+        let (w, view) = (
             axis(50, "stop"),
-            homing().ruler("fault", is("fault"), is("on")),
+            View::of(homing().ruler("fault", is("fault"), is("on"))),
         );
-        let text = terminal(&w, &View::of(table), &TermOptions::default());
-        assert!(
-            text.ends_with("fault: never\n") || text.ends_with("fault: never"),
-            "{text}"
-        );
+        let text = terminal(&w, &view, &TermOptions::default());
+        assert!(text.contains("\nnot found: fault"), "{text}");
+        // That was accepted, so a difference is about something else.
+        let new = axis(70, "stop");
+        let text = terminal_diff(&w, &new, &diff(&w, &new), &view, &TermOptions::default());
+        assert!(text.contains("homing") && !text.contains("fault"), "{text}");
     }
 
     /// The accepted recording has the ends of a bracket in rows that don't differ.

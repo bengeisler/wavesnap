@@ -478,10 +478,15 @@ impl<'a> Side<'a> {
             .collect()
     }
 
-    /// Lines about rulers that start nowhere.
-    fn without_span(&self) -> impl Iterator<Item = String> {
+    /// The labels of markers and rulers that the recording doesn't have. Else one wouldn't notice a wrong name, or that the
+    /// test doesn't get as far as one thinks.
+    fn not_found(&self, found: &[Found]) -> Option<String> {
         let nowhere = self.spans.iter().filter(|(_, ends)| ends.is_none());
-        nowhere.map(|(label, _)| format!("{label}: never"))
+        let labels = nowhere.map(|(label, _)| &**label);
+        let labels: Vec<&str> = labels
+            .chain(beside::without(&self.annotations, found))
+            .collect();
+        (!labels.is_empty()).then(|| format!("not found: {}", labels.join(", ")))
     }
 
     /// Whether every row is a message or a log entry, with nothing next to it but times.
@@ -1396,9 +1401,8 @@ impl Grid {
         if !partial.is_empty() {
             notes.push(format!("shown in part: {}", partial.join(", ")));
         }
-        notes.extend(side.without_span());
         let found = side.found();
-        notes.extend(beside::never(&side.annotations, &found));
+        notes.extend(side.not_found(&found));
         notes.extend(last_lines(view));
         let headings = headings(&columns, &[w], view.output(), |c| {
             c.heading(&[w], &names, Some(side.labels.unit()))
@@ -1454,10 +1458,6 @@ impl Grid {
         if !sides.are_named() {
             notes.extend(shown.filter_map(|id| within_tolerance(old, new, diff, id)));
         }
-        notes.extend(b.without_span());
-        // If only the accepted recording has it, the picture shows that.
-        let found = [a.found(), b.found()].concat();
-        notes.extend(beside::never(&b.annotations, &found));
         notes.extend(last_lines(view));
         let headings = headings(&columns, &[new, old], view.output(), |c| {
             c.heading(&[new, old], &names, time_unit)
@@ -3808,7 +3808,7 @@ mod tests {
         fn a_picture_names_its_gaps((w, _) in pair(), view in random()) {
             let same = grid(&w, &w, &view);
             prop_assert!(!same.lines.iter().any(Line::differs));
-            prop_assert!(same.notes.iter().all(|note| note.ends_with(": never")), "{:?}", same.notes);
+            prop_assert_eq!(&same.notes, &Vec::<String>::new());
             prop_assert!(!same.beside.iter().any(Beside::differs));
             let grid = Grid::of_recording(&w, &view);
             for decl in w.signals() {

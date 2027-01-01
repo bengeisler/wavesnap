@@ -155,7 +155,7 @@ impl SequenceDiagram {
     /// ```
     ///
     /// If the recording ends before `to` is sent, the bracket stays open and says `at least 20 ms`. If `from` is sent again
-    /// before `to`, the time starts there.
+    /// before `to`, the time starts there. If it is never sent, a line below the diagram says `not found: response`.
     ///
     /// In an overview of [very many messages](Self#very-many-messages), you only see the ruler if both messages are in one of the
     /// diagrams.

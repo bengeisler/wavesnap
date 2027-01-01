@@ -2043,11 +2043,11 @@ mod tests {
                 .map(|l| l.rsplit('│').next().unwrap().trim().to_owned())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(text(&late), ["enable  50 → 90 ms", "stop: never"]);
-        assert_eq!(
-            text(&never),
-            ["enable  50 → at least 210 ms", "stop: never"]
-        );
+        assert_eq!(text(&late), ["enable  50 → 90 ms"]);
+        assert_eq!(text(&never), ["enable  50 → at least 210 ms"]);
+        // One that starts nowhere is named until it is accepted.
+        let alone = crate::render::terminal(&old, &view, &opts);
+        assert!(alone.contains("not found: stop"), "{alone}");
 
         let svg =
             |new: &Recording| crate::render::document_diff(&old, new, &diff(&old, new), &view).text;
