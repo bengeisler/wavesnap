@@ -274,6 +274,9 @@ its values at the start and at the end. All curves of a signal have the same sca
 whoever accepts it accepts all of the recording. The times at which a signal differs say nothing if one can't see it. And if one message comes later, all
 others after it do as well. So on the web page, one can open the curves and a sequence diagram instead.
 
+**Log entries are where they belong.** In a plot, each has a line at its time, in a sequence diagram a row, and in a table it is in
+the row in which it was logged. So an entry is next to what it is about. If its row comes later as a whole, it isn't marked.
+
 **Diagrams and tables only show what is near a difference.** A test can send thousands of messages, and nobody would find the one
 that is wrong. So two rows stay before and after each difference, and a gray band stands for the others, as in `git diff`. It says
 how many there are. This isn't done for one or two rows, as it would save nothing. A recording that one accepts, or two recordings

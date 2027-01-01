@@ -58,6 +58,8 @@ pub(super) struct Visible<'a> {
     pub(super) messages: HashSet<usize>,
     /// Those that aren't in the picture. They are in the common line as well: after one that comes later, all others do too.
     pub(super) messages_elsewhere: HashSet<usize>,
+    /// Whether there are log entries that aren't in the picture.
+    pub(super) has_log_elsewhere: bool,
     /// The end of the recording.
     pub(super) end: bool,
 }
@@ -156,6 +158,9 @@ fn elsewhere(old: &Recording, new: &Recording, diff: &Diff, visible: &Visible) -
         [] => {}
         [one, other] => names.push(format!("messages between {one} and {other}")),
         _ => names.push("messages".to_owned()),
+    }
+    if visible.has_log_elsewhere {
+        names.push("log".to_owned());
     }
     (!names.is_empty()).then(|| format!("{ELSEWHERE}{}", names.join(", ")))
 }

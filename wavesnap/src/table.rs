@@ -37,6 +37,8 @@ use crate::view::check_names;
 /// Instead, its cell has the value at the start of the row, a small curve, and the value at its end. Only if all signals have
 /// a tolerance, each change starts a row.
 ///
+/// If the recording has a [log](crate::Recorder::log), the last column shows its entries, each in the row in which it was logged.
+///
 /// If you need other rows or columns, write your own [`Representation`].
 ///
 /// The test panics if the table names a signal that isn't recorded.
@@ -51,6 +53,28 @@ impl Table {
     pub fn of<S: AsRef<str>>(signals: impl IntoIterator<Item = S>) -> Self {
         Self {
             signals: signals.into_iter().map(|s| s.as_ref().into()).collect(),
+        }
+    }
+}
+
+/// Only the log, with a row for each entry.
+#[derive(Debug)]
+pub(crate) struct LogTable;
+
+impl Representation for LogTable {
+    fn sections(&self, recording: &Recording) -> Vec<Cut> {
+        let entries = recording.log().iter();
+        let mut cuts: Vec<Cut> = entries.map(|e| Cut::new(e.tick, e.text.clone())).collect();
+        cuts.dedup_by_key(|cut| cut.tick());
+        cuts
+    }
+
+    fn draw(&self, section: &Section, row: &mut Row) {
+        // Not before the first one.
+        if section.log().next().is_some() {
+            row.start();
+            row.after();
+            row.log_entries();
         }
     }
 }
@@ -75,6 +99,9 @@ impl Representation for Table {
         row.duration();
         for signal in section.recording().expand(&self.signals) {
             row.value(&signal);
+        }
+        if !section.recording().log().is_empty() {
+            row.log_entries();
         }
     }
 

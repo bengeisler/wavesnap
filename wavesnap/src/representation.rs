@@ -124,6 +124,10 @@ impl Cut {
             key: key.into(),
         }
     }
+
+    pub(crate) fn tick(&self) -> Tick {
+        self.tick
+    }
 }
 
 impl Recording {
@@ -411,6 +415,12 @@ impl Row {
         self.blocks.push(Block::Log(entry));
     }
 
+    /// A column `log` with all log entries during the row. It is only for tables; a sequence diagram has a line for each
+    /// [`log`](Self::log) entry.
+    pub fn log_entries(&mut self) {
+        self.blocks.push(Block::LogEntries);
+    }
+
     /// The order of the participants in a sequence diagram, from left to right. Those that you don't name come last.
     pub fn participants<S: AsRef<str>>(&mut self, names: impl IntoIterator<Item = S>) {
         let names = names.into_iter().map(|n| n.as_ref().into()).collect();
@@ -510,6 +520,7 @@ pub(crate) enum Block {
     Annotation(Annotation),
     Arrow(usize),
     Log(usize),
+    LogEntries,
     Explanation(usize, Box<str>),
     /// From one message to another one, or to the end. `None`: there is no such message.
     Span(Box<str>, Option<(usize, Option<usize>)>),
@@ -536,6 +547,7 @@ impl Block {
             Block::Last(_) => ("last", Place::Cell),
             Block::Bar { .. } => ("bar", Place::Cell),
             Block::Note { .. } => ("note", Place::Cell),
+            Block::LogEntries => ("log_entries", Place::Cell),
             Block::Curve(_) => ("curve", Place::Curves),
             Block::Annotation(a) => match a.kind {
                 AnnotationKind::Marker(_) => ("marker", Place::Curves),
@@ -628,6 +640,7 @@ pub(crate) fn check(
             | Block::After
             | Block::Duration
             | Block::Note { .. }
+            | Block::LogEntries
             | Block::Participants(_) => {}
             Block::Arrow(i) | Block::Explanation(i, _) if *i < recording.messages().len() => {}
             Block::Arrow(i) | Block::Explanation(i, _) => {

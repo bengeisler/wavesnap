@@ -753,11 +753,6 @@ pub(super) fn svg(grid: &Grid) -> String {
     }
     y = rows(&mut body, grid, &places, y + 22.0, width);
     y += 4.0;
-    for entry in &grid.log {
-        text(&mut body, MARGIN, y + FONT + 6.0, "muted", "log");
-        let at = [MARGIN + 5.0 * CHAR, y];
-        y = entry.svg(&mut body, &grid.labels, &grid.sides, at, width);
-    }
     for note in &grid.notes {
         y = wrapped(&mut body, MARGIN, y, width, 4.0, note);
     }
@@ -1211,7 +1206,8 @@ fn colors(body: &mut String, y: f64, something_fails: bool, sides: &Sides) {
 fn width_of(cell: &Shown) -> usize {
     let chars = |s: &str| s.chars().count();
     match cell {
-        Shown::Nothing => 0,
+        // The log has rows of its own here.
+        Shown::Nothing | Shown::Log(_) => 0,
         Shown::Way { .. } => way::CHARS,
         Shown::Same(cell) => chars(&cell.text),
         Shown::Differs {
@@ -1462,7 +1458,7 @@ fn row(
     for (cell, x) in line.cells.iter().zip(columns) {
         let x = x_of(*x);
         match cell {
-            Shown::Nothing => {}
+            Shown::Nothing | Shown::Log(_) => {}
             Shown::Way { old, new, .. } => {
                 let class = match (all, old) {
                     (Some("gone"), _) => "gone-line",
@@ -2406,9 +2402,9 @@ mod tests {
                 prop_assert!(shown || grid.notes.iter().any(is_named));
             }
             // Every entry has a row, and what differs is marked.
-            prop_assert!(grid.log.is_empty() || !marked);
-            prop_assert!(d.log.is_empty() || marked || !grid.log.is_empty());
-            let silent = !marked && grid.notes.is_empty() && grid.log.is_empty();
+            prop_assert!(!grid.has_log_elsewhere || !marked);
+            prop_assert!(d.log.is_empty() || marked || grid.has_log_elsewhere);
+            let silent = !marked && grid.notes.is_empty();
             prop_assert_eq!(d.is_empty(), silent);
             let _ = grid.svg();
             let _ = grid.terminal(&TermOptions::default().width(30));

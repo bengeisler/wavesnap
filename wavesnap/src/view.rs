@@ -9,7 +9,7 @@ use crate::recording::Recording;
 use crate::representation::{
     self, Laid, Output, Representation, Row, Section, kind, number, selects,
 };
-use crate::review::Replay;
+use crate::review::{Replay, with_tolerances_of};
 use crate::signal::{Kind, SignalDecl};
 use crate::value::quantize;
 
@@ -301,6 +301,19 @@ impl View {
             Some(replay) => replay.rows(recording),
             None => representation::lay_out(&*self.representation, recording),
         }
+    }
+
+    /// The same for an accepted recording that is compared with `new`. Which signals have a tolerance decides where a table has
+    /// rows and which of them belong together. So both need the same ones: those of the test, as its file can have others.
+    pub(crate) fn lay_out_accepted(&self, recording: &Recording, new: &Recording) -> Vec<Laid> {
+        let has_same = recording.signals().iter().all(|decl| {
+            let other = new.lookup(decl.path.as_str());
+            other.is_none_or(|id| new.decl(id).tolerance == decl.tolerance)
+        });
+        if has_same || self.replay.is_some() {
+            return self.lay_out(recording);
+        }
+        self.lay_out(&with_tolerances_of(recording, new))
     }
 
     /// Checks that everything the view names is in `recording` and fits. A view that doesn't is a

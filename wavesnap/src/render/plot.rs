@@ -1975,7 +1975,7 @@ pub(super) fn event_lines(w: &Recording, labels: &TimeLabels) -> Vec<String> {
 }
 
 /// The same without log entries.
-fn message_lines(w: &Recording, labels: &TimeLabels) -> Vec<String> {
+pub(super) fn message_lines(w: &Recording, labels: &TimeLabels) -> Vec<String> {
     lines_of(w, labels, false)
 }
 

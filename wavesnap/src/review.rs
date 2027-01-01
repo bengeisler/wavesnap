@@ -136,7 +136,11 @@ pub fn write(view: &View, old: Option<&Recording>, new: &Recording) -> String {
     });
     for recording in old.into_iter().chain([new]) {
         out.line(&["recording", &hash(recording).to_string()]);
-        for row in view.lay_out(recording) {
+        let rows = match old {
+            Some(old) if std::ptr::eq(old, recording) => view.lay_out_accepted(old, new),
+            _ => view.lay_out(recording),
+        };
+        for row in rows {
             let (from, to) = (row.ticks.start.0.to_string(), row.ticks.end.0.to_string());
             out.line(&["section", &from, &to, &row.key]);
             for block in &row.blocks {
@@ -261,6 +265,7 @@ impl Lines {
             Block::After => self.line(&["after"]),
             Block::Arrow(i) => self.line(&["arrow", &i.to_string()]),
             Block::Log(i) => self.line(&["log", &i.to_string()]),
+            Block::LogEntries => self.line(&["log_entries"]),
             Block::Explanation(i, text) => self.line(&["explain", &i.to_string(), text]),
             Block::Span(label, ends) => {
                 let (from, to) = ends.map_or((None, None), |(from, to)| (Some(from), to));
@@ -432,6 +437,7 @@ fn block(fields: &[&str]) -> Option<Block> {
         ["after"] => Block::After,
         ["arrow", i] => Block::Arrow(i.parse().ok()?),
         ["log", i] => Block::Log(i.parse().ok()?),
+        ["log_entries"] => Block::LogEntries,
         ["span", label, "", ""] => Block::Span(label.into(), None),
         ["span", label, from, to] => {
             let to = match to {

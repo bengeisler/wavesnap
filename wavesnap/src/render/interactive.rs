@@ -24,6 +24,7 @@ use crate::diff::Diff;
 use crate::recording::Recording;
 use crate::recording::over::align;
 use crate::signal::Kind as SignalKind;
+use crate::table::LogTable;
 use crate::time::Tick;
 use crate::value::Value;
 use crate::view::{Plot, Radix, Scale, View};
@@ -39,10 +40,9 @@ pub(super) fn recording(w: &Recording, view: &View) -> String {
 }
 
 pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> String {
-    let elsewhere =
-        |paths: Vec<&str>, has_messages| elsewhere((old, new, diff), view, &paths, has_messages);
+    let elsewhere = |paths: Vec<&str>, others| elsewhere((old, new, diff), view, &paths, others);
     if let Some(traffic) = Traffic::of(Some((old, diff)), new, view) {
-        let hidden = elsewhere(not_in_picture(new, diff, &HashSet::new()), false);
+        let hidden = elsewhere(not_in_picture(new, diff, &HashSet::new()), [false; 2]);
         return curves(&traffic.picture(true), view, hidden);
     }
     match Kind::of(view, &[old, new]) {
@@ -50,27 +50,27 @@ pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -
             let (old, new) = align(old, new);
             let differences = Differences::of(&old, &new, view);
             let picture = Picture::of_diff(&old, &new, diff, view, true);
-            let hidden = elsewhere(picture.elsewhere(), !diff.messages.is_empty());
+            let hidden = elsewhere(picture.elsewhere(), [!diff.messages.is_empty(), false]);
             curves(&picture.with_differences(&differences, diff), view, hidden)
         }
         kind => {
             let all = Grid::of_diff(old.original(), new.original(), diff, view);
             let hidden = {
                 let paths = all.elsewhere.iter().map(String::as_str).collect();
-                elsewhere(paths, all.has_messages_elsewhere)
+                elsewhere(paths, [all.has_messages_elsewhere, all.has_log_elsewhere])
             };
             grid(&all, kind, view, hidden)
         }
     }
 }
 
-/// Pictures of what differs, but isn't in the picture itself: the curves of signals, and a diagram of the messages. The page
-/// shows them if one asks for it.
+/// Pictures of what differs, but isn't in the picture itself: the curves of signals, a diagram of the messages, and a table of
+/// the log. The page shows them if one asks for it.
 fn elsewhere(
     (old, new, diff): (&Recording, &Recording, &Diff),
     view: &View,
     paths: &[&str],
-    has_messages: bool,
+    [has_messages, has_log]: [bool; 2],
 ) -> Option<String> {
     let signals = (!paths.is_empty()).then(|| {
         let view = view.only(Plot::of(paths));
@@ -90,7 +90,13 @@ fn elsewhere(
         diff.log.clear();
         self::diff(&old, &new, &diff, &view.only(SequenceDiagram::all()))
     });
-    let pictures: Vec<String> = signals.into_iter().chain(messages).collect();
+    let log = has_log.then(|| {
+        let mut diff = diff.clone();
+        diff.signals.clear();
+        diff.messages.clear();
+        self::diff(old, new, &diff, &view.only(LogTable))
+    });
+    let pictures: Vec<String> = signals.into_iter().chain(messages).chain(log).collect();
     (!pictures.is_empty()).then(|| list(pictures))
 }
 
@@ -243,19 +249,20 @@ fn head(
 }
 
 fn grid(grid: &Grid, kind: Kind, view: &View, elsewhere: Option<String>) -> String {
-    let log = grid.log.iter().map(|entry| {
-        let plain = super::TermOptions::default();
-        format!("log  {}", entry.terminal(&grid.labels, &plain))
-    });
-    let notes: Vec<String> = log.chain(grid.notes.iter().cloned()).collect();
     let (name, content) = match kind {
         Kind::Text => ("table", table(grid)),
         _ => ("diagram", diagram(grid)),
     };
-    head(grid.title.as_deref(), &grid.short, view, &notes, elsewhere)
-        .with("kind", string(name))
-        .with("content", content)
-        .end()
+    head(
+        grid.title.as_deref(),
+        &grid.short,
+        view,
+        &grid.notes,
+        elsewhere,
+    )
+    .with("kind", string(name))
+    .with("content", content)
+    .end()
 }
 
 /// What the picture leaves out, which the page can show in steps: from one row to another.
@@ -793,11 +800,14 @@ mod tests {
         assert_eq!(json["kind"], "table");
         let table = &json["content"];
         let headings = table["headings"].as_str().unwrap();
-        assert!(headings.ends_with("<th>on</th></tr>\n"), "{headings}");
+        assert!(
+            headings.ends_with("<th>on</th><th>log</th></tr>\n"),
+            "{headings}"
+        );
         assert_eq!(table["folds"], json!([]));
         assert!(table["rows"][0].as_str().unwrap().starts_with("<tr>"));
         // What the table leaves out has curves of its own.
-        assert_eq!(json["notes"], json!(["log  20 → 40 ms  filling"]));
+        assert_eq!(json["notes"], json!([]));
         let elsewhere = &json["elsewhere"];
         assert_eq!(
             elsewhere["text"],

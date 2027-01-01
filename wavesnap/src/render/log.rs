@@ -7,7 +7,7 @@ use super::diagram::{Pair as PairOf, pair, wash};
 use super::plot::{TimeLabels, one_line};
 use super::sides::Sides;
 use super::svg::{CHAR, FONT, MARGIN, n, text, wrap};
-use super::table::{Mark, html_text};
+use super::table::Mark;
 use crate::align::Pair;
 use crate::diff::{Diff, LogDiff, log_pairs};
 use crate::recording::{LogEntry, Recording};
@@ -29,18 +29,6 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    /// One that differs.
-    pub(super) fn of_diff(old: &Recording, new: &Recording, diff: &LogDiff) -> Self {
-        match *diff {
-            LogDiff::Missing(i) => Self::of(Some(&old.log()[i]), None),
-            LogDiff::Extra(j) => Self::of(None, Some(&new.log()[j])),
-            LogDiff::Moved {
-                expected: i,
-                actual: j,
-            } => Self::of(Some(&old.log()[i]), Some(&new.log()[j])),
-        }
-    }
-
     fn of(old: Option<&LogEntry>, new: Option<&LogEntry>) -> Self {
         Entry {
             old: old.map(|e| e.tick),
@@ -96,22 +84,6 @@ impl Entry {
                 format!("{old}{between}{time}  {text}")
             }
         }
-    }
-
-    /// A paragraph.
-    pub(super) fn html(&self, labels: &TimeLabels, sides: &Sides) -> String {
-        let (old, time) = self.times(labels);
-        let sign = html_text(&sides.before(self.mark()));
-        let text = html_text(&self.text);
-        let content = match (self.mark(), old) {
-            (Mark::Gone, _) => format!("<span class=\"gone\">{sign}{time}  {text}</span>"),
-            (Mark::New, _) => format!("<span class=\"fresh\">{sign}{time}  {text}</span>"),
-            (Mark::Same, None) => format!("{time}  {text}"),
-            (Mark::Same, Some(old)) => {
-                format!("<span class=\"fails\"><del>{old}</del> <ins>{time}</ins></span>  {text}")
-            }
-        };
-        format!("<p class=\"log\">log  {content}</p>\n")
     }
 
     /// Lines from `x` on below `y`, in an image `width` wide. Returns the y of the last one.
@@ -293,44 +265,151 @@ mod tests {
         );
     }
 
+    /// A machine fills three bottles. If the second one is `bad`, it takes longer, and so the third one comes later.
+    fn bottles(bad: bool, late: u64) -> Recording {
+        let mut rec = Recorder::new(Timebase::cycles(std::time::Duration::from_millis(10)));
+        let step = rec.text("step");
+        let mut t = 0;
+        for bottle in 1..=3 {
+            let is_bad = bad && bottle == 2;
+            rec.tick(t);
+            rec.set(step, "fill");
+            rec.tick(t + 30);
+            rec.set(step, "check");
+            rec.tick(t + 34 + late);
+            if is_bad {
+                rec.log("too light");
+                rec.log("removed");
+            } else {
+                rec.log(&format!("bottle {bottle} filled"));
+            }
+            t += if is_bad { 60 } else { 40 };
+        }
+        rec.tick(t);
+        rec.finish()
+    }
+
     #[test]
-    fn a_table_lists_what_differs() {
-        let (old, new) = changed();
-        let d = diff(&old, &new);
-        let view = View::of(Table::of(["on"]));
-        let listed = |opts: &TermOptions| -> Vec<String> {
-            let text = terminal_diff(&old, &new, &d, &view, opts);
-            let log = text.lines().filter(|l| l.starts_with("log"));
-            log.map(str::to_owned).collect()
-        };
+    fn a_table_has_a_column() {
+        let view = View::of(Table::of(["step"]));
         let opts = TermOptions::default();
-        assert_eq!(
-            listed(&opts),
-            [
-                "log  1500 → 1700 ms  alarm",
-                "log  - 2500 ms  ack",
-                "log  + 2800 ms  stop"
-            ]
+        let (old, new) = (bottles(false, 0), bottles(true, 0));
+        let markdown = document(&old, &view).text;
+        assert!(
+            markdown.contains("| 300 | 100 | check | bottle 1 filled |"),
+            "{markdown}"
         );
+        assert!(!markdown.contains("\n340 ms"), "only once: {markdown}");
+        let d = diff(&old, &new);
         assert_eq!(
-            listed(&opts.clone().ascii(true))[0],
-            "log  1500 -> 1700 ms  alarm"
-        );
-        assert_eq!(
-            listed(&opts.color(true))[..2],
+            lines(&terminal_diff(&old, &new, &d, &view, &opts)),
             [
-                "log  \x1b[31m1500\x1b[0m → \x1b[32m1700 ms\x1b[0m  alarm",
-                "log  \x1b[31m- 2500 ms  ack\x1b[0m"
-            ]
+                "     @ [ms]   for [ms]  step   log",
+                "          0        300  fill",
+                "        300        100  check  bottle 1 filled",
+                "        400        300  fill",
+                "        700  100 → 300  check  - bottle 2 filled",
+                "                               + too light",
+                "                               + removed",
+                "       1000        300  fill",
+                "       1300        110  check  bottle 3 filled",
+                "1210 → 1410          ■",
+            ],
+            "the last one is later only because its row is"
         );
         let html = document_diff(&old, &new, &d, &view).text;
-        for line in [
-            "<p class=\"log\">log  <span class=\"fails\"><del>1500</del> <ins>1700 ms</ins></span>  alarm</p>",
-            "<p class=\"log\">log  <span class=\"gone\">- 2500 ms  ack</span></p>",
-            "<p class=\"log\">log  <span class=\"fresh\">+ 2800 ms  stop</span></p>",
-        ] {
-            assert!(html.contains(line), "{html}");
+        let cell = "<td class=\"log\"><div class=\"gone\">- bottle 2 filled</div><div class=\"fresh\">+ too light</div>";
+        assert!(html.contains(cell), "{html}");
+
+        let late = bottles(false, 2);
+        let text = terminal_diff(&old, &late, &diff(&old, &late), &view, &opts);
+        assert!(
+            text.contains("check  after 40 → 60 ms: bottle 1 filled\n"),
+            "{text}"
+        );
+    }
+
+    /// One of two entries with the same text is missing, and not any of them.
+    #[test]
+    fn the_same_text_twice() {
+        let (old, new) = (
+            record(&[(3, "retry"), (8, "retry")]),
+            record(&[(8, "retry")]),
+        );
+        let view = View::of(Table::of(["on"]));
+        for (a, b, sign) in [(&old, &new, "- retry"), (&new, &old, "+ retry")] {
+            let text = terminal_diff(a, b, &diff(a, b), &view, &TermOptions::default());
+            assert_eq!(text.matches(sign).count(), 1, "{text}");
+            assert!(
+                text.matches("retry").count() == 2 && !text.contains("after"),
+                "{text}"
+            );
         }
+    }
+
+    #[test]
+    fn very_many_in_one_row() {
+        let entries: Vec<String> = (0..12).map(|i| format!("entry {i}")).collect();
+        let record = |last: &str| {
+            let mut entries: Vec<(u64, &str)> =
+                (0..).zip(entries.iter().map(String::as_str)).collect();
+            entries.push((20, last));
+            record(&entries)
+        };
+        let (old, new) = (record("done"), record("failed"));
+        let view = View::of(Table::of(["on"]));
+        let text = terminal_diff(
+            &old,
+            &new,
+            &diff(&old, &new),
+            &view,
+            &TermOptions::default(),
+        );
+        let log: Vec<&str> = text
+            .lines()
+            .skip(1)
+            .filter_map(|l| l.rsplit("  ").next())
+            .collect();
+        assert_eq!(
+            log[3..8],
+            ["entry 3", "entry 4", "- done", "+ failed", "7 more"],
+            "{text}"
+        );
+    }
+
+    /// If a table of one's own has no column for it, the log is named, and the page shows it.
+    #[test]
+    fn a_table_without_the_column() {
+        #[derive(Debug)]
+        struct Steps;
+        impl crate::representation::Representation for Steps {
+            fn sections(&self, recording: &Recording) -> Vec<crate::representation::Cut> {
+                recording.cuts_at_changes(["step"])
+            }
+            fn draw(
+                &self,
+                _: &crate::representation::Section,
+                row: &mut crate::representation::Row,
+            ) {
+                row.value("step");
+                row.duration();
+            }
+        }
+        let (old, new, view) = (bottles(false, 0), bottles(true, 0), View::of(Steps));
+        let text = terminal_diff(
+            &old,
+            &new,
+            &diff(&old, &new),
+            &view,
+            &TermOptions::default(),
+        );
+        assert!(
+            text.contains("\nalso differs, not in this picture: log\n"),
+            "{text}"
+        );
+        let page = crate::render::interactive(Some(&old), &new, &view);
+        let (_, elsewhere) = page.split_once("\"elsewhere\":{").unwrap();
+        assert!(elsewhere.contains("bottle 2 filled"), "{elsewhere}");
     }
 
     /// In a sequence diagram, the order counts.
@@ -445,27 +524,12 @@ mod tests {
                 "- 2500    ┄┄ alarm 2 ┄┄",
                 "+ 2500    ┄┄ alarm 3 ┄┄",
                 "  3000",
-                "log  1500 → 1600 ms  start",
+                "also differs, not in this picture: log",
             ]
         );
         let svg = document_diff(&old, &new, &d, &view).text;
-        assert!(svg.contains(">1500</text>"), "{svg}");
-        // `log`, then the entry below what is above it.
-        let place = |content: &str| {
-            let (before, _) = svg.split_once(&format!(">{content}</text>")).unwrap();
-            let (_, x) = before.rsplit_once(" x=\"").unwrap();
-            let (x, y) = x.split_once("\" y=\"").unwrap();
-            [x, y].map(|n| {
-                n.split_once('"')
-                    .map_or(n, |(n, _)| n)
-                    .parse::<f64>()
-                    .unwrap()
-            })
-        };
-        let ([label_x, label_y], [x, y]) = (place("log"), place("1500"));
-        assert!((label_y - y).abs() < 0.1 && (x - label_x - 5.0 * CHAR).abs() < 0.1);
         assert!(
-            (label_x - MARGIN).abs() < 0.1 && y > place("3000")[1] + FONT,
+            svg.contains(">also differs, not in this picture: log</text>"),
             "{svg}"
         );
     }
