@@ -66,7 +66,7 @@ depends on its input.
 | `diff` | compares two recordings |
 | `align` | finds out which rows of two tables, or which messages, belong together |
 | `representation` | the interface for your own representations |
-| `view`, `table`, `sequence` | `View`, and the representations `Plot`, `Table` and `SequenceDiagram` |
+| `view`, `xy`, `table`, `sequence` | `View`, and the representations `Plot`, `XyPlot`, `Table` and `SequenceDiagram` |
 | `annotation` | finds the places for markers and rulers |
 | `render` | draws everything, see [Pictures](#pictures) |
 | `runtime` | `assert_snapshot` and its files |
@@ -176,7 +176,7 @@ new.
 
 ## Representations
 
-`Plot`, `Table` and `SequenceDiagram` use the same interface as a representation that you write yourself. It answers two questions:
+`Plot`, `XyPlot`, `Table` and `SequenceDiagram` use the same interface as a representation that you write yourself. It answers two questions:
 where does a new row start, and what does the row show?
 
 A representation only names the signals and messages. wavesnap reads the values and writes them, marks what has changed, and
@@ -200,7 +200,7 @@ show what it lacks.
 The terminal, the images and the web page all show the same. They get it from one place, called `Picture`, which
 says what there is to draw. `term` and `svg` draw it, and `interactive` hands it to the web page as data. `layout` decides
 about the time axis, `markers` about rulers, `traffic` about very many messages, and `table` and `diagram` about everything with
-rows. `beside` is about the rulers and markers next to a table.
+rows. `beside` is about the rulers and markers next to a table, and `path` about XY plots.
 
 **States are boxes with their names.** A curve would suggest that one state is higher than another. A name is never
 cut off without saying so: if there isn't enough room, it is next to its box. If there are too many short states, they are
@@ -208,6 +208,14 @@ drawn a second time below, but larger.
 
 **A reference is drawn in the plot of another signal**, for example a setpoint. It is thin, and the signal itself is thicker,
 so you always know which one the plot is about.
+
+**An XY plot only changes the picture, not what is compared.** What two recordings have in common, the time or another signal,
+puts their points in order. Usually, this is also the x-axis, but on the path of a gantry, you don't see it.
+
+**So a path can hide a difference:** it looks the same if the gantry only stops for too long. wavesnap therefore compares how far
+two points are apart at the same time with how far the two paths are apart. If the path doesn't show at least half of it
+wherever the test fails, the curves over time are below it. We also tried dots at equal times. But if the delay is a multiple of
+their distance, they are in the same places again.
 
 **Markers and rulers belong to an event, not to a time.** So they are always in the right place, even if the recording changes.
 A ruler has its time in it. In a table, its bracket covers the rows that it measures. Plots once had a summary for all
@@ -369,8 +377,7 @@ different.
 
 ## Ideas
 
-- XY plots, such as the path of a gantry, or the torque of a motor over its speed in all four quadrants. They don't show when
-  something happened, so if only the time differs, x and y have to be drawn over time as well.
+- Markers on an XY plot
 - An x-axis to scale, if points aren't equally far apart
 - When accepting everything at once, say how many of the recordings nobody has looked at
 - An extension for VS Code

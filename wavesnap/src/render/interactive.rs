@@ -14,7 +14,9 @@ use super::diagram;
 use super::difference::Differences;
 use super::log::Entry;
 use super::markers::{Marker, Tone};
+use super::path::Path;
 use super::plot::{Band, Category, Picture, Side, Track, YAxis};
+use super::sides::Sides;
 use super::summary::{ELSEWHERE, Visible, not_in_picture};
 use super::table::{Grid, Mark};
 use super::traffic::{Extras, Traffic};
@@ -328,12 +330,14 @@ fn curves(picture: &Picture, view: &View, elsewhere: Option<String>) -> String {
         None => [None, None],
     };
     // Without a changed signal, both may still end at different times.
-    let ends = (picture.tracks.iter().map(sides)).find(|ends| ends[0].is_some());
+    let along = picture.paths.iter().flat_map(Path::along);
+    let all = picture.tracks.iter().chain(along.map(|(track, _)| track));
+    let ends = all.map(sides).find(|ends| ends[0].is_some());
     let ends = ends.unwrap_or([None, Some(picture.full.end)]);
     let signals = picture.tracks.iter().flat_map(Track::signals);
     let signals: Vec<&str> = signals.map(|t| t.path.as_str()).collect();
     let visible = Visible {
-        signals: signals.into_iter().collect(),
+        signals: signals.into_iter().chain(picture.told(0.0)).collect(),
         ..Visible::default()
     };
     let (tick, digits) = labels.of_a_tick();
@@ -371,6 +375,10 @@ fn curves(picture: &Picture, view: &View, elsewhere: Option<String>) -> String {
     )
     .with("full", picture.full.end.0.to_string())
     .with("tracks", list(picture.tracks.iter().map(track)))
+    .with(
+        "paths",
+        list(picture.paths.iter().map(|p| path(p, &picture.sides))),
+    )
     .with("log", list(picture.placed_log().iter().flat_map(entry)))
     .with(
         "markers",
@@ -390,6 +398,21 @@ fn curves(picture: &Picture, view: &View, elsewhere: Option<String>) -> String {
         })),
     )
     .end()
+}
+
+/// An image, and what the page needs to find a place in it.
+fn path(path: &Path, sides: &Sides) -> String {
+    let axis = |(signal, ends): (&Track, [f64; 2])| {
+        Object::new()
+            .with("track", track(signal))
+            .with("ends", numbers(ends.map(Some)))
+            .end()
+    };
+    Object::new()
+        .with("image", string(&path.image(sides)))
+        .with("place", numbers(path.place().map(Some)))
+        .with("axes", list(path.along().map(axis)))
+        .end()
 }
 
 /// The values along the x-axis, and sets of ticks that can label it.

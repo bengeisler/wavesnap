@@ -239,6 +239,11 @@ class Recording {
     this.log = data.log.map(([tick, text, sign]) => ({ tick, text, sign })).sort((a, b) => a.tick - b.tick);
   }
 
+  /** Shows the same time in all other pictures, or none. */
+  point(tick, from) {
+    for (const picture of this.pictures ?? []) if (picture !== from) picture.show(tick);
+  }
+
   /** What a row or a plot with this sign is called. */
   name(sign) {
     return (this.names ?? ["accepted", "new"])["-+".indexOf(sign)];
@@ -354,6 +359,101 @@ function extent(sides, from, to) {
     }
   }
   return low > high ? [0, 0] : [low, high];
+}
+
+/** One signal over another: an image, and under the mouse the time, which the image can't show. */
+class Path {
+  constructor({ image, place, axes }, recording, ends) {
+    Object.assign(this, { image, place, recording });
+    const axis = ({ track, ends: [low, high] }) => ({ low, high, track: new Track(track, ends, recording.names) });
+    this.axes = axes.map(axis);
+    this.courses = this.axes[1].track.both && this.axes[0].track.both ? ["new"] : ["new", "old"];
+    this.holders = [];
+  }
+
+  /** An element with the image. There can be several, such as both sides of Split. */
+  makePicture() {
+    const holder = element("div", "path");
+    holder.innerHTML = this.image;
+    holder.classList.toggle("is-new", this.recording.isNew);
+    const svg = $("svg", holder);
+    const now = document.createElementNS(SVG, "g");
+    svg.append(now);
+    const values = element("div", "values");
+    holder.append(values);
+    svg.addEventListener("pointermove", (event) => {
+      const { left, top, width } = svg.getBoundingClientRect();
+      const scale = svg.viewBox.baseVal.width / width;
+      this.show(this.nearest((event.clientX - left) * scale, (event.clientY - top) * scale));
+      this.recording.point(this.tick, this);
+    });
+    svg.addEventListener("pointerleave", () => {
+      this.show(null);
+      this.recording.point(null, this);
+    });
+    this.holders.push({ now, values });
+    return holder;
+  }
+
+  side(axis, name) {
+    const { track } = this.axes[axis];
+    return track.both ?? track[name];
+  }
+
+  /** Where the accepted or the new one is at `tick`. */
+  at(tick, name) {
+    const [left, top, width, height] = this.place;
+    const [x, y] = [0, 1].map((axis) => {
+      const side = this.side(axis, name);
+      const position = side && tick < side.end ? side.at(tick) : null;
+      const { low, high } = this.axes[axis];
+      return position === null ? null : high > low ? (position + side.origin - low) / (high - low) : 0.5;
+    });
+    return x === null || y === null ? null : [left + x * width, top + (1 - y) * height];
+  }
+
+  /** The time at which one of them is closest to this place, unless it is far away. */
+  nearest(x, y) {
+    this.points ??= this.courses.flatMap((name) => {
+      const ticks = [0, 1].flatMap((axis) => [...(this.side(axis, name)?.t ?? [])]);
+      const all = [...new Set(ticks)].sort((a, b) => a - b);
+      return all.map((tick) => [tick, this.at(tick, name)]).filter(([, place]) => place);
+    });
+    let [best, least] = [null, 30 ** 2];
+    for (const [tick, [px, py]] of this.points) {
+      const distance = (px - x) ** 2 + (py - y) ** 2;
+      if (distance < least) [best, least] = [tick, distance];
+    }
+    return best;
+  }
+
+  /** Marks where both are at `tick`, with their values. */
+  show(tick) {
+    this.tick = tick;
+    const out = [];
+    const lines = [];
+    if (tick !== null) {
+      const [now, old] = ["new", "old"].map((name) => (this.courses.includes(name) ? this.at(tick, name) : null));
+      const isSame = !old || (now && now[0] === old[0] && now[1] === old[1]);
+      const dot = ([x, y], name) => `<circle class="point ${name}" cx="${x}" cy="${y}" r="4"/>`;
+      if (!isSame && now) out.push(`<path class="between" d="M${old} ${now}"/>`);
+      if (!isSame) out.push(dot(old, "gone"));
+      if (now) out.push(dot(now, isSame ? "" : "fresh"));
+      const { recording } = this;
+      lines.push(element("div", "", `${recording.time(tick)} ${recording.axis ? "" : recording.unit}`));
+      for (const { track } of this.axes) {
+        const line = element("div", "", `${track.name} `);
+        const [b, a] = ["new", "old"].map((name) => (track.both ?? track[name])?.text(tick) ?? "");
+        if (a && a !== b) line.append(element("span", "gone", a), " ");
+        line.append(element("span", a && a !== b ? "fresh" : "", b));
+        lines.push(line);
+      }
+    }
+    for (const { now, values } of this.holders) {
+      now.innerHTML = out.join("");
+      values.replaceChildren(...lines.map((line) => line.cloneNode(true)));
+    }
+  }
 }
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -1163,6 +1263,12 @@ class Plot {
     this.svg.querySelector(".cursor").innerHTML = this.out.join("");
   }
 
+  /** Puts the cursor at a time, or takes it away. */
+  show(tick) {
+    this.cursor = tick;
+    this.drawCursor();
+  }
+
   drawValues({ track, sign, y }, tick, value) {
     const [old, now] = [track.old, track.new].map((side) => side?.text(tick));
     const base = y + LINE;
@@ -1244,6 +1350,7 @@ class Plot {
       if (start !== null && Math.abs(x - start) > 4) this.selected = [start, x].map((x) => Math.round(this.tickAt(x)));
       this.cursor = Math.min(this.recording.full - 1, this.tickAt(x));
       this.drawCursor();
+      this.recording.point(Math.floor(this.cursor), this);
     });
     svg.addEventListener("pointerup", () => {
       const { selected } = this;
@@ -1258,8 +1365,8 @@ class Plot {
     svg.addEventListener("pointerleave", () => {
       if (Plot.underMouse === this) Plot.underMouse = null;
       if (start !== null) return;
-      this.cursor = null;
-      this.drawCursor();
+      this.show(null);
+      this.recording.point(null, this);
     });
     svg.addEventListener("dblclick", () => this.showAll());
     const onWheel = (event) => {

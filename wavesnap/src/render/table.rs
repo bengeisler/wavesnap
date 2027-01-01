@@ -80,6 +80,7 @@ impl Column {
             Block::Note { name, .. } => Self::Note(name.clone()),
             Block::LogEntries => Self::Log,
             Block::Curve(_)
+            | Block::Xy(_)
             | Block::Annotation(_)
             | Block::Arrow(_)
             | Block::Log(_)
@@ -549,7 +550,7 @@ impl<'a> Side<'a> {
     pub(super) fn left_out(&self, shown: &HashSet<SignalId>) -> Vec<String> {
         let messages = self.w.messages().len() - self.messages().len();
         let log = self.w.log().len() - self.log().len();
-        left_out(self.w, self.view, shown, [messages, log])
+        left_out(self.w, self.view, shown, [messages, log], true)
     }
 
     /// From how many ticks on it is worth showing that time passes between two rows.
@@ -755,6 +756,7 @@ impl<'a> Side<'a> {
                 data: Data::Log(ticks.start, self.log_during(ticks).collect()),
             },
             Block::Curve(_)
+            | Block::Xy(_)
             | Block::Annotation(_)
             | Block::Arrow(_)
             | Block::Log(_)
@@ -1989,6 +1991,7 @@ impl Grid {
         Drawing {
             title: self.title.clone(),
             legend: self.legend(opts),
+            paths: Vec::new(),
             lanes,
             plots,
             signals: Vec::new(),

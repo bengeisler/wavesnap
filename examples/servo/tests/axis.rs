@@ -11,7 +11,7 @@ use wavesnap::render::{TermOptions, terminal_diff};
 use wavesnap::representation::{Cut, Representation, Row, Section};
 use wavesnap::{
     Edge, Interpolation, Plot, Radix, Recorder, Recording, SequenceDiagram, Table, Timebase, View,
-    assert_snapshot, diff, sample,
+    XyPlot, assert_snapshot, diff, sample,
 };
 
 const README: &str = include_str!("../README.md");
@@ -378,4 +378,18 @@ fn telegrams() {
     let accepted = run(0..0);
     assert_snapshot("telegrams", &accepted, &view);
     change("telegrams", &accepted, &run(300..305), &view);
+}
+
+#[test]
+fn load() {
+    let run = |setup| {
+        record(setup, Step::FindSwitch, 0..1630, |s, axis| {
+            s.field("speed", axis.drive.speed).prec(0).unit("mm/s");
+            (s.field("torque", axis.drive.torque).prec(1))
+                .unit("%")
+                .tolerance(1.0);
+        })
+    };
+    let view = View::of(XyPlot::of("speed", "torque"));
+    assert_snapshot("load", &run(Setup::default()), &view);
 }

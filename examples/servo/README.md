@@ -10,7 +10,7 @@ and stops. Controller and drive are simulated in [`src`](src), and all tests are
 |---|---|
 | **Record** | [Signals](#signals), [Groups](#groups), [Messages](#messages), [Log entries](#log-entries), [Trigger](#trigger) |
 | **Compare** | [What makes a test fail](#what-makes-a-test-fail), [Tolerances](#tolerances) |
-| **Show** | [Choose the signals](#choose-the-signals), [References](#references), [Rulers and markers](#rulers-and-markers), [Tables](#tables), [Your own table](#your-own-table), [Long recordings](#long-recordings), [Thousands of messages](#thousands-of-messages) |
+| **Show** | [Choose the signals](#choose-the-signals), [References](#references), [Rulers and markers](#rulers-and-markers), [Tables](#tables), [XY plots](#xy-plots), [Your own table](#your-own-table), [Long recordings](#long-recordings), [Thousands of messages](#thousands-of-messages) |
 | **Review** | [In the terminal or in the browser](#in-the-terminal-or-in-the-browser), [A branch](#a-branch), [In CI](#in-ci) |
 | **Document** | [Pictures in your documentation](#pictures-in-your-documentation) |
 
@@ -275,6 +275,21 @@ let table = Table::of(["step", "state", "brake_opens"])
 | 2000 | ■ |  |  |  |  |
 
 Rulers and markers are next to the rows. This ruler says how long two steps take together.
+
+### XY plots
+
+An XY plot draws one signal over another. This one shows the load of the motor: its torque at each speed. You compare this with
+the limits of the motor from its data sheet:
+
+```rust
+let view = View::of(XyPlot::of("speed", "torque"));
+```
+
+![](tests/snapshots/axis__load.svg)
+
+The small loop on the left is the homing, the large one is the move. At 30 %, the motor only holds the load.
+
+[A gantry](../over#example-a-gantry-over-the-distance-along-its-path) shows what differences look like.
 
 ### Your own table
 

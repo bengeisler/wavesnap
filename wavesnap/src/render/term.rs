@@ -9,6 +9,7 @@
 
 mod lanes;
 mod markers;
+mod path;
 mod states;
 
 use std::collections::HashSet;
@@ -246,6 +247,20 @@ impl<'a> Frame<'a> {
         }
     }
 
+    /// For a plot that has no time axis.
+    fn without_time(cells: usize, glyphs: &'a Glyphs, opts: &TermOptions) -> Self {
+        Frame {
+            columns: Vec::new(),
+            cells,
+            glyphs,
+            color: opts.color,
+            ascii: opts.ascii,
+            overlay: opts.overlay,
+            has_names: false,
+            sides: opts.sides.clone(),
+        }
+    }
+
     /// Whether cells have several columns.
     fn is_overview(&self) -> bool {
         self.columns.len() > self.cells
@@ -441,6 +456,9 @@ impl TermAxis {
 
 pub(super) fn recording(w: &Recording, view: &View, opts: &TermOptions) -> Drawing {
     let picture = Picture::of_recording(w, view);
+    if picture.has_only_paths() {
+        return empty(&picture, opts);
+    }
     if picture.tracks.is_empty() {
         return Drawing {
             plots: vec!["(no signals)".to_owned()],
@@ -469,22 +487,54 @@ pub(super) fn diff(
 
 /// A drawing with only the picture's details.
 fn empty(picture: &Picture, opts: &TermOptions) -> Drawing {
+    let visible = Visible {
+        signals: told(picture, opts),
+        ..Visible::default()
+    };
     Drawing {
         title: picture.title.clone(),
-        legend: Columns::new(&picture.short, opts.width).text(),
+        legend: legend(picture, opts),
+        paths: paths(picture, opts),
         lanes: Vec::new(),
         plots: Vec::new(),
         signals: Vec::new(),
         axis: Vec::new(),
         close_ups: Vec::new(),
         notes: (log_notes(picture, opts, false).into_iter())
-            .chain(picture.notes(&Visible::default(), true))
+            .chain(picture.notes(&visible, true))
             .collect(),
         plot_x: 0,
         columns: Vec::new(),
         full: picture.full.clone(),
         shown: picture.full.start..picture.full.start,
     }
+}
+
+/// Which color is which, and the abbreviations.
+fn legend(picture: &Picture, opts: &TermOptions) -> Vec<String> {
+    let has_curves = !picture.tracks.is_empty() || !picture.paths.is_empty();
+    // With colors, both are in the same plot.
+    let is_one = opts.color && opts.overlay && has_curves;
+    let key = opts.sides.key(true).filter(|_| is_one);
+    (key.into_iter())
+        .chain(Columns::new(&picture.short, opts.width).text())
+        .collect()
+}
+
+/// Each path with an empty line between two of them.
+fn paths(picture: &Picture, opts: &TermOptions) -> Vec<String> {
+    let all = picture.paths.iter().enumerate();
+    let lines = all.flat_map(|(i, one)| {
+        let gap = (i > 0).then(String::new);
+        gap.into_iter().chain(path::lines(one, opts))
+    });
+    lines.collect()
+}
+
+/// The signals whose differences one sees on a path.
+fn told<'a>(picture: &'a Picture, opts: &TermOptions) -> HashSet<&'a str> {
+    let least = picture.paths.iter().map(|one| path::least(one, opts));
+    picture.told(least.fold(0.0, f64::max)).collect()
 }
 
 /// Width of the label column: track labels, and the time axis caption.
@@ -529,8 +579,10 @@ pub(super) fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
 
     let close_ups = close_ups(picture, &frame, &axis, opts);
     let (mut rows, signals) = all_tracks(picture, &y_axes, &frame, &close_ups);
+    let mut signals_seen = visible(picture, &y_axes, &frame, &axis.shown(), &close_ups);
+    signals_seen.extend(told(picture, opts));
     let visible = Visible {
-        signals: visible(picture, &y_axes, &frame, &axis.shown(), &close_ups),
+        signals: signals_seen,
         ..Visible::default()
     };
     let mut above = Vec::new();
@@ -571,14 +623,13 @@ pub(super) fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
         .collect();
     Drawing {
         title: picture.title.clone(),
-        // With colors, both are in the same plot.
-        legend: (opts
-            .sides
-            .key(true)
-            .filter(|_| opts.color && opts.overlay)
-            .into_iter())
-        .chain(Columns::new(&picture.short, opts.width).text())
-        .collect(),
+        legend: legend(picture, opts),
+        paths: {
+            let mut paths = paths(picture, opts);
+            // Before the curves.
+            paths.extend((!paths.is_empty()).then(String::new));
+            paths
+        },
         lanes: above.iter().map(format).collect(),
         plots: rows.lines.iter().map(format).collect(),
         signals,

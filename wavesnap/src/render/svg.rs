@@ -28,6 +28,7 @@ use super::difference::Differences;
 use super::layout::{Axis, Column, GAP_WIDTH, Piece};
 use super::log::{self, Entry, RADIUS};
 use super::names::Columns;
+use super::path::{self, Path};
 use super::plot::{
     Band, Numbers, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, nice_step,
     start_of, starts_sample, ticks_of, truncate,
@@ -115,9 +116,12 @@ pub(super) const NAMED_LIGHT: &str =
 pub(super) const NAMED_DARK: &str =
     "--ws-gone:#58a6ff;--ws-fresh:#ea6ad6;--ws-outside:#2e2708;--ws-band:#21303f";
 const NAMED: &str = "\
-.wavesnap .gone-line,.wavesnap .ruler.gone,.wavesnap .arrow.gone{stroke-dasharray:none}.wavesnap .struck{text-decoration:none}\
-.wavesnap .differs,.wavesnap .differs.gone,.wavesnap .area{fill:var(--ws-outside);fill-opacity:1}\
-.wavesnap .tolerance{fill:var(--ws-band);fill-opacity:1}";
+.wavesnap.named .gone-line,.wavesnap.named .ruler.gone,.wavesnap.named .arrow.gone{stroke-dasharray:none}.wavesnap.named .struck{text-decoration:none}\
+.wavesnap.named .differs,.wavesnap.named .differs.gone,.wavesnap.named .area{fill:var(--ws-outside);fill-opacity:1}\
+.wavesnap.named .tolerance{fill:var(--ws-band);fill-opacity:1}";
+
+/// Of an image with only paths, so that there is room for the lines below.
+const MIN_PATH_WIDTH: f64 = 560.0;
 
 /// Between a plot and the names of its references.
 const TO_NAME: f64 = 15.0;
@@ -133,20 +137,20 @@ pub(super) fn mark_of(svg: &str) -> Option<&str> {
 
 /// The complete style sheet, with these styles in addition to those of all images.
 fn style(more: &str, sides: &Sides) -> String {
-    let mut out = themes(LIGHT, DARK) + RULES + more;
+    let mut out = themes(".wavesnap", LIGHT, DARK) + RULES + more;
     // Last, so that it is in place of the others.
     if sides.are_named() {
-        out += &(themes(NAMED_LIGHT, NAMED_DARK) + NAMED);
+        out += &(themes(".wavesnap.named", NAMED_LIGHT, NAMED_DARK) + NAMED);
     }
     out
 }
 
-/// These variables in light and dark mode.
-fn themes(light: &str, dark: &str) -> String {
+/// These variables in light and dark mode, for the images that `root` selects.
+fn themes(root: &str, light: &str, dark: &str) -> String {
     format!(
-        ".wavesnap{{{light}}}@media (prefers-color-scheme:dark){{.wavesnap{{{dark}}}}}\
-         :root[data-theme=light] .wavesnap{{{light};--ws-bg:transparent}}\
-         :root[data-theme=dark] .wavesnap,:root[data-theme=ayu] .wavesnap{{{dark};--ws-bg:transparent}}"
+        "{root}{{{light}}}@media (prefers-color-scheme:dark){{{root}{{{dark}}}}}\
+         :root[data-theme=light] {root}{{{light};--ws-bg:transparent}}\
+         :root[data-theme=dark] {root},:root[data-theme=ayu] {root}{{{dark};--ws-bg:transparent}}"
     )
 }
 
@@ -390,26 +394,20 @@ pub(super) const SVG_START: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" cl
 /// `mark`: of the recording, if there is only one.
 pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
     let axis = axis_of(picture);
-    let columns = axis.columns();
+    let has_time = !picture.has_only_paths();
+    let columns = if has_time { axis.columns() } else { Vec::new() };
     let column_width = width_of_columns(columns.len(), axis.scale);
     let plot_width = column_width * columns.len() as f64;
     let (tracks, wide) = tracks_on(picture, &columns, column_width);
 
     let plot_x = plot_start(picture, &tracks);
-    let mut width = plot_x + names_end(&tracks, plot_width).max(plot_width) + MARGIN;
-    if columns.is_empty() {
-        width = width.max(2.0 * MARGIN + MIN_TEXT as f64 * CHAR);
-    }
+    let width = least_width(picture, &tracks, plot_x, plot_width, has_time);
     let abbreviations = Columns::new(&picture.short, chars_between(MARGIN, width));
-    width = width.max(2.0 * MARGIN + abbreviations.width as f64 * CHAR);
+    let mut width = width.max(2.0 * MARGIN + abbreviations.width as f64 * CHAR);
 
     let mut body = String::new();
-    let mut y = MARGIN;
-    y = write_title(&mut body, picture.title.as_deref(), y, width);
-    y = legend_svg(&mut body, &abbreviations, y);
-    if mark.is_none() {
-        y = write_legend(&mut body, [plot_x, y], width, &tracks, picture);
-    }
+    let head = (plot_x, width, &abbreviations);
+    let mut y = write_head(&mut body, picture, &tracks, head, mark.is_none());
     let frame = Frame {
         columns: &columns,
         column_width,
@@ -471,15 +469,18 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
     markers.draw(&mut body, &frame, y);
     let labels = picture.time_labels();
     body.push_str(&letters);
-    y = time_axis(&mut body, &axis, &frame, y, &labels, &labels.caption());
+    if has_time {
+        y = time_axis(&mut body, &axis, &frame, y, &labels, &labels.caption());
+    }
     y = write_log(&mut body, picture, y, width);
-    let part = (axis.is_windowed()).then(|| labels.part(&axis.shown(), &axis.full));
+    let part = (has_time && axis.is_windowed()).then(|| labels.part(&axis.shown(), &axis.full));
     let mut signals = if picture.is_dense() {
         HashSet::new()
     } else {
         visible(&tracks, &frame, &axis.shown())
     };
     signals.extend(close_ups.iter().filter_map(CloseUp::says_it_all));
+    signals.extend(picture.told(0.0));
     let visible = Visible {
         signals,
         ..Visible::default()
@@ -492,6 +493,49 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
     (y, width) = diagram::parts(&mut body, grids, y, width);
     let styles = styles_of(picture, &tracks, !close_ups.is_empty());
     page([width, y + MARGIN], &body, &styles, mark, &picture.sides)
+}
+
+/// How wide an image has to be for its plots and paths. `has_time`: whether there are plots over time.
+#[allow(clippy::cast_precision_loss, reason = "a few characters")]
+fn least_width(
+    picture: &Picture,
+    tracks: &[Plots],
+    plot_x: f64,
+    plot_width: f64,
+    has_time: bool,
+) -> f64 {
+    let plots = if has_time {
+        plot_x + names_end(tracks, plot_width).max(plot_width) + MARGIN
+    } else {
+        MIN_PATH_WIDTH
+    };
+    let least = 2.0 * MARGIN + MIN_TEXT as f64 * CHAR;
+    let paths = picture.paths.iter().map(|path| path.width() + MARGIN);
+    paths.fold(plots.max(least), f64::max)
+}
+
+/// What is above all plots over time. `has_two`: recordings. Returns the y below it.
+fn write_head(
+    body: &mut String,
+    picture: &Picture,
+    tracks: &[Plots],
+    (plot_x, width, abbreviations): (f64, f64, &Columns),
+    has_two: bool,
+) -> f64 {
+    let mut y = write_title(body, picture.title.as_deref(), MARGIN, width);
+    y = legend_svg(body, abbreviations, y);
+    if has_two {
+        let start = if picture.has_only_paths() {
+            MARGIN
+        } else {
+            plot_x
+        };
+        y = write_legend(body, [start, y], width, tracks, picture);
+    }
+    for path in &picture.paths {
+        y = path.svg(body, y, &picture.log) + PAD;
+    }
+    y
 }
 
 /// The styles of what is in it, in addition to those of all images.
@@ -515,12 +559,14 @@ fn styles_of(picture: &Picture, tracks: &[Plots], has_close_ups: bool) -> String
     };
     let has_references = (tracks.iter()).any(|(track, _)| !track.references.is_empty());
     let references = if has_references { REFERENCES } else { "" };
-    let colors = if has_colors || has_references {
+    let has_paths = !picture.paths.is_empty();
+    let paths = if has_paths { path::CSS } else { "" };
+    let colors = if has_colors || has_references || has_paths {
         COLORS
     } else {
         ""
     };
-    format!("{markers}{colors}{states}{references}")
+    format!("{markers}{colors}{states}{references}{paths}")
 }
 
 /// How far to the right the names of states and references go, from the start of the plots.
@@ -664,7 +710,12 @@ pub(super) fn page(
         // can be inlined into rustdoc with `#[doc = include_str!(..)]`.
         "{SVG_START}{class}\" width=\"{w}\" height=\"{h}\" \
          viewBox=\"-0.5 -0.5 {w} {h}\" style=\"max-width:100%;height:auto\">",
-        class = if mark.is_some() { "" } else { " diff" },
+        class = match mark {
+            Some(_) => "",
+            // Its own class, as a page with several images has the styles of all of them.
+            None if sides.are_named() => " diff named",
+            None => " diff",
+        },
         w = n(width),
         h = n(height),
     );
@@ -689,14 +740,16 @@ pub(super) fn page(
 /// The kinds of areas in a picture of differences, for its legend.
 fn areas_drawn(
     tracks: &[(&Track, Vec<PlotSpec>)],
-    log: &[Entry],
+    picture: &Picture,
 ) -> impl Iterator<Item = &'static str> {
     let specs = || tracks.iter().flat_map(|(_, specs)| specs);
     let fails = specs().any(|s| {
         let mut all = iter::once(s).chain(&s.references);
         all.any(|s| !s.fails.is_empty() || s.is_alone())
-    }) || log.iter().any(Entry::differs);
-    let tolerance = specs().any(PlotSpec::has_tolerance);
+    }) || picture.log.iter().any(Entry::differs)
+        || picture.paths.iter().any(Path::has_failures);
+    let tolerance =
+        specs().any(PlotSpec::has_tolerance) || picture.paths.iter().any(Path::has_tolerance);
     (fails.then_some("differs").into_iter()).chain(tolerance.then_some("tolerance"))
 }
 
@@ -1534,7 +1587,7 @@ fn write_legend(
     } else {
         ("unchanged", "accepted ± tolerance")
     };
-    let areas: Vec<&str> = areas_drawn(tracks, &picture.log).collect();
+    let areas: Vec<&str> = areas_drawn(tracks, picture).collect();
     let both = format!("{old} and {new} agree");
     let lines = if sides.are_named() && !areas.contains(&"differs") {
         vec![("new", both.as_str())]

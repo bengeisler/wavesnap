@@ -138,6 +138,13 @@ class Snapshot {
     const zoomedBefore = this.plots.map((plot) => [plot.from, plot.to, plot.isZoomed]);
     this.plots = [];
     this.body.replaceChildren();
+    this.paths = (recording.paths ?? []).map((path) => new Path(path, recording, recording.ends));
+    for (const path of this.paths) this.body.append(this.makeBoth(() => path.makePicture()));
+    if (this.paths.length && !recording.tracks.length && !recording.log.length) {
+      recording.pictures = this.paths;
+      this.addPictureNotes();
+      return;
+    }
     const [all, ...closeUps] = recording.parts(Math.max(300, width - this.columns.plot - GAP));
     const add = (part, button, onZoom = () => {}) => {
       const show = (plot) => {
@@ -160,6 +167,7 @@ class Snapshot {
       });
       const plot = this.plots[this.plots.length - 1];
     }
+    recording.pictures = [...this.plots, ...this.paths];
     const more = closeUps.length - MOST_CLOSE_UPS;
     if (more > 0) this.body.append(element("p", "note", `${more} more places are too narrow to see. Data has all of them.`));
     for (const { title, content } of recording.parts_of_diagram ?? []) {
@@ -223,7 +231,11 @@ class Snapshot {
   makeStills(content) {
     const rows = new Rows(content);
     this.rows.push(rows);
-    const sides = ["old", "new"].map((side) => element("div", `still ${side}`, rows.makePicture()));
+    return this.makeBoth(() => rows.makePicture());
+  }
+
+  makeBoth(makePicture) {
+    const sides = ["old", "new"].map((side) => element("div", `still ${side}`, makePicture()));
     const [old, now] = sides;
     old.addEventListener("scroll", () => (now.scrollLeft = old.scrollLeft));
     now.addEventListener("scroll", () => (old.scrollLeft = now.scrollLeft));

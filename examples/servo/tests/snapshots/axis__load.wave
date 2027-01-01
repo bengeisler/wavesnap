@@ -1,0 +1,1238 @@
+---
+version: 1
+source: examples/servo/tests/axis.rs:395
+time-unit: cycle
+period: 1ms
+---
+signal speed real prec=0 unit=mm/s
+signal torque real prec=1 unit=%
+
+@0
+  speed=0
+  torque=30.0
+@2
+  torque=28.5
+@3
+  speed=-1
+  torque=27.4
+@4
+  speed=-3
+  torque=26.4
+@5
+  speed=-4
+  torque=25.7
+@6
+  speed=-6
+  torque=25.1
+@7
+  speed=-7
+  torque=24.7
+@8
+  speed=-9
+  torque=24.3
+@9
+  speed=-11
+  torque=24.0
+@10
+  speed=-13
+  torque=23.8
+@11
+  speed=-15
+  torque=23.7
+@12
+  speed=-17
+  torque=23.6
+@13
+  speed=-19
+  torque=23.5
+@14
+  speed=-22
+  torque=23.4
+@15
+  speed=-24
+@16
+  speed=-26
+@17
+  speed=-28
+@18
+  speed=-30
+@19
+  speed=-32
+@20
+  speed=-34
+@21
+  speed=-37
+@22
+  speed=-39
+@23
+  speed=-41
+  torque=23.5
+@24
+  speed=-43
+@25
+  speed=-45
+@26
+  speed=-47
+@27
+  speed=-49
+  torque=23.6
+@28
+  speed=-51
+@29
+  speed=-54
+@30
+  speed=-56
+@31
+  speed=-58
+@32
+  speed=-60
+  torque=23.7
+@33
+  speed=-62
+@34
+  speed=-64
+@35
+  speed=-66
+@36
+  speed=-68
+@37
+  speed=-70
+@38
+  speed=-72
+@39
+  speed=-74
+  torque=23.8
+@40
+  speed=-76
+@41
+  speed=-78
+@42
+  speed=-80
+  torque=25.3
+@43
+  speed=-81
+  torque=26.4
+@44
+  speed=-82
+  torque=27.4
+@45
+  torque=28.1
+@46
+  speed=-83
+  torque=28.7
+@47
+  torque=29.2
+@48
+  torque=29.5
+@49
+  torque=29.8
+@50
+  torque=30.0
+@51
+  torque=30.2
+@52
+  torque=30.3
+@54
+  torque=30.4
+@56
+  torque=30.5
+@58
+  speed=-82
+@61
+  torque=30.4
+@65
+  speed=-81
+@66
+  torque=30.3
+@71
+  torque=30.2
+@77
+  torque=30.1
+@79
+  speed=-80
+@91
+  torque=30.0
+@523
+  torque=31.5
+@524
+  speed=-79
+  torque=32.6
+@525
+  speed=-77
+  torque=33.6
+@526
+  speed=-76
+  torque=34.3
+@527
+  speed=-74
+  torque=34.9
+@528
+  speed=-73
+  torque=35.3
+@529
+  speed=-71
+  torque=35.7
+@530
+  speed=-69
+  torque=36.0
+@531
+  speed=-67
+  torque=36.2
+@532
+  speed=-65
+  torque=36.3
+@533
+  speed=-63
+  torque=36.4
+@534
+  speed=-61
+  torque=36.5
+@535
+  speed=-58
+  torque=36.6
+@536
+  speed=-56
+@537
+  speed=-54
+@538
+  speed=-52
+@539
+  speed=-50
+@540
+  speed=-48
+@541
+  speed=-46
+@542
+  speed=-43
+@543
+  speed=-41
+@544
+  speed=-39
+  torque=36.5
+@545
+  speed=-37
+@546
+  speed=-35
+@547
+  speed=-33
+@548
+  speed=-31
+  torque=36.4
+@549
+  speed=-29
+@550
+  speed=-26
+@551
+  speed=-24
+@552
+  speed=-22
+@553
+  speed=-20
+  torque=36.3
+@554
+  speed=-18
+@555
+  speed=-16
+@556
+  speed=-14
+@557
+  speed=-12
+@558
+  speed=-10
+@559
+  speed=-8
+@560
+  speed=-6
+  torque=36.2
+@561
+  speed=-4
+@562
+  speed=-2
+@563
+  speed=0
+  torque=34.7
+@564
+  speed=1
+  torque=35.0
+@565
+  speed=3
+  torque=35.3
+@566
+  speed=5
+  torque=35.5
+@567
+  speed=7
+  torque=35.6
+@568
+  speed=9
+  torque=35.7
+@569
+  speed=10
+  torque=34.4
+@570
+  speed=11
+  torque=33.3
+@571
+  speed=12
+  torque=32.4
+@572
+  speed=13
+  torque=31.7
+@573
+  torque=31.2
+@574
+  torque=30.7
+@575
+  torque=30.4
+@576
+  torque=30.2
+@577
+  torque=30.0
+@578
+  torque=29.8
+@579
+  torque=29.7
+@580
+  torque=29.6
+@583
+  torque=29.5
+@584
+  speed=12
+@587
+  torque=29.6
+@592
+  speed=11
+  torque=29.7
+@597
+  torque=29.8
+@604
+  torque=29.9
+@605
+  speed=10
+@617
+  torque=30.0
+@735
+  torque=29.7
+@736
+  torque=31.2
+@737
+  speed=11
+  torque=32.5
+@738
+  speed=12
+  torque=33.5
+@739
+  speed=14
+  torque=34.2
+@740
+  speed=15
+  torque=34.8
+@741
+  speed=17
+  torque=35.3
+@742
+  speed=19
+  torque=35.7
+@743
+  speed=21
+  torque=36.0
+@744
+  speed=23
+  torque=36.2
+@745
+  speed=25
+  torque=36.3
+@746
+  speed=27
+  torque=36.5
+@747
+  speed=29
+@748
+  speed=31
+  torque=36.6
+@749
+  speed=33
+@750
+  speed=36
+  torque=36.7
+@751
+  speed=38
+@752
+  speed=40
+@753
+  speed=42
+  torque=36.6
+@754
+  speed=44
+@755
+  speed=46
+@756
+  speed=49
+@757
+  speed=51
+@758
+  speed=53
+  torque=36.5
+@759
+  speed=55
+@760
+  speed=57
+@761
+  speed=59
+@762
+  speed=61
+  torque=36.4
+@763
+  speed=63
+@764
+  speed=66
+@765
+  speed=68
+@766
+  speed=70
+@767
+  speed=72
+  torque=36.3
+@768
+  speed=74
+@769
+  speed=76
+@770
+  speed=78
+@771
+  speed=80
+@772
+  speed=82
+@773
+  speed=84
+@774
+  speed=86
+  torque=36.2
+@775
+  speed=88
+@776
+  speed=90
+@777
+  speed=92
+@778
+  speed=94
+@779
+  speed=96
+@780
+  speed=98
+@781
+  speed=100
+@782
+  speed=102
+@783
+  speed=104
+@784
+  speed=106
+@785
+  speed=108
+@786
+  speed=110
+@787
+  speed=113
+@788
+  speed=115
+@789
+  speed=117
+@790
+  speed=119
+  torque=36.1
+@791
+  speed=121
+@792
+  speed=123
+@793
+  speed=125
+@794
+  speed=127
+@795
+  speed=129
+@796
+  speed=131
+@797
+  speed=133
+@798
+  speed=135
+@799
+  speed=137
+@800
+  speed=139
+@801
+  speed=141
+@802
+  speed=143
+@803
+  speed=145
+@804
+  speed=147
+@805
+  speed=149
+@806
+  speed=151
+@807
+  speed=153
+@808
+  speed=155
+@809
+  speed=157
+@810
+  speed=159
+@811
+  speed=161
+@812
+  speed=163
+@813
+  speed=165
+@814
+  speed=167
+@815
+  speed=169
+@816
+  speed=171
+@817
+  speed=173
+@818
+  speed=175
+@819
+  speed=177
+@820
+  speed=179
+@821
+  speed=181
+@822
+  speed=183
+@823
+  speed=185
+@824
+  speed=187
+@825
+  speed=189
+@826
+  speed=191
+@827
+  speed=193
+@828
+  speed=195
+@829
+  speed=197
+@830
+  speed=199
+@831
+  speed=201
+@832
+  speed=203
+@833
+  speed=205
+@834
+  speed=207
+@835
+  speed=209
+@836
+  speed=211
+@837
+  speed=213
+@838
+  speed=215
+@839
+  speed=217
+@840
+  speed=219
+@841
+  speed=221
+@842
+  speed=223
+@843
+  speed=225
+@844
+  speed=227
+@845
+  speed=229
+@846
+  speed=231
+@847
+  speed=233
+@848
+  speed=235
+@849
+  speed=237
+@850
+  speed=239
+@851
+  speed=241
+@852
+  speed=243
+@853
+  speed=245
+@854
+  speed=247
+@855
+  speed=249
+@856
+  speed=251
+@857
+  speed=253
+@858
+  speed=255
+@859
+  speed=257
+@860
+  speed=259
+@861
+  speed=261
+@862
+  speed=263
+@863
+  speed=265
+@864
+  speed=267
+@865
+  speed=269
+@866
+  speed=271
+@867
+  speed=273
+@868
+  speed=275
+@869
+  speed=277
+@870
+  speed=279
+@871
+  speed=281
+@872
+  speed=283
+@873
+  speed=285
+@874
+  speed=287
+@875
+  speed=289
+@876
+  speed=291
+@877
+  speed=293
+@878
+  speed=295
+@879
+  speed=297
+@880
+  speed=299
+@881
+  speed=301
+@882
+  speed=303
+@883
+  speed=305
+@884
+  speed=307
+@885
+  speed=309
+@886
+  speed=311
+@887
+  speed=313
+@888
+  speed=315
+@889
+  speed=317
+@890
+  speed=319
+@891
+  speed=321
+@892
+  speed=323
+@893
+  speed=325
+@894
+  speed=327
+@895
+  speed=329
+@896
+  speed=331
+@897
+  speed=333
+@898
+  speed=335
+@899
+  speed=337
+@900
+  speed=339
+@901
+  speed=341
+@902
+  speed=343
+@903
+  speed=345
+@904
+  speed=347
+@905
+  speed=349
+@906
+  speed=351
+@907
+  speed=353
+@908
+  speed=355
+@909
+  speed=357
+@910
+  speed=359
+@911
+  speed=361
+@912
+  speed=363
+@913
+  speed=365
+@914
+  speed=367
+@915
+  speed=369
+@916
+  speed=371
+@917
+  speed=373
+@918
+  speed=375
+@919
+  speed=377
+@920
+  speed=379
+@921
+  speed=381
+@922
+  speed=383
+@923
+  speed=385
+@924
+  speed=387
+@925
+  speed=389
+@926
+  speed=391
+@927
+  speed=393
+@928
+  speed=395
+@929
+  speed=397
+@930
+  speed=399
+@931
+  speed=400
+  torque=34.6
+@932
+  speed=401
+  torque=33.5
+@933
+  speed=402
+  torque=32.5
+@934
+  speed=403
+  torque=31.8
+@935
+  torque=31.2
+@936
+  torque=30.8
+@937
+  speed=404
+  torque=30.4
+@938
+  torque=30.2
+@939
+  torque=30.0
+@940
+  torque=29.8
+@941
+  speed=403
+  torque=29.7
+@942
+  torque=29.6
+@944
+  torque=29.5
+@948
+  speed=402
+@951
+  torque=29.6
+@955
+  speed=401
+  torque=29.7
+@960
+  torque=29.8
+@967
+  torque=29.9
+@968
+  speed=400
+@980
+  torque=30.0
+@1231
+  torque=28.6
+@1232
+  speed=399
+  torque=27.4
+@1233
+  speed=398
+  torque=26.5
+@1234
+  speed=396
+  torque=25.7
+@1235
+  speed=395
+  torque=25.1
+@1236
+  speed=393
+  torque=24.7
+@1237
+  speed=391
+  torque=24.3
+@1238
+  speed=389
+  torque=24.1
+@1239
+  speed=387
+  torque=23.8
+@1240
+  speed=385
+  torque=23.7
+@1241
+  speed=383
+  torque=23.6
+@1242
+  speed=381
+  torque=23.5
+@1243
+  speed=379
+  torque=23.4
+@1244
+  speed=376
+@1245
+  speed=374
+@1246
+  speed=372
+@1247
+  speed=370
+@1248
+  speed=368
+@1249
+  speed=366
+@1250
+  speed=363
+@1251
+  speed=361
+@1252
+  speed=359
+  torque=23.5
+@1253
+  speed=357
+@1254
+  speed=355
+@1255
+  speed=353
+@1256
+  speed=351
+  torque=23.6
+@1257
+  speed=349
+@1258
+  speed=347
+@1259
+  speed=344
+@1260
+  speed=342
+@1261
+  speed=340
+  torque=23.7
+@1262
+  speed=338
+@1263
+  speed=336
+@1264
+  speed=334
+@1265
+  speed=332
+@1266
+  speed=330
+@1267
+  speed=328
+@1268
+  speed=326
+  torque=23.8
+@1269
+  speed=324
+@1270
+  speed=322
+@1271
+  speed=320
+@1272
+  speed=318
+@1273
+  speed=316
+@1274
+  speed=314
+@1275
+  speed=312
+@1276
+  speed=310
+@1277
+  speed=308
+@1278
+  speed=306
+@1279
+  speed=304
+@1280
+  speed=302
+@1281
+  speed=300
+@1282
+  speed=298
+@1283
+  speed=296
+@1284
+  speed=294
+@1285
+  speed=292
+  torque=23.9
+@1286
+  speed=290
+@1287
+  speed=288
+@1288
+  speed=286
+@1289
+  speed=284
+@1290
+  speed=282
+@1291
+  speed=280
+@1292
+  speed=277
+@1293
+  speed=275
+@1294
+  speed=273
+@1295
+  speed=271
+@1296
+  speed=269
+@1297
+  speed=267
+@1298
+  speed=265
+@1299
+  speed=263
+@1300
+  speed=261
+@1301
+  speed=259
+@1302
+  speed=257
+@1303
+  speed=255
+@1304
+  speed=253
+@1305
+  speed=251
+@1306
+  speed=249
+@1307
+  speed=247
+@1308
+  speed=245
+@1309
+  speed=243
+@1310
+  speed=241
+@1311
+  speed=239
+@1312
+  speed=237
+@1313
+  speed=235
+@1314
+  speed=233
+@1315
+  speed=231
+@1316
+  speed=229
+@1317
+  speed=227
+@1318
+  speed=225
+@1319
+  speed=223
+@1320
+  speed=221
+@1321
+  speed=219
+@1322
+  speed=217
+@1323
+  speed=215
+@1324
+  speed=213
+@1325
+  speed=211
+@1326
+  speed=209
+@1327
+  speed=207
+@1328
+  speed=205
+@1329
+  speed=203
+@1330
+  speed=201
+@1331
+  speed=199
+@1332
+  speed=197
+@1333
+  speed=195
+@1334
+  speed=193
+@1335
+  speed=191
+@1336
+  speed=189
+@1337
+  speed=187
+@1338
+  speed=185
+@1339
+  speed=183
+@1340
+  speed=181
+@1341
+  speed=179
+@1342
+  speed=177
+@1343
+  speed=175
+@1344
+  speed=173
+@1345
+  speed=171
+@1346
+  speed=169
+@1347
+  speed=167
+@1348
+  speed=165
+@1349
+  speed=163
+@1350
+  speed=161
+@1351
+  speed=159
+@1352
+  speed=157
+@1353
+  speed=155
+@1354
+  speed=153
+@1355
+  speed=151
+@1356
+  speed=149
+@1357
+  speed=147
+@1358
+  speed=145
+@1359
+  speed=143
+@1360
+  speed=141
+@1361
+  speed=139
+@1362
+  speed=137
+@1363
+  speed=135
+@1364
+  speed=133
+@1365
+  speed=131
+@1366
+  speed=129
+@1367
+  speed=127
+@1368
+  speed=125
+@1369
+  speed=123
+@1370
+  speed=121
+@1371
+  speed=119
+@1372
+  speed=117
+@1373
+  speed=115
+@1374
+  speed=113
+@1375
+  speed=111
+@1376
+  speed=109
+@1377
+  speed=107
+@1378
+  speed=105
+@1379
+  speed=103
+@1380
+  speed=101
+@1381
+  speed=99
+@1382
+  speed=97
+@1383
+  speed=95
+@1384
+  speed=93
+@1385
+  speed=91
+@1386
+  speed=89
+@1387
+  speed=87
+@1388
+  speed=85
+@1389
+  speed=83
+@1390
+  speed=81
+@1391
+  speed=79
+@1392
+  speed=77
+@1393
+  speed=75
+@1394
+  speed=73
+@1395
+  speed=71
+@1396
+  speed=69
+@1397
+  speed=67
+@1398
+  speed=65
+@1399
+  speed=63
+@1400
+  speed=61
+@1401
+  speed=59
+@1402
+  speed=57
+@1403
+  speed=55
+@1404
+  speed=53
+@1405
+  speed=51
+@1406
+  speed=49
+@1407
+  speed=47
+@1408
+  speed=45
+@1409
+  speed=43
+@1410
+  speed=41
+@1411
+  speed=39
+@1412
+  speed=37
+@1413
+  speed=35
+@1414
+  speed=33
+@1415
+  speed=31
+@1416
+  speed=29
+@1417
+  speed=27
+@1418
+  speed=25
+@1419
+  speed=23
+@1420
+  speed=21
+@1421
+  speed=19
+@1422
+  speed=17
+@1423
+  speed=15
+@1424
+  speed=13
+@1425
+  speed=11
+@1426
+  speed=9
+@1427
+  speed=7
+@1428
+  speed=5
+@1429
+  speed=3
+@1430
+  speed=1
+  torque=23.8
+@1431
+  speed=0
+  torque=25.3
+@1432
+  speed=-1
+  torque=26.5
+@1433
+  speed=-2
+  torque=27.4
+@1434
+  speed=-3
+  torque=28.2
+@1435
+  torque=28.7
+@1436
+  torque=29.2
+@1437
+  speed=-4
+  torque=29.6
+@1438
+  torque=29.8
+@1439
+  torque=30.0
+@1440
+  torque=30.2
+@1441
+  speed=-3
+  torque=30.3
+@1442
+  torque=30.4
+@1444
+  torque=30.5
+@1448
+  speed=-2
+@1451
+  torque=30.4
+@1455
+  speed=-1
+  torque=30.3
+@1460
+  torque=30.2
+@1467
+  torque=30.1
+@1468
+  speed=0
+@1480
+  torque=30.0
+end @1630
+
+tolerance signal torque 1.0

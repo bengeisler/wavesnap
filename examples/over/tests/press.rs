@@ -8,7 +8,7 @@ use common::change;
 use over::press::Press;
 use wavesnap::{Edge, Recorder, Recording, Timebase, View, assert_snapshot, diff, sample};
 
-/// All code in the README is from the three tests.
+/// All code in the README is from these tests.
 #[test]
 fn readme() {
     let words = |text: &str| text.split_whitespace().collect::<String>();
@@ -16,6 +16,7 @@ fn readme() {
         include_str!("press.rs"),
         include_str!("cam.rs"),
         include_str!("bode.rs"),
+        include_str!("gantry.rs"),
     ];
     let all = words(&tests.concat());
     for block in include_str!("../README.md").split("```rust\n").skip(1) {

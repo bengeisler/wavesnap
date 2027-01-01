@@ -12,6 +12,7 @@ comparison over time fails everywhere, although nothing is wrong.
 |---|---|
 | Press | the position |
 | Cam | the angle of the master |
+| Gantry on a path | the distance along the path |
 | Frequency response (Bode plot) | the frequency |
 
 **`over` tells the recorder which signal this is.** The recording then consists of points, and each one belongs to a value of
@@ -40,7 +41,7 @@ own, exactly where it happens. The same applies if something changes while the m
 - **All points are equally far apart in the picture.** The axis is logarithmic if each value is larger than the last by the same
   factor.
 
-The three examples below are simulated in [`src`](src), and their tests are in [`tests`](tests).
+The four examples below are simulated in [`src`](src), and their tests are in [`tests`](tests).
 
 ## Example: a press, over the position
 
@@ -95,6 +96,33 @@ Now the machine runs at 120 instead of 60 rpm, and the setpoint takes 10 ms. The
 comparison, but the pusher is too far behind the cam (thin line):
 
 ![](changes/pusher.svg)
+
+## Example: a gantry, over the distance along its path
+
+A gantry applies a sealing bead along the edge of a housing. The bead has to be in the right place, but it doesn't matter how
+fast the gantry is. So the test compares over the distance that the gantry has moved along its path:
+
+```rust
+rec.over("distance").every(1.0);
+```
+
+`XyPlot` draws one signal over another, here the path:
+
+```rust
+let view = View::of(XyPlot::of("x", "y"));
+```
+
+![](tests/snapshots/gantry__gantry.svg)
+
+Now the gantry doesn't stop at the corners any more, but gets around them in a wide curve. It is faster as well, but you only
+see what matters, the corners without a bead:
+
+![](changes/gantry.svg)
+
+Compared over time, the test also fails if the path is the same, but the gantry is faster. The path can't show this, so the
+curves over time are below it:
+
+![](changes/gantry_time.svg)
 
 ## Example: a Bode plot, over the frequency
 

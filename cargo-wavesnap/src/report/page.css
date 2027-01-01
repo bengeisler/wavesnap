@@ -213,6 +213,19 @@ section.as-data > :is(.body, .terms, .line, .error) { display: none; }
 .still svg .without-gone { opacity: calc(1 - var(--is-old)); }
 .still svg .without-fresh { opacity: calc(1 - var(--is-new)); }
 .still .alone { display: none; }
+/* One signal over another, and next to it the time and the values under the mouse. */
+.still .path { display: flex; gap: 8px; }
+.still .path > svg { cursor: crosshair; min-width: 0; }
+.still .path.is-new > svg { --ws-data: var(--new) !important; }
+.path .values { flex: none; min-width: 180px; padding-top: 12px; font: 13px/20px var(--mono); white-space: pre; }
+.split .can-differ .still .path { flex-direction: column; }
+.split .can-differ .path .values { min-height: 84px; }
+.path .values .gone { color: var(--old); opacity: var(--is-old); }
+.path .values .fresh { color: var(--new); opacity: var(--is-new); }
+.path .point { fill: var(--fg); stroke: var(--bg); stroke-width: 1.5; pointer-events: none; }
+.path .point.gone { fill: var(--old); }
+.path .point.fresh { fill: var(--new); }
+.path .between { stroke: var(--muted); pointer-events: none; }
 /* What is left out, and the buttons that show more of it. */
 .still .fold { --gap: color-mix(in srgb, var(--muted) 10%, transparent); fill: var(--gap); }
 .still tr.fold td { background: var(--gap); color: var(--muted); }

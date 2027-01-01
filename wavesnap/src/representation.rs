@@ -1,6 +1,7 @@
 //! Your own way to draw a recording. You implement [`Representation`], and its page explains how.
 //!
-//! [`Plot`](crate::Plot), [`Table`](crate::Table) and [`SequenceDiagram`](crate::SequenceDiagram) use nothing else.
+//! [`Plot`](crate::Plot), [`XyPlot`](crate::XyPlot), [`Table`](crate::Table) and
+//! [`SequenceDiagram`](crate::SequenceDiagram) use nothing else.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -13,8 +14,8 @@ use crate::signal::{Kind, SignalId};
 use crate::time::Tick;
 use crate::view::{Interpolation, Look, Radix, Scale, check_range, one_line, valid_range};
 
-/// How a recording is shown. [`Plot`](crate::Plot), [`Table`](crate::Table) and [`SequenceDiagram`](crate::SequenceDiagram) are
-/// representations, and you can write your own if none of them fits.
+/// How a recording is shown. [`Plot`](crate::Plot), [`XyPlot`](crate::XyPlot), [`Table`](crate::Table) and
+/// [`SequenceDiagram`](crate::SequenceDiagram) are representations, and you can write your own if none of them fits.
 ///
 /// You answer two questions: where does a new row start, and what does it show? This table has a row for each step, and shows
 /// the level as a bar:
@@ -101,7 +102,7 @@ pub enum Output {
     /// An image. It shows one of these:
     ///
     /// - Curves, with [`curve`](Row::curve), [`marker`](Row::marker) and [`ruler`](Row::ruler). They always show the whole
-    ///   recording, so you don't need more than one row.
+    ///   recording, so you don't need more than one row. Above them, [`xy`](Row::xy) draws one signal over another.
     /// - Messages, with [`arrow`](Row::arrow) and [`span`](Row::span). The cells of a table can be next to them, such as the
     ///   step in which a message is sent.
     Drawing,
@@ -427,6 +428,19 @@ impl Row {
         self.blocks.push(Block::Participants(names));
     }
 
+    /// One signal over another, as in [`XyPlot`](crate::XyPlot). Both have to be numbers. It stands above all curves.
+    pub fn xy(&mut self, x: &str, y: &str) -> Xy<'_> {
+        self.blocks.push(Block::Xy(XyBlock {
+            x: x.into(),
+            y: y.into(),
+            references: Vec::new(),
+        }));
+        match self.blocks.last_mut() {
+            Some(Block::Xy(block)) => Xy { block },
+            _ => unreachable!("just pushed"),
+        }
+    }
+
     /// A marker next to curves, as in [`Plot::marker`](crate::Plot::marker), or next to the rows of a table, as in
     /// [`Table::marker`](crate::Table::marker). One row is enough to name it, as it belongs to the whole picture.
     ///
@@ -457,6 +471,25 @@ impl Row {
         let label = one_line("label", label);
         self.blocks
             .push(Block::Annotation(Annotation { label, kind }));
+    }
+}
+
+/// The options of a path, see [`Row::xy`].
+#[derive(Debug)]
+pub struct Xy<'a> {
+    block: &'a mut XyBlock,
+}
+
+#[allow(
+    clippy::return_self_not_must_use,
+    clippy::must_use_candidate,
+    reason = "the options are set in the row"
+)]
+impl Xy<'_> {
+    /// Draws another signal over the same `x`, as in [`XyPlot::reference`](crate::XyPlot::reference).
+    pub fn reference(self, signal: &str) -> Self {
+        self.block.references.push(signal.into());
+        self
     }
 }
 
@@ -524,6 +557,7 @@ pub(crate) enum Block {
         text: Box<str>,
     },
     Curve(CurveBlock),
+    Xy(XyBlock),
     Annotation(Annotation),
     Arrow(usize),
     Log(usize),
@@ -556,6 +590,7 @@ impl Block {
             Block::Note { .. } => ("note", Place::Cell),
             Block::LogEntries => ("log_entries", Place::Cell),
             Block::Curve(_) => ("curve", Place::Curves),
+            Block::Xy(_) => ("path", Place::Curves),
             Block::Annotation(a) => match a.kind {
                 AnnotationKind::Marker(_) => ("marker", Place::Curves),
                 AnnotationKind::Ruler(..) => ("ruler", Place::Curves),
@@ -582,6 +617,22 @@ pub(crate) struct CurveBlock {
     /// Whether the difference between two recordings is drawn as well.
     pub(crate) has_difference: bool,
     pub(crate) references: Vec<Box<str>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct XyBlock {
+    pub(crate) x: Box<str>,
+    pub(crate) y: Box<str>,
+    /// Other signals over the same `x`.
+    pub(crate) references: Vec<Box<str>>,
+}
+
+impl XyBlock {
+    /// All of its signals.
+    pub(crate) fn signals(&self) -> impl Iterator<Item = &str> {
+        let references = self.references.iter().map(|signal| &**signal);
+        [&*self.x, &*self.y].into_iter().chain(references)
+    }
 }
 
 /// A row with the ticks it covers.
@@ -687,6 +738,11 @@ pub(crate) fn check(
                     number(recording, "interpolation", &curve.signal)?;
                 }
             }
+            Block::Xy(path) => {
+                for signal in path.signals() {
+                    number(recording, "xy", signal)?;
+                }
+            }
             Block::Annotation(annotation) => {
                 let edges = match &annotation.kind {
                     AnnotationKind::Marker(at) => vec![at],
@@ -731,6 +787,8 @@ pub(crate) struct Curves {
     /// Those with a curve of their difference.
     pub(crate) differences: BTreeSet<Box<str>>,
     pub(crate) annotations: Vec<Annotation>,
+    /// Above all curves.
+    pub(crate) paths: Vec<XyBlock>,
 }
 
 impl Curves {
@@ -750,6 +808,7 @@ impl Curves {
                         curves.looks.insert(curve.signal, curve.look);
                     }
                 }
+                Block::Xy(path) if !curves.paths.contains(&path) => curves.paths.push(path),
                 Block::Annotation(a) if !curves.annotations.contains(&a) => {
                     curves.annotations.push(a);
                 }
@@ -764,6 +823,14 @@ impl Curves {
         (self.signals.iter())
             .filter_map(|path| recording.lookup(path))
             .collect()
+    }
+
+    /// Whether the signal is part of a path.
+    pub(crate) fn is_on_path(&self, signal: &str) -> bool {
+        self.paths
+            .iter()
+            .flat_map(XyBlock::signals)
+            .any(|other| other == signal)
     }
 
     /// Whether there is a curve of the signal, or it is a reference.

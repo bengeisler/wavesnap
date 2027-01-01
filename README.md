@@ -111,7 +111,7 @@ opt-level = 3
 |---|---|
 | [Concepts and API](https://docs.rs/wavesnap) | from a signal to a review, step by step |
 | [Servo axis](examples/servo) | everything that wavesnap can do, with the tests of one machine |
-| [Press, cam and Bode plot](examples/over) | comparing over a position, an angle or a frequency instead of over time |
+| [Press, cam, gantry and Bode plot](examples/over) | comparing over a position, an angle, a path or a frequency instead of over time |
 | [Motor and its simulation](examples/simulation) | comparing two recordings with each other, such as a measurement from a CSV file and a simulation |
 | [Small examples](https://docs.rs/wavesnap/latest/wavesnap/examples/) | timers, a PID controller, SPI and others, on one page each |
 | [`cargo-wavesnap`](cargo-wavesnap) | all commands, and how to review a branch |

@@ -18,6 +18,7 @@ use super::layout::Column;
 use super::log::{Entry, entries, that_fit};
 use super::markers::Marker;
 use super::names::Names;
+use super::path::Path;
 use super::sides::Sides;
 use super::summary::{Visible, not_in_picture, summary, within_tolerance};
 use super::traffic::Extras;
@@ -596,6 +597,12 @@ impl<'a> Track<'a> {
         out
     }
 
+    /// The same without its references.
+    pub(super) fn own_fails(&self) -> Vec<Range<Tick>> {
+        let own = self.changed.map(|(_, _, spans)| spans);
+        own.unwrap_or_default().to_vec()
+    }
+
     /// The label, and what is below or next to it.
     pub(super) fn label_lines(&self) -> Vec<String> {
         match &self.sub {
@@ -615,6 +622,15 @@ impl<'a> Track<'a> {
     /// The same for [strips](super::states), which have room for longer names.
     pub(super) fn state_axes(&self, for_image: bool) -> Vec<YAxis> {
         self.axes_for(for_image, MAX_STATE_NAME)
+    }
+
+    /// The axis of a [path](super::path) for the track and its references, from one round value to another. `None` if it isn't a
+    /// number.
+    pub(super) fn axis_of_path(&self) -> Option<YAxis> {
+        let references = self.references.iter().flat_map(Track::all_sides);
+        let all: Vec<Side> = references.chain(self.all_sides()).collect();
+        (all.last()?.category() == Category::Number)
+            .then(|| YAxis::with_limits(&all, &[], true, MAX_TEXT_LABEL))
     }
 
     fn axes_for(&self, for_image: bool, longest: usize) -> Vec<YAxis> {
@@ -740,6 +756,8 @@ fn attach_references<'a>(
 
 /// Everything a renderer draws.
 pub(super) struct Picture<'a> {
+    /// Signals over each other, above all curves.
+    pub(super) paths: Vec<Path<'a>>,
     /// The title of the view.
     pub(super) title: Option<String>,
     /// Abbreviations and what they stand for.
@@ -899,6 +917,7 @@ impl<'a> Picture<'a> {
             .map(|id| Track::of(Side::new(w, *id, view), Role::Only, view))
             .collect();
         let tracks = attach_references(None, w, view, tracks);
+        let paths = paths_of(None, w, view, &[]);
         let axis = XAxis::of(None, w, |decl| view.heading(decl)).map(Rc::new);
         let labels = TimeLabels::new(w.timebase(), w.end())
             .with_zero(w.zero())
@@ -908,12 +927,21 @@ impl<'a> Picture<'a> {
             .flat_map(Track::signals)
             .flat_map(Track::all_sides)
             .map(|side| side.id)
-            .chain(w.over())
+            .collect::<HashSet<SignalId>>();
+        // Without curves, nothing says when something happens.
+        let has_time = !tracks.is_empty() || paths.is_empty();
+        let on_paths = paths.iter().flat_map(Path::signals);
+        let on_paths = on_paths.filter_map(|path| w.lookup(path));
+        let shown = (shown.into_iter())
+            .chain(on_paths)
+            .chain(w.over().filter(|_| has_time))
             .collect();
-        let mut details = left_out(w, view.view, &shown, [w.messages().len(), 0]);
+        let has_time = has_time || w.over().is_some();
+        let mut details = left_out(w, view.view, &shown, [w.messages().len(), 0], has_time);
         details.extend(last_lines(view.view));
         let (log, more_log) = that_fit(entries(None, w, &view.sides));
         Picture {
+            paths,
             title: view.title.map(str::to_owned),
             short: view.names.legend(),
             markers: Marker::all(view, None, w, &tracks, &labels),
@@ -945,29 +973,14 @@ impl<'a> Picture<'a> {
         context: bool,
     ) -> Self {
         let view = &Shown::new(view, new, Some(old));
-        let mut tracks: Vec<(String, Track)> = Vec::new();
-        let mut spans: Vec<Range<Tick>> = Vec::new();
-        for signal in &diff.signals {
-            let path = signal.path.as_str();
-            let track = match (
-                &signal.change,
-                Side::find(old, path, view),
-                Side::find(new, path, view),
-            ) {
-                (Change::Missing, Some(o), _) => Track::of(o, Role::Removed, view),
-                (Change::Extra, _, Some(n)) => Track::of(n, Role::Added, view),
-                (Change::Changed { spans: s, .. }, Some(o), Some(n)) => {
-                    spans.extend(s.iter().cloned());
-                    Track::changed(o, n, s, view)
-                }
-                _ => continue,
-            };
-            tracks.push((path.to_owned(), track));
-        }
+        let (mut tracks, spans) = differing(old, new, diff, view);
         let shown = view.curves.select(new);
         let mut within = Vec::new();
-        let references =
-            (new.ids()).filter(|id| !shown.contains(id) && view.shows(new.decl(*id).path.as_str()));
+        let on_path = |path: &str| view.curves.is_on_path(path);
+        let references = new.ids().filter(|id| {
+            let path = new.decl(*id).path.as_str();
+            !shown.contains(id) && (view.shows(path) || on_path(path))
+        });
         let all: Vec<SignalId> = shown.iter().copied().chain(references).collect();
         // If the recordings have names, such signals are like the others: they agree.
         let are_named = view.sides.are_named();
@@ -982,6 +995,17 @@ impl<'a> Picture<'a> {
                 tracks.push((path.to_owned(), Track::changed(o, n, &[], view)));
             }
         }
+        if are_named {
+            // So that they have both sides on a path.
+            let known = |path: &str| tracks.iter().any(|(other, _)| other == path);
+            let more = agreeing(old, new, view, &all, |_, path| {
+                on_path(path) && !known(path)
+            });
+            tracks.extend(more);
+        }
+        let known: Vec<Track> = tracks.iter().map(|(_, track)| track.clone()).collect();
+        let paths = paths_of(Some(old), new, view, &known);
+        drop_told(&mut tracks, &paths, view);
         // Something else differs, such as the log: the signals say what was going on.
         let context = context || tracks.is_empty();
         // A reference that differs is shown with the signal it is for, also if that one is the same.
@@ -1025,6 +1049,7 @@ impl<'a> Picture<'a> {
         let focus = first_difference(&spans, &log, diff);
         let full = Tick(0)..old.end().max(new.end());
         Picture {
+            paths,
             title: view.title.map(str::to_owned),
             short: view.names.legend(),
             markers: Marker::all(view, Some(old), new, &tracks, &labels),
@@ -1066,8 +1091,22 @@ impl<'a> Picture<'a> {
             return Vec::new();
         };
         let signals = self.tracks.iter().flat_map(Track::signals);
-        let paths = signals.map(|track| track.path.as_str()).collect();
+        let paths = signals.map(|track| track.path.as_str());
+        let paths = paths
+            .chain(self.paths.iter().flat_map(Path::signals))
+            .collect();
         not_in_picture(d.new, d.diff, &paths)
+    }
+
+    /// Whether there are only paths, and so no axis of the time.
+    pub(super) fn has_only_paths(&self) -> bool {
+        self.tracks.is_empty() && !self.paths.is_empty() && self.extras.is_none()
+    }
+
+    /// The signals whose differences one sees on a path, if so many pixels of its image are visible.
+    pub(super) fn told(&self, least: f64) -> impl Iterator<Item = &str> {
+        let paths = self.paths.iter().filter(move |path| path.is_clear(least));
+        paths.flat_map(Path::signals)
     }
 
     /// The lines below the drawing. Those about differences are left out if they are `visible` in it. Signals that differ within
@@ -1118,6 +1157,41 @@ impl<'a> Picture<'a> {
     }
 }
 
+/// The paths of a view. `known`: the signals that aren't the same in both recordings.
+fn paths_of<'a>(
+    old: Option<&'a Recording>,
+    new: &'a Recording,
+    view: &Shown,
+    known: &[Track<'a>],
+) -> Vec<Path<'a>> {
+    let track_of = |path: &str| {
+        let known = known.iter().find(|track| track.path == path).cloned();
+        known.or_else(|| {
+            let role = if old.is_some() {
+                Role::Same
+            } else {
+                Role::Only
+            };
+            Some(Track::of(Side::find(new, path, view)?, role, view))
+        })
+    };
+    let paths = view.curves.paths.iter();
+    paths
+        .filter_map(|block| Path::new(block, old, new, view, track_of))
+        .collect()
+}
+
+/// What the paths tell needs no curve, unless the view wants one.
+fn drop_told(tracks: &mut Vec<(String, Track)>, paths: &[Path], view: &Shown) {
+    tracks.retain(|(signal, _)| {
+        let mut own = paths
+            .iter()
+            .filter(|path| path.signals().any(|s| s == signal));
+        let is_told = view.curves.is_on_path(signal) && own.all(|path| path.tells);
+        !is_told || view.shows(signal)
+    });
+}
+
 /// The first tick where a shown signal or the log differs, or where one of the recordings ends.
 fn first_difference(spans: &[Range<Tick>], log: &[Entry], diff: &Diff) -> Tick {
     let logged = log.iter().filter(|e| e.differs());
@@ -1125,6 +1199,35 @@ fn first_difference(spans: &[Range<Tick>], log: &[Entry], diff: &Diff) -> Tick {
     (spans.iter().map(|s| s.start).chain(logged).min())
         .or(diff.end.map(|(a, b)| a.min(b)))
         .unwrap_or(Tick(0))
+}
+
+/// The signals that differ with their paths, and where they do.
+fn differing<'a>(
+    old: &'a Recording,
+    new: &'a Recording,
+    diff: &'a Diff,
+    view: &Shown,
+) -> (Vec<(String, Track<'a>)>, Vec<Range<Tick>>) {
+    let mut tracks: Vec<(String, Track)> = Vec::new();
+    let mut spans: Vec<Range<Tick>> = Vec::new();
+    for signal in &diff.signals {
+        let path = signal.path.as_str();
+        let track = match (
+            &signal.change,
+            Side::find(old, path, view),
+            Side::find(new, path, view),
+        ) {
+            (Change::Missing, Some(o), _) => Track::of(o, Role::Removed, view),
+            (Change::Extra, _, Some(n)) => Track::of(n, Role::Added, view),
+            (Change::Changed { spans: s, .. }, Some(o), Some(n)) => {
+                spans.extend(s.iter().cloned());
+                Track::changed(o, n, s, view)
+            }
+            _ => continue,
+        };
+        tracks.push((path.to_owned(), track));
+    }
+    (tracks, spans)
 }
 
 /// Tracks for those of `ids` that both recordings have and that are wanted, unless they differ.
@@ -1184,14 +1287,18 @@ fn in_order<'a>(
 }
 
 /// What a picture of `w` that shows `shown` leaves out: signals that never change with their value, the names of the others, and
-/// how many messages and log entries.
+/// how many messages and log entries. Without an axis of the time, that one as well.
 pub(super) fn left_out(
     w: &Recording,
     view: &View,
     shown: &HashSet<SignalId>,
     [messages, log]: [usize; 2],
+    has_time: bool,
 ) -> Vec<String> {
     let (mut constant, mut hidden) = (Vec::new(), Vec::new());
+    if !has_time {
+        hidden.push("time".to_owned());
+    }
     for id in w.ids().filter(|id| !shown.contains(id)) {
         let decl = w.decl(id);
         let path = &decl.path;

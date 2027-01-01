@@ -61,6 +61,10 @@
 //! Only signals that differ are drawn. If nothing but the log or the messages differ, you see all signals, so that you know
 //! what was going on.
 //!
+//! # XY plots
+//!
+//! [`XyPlot`](crate::XyPlot) explains them.
+//!
 //! # Long recordings
 //!
 //! If a recording is too long for the width, wavesnap first folds the times in which nothing happens. They are a `⋯` on the
@@ -105,6 +109,7 @@ mod layout;
 mod log;
 mod markers;
 mod names;
+mod path;
 mod plot;
 mod sides;
 pub(crate) use plot::{TimeLabels, value_text};
@@ -444,6 +449,8 @@ pub struct Drawing {
     pub title: Option<String>,
     /// What the [abbreviations](crate::View::abbreviate) stand for.
     pub legend: Vec<String>,
+    /// Signals over other signals, see [`XyPlot`](crate::XyPlot).
+    pub paths: Vec<String>,
     /// Rulers between two signals, then the numbers of log entries, above the plots and aligned with them.
     /// The headings of a table.
     pub lanes: Vec<String>,
@@ -473,12 +480,13 @@ pub struct Drawing {
 }
 
 impl std::fmt::Display for Drawing {
-    /// Title, legend, lanes, plots, axis, notes and close-ups, one line each.
+    /// Title, legend, paths, lanes, plots, axis, notes and close-ups, one line each.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let lines = self
             .title
             .iter()
             .chain(&self.legend)
+            .chain(&self.paths)
             .chain(&self.lanes)
             .chain(&self.plots);
         for line in lines

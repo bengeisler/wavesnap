@@ -19,7 +19,7 @@ use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::diff::diff;
 use crate::format::Snapshot;
 use crate::recording::Recording;
-use crate::representation::{Block, CurveBlock, Laid, Output};
+use crate::representation::{Block, CurveBlock, Laid, Output, XyBlock};
 use crate::signal::{Kind, SignalDecl, SignalPath};
 use crate::time::Tick;
 use crate::view::{Interpolation, Look, Radix, Scale, View};
@@ -314,6 +314,10 @@ impl Lines {
                 fields.extend(curve.references.iter().map(|g| &**g));
                 self.line(&fields);
             }
+            Block::Xy(path) => {
+                let fields: Vec<&str> = ["xy"].into_iter().chain(path.signals()).collect();
+                self.line(&fields);
+            }
             Block::Annotation(Annotation { label, kind }) => {
                 let (name, edges) = match kind {
                     AnnotationKind::Marker(at) => ("marker", vec![at]),
@@ -493,6 +497,11 @@ fn block(fields: &[&str]) -> Option<Block> {
             },
             has_difference: difference == "difference",
             references: references.iter().map(|&g| g.into()).collect(),
+        }),
+        ["xy", x, y, ref references @ ..] => Block::Xy(XyBlock {
+            x: x.into(),
+            y: y.into(),
+            references: references.iter().map(|&r| r.into()).collect(),
         }),
         ["marker", label, on, path, value] => Block::Annotation(Annotation {
             label: label.into(),

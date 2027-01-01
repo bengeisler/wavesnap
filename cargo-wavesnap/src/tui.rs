@@ -148,7 +148,7 @@ pub(crate) struct App {
     /// How many plot lines or rows there are.
     lines: usize,
     /// How many of them are above the time axis. Sequence diagrams of parts follow.
-    timed: usize,
+    timed: Range<usize>,
     /// Whether a table is shown: rows instead of a time axis.
     is_table: bool,
     /// Visible plot lines.
@@ -172,7 +172,7 @@ impl App {
             shown: Tick(0)..Tick(0),
             signals: Vec::new(),
             lines: 0,
-            timed: 0,
+            timed: 0..0,
             is_table: false,
             height: usize::MAX,
         };
@@ -736,10 +736,18 @@ fn draw_selected(app: &mut App, width: usize) -> Option<Drawing> {
         drawing = draw_now(app)?;
     }
     app.shown = drawing.shown.clone();
-    app.timed = drawing.plots.len();
+    // Paths scroll like the curves, but they have no time.
+    let paths = drawing.paths.len();
+    drawing
+        .plots
+        .splice(0..0, std::mem::take(&mut drawing.paths));
+    for (_, lines) in &mut drawing.signals {
+        *lines = lines.start + paths..lines.end + paths;
+    }
+    app.timed = paths..drawing.plots.len();
     if !drawing.close_ups.is_empty() {
         drawing.plots.append(&mut drawing.close_ups);
-        let parts = app.timed..drawing.plots.len();
+        let parts = app.timed.end..drawing.plots.len();
         drawing.signals.push(("messages".to_owned(), parts));
     }
     // Other signals may be shown than before (`c`): keep the focus on the same one.
@@ -893,7 +901,11 @@ fn render_plots(
         .take(height)
         .map(|(i, line)| {
             let label_focus = focused.as_ref().is_some_and(|l| l.start == i);
-            let cursor = if i < app.timed { cursor_columns } else { &[] };
+            let cursor = if app.timed.contains(&i) {
+                cursor_columns
+            } else {
+                &[]
+            };
             styled(line, cursor, label_focus.then_some(drawing.plot_x))
         })
         .collect();

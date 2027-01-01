@@ -74,6 +74,7 @@
 //! A [`View`] says how to draw a recording:
 //!
 //! - [`Plot`] draws signals as curves. This is the default.
+//! - [`XyPlot`] draws one signal over another, such as the path of a gantry.
 //! - [`Table`] has a row for each change. It suits step sequences.
 //! - [`SequenceDiagram`] draws messages as arrows between the participants.
 //! - With [`Representation`](representation::Representation), you can write your own.
@@ -165,8 +166,8 @@
 //! - [Small ones](examples), such as timers, a PID controller or SPI
 //! - [A servo axis](https://github.com/bengeisler/wavesnap/tree/main/examples/servo), which uses everything that wavesnap
 //!   can do
-//! - [A press, a cam and a Bode plot](https://github.com/bengeisler/wavesnap/tree/main/examples/over), which are compared over
-//!   a position, an angle and a frequency
+//! - [A press, a cam, a gantry and a Bode plot](https://github.com/bengeisler/wavesnap/tree/main/examples/over), which are compared
+//!   over a position, an angle, a path and a frequency
 //! - [A motor and its simulation](https://github.com/bengeisler/wavesnap/tree/main/examples/simulation), which compares a
 //!   measurement from a CSV or JSON Lines file with a simulation
 //!
@@ -195,6 +196,7 @@ mod table;
 mod time;
 mod value;
 mod view;
+mod xy;
 
 /// What a [`Recording`] consists of. You need it to read a recording yourself, for example in your own
 /// [representation].
@@ -220,3 +222,4 @@ pub use sequence::SequenceDiagram;
 pub use table::Table;
 pub use time::{Tick, Timebase};
 pub use view::{Interpolation, Plot, Radix, Scale, View};
+pub use xy::XyPlot;
