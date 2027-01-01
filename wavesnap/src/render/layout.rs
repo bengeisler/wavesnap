@@ -120,12 +120,11 @@ impl Axis {
             return Ok(axis);
         }
 
-        let mut bounds: Vec<u64> = events
-            .iter()
-            .map(|t| t.0)
-            .filter(|t| full.start.0 < *t && *t < full.end.0)
-            .chain([full.start.0, full.end.0])
-            .collect();
+        // Most are in order already, which is fast.
+        let mut bounds: Vec<u64> = vec![full.start.0];
+        bounds
+            .extend((events.iter().map(|t| t.0)).filter(|t| full.start.0 < *t && *t < full.end.0));
+        bounds.push(full.end.0);
         bounds.sort_unstable();
         bounds.dedup();
         let mut pieces: Vec<Piece> = Vec::new();

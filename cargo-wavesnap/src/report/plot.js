@@ -97,10 +97,35 @@ function lastUpTo(ticks, tick) {
   return low - 1;
 }
 
+/** Ticks come as distances from the one before. `[distance, count]` stands for several of the same. */
+function ticksOf(distances) {
+  const ticks = [];
+  let tick = 0;
+  for (const part of distances) {
+    const [distance, count] = Array.isArray(part) ? part : [part, 1];
+    for (let i = 0; i < count; i++) ticks.push((tick += distance));
+  }
+  return ticks;
+}
+
+/** Those of these sorted stretches that have something between two ticks. */
+function during(stretches, from, to) {
+  let [low, high] = [0, stretches.length];
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (stretches[middle][1] <= from) low = middle + 1;
+    else high = middle;
+  }
+  let end = low;
+  while (end < stretches.length && stretches[end][0] < to) end++;
+  return stretches.slice(low, end);
+}
+
 /** The changes of a signal in one recording. */
 class Side {
   constructor(data, axes) {
     Object.assign(this, data);
+    this.t = ticksOf(data.t);
     this.digits = axes[data.axis].digits;
     this.origin = axes[data.axis].origin ?? 0;
   }
@@ -136,6 +161,7 @@ class Track {
       const { text, ...rest } = data[name];
       this[name] = new Side({ ...rest, text_of: text }, data.axes);
     }
+    if (data.band) this.band = { ...data.band, t: ticksOf(data.band.t) };
     // Signals to compare this one with, on the same axis. Each can differ by itself.
     this.references = (data.references ?? []).map((reference) => new Track({ ...reference, axes: data.axes }, ends, names));
     // A signal that turned from a number into a word, say, can't be drawn on one axis.
@@ -155,10 +181,16 @@ class Track {
     const out = [];
     if (this.apart) out.push([0, end]);
     else {
-      const ticks = [...new Set([...old.t, ...now.t])].filter((t) => t < end).sort((a, b) => a - b);
-      ticks.forEach((tick, i) => {
-        if (old.at(tick) !== now.at(tick)) out.push([tick, ticks[i + 1] ?? end]);
-      });
+      // From one change to the next. `i` and `j` are how many there were.
+      let [i, j] = [0, 0];
+      let tick = Math.min(old.t[0] ?? end, now.t[0] ?? end);
+      while (tick < end) {
+        while (old.t[i] <= tick) i++;
+        while (now.t[j] <= tick) j++;
+        const next = Math.min(old.t[i] ?? end, now.t[j] ?? end, end);
+        if ((old.y[i - 1] ?? null) !== (now.y[j - 1] ?? null)) out.push([tick, next]);
+        tick = next;
+      }
     }
     if (old.end !== now.end) out.push([end, Math.max(old.end, now.end)]);
     return joined(out);
@@ -202,6 +234,7 @@ class Recording {
     this.isNew = isNew;
     this.full = Math.max(1, data.full); // an empty recording has an axis, too
     this.ends = data.ends.map((end) => end ?? data.full);
+    if (data.axis) this.axis = { ...data.axis, t: ticksOf(data.axis.t), rounds: data.axis.rounds.map(ticksOf) };
     this.tracks = data.tracks.map((track) => new Track(track, this.ends, this.names));
     this.log = data.log.map(([tick, text, sign]) => ({ tick, text, sign })).sort((a, b) => a.tick - b.tick);
   }
@@ -289,8 +322,10 @@ class Recording {
     const least = (high - low) / 40;
     let most = [0, 0];
     for (const [from, to] of track.diff) {
-      for (const tick of [from, ...old.t, ...now.t]) {
-        if (tick < from || tick >= to || tick >= Math.min(old.end, now.end)) continue;
+      const end = Math.min(to, old.end, now.end);
+      if (from >= end) continue;
+      const within = ({ t }) => t.slice(lastUpTo(t, from) + 1, lastUpTo(t, end - 1) + 1);
+      for (const tick of [from, ...within(old), ...within(now)]) {
         const distance = Math.abs(old.at(tick) - now.at(tick));
         if (distance >= least) return null;
         if (distance > most[1]) most = [tick, distance];
@@ -354,9 +389,9 @@ class Plot {
       ...recording.markers.map((m) => (m.label.length > MOST_NAME ? "" : m.label)),
       ...(recording.lanes?.rows ?? []).flatMap((row) => [row.name, row.sub]),
     ];
-    const values = recording.tracks.flatMap((t) =>
-      t.sides().flatMap((side) => side.text_of ?? side.y.map((y) => (y === null ? "x" : side.number(y)))),
-    );
+    // Of numbers, the lowest or the highest is the longest.
+    const ends = (side) => extent([side], 0, Infinity).map((y) => side.number(y));
+    const values = recording.tracks.flatMap((t) => t.sides().flatMap((side) => side.text_of ?? ends(side)));
     const withLabels = recording.tracks.flatMap((t) => t.axes).filter((axis) => !axis.states);
     const labels = withLabels.flatMap((axis) => axis.ticks.map(([, label]) => label));
     // Next to the strips of states that differ.
@@ -378,13 +413,6 @@ class Plot {
       right: Math.min(longest(names), 30 * CHAR),
       references: longest(references),
     };
-  }
-
-  /** The room to the right of a plot. */
-  get gap() {
-    const { right, references } = this.columns;
-    // Side by side, the plots need the room more than the names of states, which can also be on the left of their lines.
-    return GAP + Math.max(references, this.isSplit ? Math.min(right, this.width / 16) : right);
   }
 
   get isSplit() {
@@ -415,6 +443,16 @@ class Plot {
     const [low, high] = row.range ?? [row.track.axes[axis].low, row.track.axes[axis].high];
     const part = high > low ? (position - low) / (high - low) : 0.5;
     return row.y + row.height - margin - part * (row.height - 2 * margin);
+  }
+
+  /** What of a band is shown: from which position up to which one. The one that ends just here is needed for a slope. */
+  shownOf({ t }) {
+    return [Math.max(0, lastUpTo(t, Math.ceil(this.from) - 1)), lastUpTo(t, this.to) + 1];
+  }
+
+  /** What of these sorted stretches is shown. Those that are less than half a pixel apart are one. */
+  shown(stretches) {
+    return joined(during(stretches, this.from - 1, this.to + 1), (this.to - this.from) / this.plotWidth / 2);
   }
 
   /** All rows from top to bottom. */
@@ -597,9 +635,12 @@ class Plot {
     const sides = track.sides().filter((side) => side.axis === axis);
     let [low, high] = extent(sides, this.from, this.to);
     for (const { band } of track.signals()) {
-      for (const [i, [tick, from, to]] of (band ?? []).entries()) {
-        const isShown = tick <= this.to && (band[i + 1]?.[0] ?? Infinity) >= this.from;
-        if (isShown && from !== null) [low, high] = [Math.min(low, from), Math.max(high, to)];
+      if (!band) continue;
+      const [first, last] = this.shownOf(band);
+      for (let i = first; i < last; i++) {
+        if (band.low[i] === null) continue;
+        low = Math.min(low, band.low[i]);
+        high = Math.max(high, band.high[i]);
       }
     }
     return low < high ? [low, high] : [low - 1, high + 1];
@@ -685,7 +726,11 @@ class Plot {
 
   draw(width = this.width) {
     this.width = width;
-    const room = width - this.columns.plot - this.gap;
+    const { plot, right, references } = this.columns;
+    // The room to the right of a plot. Side by side, the plots need it more than the names of states, which can also be on the
+    // left of their lines.
+    this.gap = GAP + Math.max(references, this.isSplit ? Math.min(right, width / 16) : right);
+    const room = width - plot - this.gap;
     this.plotWidth = Math.max(40, this.isSplit ? (room - this.gap) / 2 : room);
     this.layOut();
     this.out = [];
@@ -784,7 +829,7 @@ class Plot {
       if (sign === null || (sign === " " && !row.track.isDifference)) continue;
       const name = sign === "both" || sign === " " ? "add fail" : OF_SIGN[sign].area;
       const top = row.y ? row.y + 1 : 0;
-      for (const [from, to] of joined(row.track.signals().flatMap((signal) => signal.fails))) {
+      for (const [from, to] of this.shown(joined(row.track.signals().flatMap((signal) => signal.fails)))) {
         this.rect(this.x(from), top, Math.max(2, this.x(to) - this.x(from)), row.y + row.height - top, name);
       }
     }
@@ -863,7 +908,7 @@ class Plot {
       const sides = new Map();
       this.clipped(() => {
         const fails = sign === " " ? [] : row.track.fails;
-        for (const [from, to] of fails) this.rect(this.x(from), top, Math.max(2, this.x(to) - this.x(from)), STRIP, `${area} ${side}`);
+        for (const [from, to] of this.shown(fails)) this.rect(this.x(from), top, Math.max(2, this.x(to) - this.x(from)), STRIP, `${area} ${side}`);
         for (const [n, box] of boxes.entries()) {
           sides.set(Math.round(box.from), box.shared ? same : own);
           if (boxes[n + 1]?.start !== box.end) sides.set(Math.round(box.to), this.differsAt(row.track, box.end - 1) ? own : same);
@@ -875,8 +920,7 @@ class Plot {
         let [both, differs] = ["", ""];
         for (const { start, end, differs: hasDiff } of boxes) {
           let at = start;
-          for (const [from, to] of sign !== " " && hasDiff ? row.track.diff : []) {
-            if (from >= end || to <= start) continue;
+          for (const [from, to] of sign !== " " && hasDiff ? during(row.track.diff, start, end) : []) {
             both += edge(at, Math.max(at, from));
             differs += edge(Math.max(start, from), Math.min(end, to));
             at = Math.min(end, to);
@@ -902,7 +946,7 @@ class Plot {
   }
 
   differsAt(track, tick) {
-    return track.diff.some(([from, to]) => from <= tick && tick < to);
+    return during(track.diff, tick, tick + 1).length > 0;
   }
 
   /** The curves of a signal, over those of its references. */
@@ -917,7 +961,7 @@ class Plot {
     if (sign === null) return;
     if (track.isDifference) {
       let from = 0;
-      for (const [start, end] of [...track.diff, [Infinity, Infinity]]) {
+      for (const [start, end] of [...this.shown(track.diff), [Infinity, Infinity]]) {
         this.path(this.curve(row, track.both, from, Math.min(start, track.both.end)), "same");
         this.path(this.curve(row, track.both, start, Math.min(end, track.both.end), true), "fresh");
         from = end;
@@ -935,7 +979,7 @@ class Plot {
     }
     let [same, gone, fresh] = ["", "", ""];
     let from = 0;
-    for (const [start, end] of [...track.diff, [Infinity, Infinity]]) {
+    for (const [start, end] of [...this.shown(track.diff), [Infinity, Infinity]]) {
       const upTo = Math.min(start, track.old.end, track.new.end);
       if (!this.recording.names) {
         // Where both are the same, either will do.
@@ -996,46 +1040,66 @@ class Plot {
     if (from >= to) return "";
     const y = (i) => (side.y[i] === null || i < 0 ? null : this.y(row, side.y[i], side.axis));
     let i = side.index(from);
-    const points = [];
-    if (edges && !side.linear && side.t[i] === from && i > 0) points.push([this.x(from), y(i - 1)]);
-    points.push([this.x(from), y(i)]);
+    const line = this.newLine(2 * (lastUpTo(side.t, to) - i) + 2);
+    if (edges && !side.linear && side.t[i] === from && i > 0) line.add(this.x(from), y(i - 1));
+    let now = y(i);
+    line.add(this.x(from), now);
     for (i++; side.t[i] < to; i++) {
-      points.push([this.x(side.linear ? side.t[i] - 1 : side.t[i]), y(i - 1)], [this.x(side.t[i]), y(i)]);
+      line.add(this.x(side.linear ? side.t[i] - 1 : side.t[i]), now);
+      now = y(i);
+      line.add(this.x(side.t[i]), now);
     }
     const goesOn = side.t[i] === to;
-    if (side.linear && goesOn) points.push([this.x(to - 1), y(i - 1)], [this.x(to), y(i)]);
-    else {
-      points.push([this.x(to), y(i - 1)]);
-      if (edges && goesOn) points.push([this.x(to), y(i)]);
+    if (side.linear && goesOn) {
+      line.add(this.x(to - 1), now);
+      line.add(this.x(to), y(i));
+    } else {
+      line.add(this.x(to), now);
+      if (edges && goesOn) line.add(this.x(to), y(i));
     }
     let [d, isUp] = ["", true];
-    for (const [x, y] of points.length > 4 * this.plotWidth ? thinned(points) : points) {
+    for (const [x, y] of line.end()) {
       if (y !== null) d += `${isUp ? "M" : "L"}${x.toFixed(1)} ${y.toFixed(1)}`;
       isUp = y === null;
     }
     return d;
   }
 
+  /** The outline of what a tolerance allows. */
   band(row, { band, old, both }) {
-    old ??= both; // of a difference
+    const { linear, end } = old ?? both; // of a difference
+    const { t, low, high } = band;
+    const [first, last] = this.shownOf(band);
+    const count = (last - first) * (linear ? 1 : 2);
+    const newLines = () => [this.newLine(count), this.newLine(count)];
+    const text = (line) => line.end().map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`);
     let d = "";
     // One area for each stretch with values.
-    let [above, below] = [[], []];
+    let [above, below] = newLines();
     const close = () => {
-      if (above.length) d += `M${above.join("L")}L${below.reverse().join("L")}Z`;
-      [above, below] = [[], []];
+      if (!above.isEmpty) d += `M${text(above).join("L")}L${text(below).reverse().join("L")}Z`;
+      [above, below] = newLines();
     };
-    band.forEach(([tick, low, high], i) => {
-      const next = band[i + 1]?.[0] ?? old.end;
-      if (low === null) return close();
-      if (next < this.from || tick > this.to) return;
-      for (const at of old.linear && i + 1 < band.length ? [tick] : [tick, next]) {
-        above.push(`${this.x(at).toFixed(1)} ${this.y(row, high).toFixed(1)}`);
-        below.push(`${this.x(at).toFixed(1)} ${this.y(row, low).toFixed(1)}`);
+    for (let i = first; i < last; i++) {
+      if (low[i] === null) {
+        close();
+        continue;
       }
-    });
+      const [top, bottom] = [this.y(row, high[i]), this.y(row, low[i])];
+      above.add(this.x(t[i]), top);
+      below.add(this.x(t[i]), bottom);
+      if (linear && i + 1 < t.length) continue;
+      const right = this.x(t[i + 1] ?? end);
+      above.add(right, top);
+      below.add(right, bottom);
+    }
     close();
     return d;
+  }
+
+  /** A line of about so many points. */
+  newLine(count) {
+    return new Line(count > 4 * this.plotWidth);
   }
 
   /** The ticks that label an axis with the values of a signal: of the sets that fit, the one without large gaps. */
@@ -1209,29 +1273,55 @@ class Plot {
   }
 }
 
-/** Of many points in a column of pixels, only the first, the lowest, the highest and the last. */
-function thinned(points) {
-  const out = [];
-  let column = null;
-  const flush = () => {
-    if (column) out.push(...[column.first, column.low, column.high, column.last].map((y) => [column.x, y]));
-    column = null;
-  };
-  for (const [exact, y] of points) {
-    const x = Math.round(exact);
+/** The points of a line, one after the other. Of a `dense` one, only the first, the lowest, the highest and the last of each column of pixels. */
+class Line {
+  constructor(dense) {
+    this.dense = dense;
+    this.points = [];
+    this.column = null;
+  }
+
+  get isEmpty() {
+    return !this.points.length && !this.column;
+  }
+
+  /** Without a position `y`, the line ends here. */
+  add(exact, y) {
+    if (!this.dense) {
+      this.points.push([exact, y]);
+      return;
+    }
     if (y === null) {
-      flush();
-      out.push([exact, null]);
-      continue;
+      this.flush();
+      this.points.push([exact, null]);
+      return;
     }
+    const x = Math.round(exact);
+    const { column } = this;
     if (column?.x !== x) {
-      flush();
-      column = { x, first: y, low: y, high: y, last: y };
+      this.flush();
+      this.column = { x, first: y, low: y, high: y, last: y };
+      return;
     }
-    column.low = Math.min(column.low, y);
-    column.high = Math.max(column.high, y);
+    if (y < column.low) column.low = y;
+    if (y > column.high) column.high = y;
     column.last = y;
   }
-  flush();
-  return out;
+
+  flush() {
+    const { column } = this;
+    this.column = null;
+    if (!column) return;
+    const { x, first, low, high, last } = column;
+    this.points.push([x, first]);
+    if (low < first) this.points.push([x, low]);
+    if (high > low) this.points.push([x, high]);
+    if (last < high) this.points.push([x, last]);
+  }
+
+  /** All points. */
+  end() {
+    this.flush();
+    return this.points;
+  }
 }

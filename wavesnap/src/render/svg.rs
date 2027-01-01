@@ -896,18 +896,17 @@ fn curve(
 
 /// What the tolerance allows around the accepted values.
 fn draw_tolerance(body: &mut String, frame: &Frame, spec: &PlotSpec, y_of: impl Fn(f64) -> f64) {
-    let Some(allowed) = spec.tolerance else {
+    let Some(allowed) = &spec.tolerance else {
         return;
     };
-    let linear = allowed.side().look.is_linear();
-    let reach = allowed.reach();
+    let linear = allowed.side.look.is_linear();
     let d = band(
         frame.columns,
         frame.column_width,
         frame.plot_x,
         linear,
         |c| {
-            let (low, high) = spec.axis.tolerated(&allowed, reach.as_ref(), start_of(c))?;
+            let (low, high) = spec.axis.tolerated(allowed, start_of(c))?;
             Some((y_of(high), y_of(low)))
         },
     );

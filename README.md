@@ -96,6 +96,15 @@ Recordings that wait for a review don't belong into the repository. Add this to 
 *.agree.new
 ```
 
+Rust compiles tests without optimization. With long recordings, such as a measurement with many thousand values, a test can take
+some seconds then. If you add this to the `Cargo.toml` of your workspace, wavesnap alone is compiled with optimization, and is
+several times as fast:
+
+```toml
+[profile.dev.package.wavesnap]
+opt-level = 3
+```
+
 ## Documentation
 
 | | |

@@ -363,6 +363,18 @@ pub(crate) fn deviations(
     )
 }
 
+/// Whether there are such [`deviations`]. This is often known from the first values already.
+pub(crate) fn deviates(expected: (&Recording, SignalId), actual: (&Recording, SignalId)) -> bool {
+    let limit = expected.0.end().min(actual.0.end());
+    let count = |trace: &Trace| trace.changes().partition_point(|(tick, _)| *tick < limit);
+    let is_same = expected.0.decl(expected.1).kind == actual.0.decl(actual.1).kind;
+    if is_same {
+        let (old, new) = (expected.0.trace(expected.1), actual.0.trace(actual.1));
+        return old.changes()[..count(old)] != new.changes()[..count(new)];
+    }
+    !deviations(expected, actual).is_empty()
+}
+
 /// `position` of the field `open.position`.
 pub(crate) fn field_name(decl: &SignalDecl) -> &str {
     let path = decl.path.as_str();
@@ -1482,6 +1494,15 @@ pub(crate) mod tests {
             let before = with_spans(&strict);
             prop_assert!(with_spans(&loose).iter().all(|path| before.contains(path)));
             prop_assert!(loose.end.is_none() || strict.end.is_some());
+        }
+
+        #[test]
+        fn whether_something_deviates((a, b) in pair()) {
+            for (id, decl) in a.ids().zip(a.signals()) {
+                let Some(other) = b.lookup(decl.path.as_str()) else { continue };
+                let both = ((&a, id), (&b, other));
+                prop_assert_eq!(deviates(both.0, both.1), !deviations(both.0, both.1).is_empty());
+            }
         }
 
         /// So nothing is hidden on one of the two sides, such as a peak that is missing.

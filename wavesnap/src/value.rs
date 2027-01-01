@@ -176,18 +176,39 @@ impl fmt::Display for QuantizeError {
 /// Examples at prec 2: `1.25 → 125`, `0.125 → 12` (tie, to even), `0.375 → 38` (tie, to even),
 /// `1.005 → 100` (its binary value is just below 1.005), `-0.0 → 0`.
 ///
-/// Implemented via std float formatting (`{:.prec$}`), which rounds based on the exact binary
-/// value; no `x * 10^prec` multiplication, which would add its own rounding error. The tie tests
-/// pin this behavior in case std ever changes.
+/// A float is a whole number times a power of two. So this needs integers only, and is exact: `x * 10^prec` as a float would add
+/// its own rounding error.
 ///
 /// Errors: `NaN`/`±inf` → `NonFinite`; result outside `i64` → `OutOfRange`.
 pub(crate) fn quantize(x: f64, prec: u8) -> Result<i64, QuantizeError> {
+    const DIGITS: u32 = f64::MANTISSA_DIGITS - 1;
     if !x.is_finite() {
         return Err(QuantizeError::NonFinite);
     }
-    let text = format!("{x:.*}", usize::from(prec));
-    let digits: String = text.chars().filter(|&c| c != '.').collect();
-    digits.parse().map_err(|_| QuantizeError::OutOfRange)
+    let bits = x.to_bits();
+    let fraction = bits & ((1 << DIGITS) - 1);
+    let exponent = (bits >> DIGITS) & 0x7ff;
+    // `x` is `whole * 2^-shift`. Very small numbers have no leading 1.
+    let (whole, shift) = match exponent {
+        0 => (fraction, 1074),
+        _ => (fraction | (1 << DIGITS), 1075 - exponent.cast_signed()),
+    };
+    // At most 53 + 64 bits.
+    let scaled = u128::from(whole) * u128::from(10_u64.pow(u32::from(prec)));
+    let units = match shift {
+        128.. => 0,
+        1.. => {
+            let (units, rest) = (scaled >> shift, scaled & ((1 << shift) - 1));
+            let half = 1 << (shift - 1);
+            units + u128::from(rest > half || (rest == half && units % 2 == 1))
+        }
+        // More is at least 2^64.
+        -11..=0 => scaled << -shift,
+        _ if scaled == 0 => 0,
+        _ => return Err(QuantizeError::OutOfRange),
+    };
+    let units = i128::try_from(units).map_err(|_| QuantizeError::OutOfRange)?;
+    i64::try_from(if x < 0.0 { -units } else { units }).map_err(|_| QuantizeError::OutOfRange)
 }
 
 /// Decimal text of a fixed-point value, as written to snapshot files.
@@ -195,14 +216,29 @@ pub(crate) fn quantize(x: f64, prec: u8) -> Result<i64, QuantizeError> {
 /// `(125, 2)` → `1.25`, `(-5, 2)` → `-0.05`, `(7, 0)` → `7`. Integer math only, so it is exact
 /// for every `i64`, including `i64::MIN`.
 pub(crate) fn format_fixed(value: i64, prec: u8) -> String {
-    let sign = if value < 0 { "-" } else { "" };
-    let abs = value.unsigned_abs();
-    if prec == 0 {
-        return format!("{sign}{abs}");
+    // From the last digit to the first. At most 19 digits, a point and a sign.
+    let mut text = [b'0'; 21];
+    let mut start = text.len();
+    let mut add = |c: u8| {
+        start -= 1;
+        text[start] = c;
+    };
+    let mut rest = value.unsigned_abs();
+    let mut digits = 0;
+    while rest > 0 || digits <= prec {
+        if digits == prec && prec > 0 {
+            add(b'.');
+        }
+        add(b'0' + u8::try_from(rest % 10).expect("a digit"));
+        rest /= 10;
+        digits += 1;
     }
-    let scale = 10u64.pow(u32::from(prec));
-    let width = usize::from(prec);
-    format!("{sign}{}.{:0width$}", abs / scale, abs % scale)
+    if value < 0 {
+        add(b'-');
+    }
+    str::from_utf8(&text[start..])
+        .expect("only ASCII")
+        .to_owned()
 }
 
 /// The value `text` denotes for `kind`; `None` if it doesn't. Accepts what snapshot files contain
@@ -416,6 +452,15 @@ mod tests {
         fn quantize_round_trips(v in -100_000_000_000_000i64..=100_000_000_000_000, prec in 0u8..=9) {
             let x: f64 = format_fixed(v, prec).parse().unwrap();
             prop_assert_eq!(quantize(x, prec), Ok(v));
+        }
+
+        /// Rust writes the decimals of a float exactly.
+        #[test]
+        fn quantize_is_exact(bits in any::<u64>(), small in -1e6..1e6_f64, eighths in -99_999..99_999_i32, prec in 0_u8..=9) {
+            for x in [f64::from_bits(bits), small, f64::from(eighths) / 8.0] {
+                let text = format!("{x:.*}", usize::from(prec)).replace('.', "");
+                prop_assert_eq!(quantize(x, prec).ok(), text.parse().ok(), "{} prec {}", x, prec);
+            }
         }
 
         #[test]

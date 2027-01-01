@@ -311,9 +311,12 @@ impl RecordingBuilder {
         change: impl FnOnce(&mut Deviation),
     ) -> Result<(), BuildError> {
         let decl = (self.signals.get_mut(id.index())).ok_or(BuildError::UnknownSignal(id))?;
-        let mut deviation = decl.tolerance.at(tick);
+        let before = decl.tolerance.at(tick);
+        let mut deviation = before;
         change(&mut deviation);
-        decl.tolerance.set_from(tick, deviation);
+        if deviation != before {
+            decl.tolerance.set_from(tick, deviation);
+        }
         Ok(())
     }
 

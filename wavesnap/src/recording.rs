@@ -10,6 +10,7 @@ pub(crate) mod over;
 
 use builder::BuildError;
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
@@ -174,6 +175,75 @@ impl Trace {
         } else {
             &self.changes[i - 1].1
         }
+    }
+}
+
+/// Counts the items of an ordered list up to some place. If one asks for one place after the other, it is right next to the last
+/// one, so it is found much faster than in the whole list.
+#[derive(Debug, Default)]
+pub(crate) struct Place(Cell<usize>);
+
+impl Place {
+    /// How many items at the start of the list are `before` the place.
+    pub(crate) fn count<T>(&self, list: &[T], before: impl Fn(&T) -> bool) -> usize {
+        const NEAR: usize = 4;
+        let mut at = self.0.get().min(list.len());
+        for _ in 0..NEAR {
+            if at < list.len() && before(&list[at]) {
+                at += 1;
+            } else if at > 0 && !before(&list[at - 1]) {
+                at -= 1;
+            } else {
+                self.0.set(at);
+                return at;
+            }
+        }
+        at = list.partition_point(before);
+        self.0.set(at);
+        at
+    }
+
+    /// The same as [`Trace::value_at`].
+    pub(crate) fn value_at<'a>(&self, trace: &'a Trace, tick: Tick) -> &'a Value {
+        let after = self.count(&trace.changes, |(t, _)| *t <= tick);
+        let last = after.checked_sub(1);
+        last.map_or(&UNDEFINED, |i| &trace.changes[i].1)
+    }
+
+    /// The changes after the first of these ticks.
+    pub(crate) fn changes_in<'a>(
+        &self,
+        trace: &'a Trace,
+        ticks: &Range<Tick>,
+    ) -> &'a [(Tick, Value)] {
+        let first = self.count(&trace.changes, |(t, _)| *t <= ticks.start);
+        let last = self.count(&trace.changes, |(t, _)| *t < ticks.end);
+        &trace.changes[first..last.max(first)]
+    }
+}
+
+/// Reads the values of a signal at one tick after the other, see [`Place`].
+pub(crate) struct Reader<'a> {
+    trace: &'a Trace,
+    place: Place,
+}
+
+impl<'a> Reader<'a> {
+    pub(crate) fn new(trace: &'a Trace) -> Self {
+        Self {
+            trace,
+            place: Place::default(),
+        }
+    }
+
+    /// The same as [`Trace::value_at`].
+    pub(crate) fn value_at(&self, tick: Tick) -> &'a Value {
+        self.place.value_at(self.trace, tick)
+    }
+
+    /// The changes after the first of these ticks.
+    pub(crate) fn changes_in(&self, ticks: &Range<Tick>) -> &'a [(Tick, Value)] {
+        self.place.changes_in(self.trace, ticks)
     }
 }
 
@@ -779,6 +849,8 @@ impl Recording {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
     use crate::Recorder;
 
@@ -969,5 +1041,22 @@ mod tests {
             new.decl(new.lookup("a").unwrap()).kind
         );
         assert!(crate::diff(&old, &arranged).is_empty());
+    }
+
+    proptest! {
+        /// In any order, also far apart.
+        #[test]
+        fn a_reader_finds_the_same(changes in prop::collection::btree_map(0_u64..60, 0_i128..9, 0..40), ticks in prop::collection::vec((0_u64..70, 0_u64..9), 1..20)) {
+            let changes = changes.into_iter().map(|(tick, x)| (Tick(tick), Value::Int(x)));
+            let trace = Trace { changes: changes.collect() };
+            let reader = Reader::new(&trace);
+            for (tick, count) in ticks {
+                prop_assert_eq!(reader.value_at(Tick(tick)), trace.value_at(Tick(tick)));
+                let is_in = |t: Tick| tick < t.0 && t.0 < tick + count;
+                let expected = trace.changes().iter().filter(|(t, _)| is_in(*t));
+                let found = reader.changes_in(&(Tick(tick)..Tick(tick + count)));
+                prop_assert!(found.iter().eq(expected));
+            }
+        }
     }
 }

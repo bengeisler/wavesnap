@@ -151,7 +151,7 @@ fn entry(p: &Pending, commands: &[(&str, String)]) -> String {
         ("less", strings(less)),
         ("tolerance", list(tolerance)),
         ("remarks", strings(remarks)),
-        ("wave", strings(&wave)),
+        ("wave", string(&wave.join("\n"))),
         ("commands", list(commands)),
         ("error", error.unwrap_or_else(null)),
         ("image", image.unwrap_or_else(null)),
@@ -173,9 +173,10 @@ const GONE: &str = " is no longer recorded";
 fn renamed(old: &str, new: &str) -> String {
     let mut fields = names(new, None, "R").to_vec();
     fields.push(("was", string(name_of(old))));
-    for empty in ["less", "tolerance", "remarks", "wave", "commands"] {
+    for empty in ["less", "tolerance", "remarks", "commands"] {
         fields.push((empty, "[]".to_owned()));
     }
+    fields.push(("wave", string("")));
     object(&fields)
 }
 
@@ -230,6 +231,7 @@ fn string(text: &str) -> String {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
             c if c < ' ' => {
                 let _ = write!(out, "\\u{:04x}", u32::from(c));
             }
@@ -293,8 +295,8 @@ mod tests {
 
     /// The data that the page has.
     fn entries(html: &str) -> Value {
-        let (_, rest) = html.split_once("const ENTRIES = ").unwrap();
-        let (json, _) = rest.split_once(";\n").unwrap();
+        let (_, rest) = html.split_once("id=\"entries\">").unwrap();
+        let (json, _) = rest.split_once("</script>").unwrap();
         assert!(!json.contains('<'), "nothing can end the script");
         serde_json::from_str(json).unwrap()
     }
@@ -331,12 +333,7 @@ mod tests {
         let a = &all[2];
         assert_eq!(a["picture"]["tracks"][1]["fails"], json!([[2, 3]]));
         assert_eq!(a["tolerance"], json!([["+", "tolerance signal level 1"]]));
-        let wave: Vec<&str> = a["wave"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|l| l.as_str().unwrap())
-            .collect();
+        let wave: Vec<&str> = a["wave"].as_str().unwrap().lines().collect();
         assert!(wave[0].starts_with("@@ -") && wave.contains(&"-@2") && wave.contains(&"+@3"));
         assert_eq!(
             a["commands"][0],
@@ -420,12 +417,8 @@ mod tests {
             json!(["no longer recorded: a, b", "no test checks this"])
         );
         assert_eq!(all[1]["commands"], json!([]));
-        let wave = all[1]["wave"].as_array().unwrap();
-        assert!(
-            wave.iter()
-                .skip(1)
-                .all(|line| line.as_str().unwrap().starts_with('-'))
-        );
+        let wave = all[1]["wave"].as_str().unwrap();
+        assert!(wave.lines().skip(1).all(|line| line.starts_with('-')));
     }
 
     #[test]

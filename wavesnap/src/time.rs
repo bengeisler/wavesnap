@@ -23,6 +23,39 @@ impl fmt::Display for Tick {
     }
 }
 
+/// The ticks of all `lists`, each only once and in order. Each list has to be in order already, so this is much faster than to
+/// sort them.
+pub(crate) fn merged(mut lists: Vec<Vec<Tick>>) -> Vec<Tick> {
+    while lists.len() > 1 {
+        let mut rest = lists.into_iter();
+        let mut pairs = Vec::new();
+        while let Some(a) = rest.next() {
+            pairs.push(match rest.next() {
+                Some(b) => merged_pair(&a, &b),
+                None => a,
+            });
+        }
+        lists = pairs;
+    }
+    let mut all = lists.pop().unwrap_or_default();
+    all.dedup();
+    all
+}
+
+fn merged_pair(a: &[Tick], b: &[Tick]) -> Vec<Tick> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        let next = a[i].0.min(b[j].0);
+        out.push(Tick(next));
+        i += usize::from(a[i].0 == next);
+        j += usize::from(b[j].0 == next);
+    }
+    out.extend_from_slice(&a[i..]);
+    out.extend_from_slice(&b[j..]);
+    out
+}
+
 /// What a tick is called, see [`Timebase`].
 ///
 /// ```
@@ -94,6 +127,27 @@ impl Timebase {
         Self {
             unit: TimeUnit::Cycle,
             period: Some(period),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #[test]
+        fn merging_is_like_sorting(mut lists in prop::collection::vec(prop::collection::vec(0_u64..30, 0..9), 0..6)) {
+            for list in &mut lists {
+                list.sort_unstable();
+            }
+            let mut all = lists.concat();
+            all.sort_unstable();
+            all.dedup();
+            let lists = lists.into_iter().map(|list| list.into_iter().map(Tick).collect()).collect();
+            prop_assert_eq!(merged(lists), all.into_iter().map(Tick).collect::<Vec<_>>());
         }
     }
 }

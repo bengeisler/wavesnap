@@ -1,17 +1,17 @@
 //! The difference between two recordings as a curve of its own, see [`Plot::difference`](crate::Plot::difference).
 //!
-//! It is made from both recordings and drawn like any signal. What is allowed comes from the signal itself, so the curve is
-//! outside of its band exactly where the test fails.
+//! It is made from both recordings and drawn like any signal. What is allowed comes from the signal itself, so the test
+//! fails wherever the curve is outside of its band. It can also fail inside, if a short peak is missing.
 
 use std::ops::Range;
 
-use super::plot::{Band, Shown, Side};
+use super::plot::{Band, Number, Shown, Side};
 use crate::diff::{Change, Diff};
+use crate::recording::Reader;
 use crate::recording::Recording;
 use crate::recording::builder::RecordingBuilder;
-use crate::recording::over::Reach;
 use crate::signal::{Kind, SignalDecl, SignalId, SignalPath};
-use crate::time::Tick;
+use crate::time::{Tick, merged};
 use crate::value::Value;
 use crate::view::{Look, Radix, Scale, View};
 
@@ -72,8 +72,7 @@ impl Differences {
 
 /// `new` minus `old` for as long as both go on. `None` if they have different types.
 fn between(old: Side, new: Side) -> Option<Recording> {
-    let reach = Reach::new(old.w, new.w);
-    let band = Band::Around(old, new);
+    let band = Band::around(old, new);
     let prec = old.decl().kind.decimals()?.max(new.decl().kind.decimals()?);
     let kind = match (&old.decl().kind, &new.decl().kind) {
         (Kind::Real { .. }, Kind::Real { .. }) => Kind::Real { prec },
@@ -97,13 +96,16 @@ fn between(old: Side, new: Side) -> Option<Recording> {
         builder.declare(decl).expect("each name is new")
     });
     let end = old.w.end().min(new.w.end());
-    let mut ticks = band.ticks(reach.as_ref());
-    ticks.extend(new.w.trace(new.id).changes().iter().map(|(tick, _)| *tick));
-    ticks.sort_unstable();
-    ticks.dedup();
-    for tick in ticks.into_iter().filter(|tick| *tick < end) {
-        let units = |side: Side| side.units_at(tick, prec);
-        let from = units(old);
+    let steps = band.steps();
+    let changes = steps.iter().map(|(tick, _)| *tick).collect();
+    let ticks = merged(vec![changes, new.ticks()]).into_iter();
+    let (mut next, mut allowed) = (steps.iter().peekable(), None);
+    let readers = [old, new].map(|side| (side, Reader::new(side.w.trace(side.id))));
+    for tick in ticks.filter(|tick| *tick < end) {
+        let units = |(side, reader): &(Side, Reader)| {
+            Number::of(side.decl(), reader.value_at(tick))?.units_at(prec)
+        };
+        let from = units(&readers[0]);
         let minus = |units: Option<i128>| {
             value(
                 units
@@ -111,13 +113,15 @@ fn between(old: Side, new: Side) -> Option<Recording> {
                     .and_then(|(units, from)| units.checked_sub(from)),
             )
         };
-        let allowed = band.at(reach.as_ref(), tick);
+        while let Some((_, ends)) = next.next_if(|(start, _)| *start <= tick) {
+            allowed = *ends;
+        }
         let [low, high] = match allowed {
             Some(ends) => ends.map(|end| end.units_at(prec)),
             None => [None, None],
         };
         builder.advance(tick).expect("one after the other");
-        for (id, units) in ids.into_iter().zip([units(new), low, high]) {
+        for (id, units) in ids.into_iter().zip([units(&readers[1]), low, high]) {
             builder.set(id, minus(units)).expect("of this type");
         }
     }
@@ -244,7 +248,7 @@ mod tests {
                 let differences = Differences::of(&old, &new, &view);
                 for (_, curve, Difference { low, high, fails }) in differences.tracks(&d) {
                     for tick in (0..curve.w.end().0.min(40)).map(Tick) {
-                        let at = |side: Side| side.units_at(tick, side.decl().kind.decimals()?);
+                        let at = |side: Side| Number::of(side.decl(), side.value_at(tick)?)?.units_at(side.decl().kind.decimals()?);
                         if let (Some(x), Some(low), Some(high)) = (at(curve), at(low), at(high)) {
                             let is_outside = x < low || x > high;
                             prop_assert!(!is_outside || fails.iter().any(|f| f.contains(&tick)), "{path} at {tick}");

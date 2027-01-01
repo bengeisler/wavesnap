@@ -1,10 +1,13 @@
-// The page around the plots: the list, the head, diagrams and tables, and the keys. `ENTRIES` has the snapshots.
+// The page around the plots: the list, the head, diagrams and tables, and the keys.
 "use strict";
 
 const VIEWS = ["Overlay", "Stacked", "Split", "Data"];
 const STATUS = { "≠": "two recordings that don't agree", M: "changed", A: "new", D: "no longer checked", R: "renamed" };
 
 const $ = (selector, within = document) => within.querySelector(selector);
+
+/** The data is JSON and not part of the program, as a browser reads it much faster then. */
+const dataOf = (name) => JSON.parse($(`#${name}`).textContent);
 
 function element(tag, name = "", ...children) {
   const out = document.createElement(tag);
@@ -15,7 +18,7 @@ function element(tag, name = "", ...children) {
 
 /** What survives closing the page, for this report only. */
 const memory = {
-  key: `wavesnap ${RANGE.join("..")}`,
+  key: `wavesnap ${dataOf("names").join("..")}`,
   get(name, otherwise) {
     try {
       return JSON.parse(localStorage.getItem(`${this.key} ${name}`)) ?? otherwise;
@@ -199,8 +202,9 @@ class Snapshot {
 
   /** The lines of the file. Very many take a while, so they have to be asked for. */
   fillData(most = 3000) {
-    this.data.replaceChildren(...this.wave.slice(0, most).map(waveLine));
-    const more = this.wave.length - most;
+    const lines = this.wave.split("\n");
+    this.data.replaceChildren(...lines.slice(0, most).map(waveLine));
+    const more = lines.length - most;
     if (more <= 0) return;
     const showRest = button(`Show ${more} more lines`, "", () => this.fillData(Infinity));
     this.data.append(element("div", "close-up", showRest));
@@ -316,7 +320,7 @@ function alignPairs(svg) {
 
 // --- the page
 
-const snapshots = ENTRIES.map((entry, index) => new Snapshot(entry, index));
+const snapshots = dataOf("entries").map((entry, index) => new Snapshot(entry, index));
 let current = 0; // the one at the top of the window
 
 const headHeight = () => $(".top").offsetHeight;

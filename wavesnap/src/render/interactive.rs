@@ -90,8 +90,58 @@ fn string(text: &str) -> String {
 }
 
 fn list(items: impl IntoIterator<Item = String>) -> String {
-    let items: Vec<String> = items.into_iter().collect();
-    format!("[{}]", items.join(","))
+    let mut out = String::from("[");
+    for item in items {
+        out.push_str(&item);
+        out.push(',');
+    }
+    end_of_list(out)
+}
+
+fn end_of_list(mut out: String) -> String {
+    if out.ends_with(',') {
+        out.pop();
+    }
+    out.push(']');
+    out
+}
+
+/// The same for very many numbers. `None` is `null`.
+fn numbers(numbers: impl IntoIterator<Item = Option<f64>>) -> String {
+    let mut out = String::from("[");
+    for x in numbers {
+        let _ = match x.filter(|x| x.is_finite()) {
+            Some(x) => write!(out, "{x},"),
+            None => write!(out, "null,"),
+        };
+    }
+    end_of_list(out)
+}
+
+/// Ticks in order, as distances from the one before. `[distance, count]` stands for several of the same: most signals change at
+/// each tick, or never.
+fn ticks(ticks: impl IntoIterator<Item = Tick>) -> String {
+    let mut out = String::from("[");
+    let mut write = |distance: u64, count: u64| {
+        let _ = match count {
+            0 => Ok(()),
+            1 => write!(out, "{distance},"),
+            _ => write!(out, "[{distance},{count}],"),
+        };
+    };
+    let (mut before, mut run) = (0, (0, 0));
+    for Tick(tick) in ticks {
+        let distance = tick - before;
+        before = tick;
+        if run.1 > 0 && run.0 == distance {
+            run.1 += 1;
+        } else {
+            write(run.0, run.1);
+            run = (distance, 1);
+        }
+    }
+    write(run.0, run.1);
+    end_of_list(out)
 }
 
 fn optional(json: Option<String>) -> String {
@@ -221,17 +271,16 @@ fn curves(picture: &Picture, view: &View) -> String {
 
 /// The values along the x-axis, and sets of ticks that can label it.
 fn x_axis(axis: &XAxis) -> String {
-    let ticks = |ticks: &mut dyn Iterator<Item = Tick>| list(ticks.map(|tick| tick.0.to_string()));
     Object::new()
         .with("name", string(&axis.name))
-        .with("t", ticks(&mut axis.values.iter().map(|(tick, _)| *tick)))
+        .with("t", ticks(axis.values.iter().map(|(tick, _)| *tick)))
         .with(
             "text",
             list(axis.values.iter().map(|(_, text)| string(text))),
         )
         .with(
             "rounds",
-            list((axis.rounds.iter()).map(|set| ticks(&mut set.iter().copied()))),
+            list((axis.rounds.iter()).map(|set| ticks(set.iter().copied()))),
         )
         .end()
 }
@@ -390,19 +439,13 @@ fn plain_digits(side: Side) -> Option<u8> {
 /// The changes of a signal: ticks, positions, and texts unless the page can write them.
 fn curve(side: Side, axis: &YAxis, index: usize) -> String {
     let changes = side.w.trace(side.id).changes();
-    let at = |value: &Value| axis.position(side.decl(), value).map(number);
+    let at = |value: &Value| axis.position(side.decl(), value);
     let mut out = Object::new()
         .with("axis", index.to_string())
         .with("end", side.w.end().0.to_string())
         .with("linear", side.look.is_linear().to_string())
-        .with(
-            "t",
-            list(changes.iter().map(|(tick, _)| tick.0.to_string())),
-        )
-        .with(
-            "y",
-            list(changes.iter().map(|(_, value)| optional(at(value)))),
-        );
+        .with("t", ticks(changes.iter().map(|(tick, _)| *tick)))
+        .with("y", numbers(changes.iter().map(|(_, value)| at(value))));
     if plain_digits(side).is_none() {
         out = out.with(
             "text",
@@ -421,20 +464,19 @@ fn curve(side: Side, axis: &YAxis, index: usize) -> String {
     out.end()
 }
 
-/// What the tolerance allows around the accepted curve: from each tick on, the lowest and highest position.
+/// What the tolerance allows around the accepted curve: from each of the ticks on, the lowest and highest position.
 fn band(allowed: &Band, axis: &YAxis) -> String {
-    let (reach, end) = (allowed.reach(), allowed.side().w.end());
-    list(
-        (allowed.ticks(reach.as_ref()).into_iter())
-            .filter(|tick| *tick < end)
-            .map(|tick| {
-                let (low, high) = match axis.tolerated(allowed, reach.as_ref(), tick) {
-                    Some((low, high)) => (number(low), number(high)),
-                    None => ("null".to_owned(), "null".to_owned()),
-                };
-                format!("[{},{low},{high}]", tick.0)
-            }),
-    )
+    let places = |is_low: bool| {
+        numbers(allowed.steps().iter().map(|(_, ends)| {
+            let (low, high) = axis.places((*ends)?);
+            Some(if is_low { low } else { high })
+        }))
+    };
+    Object::new()
+        .with("t", ticks(allowed.steps().iter().map(|(tick, _)| *tick)))
+        .with("low", places(true))
+        .with("high", places(false))
+        .end()
 }
 
 fn marker(marker: &Marker, tracks: &[Track]) -> String {
@@ -490,6 +532,8 @@ fn lanes(extras: &Extras) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::ticks;
+    use crate::time::Tick;
     use std::time::Duration;
 
     use proptest::prelude::*;
@@ -500,6 +544,14 @@ mod tests {
     use crate::{
         Edge, Plot, Radix, Recorder, Recording, Scale, SequenceDiagram, Table, Timebase, View,
     };
+
+    #[test]
+    fn ticks_as_distances() {
+        let text = |list: &[u64]| ticks(list.iter().copied().map(Tick));
+        assert_eq!(text(&[]), "[]");
+        assert_eq!(text(&[7]), "[7]");
+        assert_eq!(text(&[0, 1, 2, 3, 9, 20, 31]), "[0,[1,3],6,[11,2]]");
+    }
 
     fn parse(old: Option<&Recording>, new: &Recording, view: &View) -> Json {
         let text = interactive(old, new, view);
@@ -544,9 +596,9 @@ mod tests {
         assert_eq!(on["fails"], json!([[2, 4]]));
         assert_eq!(
             on["old"],
-            json!({"axis": 0, "end": 10, "linear": false, "t": [0, 2, 8], "y": [0, 1, 0], "text": ["0", "1", "0"]})
+            json!({"axis": 0, "end": 10, "linear": false, "t": [0, 2, 6], "y": [0, 1, 0], "text": ["0", "1", "0"]})
         );
-        assert_eq!(on["new"]["t"], json!([0, 4, 8]));
+        assert_eq!(on["new"]["t"], json!([0, [4, 2]]), "at 0, 4 and 8");
         assert_eq!(on["axes"][0]["ticks"], json!([[0, "0"], [1, "1"]]));
         // Within its tolerance, so nothing fails.
         let level = &json["tracks"][1];
@@ -554,8 +606,8 @@ mod tests {
         assert_eq!(level["fails"], json!([]));
         assert_eq!(level["axes"][0]["digits"], 1);
         let origin = level["axes"][0]["origin"].as_f64().unwrap();
-        let at = |i: usize| level["band"][0][i].as_f64().unwrap() + origin;
-        assert_eq!((at(1), at(2)), (1.5, 2.5));
+        let at = |end: &str| level["band"][end][0].as_f64().unwrap() + origin;
+        assert_eq!((at("low"), at("high")), (1.5, 2.5));
         assert_eq!(level["old"]["text"], Json::Null, "the page writes numbers");
         assert_eq!(
             json["log"],
@@ -574,7 +626,7 @@ mod tests {
     fn one_recording() {
         let json = parse(None, &tank(2, 0.0), &View::default());
         assert_eq!(json["ends"], json!([null, 10]));
-        assert_eq!(json["tracks"][0]["both"]["t"], json!([0, 2, 8]));
+        assert_eq!(json["tracks"][0]["both"]["t"], json!([0, 2, 6]));
         assert_eq!(json["log"], json!([[2, "filling", " "]]));
     }
 

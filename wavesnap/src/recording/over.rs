@@ -10,12 +10,13 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
 use super::builder::RecordingBuilder;
-use super::{Event, LogEntry, Message, Recording, Trace};
+use super::{Event, LogEntry, Message, Place, Reader, Recording, Trace};
 use crate::signal::{Kind, SignalDecl, SignalId, SignalPath, Tolerance};
 use crate::time::{Tick, Timebase};
 use crate::value::Value;
@@ -477,6 +478,10 @@ pub(crate) struct Reach<'a> {
     old: &'a Recording,
     new: &'a Recording,
     along: Along<'a>,
+    /// Where it has found the last change that comes, and the last one that goes.
+    places: [Place; 2],
+    /// Where it has found the last value.
+    value: Place,
 }
 
 enum Along<'a> {
@@ -487,6 +492,21 @@ enum Along<'a> {
     },
     /// So many ticks.
     Time(u64),
+}
+
+impl<'a> Along<'a> {
+    /// With the position `over` of `w`, and the tolerance of `decl`. The other recording has the position with `prec` decimals.
+    fn signal(w: &Recording, over: SignalId, decl: &'a SignalDecl, prec: u8) -> Option<Self> {
+        if decl.tolerance.is_zero() {
+            return None;
+        }
+        let prec = prec.max(decimals(decl));
+        Some(Self::Signal {
+            points: points(w, over, prec),
+            tolerance: &decl.tolerance,
+            scale: 10_i128.pow(u32::from(prec - decimals(decl))),
+        })
+    }
 }
 
 /// The accepted values within reach of a tick, and how far it goes on from the first and the last one: for a part of the
@@ -500,90 +520,79 @@ impl<'a> Reach<'a> {
     /// `None` if there is no such tolerance.
     pub(crate) fn new(old: &'a Recording, new: &'a Recording) -> Option<Self> {
         if let Some(ticks @ 1..) = old.over.is_none().then_some(new.time_tolerance) {
-            let along = Along::Time(ticks);
-            return Some(Self { old, new, along });
+            return Some(Self::along(old, new, Along::Time(ticks)));
         }
         let (id, _, decl) = common(old, new)?;
-        if decl.tolerance.is_zero() {
-            return None;
-        }
-        let prec = decimals(old.decl(id)).max(decimals(decl));
-        let along = Along::Signal {
-            points: points(old, id, prec),
-            tolerance: &decl.tolerance,
-            scale: 10_i128.pow(u32::from(prec - decimals(decl))),
-        };
-        Some(Self { old, new, along })
+        let along = Along::signal(old, id, decl, decimals(old.decl(id)))?;
+        Some(Self::along(old, new, along))
     }
 
     /// The other way round: what of `new` is within reach of a tick of `old`. An expected peak that the new recording doesn't
     /// have is only found like this.
     pub(crate) fn back(old: &'a Recording, new: &'a Recording) -> Option<Self> {
-        let (from, to) = (new, old);
         if let Some(ticks @ 1..) = old.over.is_none().then_some(new.time_tolerance) {
-            let along = Along::Time(ticks);
-            return Some(Self {
-                old: from,
-                new: to,
-                along,
-            });
+            return Some(Self::along(new, old, Along::Time(ticks)));
         }
         let (id, own, decl) = common(old, new)?;
-        if decl.tolerance.is_zero() {
-            return None;
-        }
-        let prec = decimals(old.decl(id)).max(decimals(decl));
-        let along = Along::Signal {
-            points: points(new, own, prec),
-            tolerance: &decl.tolerance,
-            scale: 10_i128.pow(u32::from(prec - decimals(decl))),
-        };
-        Some(Self {
-            old: from,
-            new: to,
-            along,
-        })
+        let along = Along::signal(new, own, decl, decimals(old.decl(id)))?;
+        Some(Self::along(new, old, along))
     }
 
-    /// The ticks at which something else of the signal `id` may be within reach.
-    pub(crate) fn ticks(&self, id: SignalId) -> Vec<Tick> {
+    fn along(old: &'a Recording, new: &'a Recording, along: Along<'a>) -> Self {
+        Self {
+            old,
+            new,
+            along,
+            places: Default::default(),
+            value: Place::default(),
+        }
+    }
+
+    /// The ticks at which something else of the signal `id` may be within reach, as lists in order.
+    pub(crate) fn ticks(&self, id: SignalId) -> Vec<Vec<Tick>> {
         match &self.along {
             Along::Signal {
                 points, tolerance, ..
-            } => (points.iter().map(|p| p.ticks.start))
-                .chain(tolerance.changes().iter().map(|(t, _)| *t))
-                .collect(),
-            Along::Time(reach) => (self.old.trace(id).changes().iter())
-                .flat_map(|(Tick(t), _)| [t.saturating_sub(*reach), t.saturating_add(*reach)])
-                .map(Tick)
-                .collect(),
+            } => vec![
+                points.iter().map(|p| p.ticks.start).collect(),
+                tolerance.changes().iter().map(|(t, _)| *t).collect(),
+            ],
+            Along::Time(reach) => {
+                let changes = self.old.trace(id).changes();
+                let moved = |to: &dyn Fn(u64) -> u64| {
+                    changes.iter().map(|(Tick(t), _)| Tick(to(*t))).collect()
+                };
+                vec![
+                    moved(&|t| t.saturating_sub(*reach)),
+                    moved(&|t| t.saturating_add(*reach)),
+                ]
+            }
         }
     }
 
     /// The next of these [`ticks`](Self::ticks).
     pub(crate) fn next_change(&self, id: SignalId, tick: Tick) -> Option<Tick> {
+        let [coming, going] = &self.places;
         match &self.along {
             Along::Signal {
                 points, tolerance, ..
             } => {
-                let next = points.partition_point(|p| p.ticks.start <= tick);
-                let tolerance = tolerance.changes().iter().map(|(t, _)| *t);
-                (tolerance.filter(|t| *t > tick))
+                let next = coming.count(points, |p| p.ticks.start <= tick);
+                let changes = tolerance.changes();
+                let other = going.count(changes, |(t, _)| *t <= tick);
+                (changes.get(other).map(|(t, _)| *t).into_iter())
                     .chain(points.get(next).map(|p| p.ticks.start))
                     .min()
             }
             Along::Time(reach) => {
                 let changes = self.old.trace(id).changes();
-                let first = |is_before: &dyn Fn(u64) -> bool| {
-                    let i = changes.partition_point(|(t, _)| is_before(t.0));
-                    changes.get(i).map(|(t, _)| t.0)
-                };
                 // When a change comes within reach, and when the value before it is out of it.
-                let comes = first(&|t| t.saturating_sub(*reach) <= tick.0)
-                    .map(|t| t.saturating_sub(*reach));
-                let goes = first(&|t| t.saturating_add(*reach) <= tick.0)
-                    .map(|t| t.saturating_add(*reach));
-                let next = [comes, goes].into_iter().flatten().filter(|t| *t > tick.0);
+                let comes = coming.count(changes, |(t, _)| t.0.saturating_sub(*reach) <= tick.0);
+                let goes = going.count(changes, |(t, _)| t.0.saturating_add(*reach) <= tick.0);
+                let comes = changes.get(comes).map(|(t, _)| t.0.saturating_sub(*reach));
+                let goes = changes.get(goes).map(|(t, _)| t.0.saturating_add(*reach));
+                // One at the largest tick never goes.
+                let next = comes.into_iter().chain(goes).filter(|t| *t > tick.0);
                 next.min().map(Tick)
             }
         }
@@ -688,7 +697,7 @@ impl<'a> Reach<'a> {
             let [low, high] = ends.unwrap_or([x; 2]);
             ends = Some([low.min(x), high.max(x)]);
         };
-        (self.values(id, &ticks).filter_map(units)).for_each(&mut add);
+        (self.values(trace, &ticks).filter_map(units)).for_each(&mut add);
         for (edge, from) in (edges.into_iter()).zip([ticks.start, Tick(ticks.end.0 - 1)]) {
             let Some((to, part, whole)) = edge else {
                 continue;
@@ -708,22 +717,20 @@ impl<'a> Reach<'a> {
         ends
     }
 
-    fn values<'b>(&'b self, id: SignalId, ticks: &Range<Tick>) -> impl Iterator<Item = &'b Value> {
-        let trace = self.old.trace(id);
-        let changes = trace.changes();
-        let first = changes.partition_point(|(t, _)| *t <= ticks.start);
-        let last = changes.partition_point(|(t, _)| *t < ticks.end);
-        [trace.value_at(ticks.start)]
-            .into_iter()
-            .chain(changes[first..last.max(first)].iter().map(|(_, v)| v))
-    }
-
     /// Whether an accepted value within reach of `tick` is what `is_it` looks for.
     pub(crate) fn any(&self, id: SignalId, tick: Tick, is_it: impl Fn(&Value) -> bool) -> bool {
+        let trace = self.old.trace(id);
         match self.window(tick) {
-            Some(window) => self.values(id, &window.ticks).any(is_it),
-            None => is_it(self.old.value_at(id, tick)),
+            Some(window) => self.values(trace, &window.ticks).any(is_it),
+            None => is_it(self.value.value_at(trace, tick)),
         }
+    }
+
+    /// All values during `ticks`.
+    fn values<'b>(&self, trace: &'b Trace, ticks: &Range<Tick>) -> impl Iterator<Item = &'b Value> {
+        let first = self.value.value_at(trace, ticks.start);
+        let changes = self.value.changes_in(trace, ticks);
+        iter::once(first).chain(changes.iter().map(|(_, value)| value))
     }
 }
 
@@ -811,30 +818,32 @@ pub(crate) fn every(
 }
 
 /// The value that a signal has at a point.
-fn value_of(w: &Recording, id: SignalId, point: &Passed) -> Value {
+fn value_of(decl: &SignalDecl, reader: &Reader, point: &Passed) -> Value {
     if point.part >= 1.0 {
-        return w.value_at(id, point.tick).clone();
+        return reader.value_at(point.tick).clone();
     }
     // What is valid on the way to the tick.
-    let held = w.value_at(id, Tick(point.tick.0 - 1));
-    match (held, w.value_at(id, point.tick)) {
-        (Value::Real(a), Value::Real(b)) if w.decl(id).steady != Some(false) => {
+    let held = reader.value_at(Tick(point.tick.0 - 1));
+    match (held, reader.value_at(point.tick)) {
+        (Value::Real(a), Value::Real(b)) if decl.steady != Some(false) => {
             Value::Real(part_of(*a, *b, point.part))
         }
         _ => held.clone(),
     }
 }
 
+/// For each signal, in the order of their ids.
+fn readers(w: &Recording) -> Vec<Reader<'_>> {
+    w.ids().map(|id| Reader::new(w.trace(id))).collect()
+}
+
 /// The values of a signal during `ticks`, each with its first tick.
-fn during<'a>(w: &'a Recording, id: SignalId, ticks: &Range<Tick>) -> Vec<(Tick, &'a Value)> {
+fn during<'a>(reader: &Reader<'a>, ticks: &Range<Tick>) -> Vec<(Tick, &'a Value)> {
     if ticks.start >= ticks.end {
         return Vec::new();
     }
-    let changes = w.trace(id).changes();
-    let first = changes.partition_point(|(t, _)| *t <= ticks.start);
-    let last = changes.partition_point(|(t, _)| *t < ticks.end);
-    let changes = changes[first..last.max(first)].iter().map(|(t, v)| (*t, v));
-    [(ticks.start, w.value_at(id, ticks.start))]
+    let changes = reader.changes_in(ticks).iter().map(|(t, v)| (*t, v));
+    [(ticks.start, reader.value_at(ticks.start))]
         .into_iter()
         .chain(changes)
         .collect()
@@ -895,6 +904,7 @@ fn needed(
     positions: &[(Tick, Option<f64>)],
 ) -> BTreeSet<Tick> {
     let mut needed = BTreeSet::new();
+    let readers = readers(w);
     let after = |point: &Passed| {
         if point.part < 1.0 {
             point.tick
@@ -903,7 +913,7 @@ fn needed(
         }
     };
     // It has to be somewhere.
-    let has_position = |tick: &Tick| *w.value_at(over, *tick) != Value::Undefined;
+    let has_position = |tick: &Tick| *readers[over.index()].value_at(*tick) != Value::Undefined;
     for i in 0..=points.len() {
         let before = i.checked_sub(1).map(|i| &points[i]);
         let next = points.get(i);
@@ -918,10 +928,10 @@ fn needed(
             _ => None,
         };
         for id in w.ids().filter(|id| *id != over) {
-            let decl = w.decl(id);
+            let (decl, reader) = (w.decl(id), &readers[id.index()]);
             let at = |point: Option<&Passed>| match (point, end) {
-                (Some(point), _) => value_of(w, id, point),
-                (None, end) => w.value_at(id, end.unwrap_or_default()).clone(),
+                (Some(point), _) => value_of(decl, reader, point),
+                (None, end) => reader.value_at(end.unwrap_or_default()).clone(),
             };
             let (from, to) = (at(before), at(next));
             // A number has to be near the only point, or it is missed.
@@ -932,7 +942,7 @@ fn needed(
             } else {
                 (&from, &to)
             };
-            let missed = missed(decl, &during(w, id, &ticks), low, high);
+            let missed = missed(decl, &during(reader, &ticks), low, high);
             let is_other = match (units(&from), units(&to)) {
                 (Some(a), Some(b)) => {
                     a.saturating_sub(b).saturating_abs() > least(decl, ticks.start, a)
@@ -949,7 +959,8 @@ fn needed(
         let end = positions.get(i + 1).map_or(w.end(), |(next, _)| *next);
         let last = Tick(end.0 - 1);
         let is_change = |id: SignalId| {
-            let (a, b) = (w.value_at(id, *start), w.value_at(id, last));
+            let reader = &readers[id.index()];
+            let (a, b) = (reader.value_at(*start), reader.value_at(last));
             match (units(a), units(b)) {
                 (Some(a), Some(b)) => {
                     a.saturating_sub(b).saturating_abs() > least(w.decl(id), last, a)
@@ -1015,6 +1026,7 @@ fn peaks(
     is_cut: bool,
 ) -> BTreeMap<(usize, SignalId), Value> {
     let mut peaks: BTreeMap<(usize, SignalId), (i128, Value)> = BTreeMap::new();
+    let readers = readers(w);
     for (i, point) in points.iter().enumerate() {
         let next = points.get(i + 1);
         if next.is_none() && is_cut {
@@ -1028,12 +1040,13 @@ fn peaks(
         };
         let ticks = start..next.map_or(w.end(), |p| p.tick);
         for id in w.ids() {
+            let (decl, reader) = (w.decl(id), &readers[id.index()]);
             let (from, to) = (
-                value_of(w, id, point),
-                value_of(w, id, next.unwrap_or(point)),
+                value_of(decl, reader, point),
+                value_of(decl, reader, next.unwrap_or(point)),
             );
-            for tick in missed(w.decl(id), &during(w, id, &ticks), &from, &to) {
-                let value = w.value_at(id, tick);
+            for tick in missed(decl, &during(reader, &ticks), &from, &to) {
+                let value = reader.value_at(tick);
                 let at = usize::try_from(tick.0)
                     .ok()
                     .and_then(|i| positions.get(i)?.1);
@@ -1080,6 +1093,7 @@ fn resampled(
     }
     let events = w.events();
     let mut events = events.iter().peekable();
+    let readers = readers(w);
     for (n, point) in passed.iter().enumerate() {
         b.advance(Tick(n as u64)).map_err(text)?;
         let held = Tick(point.tick.0 - u64::from(point.part < 1.0));
@@ -1093,7 +1107,7 @@ fn resampled(
                     i128::from(multiple) * i128::from(step),
                 ),
                 (_, Some(peak)) => peak.clone(),
-                _ => value_of(w, old_id, point),
+                _ => value_of(w.decl(old_id), &readers[old_id.index()], point),
             };
             b.set(id, value).map_err(text)?;
             let deviation = w.decl(old_id).tolerance.at(held);

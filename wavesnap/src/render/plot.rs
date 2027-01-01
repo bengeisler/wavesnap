@@ -6,8 +6,9 @@
 //!   one level per value for bools, enum variants and texts. It also holds the labels and, for
 //!   long texts, the `#n` legend. Accepted and new share one axis if they are of one category.
 
+use std::cell::OnceCell;
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::iter;
 use std::ops::Range;
 use std::rc::Rc;
@@ -22,14 +23,14 @@ use super::summary::{Visible, summary, within_tolerance};
 use super::traffic::Extras;
 use super::x_axis::XAxis;
 use crate::annotation::Annotation;
-use crate::diff::{Change, Diff, deviations};
+use crate::diff::{Change, Diff, deviates, deviations};
 use crate::format::escape::write_escaped;
 use crate::format::write::{format_duration, write_message};
 use crate::recording::over::{Reach, align};
-use crate::recording::{Event, Recording};
+use crate::recording::{Event, Reader, Recording};
 use crate::representation::{Curves, Laid, Output, lay_out};
 use crate::signal::{Kind, SignalDecl, SignalId};
-use crate::time::{Tick, Timebase};
+use crate::time::{Tick, Timebase, merged};
 use crate::value::{Value, format_fixed, quantize};
 use crate::view::{Interpolation, Look, Plot, Radix, Scale, View};
 
@@ -192,9 +193,10 @@ impl<'a> Side<'a> {
         }
     }
 
-    /// The number at `tick`, in units of this decimal place.
-    pub(super) fn units_at(&self, tick: Tick, prec: u8) -> Option<i128> {
-        Number::of(self.decl(), self.value_at(tick)?)?.units_at(prec)
+    /// The ticks at which it changes.
+    pub(super) fn ticks(&self) -> Vec<Tick> {
+        let changes = self.w.trace(self.id).changes();
+        changes.iter().map(|(tick, _)| *tick).collect()
     }
 
     /// The value shown in `column`; values are constant inside a folded stretch.
@@ -228,7 +230,7 @@ fn spans_apart(old: Side, new: Side, spans: &[Range<Tick>]) -> Vec<Range<Tick>> 
 /// The lowest and highest number that the tolerance of `new` allows at `tick`, and that of the position, see [`Reach`];
 /// `None` unless both are ints or both reals, or if there is no accepted value.
 fn allowed(
-    old_side: Side,
+    (old_side, reader): (Side, &Reader),
     new_side: Side,
     reach: Option<&Reach>,
     tick: Tick,
@@ -237,7 +239,7 @@ fn allowed(
     if !same_type(old, new) {
         return None;
     }
-    let value = old_side.value_at(tick)?;
+    let value = reader.value_at(tick);
     let one = Number {
         units: 1,
         prec: new.kind.decimals()?,
@@ -264,104 +266,97 @@ fn has_band(old: Side, new: Side) -> bool {
     let is_within = |reach: Reach| is_real && reach.is_steady(old.id);
     (!new.decl().tolerance.is_zero() || Reach::new(old.w, new.w).is_some_and(is_within))
         && same_type(old.decl(), new.decl())
-        && !spans_apart(old, new, &[]).is_empty()
+        && deviates((old.w, old.id), (new.w, new.id))
 }
 
+/// From each tick on at which it changes, the lowest and highest number that is allowed, if there is one.
+type Steps = Rc<[(Tick, Option<[Number; 2]>)]>;
+
 /// What is allowed.
-#[derive(Clone, Copy)]
-pub(super) enum Band<'a> {
-    /// The tolerance around an accepted signal, and the new one.
-    Around(Side<'a>, Side<'a>),
-    /// From the value of one signal to that of another one.
-    Between(Side<'a>, Side<'a>),
+#[derive(Clone)]
+pub(super) struct Band<'a> {
+    /// The signal whose curve it follows.
+    pub(super) side: Side<'a>,
+    /// Another one that can also write its numbers.
+    other: Side<'a>,
+    steps: Steps,
 }
 
 impl<'a> Band<'a> {
-    /// If something may be earlier or later, or at another position.
-    pub(super) fn reach(&self) -> Option<Reach<'a>> {
-        match self {
-            Self::Around(old, new) => Reach::new(old.w, new.w),
-            Self::Between(..) => None,
+    /// The tolerance around an accepted signal. Something may be earlier or later, or at another position.
+    pub(super) fn around(old: Side<'a>, new: Side<'a>) -> Self {
+        Self {
+            side: old,
+            other: new,
+            steps: Self::steps_around(old, new),
         }
     }
 
-    /// The signal whose curve it follows.
-    pub(super) fn side(&self) -> Side<'a> {
-        let (Self::Around(side, _) | Self::Between(side, _)) = self;
-        *side
+    fn steps_around(old: Side, new: Side) -> Steps {
+        let reach = Reach::new(old.w, new.w);
+        let tolerance = new.decl().tolerance.changes().iter();
+        let mut lists = vec![old.ticks(), tolerance.map(|(t, _)| *t).collect()];
+        lists.extend(reach.iter().flat_map(|reach| reach.ticks(old.id)));
+        let reader = Reader::new(old.w.trace(old.id));
+        let steps = merged(lists).into_iter().filter(|tick| *tick < old.w.end());
+        steps
+            .map(|tick| (tick, allowed((old, &reader), new, reach.as_ref(), tick)))
+            .collect()
     }
 
-    /// The ticks at which it can change.
-    pub(super) fn ticks(&self, reach: Option<&Reach>) -> Vec<Tick> {
-        match self {
-            Self::Around(old, new) => band_ticks(*old, *new, reach),
-            Self::Between(low, high) => {
-                let changes = [low, high].map(|side| side.w.trace(side.id).changes());
-                let ticks = changes.into_iter().flatten().map(|(tick, _)| *tick);
-                ticks.collect::<BTreeSet<Tick>>().into_iter().collect()
-            }
-        }
+    /// From the value of one signal to that of another one.
+    fn steps_between(low: Side, high: Side) -> Steps {
+        let readers = [low, high].map(|side| Reader::new(side.w.trace(side.id)));
+        let number = |side: Side, reader: &Reader, tick: Tick| {
+            Number::of(side.decl(), reader.value_at(tick))
+        };
+        let steps = merged(vec![low.ticks(), high.ticks()]).into_iter();
+        let at = |tick| {
+            let ends = (
+                number(low, &readers[0], tick),
+                number(high, &readers[1], tick),
+            );
+            Some([ends.0?, ends.1?])
+        };
+        steps.map(|tick| (tick, at(tick))).collect()
+    }
+
+    /// From each tick on at which it changes, the lowest and highest number.
+    pub(super) fn steps(&self) -> &[(Tick, Option<[Number; 2]>)] {
+        &self.steps
     }
 
     /// The lowest and highest number at `tick`.
-    pub(super) fn at(&self, reach: Option<&Reach>, tick: Tick) -> Option<[Number; 2]> {
-        match self {
-            Self::Around(old, new) => allowed(*old, *new, reach, tick),
-            Self::Between(low, high) => {
-                let number = |side: &Side| Number::of(side.decl(), side.value_at(tick)?);
-                Some([number(low)?, number(high)?])
-            }
+    fn at(&self, tick: Tick) -> Option<[Number; 2]> {
+        if tick >= self.side.w.end() {
+            return None;
         }
+        let after = self.steps.partition_point(|(t, _)| *t <= tick);
+        self.steps[after.checked_sub(1)?].1
     }
 
-    /// All numbers that it starts or ends at, each with a side that can write it.
+    /// The lowest and the highest number of all, each with a side that can write it.
     fn limits(&self) -> Vec<(Side<'a>, Value)> {
-        match self {
-            Self::Around(old, new) => allowed_values(*old, *new),
-            Self::Between(low, high) => [low, high]
-                .into_iter()
-                .flat_map(|side| {
-                    let changes = side.w.trace(side.id).changes().iter();
-                    changes.map(|(_, value)| (*side, value.clone()))
-                })
-                .collect(),
-        }
-    }
-}
-
-/// The ticks at which what is allowed can change.
-fn band_ticks(old: Side, new: Side, reach: Option<&Reach>) -> Vec<Tick> {
-    let values = old.w.trace(old.id).changes().iter().map(|(t, _)| *t);
-    let tolerance = new.decl().tolerance.changes().iter().map(|(t, _)| *t);
-    let points = reach.into_iter().flat_map(|reach| reach.ticks(old.id));
-    let mut ticks: Vec<Tick> = values.chain(tolerance).chain(points).collect();
-    ticks.sort_unstable();
-    ticks.dedup();
-    ticks
-}
-
-/// The lowest and the highest number that the tolerance of a changed signal allows anywhere, each with a side that can write it.
-fn allowed_values<'a>(old: Side<'a>, new: Side<'a>) -> Vec<(Side<'a>, Value)> {
-    let reach = Reach::new(old.w, new.w);
-    let all = (band_ticks(old, new, reach.as_ref()).into_iter())
-        .filter_map(|tick| allowed(old, new, reach.as_ref(), tick));
-    let ends = all.reduce(|[low, high], [below, above]| {
-        let is_lower = below.compare(low) == Ordering::Less;
-        let is_higher = above.compare(high) == Ordering::Greater;
-        [
-            if is_lower { below } else { low },
-            if is_higher { above } else { high },
-        ]
-    });
-    let value = |number: Number| {
-        let is_old = old.decl().kind.decimals() == Some(number.prec);
-        let value = match new.decl().kind {
-            Kind::Real { .. } => Value::Real(i64::try_from(number.units).ok()?),
-            _ => Value::Int(number.units),
+        let all = self.steps.iter().filter_map(|(_, ends)| *ends);
+        let ends = all.reduce(|[low, high], [below, above]| {
+            let is_lower = below.compare(low) == Ordering::Less;
+            let is_higher = above.compare(high) == Ordering::Greater;
+            [
+                if is_lower { below } else { low },
+                if is_higher { above } else { high },
+            ]
+        });
+        let value = |number: Number| {
+            let can_write = |side: &Side| side.decl().kind.decimals() == Some(number.prec);
+            let side = [self.side, self.other].into_iter().find(can_write)?;
+            let value = match side.decl().kind {
+                Kind::Real { .. } => Value::Real(i64::try_from(number.units).ok()?),
+                _ => Value::Int(number.units),
+            };
+            Some((side, value))
         };
-        Some((if is_old { old } else { new }, value))
-    };
-    ends.into_iter().flatten().filter_map(value).collect()
+        ends.into_iter().flatten().filter_map(value).collect()
+    }
 }
 
 /// How a one-sided track appears.
@@ -401,6 +396,8 @@ pub(super) struct Track<'a> {
     pub(super) names: Sides,
     /// It is the difference of a signal.
     pub(super) difference: Option<Difference<'a>>,
+    /// Those of its [`band`](Self::band). Both the axis and the drawing need them.
+    allowed: OnceCell<Option<Steps>>,
 }
 
 impl<'a> Track<'a> {
@@ -417,6 +414,7 @@ impl<'a> Track<'a> {
             is_low: false,
             names: view.sides.clone(),
             difference: None,
+            allowed: OnceCell::new(),
         }
     }
 
@@ -439,6 +437,7 @@ impl<'a> Track<'a> {
             is_low: false,
             names: Sides::default(),
             difference: None,
+            allowed: OnceCell::new(),
         }
     }
 
@@ -459,6 +458,7 @@ impl<'a> Track<'a> {
             is_low: false,
             names: self.names.clone(),
             difference: None,
+            allowed: OnceCell::new(),
         }
     }
 
@@ -475,6 +475,7 @@ impl<'a> Track<'a> {
             is_low: false,
             names: view.sides.clone(),
             difference: None,
+            allowed: OnceCell::new(),
         }
     }
 
@@ -510,17 +511,26 @@ impl<'a> Track<'a> {
             is_low: false,
             names: target.names.clone(),
             difference: Some(difference),
+            allowed: OnceCell::new(),
         }
     }
 
     /// What the tolerance allows, if there is something to show. Around the time between messages, it would hide more than it
     /// tells.
     pub(super) fn band(&self) -> Option<Band<'a>> {
-        if let Some(Difference { low, high, .. }) = self.difference {
-            return Some(Band::Between(low, high));
-        }
-        let (old, new, _) = self.changed.filter(|_| self.usual.is_none())?;
-        has_band(old, new).then_some(Band::Around(old, new))
+        let (side, other) = match (self.difference, self.changed) {
+            (Some(Difference { low, high, .. }), _) => (low, high),
+            (None, Some((old, new, _))) if self.usual.is_none() => (old, new),
+            _ => return None,
+        };
+        let steps = self.allowed.get_or_init(|| {
+            if self.difference.is_some() {
+                return Some(Band::steps_between(side, other));
+            }
+            has_band(side, other).then(|| Band::steps_around(side, other))
+        });
+        let steps = Rc::clone(steps.as_ref()?);
+        Some(Band { side, other, steps })
     }
 
     /// Whether both recordings have the signal, and the tolerance allows all that isn't the same.
@@ -1077,23 +1087,22 @@ impl<'a> Picture<'a> {
     /// Ticks where any shown signal changes, plus the span edges: what the time axis must
     /// keep visible.
     pub(super) fn events(&self) -> Vec<Tick> {
-        let mut events: Vec<Tick> = self
-            .tracks
-            .iter()
-            .flat_map(Track::signals)
-            .flat_map(Track::all_sides)
-            .flat_map(|s| {
-                let values = s.w.trace(s.id).changes().iter().map(|(t, _)| *t);
-                values.chain(s.decl().tolerance.changes().iter().map(|(t, _)| *t))
+        let sides = (self.tracks.iter().flat_map(Track::signals)).flat_map(Track::all_sides);
+        let mut lists: Vec<Vec<Tick>> = sides
+            .flat_map(|side| {
+                let tolerance = side.decl().tolerance.changes().iter();
+                [side.ticks(), tolerance.map(|(t, _)| *t).collect()]
             })
-            .chain(self.spans.iter().flat_map(|s| [s.start, s.end]))
+            .collect();
+        let mut others: Vec<Tick> = (self.spans.iter())
+            .flat_map(|s| [s.start, s.end])
             .chain(self.log.iter().flat_map(|e| [e.old, e.new]).flatten())
             .chain(self.markers.iter().flat_map(Marker::ticks))
             .chain((self.axis.iter()).flat_map(|axis| axis.values.iter().map(|(tick, _)| *tick)))
             .collect();
-        events.sort_unstable();
-        events.dedup();
-        events
+        others.sort_unstable();
+        lists.push(others);
+        merged(lists)
     }
 }
 
@@ -1213,7 +1222,7 @@ pub(super) struct Number {
 
 impl Number {
     /// `value` as a number, if it is an int or real.
-    fn of(decl: &SignalDecl, value: &Value) -> Option<Self> {
+    pub(super) fn of(decl: &SignalDecl, value: &Value) -> Option<Self> {
         match (value, &decl.kind) {
             (Value::Int(i), _) => Some(Number { units: *i, prec: 0 }),
             (Value::Real(v), Kind::Real { prec }) => Some(Number {
@@ -1592,14 +1601,13 @@ impl YAxis {
     }
 
     /// The lowest and highest position that is allowed at `tick`.
-    pub(super) fn tolerated(
-        &self,
-        band: &Band,
-        reach: Option<&Reach>,
-        tick: Tick,
-    ) -> Option<(f64, f64)> {
-        let [low, high] = band.at(reach, tick)?;
-        Some((self.place(low), self.place(high)))
+    pub(super) fn tolerated(&self, band: &Band, tick: Tick) -> Option<(f64, f64)> {
+        Some(self.places(band.at(tick)?))
+    }
+
+    /// Where these two numbers are.
+    pub(super) fn places(&self, [low, high]: [Number; 2]) -> (f64, f64) {
+        (self.place(low), self.place(high))
     }
 
     /// `position` as a fraction from the bottom (0) to the top (1); 0.5 on a flat axis.
