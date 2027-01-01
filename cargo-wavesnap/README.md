@@ -1,64 +1,75 @@
 # cargo-wavesnap
 
-Reviews the snapshots of [`wavesnap`](https://crates.io/crates/wavesnap), snapshot
-testing for signals over time. A failing `assert_snapshot` writes the new recording next to the
-accepted one; this tool shows both and accepts or rejects the change.
+With this tool you review the recordings of [`wavesnap`](https://crates.io/crates/wavesnap), which tests how a system
+behaves over time. When such a test fails, it writes the new recording next to the accepted one. `cargo wavesnap review`
+shows you both, and you accept or reject the new one:
+
+![](../docs/media/review.gif)
 
 ```sh
 cargo install cargo-wavesnap
-cargo wavesnap review
 ```
 
-| Command | |
+## Commands
+
+| Command | What it does |
 |---|---|
-| `cargo wavesnap pending` | list the snapshots waiting for review |
-| `cargo wavesnap review` | review them interactively: list, diff, time cursor, zoom (`?` shows the keys) |
-| `cargo wavesnap review --plain` | one diff at a time with a prompt |
-| `cargo wavesnap accept [FILTER]` | accept all whose path contains `FILTER` |
-| `cargo wavesnap reject [FILTER]` | delete them instead |
-| `cargo wavesnap report [--open]` | write one HTML page with all of them, see [below](#the-report) |
-| `cargo wavesnap review --base main` | review what a branch has changed, even if it is accepted already; also for `pending` and `report` |
-| `cargo wavesnap show FILE` | draw a snapshot file |
-| `cargo wavesnap diff OLD NEW` | draw the differences between two files; exit code 1 if they differ |
+| `cargo wavesnap review` | goes through all recordings that wait for a review. `?` shows the keys |
+| `cargo wavesnap review --plain` | the same without keys: it shows one after the other and asks |
+| `cargo wavesnap report --open` | writes a web page with all of them and opens it |
+| `cargo wavesnap pending` | lists them |
+| `cargo wavesnap accept [FILTER]` | accepts all of them, or only those with `FILTER` in their path |
+| `cargo wavesnap reject [FILTER]` | rejects them |
+| `cargo wavesnap show FILE` | draws a `.wave` file |
+| `cargo wavesnap diff OLD NEW` | draws the differences between two `.wave` files. The exit code is 1 if there are any |
 
-## The report
+`review`, `report` and `pending` can also [compare a branch](#review-a-branch) with another one.
 
-One HTML file with all snapshots there are to review, arranged like a pull request. In a plot, the mouse shows the
-values at a time, and dragging measures a stretch and zooms in. What is too small to see is shown again as a close-up.
+## The web page
+
+`cargo wavesnap report` writes one HTML file that looks like a pull request. Move the mouse over a plot to read the values
+at a time, and drag to zoom in:
+
+![](../docs/media/report.gif)
+
+There are four ways to look at a difference. You can switch with these keys:
 
 | Key | View | |
 |---|---|---|
-| `1` | Overlay | the accepted and the new in one graph. With the slider or `a` `s` `d`, one of them becomes faint; `f` flips between them |
-| `2` | Unified | the accepted above the new |
-| `3` | Split | side by side |
-| `4` | Data | the differences in the `.wave` file, as in `git diff` |
+| `1` | Overlay | both recordings in one plot. `f` flips between them, and with the slider one of them fades |
+| `2` | Unified | the accepted one above the new one |
+| `3` | Split | both side by side |
+| `4` | Data | the changed lines of the `.wave` file, as in `git diff` |
 
-`l` and `h` go to the next and the previous snapshot, `v` marks one as viewed, and `?` shows all keys.
+`l` and `h` go to the next and the previous recording, `v` marks one as viewed, and `?` shows all keys.
 
-## Reviewing a branch
+## Review a branch
 
-If someone else wrote the code, a colleague or an agent, they have accepted their snapshots already: the
-tests pass and nothing is pending. Compare with the branch `main` instead:
+If a colleague or an agent has changed the code, they have usually accepted the new recordings already. The tests pass, and
+nothing waits for your review. In this case, compare their branch with `main`:
 
 ```sh
 cargo wavesnap review --base main
 cargo wavesnap report --base main --open
 ```
 
-Both run the tests against the snapshots where the branch started from `main`, whatever it has accepted since, and
-change no files of the project. First comes what is checked less than before, which no failing test tells:
+Both run the tests of the branch, but compare them with the recordings that `main` had when the branch started. Your files
+stay as they are.
 
-- a larger tolerance, with the largest difference it hides. The picture has the old tolerance, and marks where
-  the test would have failed with it
-- a signal that is no longer recorded, or a recording that ends earlier
-- a snapshot that no test checks any more
+First you see where the branch checks less than before. No failing test tells you about these:
 
-Then come changed and new snapshots. With `--strict`, `report` and `pending` fail (exit code 1) if something is
-checked less. Arguments for `cargo test` go at the end: `cargo wavesnap report --base main -- --all-features`.
+- a tolerance is larger. You see the largest difference it hides, and where the test would have failed before
+- a signal is no longer recorded, or a recording ends earlier
+- a recording is no longer checked by any test
+
+After that come the recordings that have changed or are new.
+
+With `--strict`, `report` and `pending` fail if the branch checks less than before. Arguments for `cargo test` go at the
+end, such as `cargo wavesnap report --base main -- --all-features`.
 
 ### In a pull request
 
-The report is one HTML file, so CI can attach it. On GitHub it opens in the browser:
+CI can attach the web page to every pull request. On GitHub, it opens in the browser:
 
 ```yaml
 on: pull_request
@@ -95,7 +106,7 @@ pipelines:
             - target/wavesnap/report.html
 ```
 
-Needs Rust 1.88 or newer.
+cargo-wavesnap needs Rust 1.88 or newer.
 
 ## License
 
