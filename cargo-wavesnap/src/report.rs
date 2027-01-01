@@ -130,12 +130,16 @@ fn entry(p: &Pending, commands: &[(&str, String)]) -> String {
     let less = short(p.checks_less());
 
     let mut remarks: Vec<&str> = p.tolerance_note().into_iter().collect();
-    let (mut picture, mut image) = (None, None);
-    if let Some((_, text)) = p.old_picture().filter(|(extension, _)| *extension == "svg") {
-        image = Some(string(&text));
-    } else if let Some(Opened { shown, .. }) = &opened {
+    // What the page needs to draw each picture, or the images of a test that is gone.
+    let mut pictures: Vec<String> = Vec::new();
+    let images = p.old_images();
+    if let Some(Opened { shown, .. }) = opened.as_ref().filter(|_| images.is_empty()) {
         remarks.extend(shown.note);
-        picture = Some(interactive(shown.old.as_ref(), &shown.new, &shown.view));
+        let all = shown.view.pictures().map(|(name, view)| {
+            let data = interactive(shown.old.as_ref(), &shown.new, &view);
+            object(&[("name", name.map_or_else(null, string)), ("data", data)])
+        });
+        pictures = all.collect();
     }
     let status = match p.status() {
         "unchecked" => "D",
@@ -154,8 +158,8 @@ fn entry(p: &Pending, commands: &[(&str, String)]) -> String {
         ("wave", string(&wave.join("\n"))),
         ("commands", list(commands)),
         ("error", error.unwrap_or_else(null)),
-        ("image", image.unwrap_or_else(null)),
-        ("picture", picture.unwrap_or_else(null)),
+        ("images", strings(images)),
+        ("pictures", list(pictures)),
     ]);
     object(&fields)
 }
@@ -173,7 +177,14 @@ const GONE: &str = " is no longer recorded";
 fn renamed(old: &str, new: &str) -> String {
     let mut fields = names(new, None, "R").to_vec();
     fields.push(("was", string(name_of(old))));
-    for empty in ["less", "tolerance", "remarks", "commands"] {
+    for empty in [
+        "less",
+        "tolerance",
+        "remarks",
+        "commands",
+        "images",
+        "pictures",
+    ] {
         fields.push((empty, "[]".to_owned()));
     }
     fields.push(("wave", string("")));
@@ -329,9 +340,12 @@ mod tests {
                 .unwrap()
                 .starts_with("error: expected `---`")
         );
-        assert_eq!(all[0]["picture"], Value::Null);
+        assert_eq!(all[0]["pictures"], json!([]));
         let a = &all[2];
-        assert_eq!(a["picture"]["tracks"][1]["fails"], json!([[2, 3]]));
+        assert_eq!(
+            a["pictures"][0]["data"]["tracks"][1]["fails"],
+            json!([[2, 3]])
+        );
         assert_eq!(a["tolerance"], json!([["+", "tolerance signal level 1"]]));
         let wave: Vec<&str> = a["wave"].as_str().unwrap().lines().collect();
         assert!(wave[0].starts_with("@@ -") && wave.contains(&"-@2") && wave.contains(&"+@3"));
@@ -360,10 +374,10 @@ mod tests {
         dir.write("s/c.wave.new", &pump(3));
         dir.write("s/c.review", "from the future");
         let all = entries(&report(&find(&dir.0).unwrap()));
-        let table = all[0]["picture"]["content"]["rows"].to_string();
+        let table = all[0]["pictures"][0]["data"]["content"]["rows"].to_string();
         assert!(table.contains("<del>2</del> <ins>3</ins>"), "{table}");
         assert_eq!(all[0]["remarks"], json!([]));
-        assert_eq!(all[1]["picture"]["kind"], "curves");
+        assert_eq!(all[1]["pictures"][0]["data"]["kind"], "curves");
         let remark = all[1]["remarks"][0].as_str().unwrap();
         assert!(remark.contains("another version of wavesnap"));
     }

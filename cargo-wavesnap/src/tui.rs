@@ -16,6 +16,7 @@
 //! | `n` `N` | cursor to the next, previous difference |
 //! | `o` | accepted and new: one plot (overlay) or one above the other |
 //! | `c` | show the signals that don't differ too, or all rows of a table (context) |
+//! | `p` | the next picture, if the view has several |
 //! | `?` | help; `q`, Esc, Ctrl-C: quit |
 //!
 //! In a table, `↑` `↓` scroll, and the keys for the time axis do nothing.
@@ -72,8 +73,8 @@ pub(crate) enum State {
 
 /// A loaded snapshot: the new recording, and the accepted one with the diff if it exists.
 struct Loaded {
-    /// How the test shows it.
-    view: View,
+    /// How the test shows it: each picture with its name.
+    pictures: Vec<(Option<String>, View)>,
     new: Recording,
     old: Option<(Recording, Diff)>,
     source: Option<String>,
@@ -106,7 +107,9 @@ impl Entry {
             };
             Loaded {
                 source: shown.note.map(str::to_owned).or(source),
-                view: shown.view,
+                pictures: (shown.view.pictures())
+                    .map(|(name, view)| (name.map(str::to_owned), view))
+                    .collect(),
                 new,
                 old,
             }
@@ -129,6 +132,8 @@ impl Entry {
 pub(crate) struct App {
     entries: Vec<Entry>,
     selected: usize,
+    /// Which one of its pictures is shown.
+    picture: usize,
     /// Zoomed-in ticks; `None` shows everything (folded, windowed if needed).
     range: Option<Range<Tick>>,
     cursor: Tick,
@@ -160,6 +165,7 @@ impl App {
         let mut app = Self {
             entries: pending.into_iter().map(Entry::new).collect(),
             selected: 0,
+            picture: 0,
             range: None,
             cursor: Tick(0),
             signal: 0,
@@ -200,6 +206,7 @@ impl App {
     /// Selects entry `i` and resets the view: whole range, cursor at the first difference.
     fn select(&mut self, i: usize) {
         self.selected = i;
+        self.picture = 0;
         self.range = None;
         self.signal = 0;
         self.scroll = 0;
@@ -319,6 +326,7 @@ impl App {
                 }
             }
             Key::Char('c') => self.context = !self.context,
+            Key::Char('p') => self.show_next_picture(),
             // The rest is about the time axis and signals.
             _ if self.is_table => {}
             Key::Left => self.move_cursor(-1),
@@ -333,6 +341,18 @@ impl App {
             Key::Char('o') => self.overlay = !self.overlay,
             Key::Char(_) | Key::CtrlC | Key::Up | Key::Down => {}
         }
+    }
+
+    /// The time stays, as it is the same recording.
+    fn show_next_picture(&mut self) {
+        let count = self.loaded().map_or(0, |loaded| loaded.pictures.len());
+        if count < 2 {
+            self.message = Some("there is only one picture".into());
+            return;
+        }
+        self.picture = (self.picture + 1) % count;
+        (self.signal, self.scroll) = (0, 0);
+        self.signals.clear();
     }
 
     /// The lines of the focused signal if it is taller than the screen.
@@ -620,7 +640,8 @@ pub(crate) fn render(app: &mut App, frame: &mut Frame) {
         } else {
             "accept/reject/skip"
         };
-        key_hints(decide, footer.width.into())
+        let has_several = app.loaded().is_some_and(|l| l.pictures.len() > 1);
+        key_hints(decide, has_several, footer.width.into())
     });
     frame.render_widget(
         Paragraph::new(hints).style(Style::new().add_modifier(Modifier::DIM)),
@@ -632,12 +653,17 @@ pub(crate) fn render(app: &mut App, frame: &mut Frame) {
 }
 
 /// The most important keys, as many as there is room for. `?` shows all of them.
-fn key_hints(decide: &str, width: usize) -> String {
+fn key_hints(decide: &str, has_several_pictures: bool, width: usize) -> String {
     let decide = format!("a/r/s {decide}");
     let hints = [
         "? help",
         "q quit",
         &decide,
+        if has_several_pictures {
+            "p picture"
+        } else {
+            ""
+        },
         "A/R all",
         "j/k snapshot",
         "↑↓ signal",
@@ -648,7 +674,7 @@ fn key_hints(decide: &str, width: usize) -> String {
         "c context",
     ];
     let mut line = String::new();
-    for hint in hints {
+    for hint in hints.into_iter().filter(|hint| !hint.is_empty()) {
         let space = if line.is_empty() { "" } else { "  " };
         if line.chars().count() + space.len() + hint.chars().count() > width {
             break;
@@ -725,9 +751,12 @@ fn render_list(app: &App, frame: &mut Frame, area: Rect) {
 fn draw_selected(app: &mut App, width: usize) -> Option<Drawing> {
     let draw_now = |app: &App| {
         let opts = app.options(width);
-        app.loaded().map(|loaded| match &loaded.old {
-            Some((old, diff)) => draw_diff(old, &loaded.new, diff, &loaded.view, &opts),
-            None => draw(&loaded.new, &loaded.view, &opts),
+        app.loaded().map(|loaded| {
+            let (_, view) = &loaded.pictures[app.picture];
+            match &loaded.old {
+                Some((old, diff)) => draw_diff(old, &loaded.new, diff, view, &opts),
+                None => draw(&loaded.new, view, &opts),
+            }
         })
     };
     let mut drawing = draw_now(app)?;
@@ -782,8 +811,17 @@ fn render_detail(app: &mut App, frame: &mut Frame, area: Rect) {
         frame.render_widget(Paragraph::new("no pending snapshots"), area);
         return;
     };
+    let pictures = entry.loaded.as_ref().map_or(&[][..], |l| &l.pictures);
+    let picture = match pictures {
+        [] | [_] => String::new(),
+        all => {
+            let name = all[app.picture].0.as_ref();
+            let name = name.map_or_else(String::new, |name| format!(": {name}"));
+            format!(" picture {}/{}{name} ", app.picture + 1, all.len())
+        }
+    };
     let title = format!(
-        " {} ({}) ",
+        " {} ({}) {picture}",
         entry.pending.shown,
         match entry.state {
             State::Pending if entry.is_new => "new",
@@ -997,7 +1035,7 @@ fn readout(app: &App, drawing: &Drawing) -> Line<'static> {
                     Style::new()
                 }
             };
-            let (names, colors) = match wavesnap::review::names(&loaded.view) {
+            let (names, colors) = match wavesnap::review::names(&loaded.pictures[app.picture].1) {
                 Some(names) => (names, [Color::LightBlue, Color::Magenta]),
                 None => (["accepted", "new"], [Color::Red, Color::Green]),
             };
@@ -1086,12 +1124,13 @@ H  L        pan by half a view (also Shift+←/→)
 n  N        next, previous differing value
 o           overlay accepted and new / one above the other
 c           show unchanged signals or rows too
+p           next picture, if there are several
 q  Esc      quit (also Ctrl-C)
 
 any key closes this help";
     let area = frame.area();
     let width = 58.min(area.width);
-    let height = 15.min(area.height);
+    let height = 16.min(area.height);
     let popup = Rect {
         x: area.x + (area.width - width) / 2,
         y: area.y + (area.height - height) / 2,
@@ -1204,27 +1243,89 @@ mod tests {
         App::new(find(&dir.0).unwrap())
     }
 
-    /// The sequence diagrams follow the curves, and `n` goes to the messages that differ.
     #[test]
     fn key_hints_are_never_cut_off() {
-        let all = key_hints("accept/reject/skip", 200);
-        assert!(
-            all.starts_with("? help  q quit  a/r/s accept/reject/skip")
-                && all.ends_with("  c context")
-        );
-        for width in 0..all.chars().count() {
-            let some = key_hints("accept/reject/skip", width);
+        for has_several in [false, true] {
+            let all = key_hints("accept/reject/skip", has_several, 200);
             assert!(
-                some.chars().count() <= width && all.starts_with(&some),
-                "{some}"
+                all.starts_with("? help  q quit  a/r/s accept/reject/skip")
+                    && all.ends_with("  c context")
             );
-            assert!(
-                some.is_empty() || all[some.len()..].starts_with("  "),
-                "{some}"
-            );
+            for width in 0..all.chars().count() {
+                let some = key_hints("accept/reject/skip", has_several, width);
+                assert!(
+                    some.chars().count() <= width && all.starts_with(&some),
+                    "{some}"
+                );
+                assert!(
+                    some.is_empty() || all[some.len()..].starts_with("  "),
+                    "{some}"
+                );
+            }
+            assert_eq!(all.contains("p picture"), has_several);
         }
     }
 
+    #[test]
+    fn several_pictures() {
+        let dir = TempDir::new("pictures");
+        let record = |start: u64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let on = rec.bool("on");
+            for t in 0..30 {
+                rec.tick(t);
+                rec.set(on, t >= start);
+                if t == start {
+                    rec.message("plc", "pump", "start");
+                }
+            }
+            rec.finish()
+        };
+        let (old, new) = (record(10), record(14));
+        let view = View::of(wavesnap::Plot::all())
+            .also("steps", wavesnap::Table::of(["on"]))
+            .also("messages", wavesnap::SequenceDiagram::all());
+        for (name, view) in [("a", view), ("b", View::default())] {
+            dir.write(
+                &format!("s/{name}.wave"),
+                &Snapshot::new(old.clone()).to_string(),
+            );
+            dir.write(
+                &format!("s/{name}.wave.new"),
+                &Snapshot::new(new.clone()).to_string(),
+            );
+            let review = wavesnap::review::write(&view, Some(&old), &new);
+            dir.write(&format!("s/{name}.review"), &review);
+        }
+        let mut app = App::new(find(&dir.0).unwrap());
+        let first = screen(&mut app, 100, 24);
+        assert!(first.contains("s/a.wave (changed)  picture 1/3"), "{first}");
+        assert!(first.contains("p picture") && !app.is_table, "{first}");
+        app.handle(Key::Right);
+        let cursor = app.cursor;
+        app.handle(Key::Char('p'));
+        let second = screen(&mut app, 100, 24);
+        assert!(second.contains("picture 2/3: steps"), "{second}");
+        assert!(second.contains("for [tick]") && app.is_table, "{second}");
+        app.handle(Key::Char('p'));
+        let third = screen(&mut app, 100, 24);
+        assert!(
+            third.contains("picture 3/3: messages") && third.contains("start"),
+            "{third}"
+        );
+        app.handle(Key::Char('p'));
+        screen(&mut app, 100, 24);
+        assert_eq!((app.picture, app.cursor), (0, cursor));
+        // The next snapshot starts with its first one.
+        app.handle(Key::Char('p'));
+        app.handle(Key::Char('j'));
+        let other = screen(&mut app, 100, 24);
+        assert!(!other.contains("picture 1/"), "{other}");
+        app.handle(Key::Char('p'));
+        assert_eq!(app.message.as_deref(), Some("there is only one picture"));
+    }
+
+    /// The sequence diagrams follow the curves, and `n` goes to the messages that differ.
     #[test]
     fn very_many_messages() {
         let polled = |lost: &[u64]| {

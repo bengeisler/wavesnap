@@ -186,6 +186,10 @@ lists what isn't shown. So a bad representation can be confusing, but it can't b
 is a Markdown file: GitHub shows it well, and you can read its changes. Its differences are an image like all others, because
 Markdown has no colors.
 
+**A view can have several pictures**, such as a table of the states and a sequence diagram of the messages. They show the same
+recording, so it is stored once, and one review accepts all of them. Each picture is drawn on its own. Only the list of the
+differences is shared: what another picture already shows isn't named again, and what none of them shows is left to one of them.
+
 **To compare two tables, wavesnap needs to know which rows belong together.** For this, each row has a key, such as the name of its
 step. If a step takes longer, all later rows start later. They aren't marked, because only the one step is the cause.
 
@@ -389,5 +393,4 @@ different.
 - An extension for VS Code
 - Read and write VCD or CSV files
 - Ignore signals or times that are different in each run
-- Several representations in one view
 - PNG images

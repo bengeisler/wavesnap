@@ -7,10 +7,13 @@
 //!
 //! One line per item, with its fields separated by tabs.
 
+mod files;
 mod less;
 
 use std::ops::Range;
 
+pub(crate) use files::write_pictures;
+pub use files::{Pictures, picture_file, pictures_of, remove_file, remove_old_pictures};
 pub use less::checks_less;
 pub(crate) use less::{as_strict_as, with_tolerances_of};
 
@@ -26,23 +29,32 @@ use crate::view::{Interpolation, Look, Radix, Scale, View};
 /// The first line. Another version of the format gets another number.
 const START: &str = "wavesnap review 1";
 
-/// The rows a representation made in a test, for the recordings it made them for.
+/// What the pictures of a view made in a test.
 #[derive(Debug, Default)]
-pub(crate) struct Replay {
+pub(crate) struct Replay(Vec<ReplayedPicture>);
+
+/// The rows a representation made, for the recordings it made them for.
+#[derive(Debug, Default)]
+struct ReplayedPicture {
+    name: String,
     output: Option<Output>,
     /// By the hash of the recording.
     recordings: Vec<(u64, Vec<Laid>)>,
 }
 
 impl Replay {
-    pub(crate) fn output(&self) -> Output {
-        self.output.unwrap_or(Output::Drawing)
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|picture| &*picture.name)
+    }
+
+    pub(crate) fn output(&self, picture: usize) -> Output {
+        self.0[picture].output.unwrap_or(Output::Drawing)
     }
 
     /// Empty for any other recording.
-    pub(crate) fn rows(&self, recording: &Recording) -> Vec<Laid> {
+    pub(crate) fn rows(&self, picture: usize, recording: &Recording) -> Vec<Laid> {
         let hash = hash(recording.original());
-        (self.recordings.iter())
+        (self.0[picture].recordings.iter())
             .find(|(h, _)| *h == hash)
             .map_or_else(Vec::new, |(_, rows)| rows.clone())
     }
@@ -129,23 +141,8 @@ pub fn write(view: &View, old: Option<&Recording>, new: &Recording) -> String {
         }
         out.line(&fields);
     }
-    out.line(&match view.output() {
-        Output::Table => ["output", "text"],
-        Output::Drawing => ["output", "drawing"],
-    });
-    for recording in old.into_iter().chain([new]) {
-        out.line(&["recording", &hash(recording).to_string()]);
-        let rows = match old {
-            Some(old) if std::ptr::eq(old, recording) => view.lay_out_accepted(old, new),
-            _ => view.lay_out(recording),
-        };
-        for row in rows {
-            let (from, to) = (row.ticks.start.0.to_string(), row.ticks.end.0.to_string());
-            out.line(&["section", &from, &to, &row.key]);
-            for block in &row.blocks {
-                out.block(block);
-            }
-        }
+    for (name, view) in view.pictures() {
+        out.picture(name.unwrap_or_default(), &view, old, new);
     }
     out.0
 }
@@ -256,6 +253,29 @@ impl Lines {
             }
         }
         self.0.push('\n');
+    }
+
+    /// What one of the pictures of a view makes of the recordings.
+    fn picture(&mut self, name: &str, view: &View, old: Option<&Recording>, new: &Recording) {
+        self.line(&["picture", name]);
+        self.line(&match view.output() {
+            Output::Table => ["output", "text"],
+            Output::Drawing => ["output", "drawing"],
+        });
+        for recording in old.into_iter().chain([new]) {
+            self.line(&["recording", &hash(recording).to_string()]);
+            let rows = match old {
+                Some(old) if std::ptr::eq(old, recording) => view.lay_out_accepted(old, new),
+                _ => view.lay_out(recording),
+            };
+            for row in rows {
+                let (from, to) = (row.ticks.start.0.to_string(), row.ticks.end.0.to_string());
+                self.line(&["section", &from, &to, &row.key]);
+                for block in &row.blocks {
+                    self.block(block);
+                }
+            }
+        }
     }
 
     fn block(&mut self, block: &Block) {
@@ -371,6 +391,7 @@ pub fn read(text: &str, old: Option<&Recording>, new: &Recording) -> Option<Revi
     }
     let mut view = View::default();
     let mut replay = Replay::default();
+    let pictures = &mut replay.0;
     // Only their order counts, and that of their labels.
     let (mut signals, mut message_fields) = (Vec::new(), Vec::new());
     let mut steady: Vec<String> = Vec::new();
@@ -401,25 +422,34 @@ pub fn read(text: &str, old: Option<&Recording>, new: &Recording) -> Option<Revi
             }
             ["steady", path] => steady.push(path.to_owned()),
             ["field", path, ref labels @ ..] => message_fields.push(decl(path, labels)?),
-            ["output", "text"] => replay.output = Some(Output::Table),
-            ["output", "drawing"] => replay.output = Some(Output::Drawing),
-            ["recording", hash] => replay.recordings.push((hash.parse().ok()?, Vec::new())),
+            ["picture", name] => pictures.push(ReplayedPicture {
+                name: name.to_owned(),
+                ..ReplayedPicture::default()
+            }),
+            ["output", "text"] => pictures.last_mut()?.output = Some(Output::Table),
+            ["output", "drawing"] => pictures.last_mut()?.output = Some(Output::Drawing),
+            ["recording", hash] => {
+                let recordings = &mut pictures.last_mut()?.recordings;
+                recordings.push((hash.parse().ok()?, Vec::new()));
+            }
             ["section", from, to, key] => {
                 let ticks = Tick(from.parse().ok()?)..Tick(to.parse().ok()?);
-                let (_, rows) = replay.recordings.last_mut()?;
+                let (_, rows) = pictures.last_mut()?.recordings.last_mut()?;
                 rows.push(row(ticks, key));
             }
             _ => {
-                let (_, rows) = replay.recordings.last_mut()?;
+                let (_, rows) = pictures.last_mut()?.recordings.last_mut()?;
                 rows.last_mut()?.blocks.push(block(&fields)?);
             }
         }
     }
     let known = |w: &Recording| {
         let hash = hash(w);
-        replay.recordings.iter().any(|(h, _)| *h == hash)
+        (pictures.iter()).all(|picture| picture.recordings.iter().any(|(h, _)| *h == hash))
     };
-    if replay.output.is_none() || !known(new) || !old.is_none_or(known) {
+    let is_complete =
+        !pictures.is_empty() && pictures.iter().all(|picture| picture.output.is_some());
+    if !is_complete || !known(new) || !old.is_none_or(known) {
         return None;
     }
     let steady: Vec<&str> = steady.iter().map(String::as_str).collect();
@@ -558,7 +588,7 @@ mod tests {
     use crate::recording::arbitrary;
     use crate::render::{TermOptions, document, document_diff, terminal_diff};
     use crate::representation::{Representation, Row, Section};
-    use crate::{Recorder, SequenceDiagram, Table, Timebase, diff};
+    use crate::{Plot, Recorder, SequenceDiagram, Table, Timebase, diff};
 
     /// The recording as the tool reads it from the file.
     fn from_file(w: &Recording) -> Recording {
@@ -624,6 +654,7 @@ mod tests {
                 "legend\ta\tb",
                 "signal\tz\tdec\tRun\tIdle\ttab\\t\\n\\r\\\\",
                 "signal\ta\thex",
+                "picture\t",
                 "output\ttext",
                 "section\t0\t1\t",
                 "start",
@@ -703,12 +734,18 @@ mod tests {
             (new, view) in arbitrary::recording_and_view(),
             (old, _) in pair(),
             table in any::<bool>(),
+            several in any::<bool>(),
         ) {
             let view = if table {
                 let table = Table::of(["sig0", "grp"])
                     .ruler("r", Edge::change("sig0"), Edge::change("sig2"))
                     .marker("m", Edge::change("grp.sig1"));
                 View::of(table).title("t")
+            } else {
+                view
+            };
+            let view = if several {
+                view.also("messages", SequenceDiagram::all()).also("curves", Plot::all())
             } else {
                 view
             };
@@ -720,10 +757,15 @@ mod tests {
             let (theirs_old, theirs) = (review.old.unwrap(), review.new);
             prop_assert_eq!(document(&theirs, &review.view), document(&new, &view));
             let their_diff = diff(&theirs_old, &theirs);
-            prop_assert_eq!(
-                document_diff(&theirs_old, &theirs, &their_diff, &review.view),
-                document_diff(&old, &new, &d, &view)
-            );
+            let (pictures, their_pictures) = (view.pictures(), review.view.pictures());
+            prop_assert_eq!(pictures.count(), if several { 3 } else { 1 });
+            for ((name, view), (their_name, theirs_view)) in view.pictures().zip(their_pictures) {
+                prop_assert_eq!(name, their_name);
+                prop_assert_eq!(
+                    document_diff(&theirs_old, &theirs, &their_diff, &theirs_view),
+                    document_diff(&old, &new, &d, &view)
+                );
+            }
             let opts = TermOptions::default().color(true);
             prop_assert_eq!(
                 terminal_diff(&theirs_old, &theirs, &their_diff, &review.view, &opts),

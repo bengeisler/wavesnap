@@ -19,6 +19,7 @@ use super::log::{Entry, entries, that_fit};
 use super::markers::Marker;
 use super::names::Names;
 use super::path::Path;
+use super::pictures::{self, Hidden};
 use super::sides::Sides;
 use super::summary::{Visible, not_in_picture, summary, within_tolerance};
 use super::traffic::Extras;
@@ -1343,11 +1344,23 @@ pub(super) fn left_out(
     [messages, log]: [usize; 2],
     has_time: bool,
 ) -> Vec<String> {
+    // Other pictures of the view may show it.
+    let Hidden {
+        signals,
+        messages,
+        log,
+        time,
+    } = pictures::hidden(w, view).unwrap_or_else(|| Hidden {
+        signals: w.ids().filter(|id| !shown.contains(id)).collect(),
+        messages,
+        log,
+        time: !has_time,
+    });
     let (mut constant, mut hidden) = (Vec::new(), Vec::new());
-    if !has_time {
+    if time {
         hidden.push("time".to_owned());
     }
-    for id in w.ids().filter(|id| !shown.contains(id)) {
+    for id in signals {
         let decl = w.decl(id);
         let path = &decl.path;
         match w.trace(id).changes() {

@@ -40,75 +40,24 @@ let viewBefore = VIEWS[0];
 let mix = 50; // Overlay: 0 shows only the accepted, 50 both, 100 only the new
 const viewed = new Set(memory.get("viewed", []));
 
-// --- one snapshot
+// --- one picture
 
-class Snapshot {
-  constructor(entry, index) {
-    Object.assign(this, entry);
-    this.index = index;
+/** One of the pictures of a snapshot, with everything that is below it. */
+class Picture {
+  /** `zoomed`: the button that shows all again. */
+  constructor({ data = null, image = null }, { isNew, remarks }, zoomed) {
+    Object.assign(this, { data, image, isNew, remarks, zoomed });
     this.plots = [];
     this.paths = [];
     this.rows = [];
     this.others = []; // plots of what isn't in the picture
-    this.section = element("section");
-    this.section.id = this.id;
-    this.names = this.picture?.names ?? null;
-    if (this.names) this.section.classList.add("named");
-    this.link = this.makeLink();
     this.body = element("div", "body");
-    this.data = element("div", "wave");
-    this.section.append(this.makeHead(), ...this.makeNotes(), this.body, this.data);
+    zoomed.addEventListener("click", () => [this.plots[0], ...this.paths].forEach((plot) => plot?.showAll()));
   }
-
-  makeLink() {
-    const link = element("a", "", element("span", "", this.name));
-    link.href = `#${this.id}`;
-    if (this.tolerance.length) {
-      const mark = element("i", "tolerance", "±");
-      mark.title = "tolerance changed";
-      link.append(mark);
-    }
-    const letter = element("i", this.status === "≠" ? "differs" : this.status, this.status);
-    letter.title = STATUS[this.status];
-    link.append(letter);
-    return link;
-  }
-
-  makeHead() {
-    this.box = element("input");
-    this.box.type = "checkbox";
-    this.box.addEventListener("change", () => {
-      this.toggleViewed(this.section.getBoundingClientRect().top);
-      this.box.blur();
-    });
-    const label = element("label", "", this.box, "Viewed");
-    label.title = "v";
-    const name = this.was ? `${this.was} → ${this.name}` : this.name;
-    this.zoomed = button("Show all", "0", () => [this.plots[0], ...this.paths].forEach((plot) => plot?.showAll()));
-    this.zoomed.hidden = true;
-    const head = element("h2", "", label, element("span", "", this.group + (this.line ? `:${this.line}` : "")), element("b", "", name));
-    if (this.picture?.title) head.append(element("span", "title", this.picture.title));
-    const right = element("div", "right", this.zoomed);
-    for (const command of this.commands) right.append(copyButton(command));
-    head.append(right);
-    return head;
-  }
-
-  makeNotes() {
-    const out = [];
-    if (this.error) out.push(element("pre", "error", this.error));
-    for (const text of this.less) out.push(element("div", "line del", element("b", "", "!"), text));
-    for (const [sign, text] of this.tolerance) out.push(diffLine(sign, text));
-    const legend = (this.picture?.legend ?? []).filter((part) => part.length).map(makeTerms);
-    if (legend.length) out.push(element("div", "terms", ...legend));
-    return out;
-  }
-
-  // --- the picture
 
   draw() {
     if (!this.body.clientWidth) return;
-    if (this.picture?.kind === "curves") this.drawCurves();
+    if (this.data?.kind === "curves") this.drawCurves();
     else if (!this.body.firstChild) this.fillStill();
     for (const rows of this.rows) rows.fit();
     for (const plot of this.others) plot.draw(this.body.clientWidth);
@@ -121,8 +70,8 @@ class Snapshot {
 
   drawCurves() {
     if (!this.recording) {
-      const { parts, ...data } = this.picture;
-      this.recording = new Recording({ ...data, parts_of_diagram: parts }, this.status === "A");
+      const { parts, ...data } = this.data;
+      this.recording = new Recording({ ...data, parts_of_diagram: parts }, this.isNew);
       this.columns = Plot.columns(this.recording);
     }
     const width = this.body.clientWidth;
@@ -152,7 +101,6 @@ class Snapshot {
     });
     this.body.append(...this.pathPictures);
     if (this.paths.length && !recording.tracks.length && !recording.log.length) {
-      recording.pictures = this.paths;
       this.addPictureNotes();
       return;
     }
@@ -178,7 +126,6 @@ class Snapshot {
       });
       const plot = this.plots[this.plots.length - 1];
     }
-    recording.pictures = [...this.plots, ...this.paths];
     const more = closeUps.length - MOST_CLOSE_UPS;
     if (more > 0) this.body.append(element("p", "note", `${more} more places are too narrow to see. Data has all of them.`));
     for (const { title, content } of recording.parts_of_diagram ?? []) {
@@ -189,15 +136,14 @@ class Snapshot {
   }
 
   fillStill() {
-    if (this.status === "R") this.body.append(element("p", "note", "Renamed without changes."));
-    else if (this.picture) this.body.append(this.makeStills(this.picture.content));
+    if (this.data) this.body.append(this.makeStills(this.data.content));
     else if (this.image) this.body.append(element("div", "still del", makeImage(this.image)));
     this.addPictureNotes();
   }
 
   /** What differs, but isn't in the picture: a line that names it, and if one asks for it, curves and a diagram. */
   addElsewhere() {
-    const { elsewhere } = this.picture ?? {};
+    const { elsewhere } = this.data ?? {};
     if (!elsewhere) return;
     this.elsewhere ??= this.makeElsewhere(elsewhere);
     this.body.append(this.elsewhere);
@@ -232,8 +178,8 @@ class Snapshot {
   addPictureNotes() {
     this.addElsewhere();
     // Long texts have numbers on the axis.
-    const texts = (this.picture?.tracks ?? []).flatMap((track) => track.axes.flatMap((axis) => axis.notes));
-    for (const note of [...this.remarks, ...texts, ...(this.picture?.notes ?? [])]) {
+    const texts = (this.data?.tracks ?? []).flatMap((track) => track.axes.flatMap((axis) => axis.notes));
+    for (const note of [...this.remarks, ...texts, ...(this.data?.notes ?? [])]) {
       this.body.append(element("p", "note", note));
     }
   }
@@ -252,6 +198,99 @@ class Snapshot {
     now.addEventListener("scroll", () => (old.scrollLeft = now.scrollLeft));
     return element("div", "stills", ...sides);
   }
+}
+
+// --- one snapshot
+
+class Snapshot {
+  constructor(entry, index) {
+    Object.assign(this, entry);
+    this.index = index;
+    this.section = element("section");
+    this.section.id = this.id;
+    const [first] = this.pictures;
+    this.names = first?.data.names ?? null;
+    this.title = first?.data.title;
+    this.legend = allTerms(this.pictures.map((picture) => picture.data.legend));
+    if (this.names) this.section.classList.add("named");
+    this.link = this.makeLink();
+    this.wavePart = element("div", "wave");
+    this.section.append(this.makeHead(), ...this.makeNotes(), ...this.makePictures(), this.wavePart);
+  }
+
+  makeLink() {
+    const link = element("a", "", element("span", "", this.name));
+    link.href = `#${this.id}`;
+    if (this.tolerance.length) {
+      const mark = element("i", "tolerance", "±");
+      mark.title = "tolerance changed";
+      link.append(mark);
+    }
+    const letter = element("i", this.status === "≠" ? "differs" : this.status, this.status);
+    letter.title = STATUS[this.status];
+    link.append(letter);
+    return link;
+  }
+
+  makeHead() {
+    this.box = element("input");
+    this.box.type = "checkbox";
+    this.box.addEventListener("change", () => {
+      this.toggleViewed(this.section.getBoundingClientRect().top);
+      this.box.blur();
+    });
+    const label = element("label", "", this.box, "Viewed");
+    label.title = "v";
+    const name = this.was ? `${this.was} → ${this.name}` : this.name;
+    this.zoomed = makeShowAll();
+    const head = element("h2", "", label, element("span", "", this.group + (this.line ? `:${this.line}` : "")), element("b", "", name));
+    if (this.title) head.append(element("span", "title", this.title));
+    const right = element("div", "right", this.zoomed);
+    for (const command of this.commands) right.append(copyButton(command));
+    head.append(right);
+    return head;
+  }
+
+  makeNotes() {
+    const out = [];
+    if (this.error) out.push(element("pre", "error", this.error));
+    for (const text of this.less) out.push(element("div", "line del", element("b", "", "!"), text));
+    for (const [sign, text] of this.tolerance) out.push(diffLine(sign, text));
+    const legend = this.legend.filter((part) => part.length).map(makeTerms);
+    if (legend.length) out.push(element("div", "terms", ...legend));
+    return out;
+  }
+
+  // --- the pictures
+
+  /** They replace their data. The first one has no name, and its button is in the head. */
+  makePictures() {
+    if (this.status === "R") return [element("div", "body", element("p", "note", "Renamed without changes."))];
+    const all = this.images.length ? this.images.map((image) => ({ image })) : this.pictures;
+    const isNew = this.status === "A";
+    const out = [];
+    this.pictures = (all.length ? all : [{}]).map((picture, i) => {
+      const zoomed = i ? makeShowAll() : this.zoomed;
+      if (picture.name) out.push(element("div", "close-up name", element("span", "", picture.name), zoomed));
+      const made = new Picture(picture, { isNew, remarks: i ? [] : this.remarks }, zoomed);
+      out.push(made.body);
+      return made;
+    });
+    return out;
+  }
+
+  draw() {
+    for (const picture of this.pictures) picture.draw();
+    // They have the same recording, so the cursor is in all of them.
+    const all = this.pictures.filter((picture) => picture.recording);
+    const plots = all.flatMap((picture) => [...picture.plots, ...picture.paths]);
+    for (const { recording } of all) recording.pictures = plots;
+  }
+
+  /** All plots, also those of what isn't in the pictures. */
+  get allPlots() {
+    return this.pictures.flatMap((picture) => picture.allPlots);
+  }
 
   // --- what is shown
 
@@ -262,18 +301,18 @@ class Snapshot {
     classList.toggle("can-differ", this.status === "M" || Boolean(this.names));
     this.link.classList.toggle("viewed", this.isViewed);
     this.box.checked = this.isViewed;
-    if (view === "Data" && !this.data.firstChild) this.fillData();
+    if (view === "Data" && !this.wavePart.firstChild) this.fillData();
     this.draw();
   }
 
   /** The lines of the file. Very many take a while, so they have to be asked for. */
   fillData(most = 3000) {
     const lines = this.wave.split("\n");
-    this.data.replaceChildren(...lines.slice(0, most).map(waveLine));
+    this.wavePart.replaceChildren(...lines.slice(0, most).map(waveLine));
     const more = lines.length - most;
     if (more <= 0) return;
     const showRest = button(`Show ${more} more lines`, "", () => this.fillData(Infinity));
-    this.data.append(element("div", "close-up", showRest));
+    this.wavePart.append(element("div", "close-up", showRest));
   }
 
   get isViewed() {
@@ -291,6 +330,18 @@ class Snapshot {
     if (next) scrollBy(0, next.section.getBoundingClientRect().top - top);
     markCurrent();
   }
+}
+
+/** The explanations of all pictures, each once. A picture has a list of abbreviations and one of other terms. */
+function allTerms(legends) {
+  const lists = legends[0]?.map((_, i) => legends.flatMap((legend) => legend[i])) ?? [];
+  return lists.map((terms) => [...new Map(terms.map((term) => [JSON.stringify(term), term])).values()]);
+}
+
+function makeShowAll() {
+  const out = button("Show all", "0", () => {});
+  out.hidden = true;
+  return out;
 }
 
 function button(text, title, onClick) {
@@ -795,8 +846,8 @@ for (const snapshot of snapshots) {
   $("main").append(snapshot.section);
 }
 // Only what occurs is explained.
-const pictures = snapshots.flatMap((s) => [s.picture, ...(s.picture?.elsewhere?.pictures ?? [])]);
-const curves = pictures.filter((picture) => picture?.kind === "curves");
+const allPictures = snapshots.flatMap((s) => s.pictures).flatMap(({ data }) => [data, ...(data?.elsewhere?.pictures ?? [])]);
+const curves = allPictures.filter((picture) => picture?.kind === "curves");
 $(".key-tolerance").hidden = !curves.some((picture) => picture.tracks.some((track) => track.band));
 $(".key-log").hidden = !curves.some((picture) => picture.log.length);
 $(".key-changed").hidden = !snapshots.some((s) => s.tolerance.length);

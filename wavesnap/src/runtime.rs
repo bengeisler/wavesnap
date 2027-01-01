@@ -11,8 +11,8 @@ use std::{env, fs, io};
 use crate::diff::{Diff, diff};
 use crate::format::Snapshot;
 use crate::recording::Recording;
-use crate::render::{self, TermOptions, terminal, terminal_diff};
-use crate::review;
+use crate::render::{self, Document, TermOptions, terminal, terminal_diff};
+use crate::review::{self, Pictures, picture_file};
 use crate::view::View;
 
 pub use agree::{assert_agree, document_pair};
@@ -66,6 +66,9 @@ pub use agree::{assert_agree, document_pair};
 /// | `pump__startup.wave.new`, `.svg.new` or `.md.new` | a new recording that waits for your review |
 /// | `pump__startup.diff.svg` | a picture of the differences |
 /// | `pump__startup.review` | how `cargo wavesnap` shows them |
+///
+/// If the view has [several pictures](View::also), the others have their name in front of the ending:
+/// `pump__startup.telegrams.svg`.
 ///
 /// In a doctest, the files are in `src/snapshots`, and their names start with `doc__`. So use each name only once in the
 /// doctests of your crate. (Before the 2024 edition, and with `standalone_crate`, they have the name of the source file,
@@ -194,8 +197,8 @@ pub enum Outcome {
         diff: Diff,
         /// Where `actual` was written for review; `None` with `WAVESNAP_UPDATE=no`.
         pending: Option<PathBuf>,
-        /// A picture of the differences; `None` with `WAVESNAP_UPDATE=no`.
-        diff_picture: Option<PathBuf>,
+        /// The pictures of the differences, one for each of the view; none with `WAVESNAP_UPDATE=no`.
+        diff_pictures: Vec<PathBuf>,
     },
     /// The snapshot matches, but the image next to it shows another recording, and may not be written
     /// (`WAVESNAP_UPDATE=no` or CI).
@@ -273,12 +276,12 @@ impl Outcome {
                 view,
                 diff,
                 pending,
-                diff_picture,
+                diff_pictures,
             } => {
                 writeln!(out, "snapshot `{name}` differs ({source})").expect("writing to a String");
                 writeln!(out, "  accepted: {}", accepted.display()).expect("writing to a String");
                 pending_line(&mut out, "new:      ", pending);
-                if let Some(picture) = diff_picture {
+                for picture in diff_pictures {
                     writeln!(out, "  picture:  {}", picture.display())
                         .expect("writing to a String");
                 }
@@ -462,20 +465,7 @@ impl SnapshotFiles {
     fn remove_pending(&self) {
         remove(&self.pending);
         remove(&self.review());
-        for extension in ["svg", "md"] {
-            remove(&self.pending_picture(extension));
-        }
-        remove(&self.diff_picture());
-    }
-
-    /// The picture next to the accepted snapshot: `<name>.svg` or `<name>.md`.
-    fn picture(&self, extension: &str) -> PathBuf {
-        self.accepted.with_extension(extension)
-    }
-
-    /// The picture of the pending snapshot: `<name>.svg.new` or `<name>.md.new`.
-    fn pending_picture(&self, extension: &str) -> PathBuf {
-        pending_of(&self.picture(extension))
+        remove_pictures(&self.accepted, &[Pictures::Pending, Pictures::Differences]);
     }
 
     /// What a test recorded for it, when comparing with a [`Base`]: `<name>.wave.checked`.
@@ -486,11 +476,6 @@ impl SnapshotFiles {
     /// How `cargo wavesnap` shows it, while pending: `<name>.review`.
     fn review(&self) -> PathBuf {
         self.accepted.with_extension("review")
-    }
-
-    /// The picture of the differences, while pending: `<name>.diff.svg`.
-    fn diff_picture(&self) -> PathBuf {
-        self.accepted.with_extension("diff.svg")
     }
 }
 
@@ -556,22 +541,10 @@ fn check_files(
 ) -> Outcome {
     let mut snapshot = Snapshot::new(recording.clone());
     snapshot.header.source = Some(source.to_owned());
-    // Writes the picture of the accepted snapshot, unless it is there already. A view of another type
-    // leaves the old one behind.
-    let write_picture = |recording: &Recording| {
-        let picture = render::document(recording, view);
-        let path = files.picture(picture.extension);
-        if fs::read_to_string(&path).ok().as_deref() != Some(&picture.text) {
-            write(&path, &picture.text);
-        }
-        for other in ["svg", "md"] {
-            let path = files.picture(other);
-            if other != picture.extension
-                && fs::read_to_string(&path).is_ok_and(|text| render::is_document(&text))
-            {
-                remove(&path);
-            }
-        }
+    let write_pictures = |recording: &Recording| {
+        write_accepted_pictures(&files.accepted, view, |view| {
+            render::document(recording, view)
+        });
     };
 
     let expected = files.read_accepted(recording);
@@ -586,25 +559,25 @@ fn check_files(
             if updated != *expected {
                 files.write_tolerances(&updated);
             }
-            write_picture(&updated);
+            write_pictures(&updated);
             return Outcome::Match;
         }
-        return check_picture(files, name, source, expected);
+        return check_pictures(files, name, source, expected, view);
     }
-    let (pending, diff_picture) = match mode {
+    let (pending, diff_pictures) = match mode {
         UpdateMode::Always => {
             write(&files.accepted, &snapshot.to_string());
-            write_picture(recording);
+            write_pictures(recording);
             files.remove_pending();
             return Outcome::Accepted {
                 path: files.accepted_shown.clone(),
             };
         }
         UpdateMode::New => {
-            let diff_picture = write_pending(files, &snapshot, view, expected.as_ref());
-            (Some(files.pending_shown.clone()), diff_picture)
+            let diff_pictures = write_pending(files, &snapshot, view, expected.as_ref());
+            (Some(files.pending_shown.clone()), diff_pictures)
         }
-        UpdateMode::No => (None, None),
+        UpdateMode::No => (None, Vec::new()),
     };
     match (expected, diff) {
         (Some(expected), Some(diff)) => Outcome::Mismatch {
@@ -616,7 +589,7 @@ fn check_files(
             view: view.clone(),
             diff,
             pending,
-            diff_picture,
+            diff_pictures,
         },
         _ => Outcome::New {
             name: name.to_owned(),
@@ -628,25 +601,64 @@ fn check_files(
     }
 }
 
-/// Writes everything for reviewing a snapshot. Returns the picture of the differences, for messages.
+/// Writes everything for reviewing a snapshot. Returns the pictures of the differences, for messages.
 fn write_pending(
     files: &SnapshotFiles,
     snapshot: &Snapshot,
     view: &View,
     expected: Option<&Recording>,
-) -> Option<PathBuf> {
+) -> Vec<PathBuf> {
     let actual = &snapshot.recording;
     // What is left from an earlier run may be of another type.
     files.remove_pending();
     write(&files.review(), &review::write(view, expected, actual));
     write(&files.pending, &snapshot.to_string());
-    let picture = render::document(actual, view);
-    write(&files.pending_picture(picture.extension), &picture.text);
-    let expected = expected?;
-    let picture = render::document_diff(expected, actual, &diff(expected, actual), view);
-    write(&files.diff_picture(), &picture.text);
-    let extension = format!("diff.{}", picture.extension);
-    Some(files.accepted_shown.with_extension(extension))
+    for (name, view) in view.pictures() {
+        let picture = render::document(actual, &view);
+        let ending = format!("{}.new", picture.extension);
+        write(&picture_file(&files.accepted, name, &ending), &picture.text);
+    }
+    let Some(expected) = expected else {
+        return Vec::new();
+    };
+    let diff = diff(expected, actual);
+    write_differences([&files.accepted, &files.accepted_shown], view, |view| {
+        render::document_diff(expected, actual, &diff, view)
+    })
+}
+
+/// Writes the pictures of an accepted recording. Those that the view no longer has are removed.
+fn write_accepted_pictures(recording: &Path, view: &View, draw: impl Fn(&View) -> Document) {
+    let pictures: Vec<(Option<&str>, Document)> = (view.pictures())
+        .map(|(name, view)| (name, draw(&view)))
+        .collect();
+    review::write_pictures(recording, &pictures, write)
+        .unwrap_or_else(|e| fail("update the pictures of", recording, &e));
+}
+
+/// Writes the pictures of the differences. Returns their files as they are `shown`.
+fn write_differences(
+    [recording, shown]: [&Path; 2],
+    view: &View,
+    draw: impl Fn(&View) -> Document,
+) -> Vec<PathBuf> {
+    let files = view.pictures().map(|(name, view)| {
+        write(
+            &picture_file(recording, name, "diff.svg"),
+            &draw(&view).text,
+        );
+        picture_file(shown, name, "diff.svg")
+    });
+    files.collect()
+}
+
+fn remove_pictures(recording: &Path, which: &[Pictures]) {
+    for which in which {
+        let found = review::pictures_of(recording, *which);
+        for (_, file) in found.unwrap_or_else(|e| fail("find the pictures of", recording, &e)) {
+            remove(&file);
+        }
+    }
 }
 
 /// Compares with a [`Base`]: everything that differs waits for review there, and so does what is checked
@@ -674,17 +686,26 @@ fn check_against(files: &SnapshotFiles, source: &str, recording: &Recording, vie
     }
 }
 
-/// Whether the image next to a matching snapshot belongs to it, where it can't be written. If not, someone
+/// Whether the images next to a matching snapshot belong to it, where they can't be written. If not, someone
 /// forgot to commit it, or merged badly. One of an older renderer is fine.
-fn check_picture(files: &SnapshotFiles, name: &str, source: &str, accepted: &Recording) -> Outcome {
-    let image = fs::read_to_string(files.picture("svg")).unwrap_or_default();
-    if !render::shows_another(&image, accepted) {
+fn check_pictures(
+    files: &SnapshotFiles,
+    name: &str,
+    source: &str,
+    accepted: &Recording,
+    view: &View,
+) -> Outcome {
+    let wrong = view.pictures().map(|(name, _)| name).find(|picture| {
+        let image = fs::read_to_string(picture_file(&files.accepted, *picture, "svg"));
+        render::shows_another(&image.unwrap_or_default(), accepted)
+    });
+    let Some(wrong) = wrong else {
         return Outcome::Match;
-    }
+    };
     Outcome::WrongPicture {
         name: name.to_owned(),
         source: source.to_owned(),
-        picture: files.accepted_shown.with_extension("svg"),
+        picture: picture_file(&files.accepted_shown, wrong, "svg"),
     }
 }
 
@@ -697,11 +718,7 @@ fn write(path: &Path, content: &str) {
 
 /// Removes a file, if it is there.
 fn remove(path: &Path) {
-    match fs::remove_file(path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => fail("remove", path, &e),
-    }
+    review::remove_file(path).unwrap_or_else(|e| fail("remove", path, &e));
 }
 
 fn fail(action: &str, path: &Path, e: &io::Error) -> ! {
@@ -709,15 +726,15 @@ fn fail(action: &str, path: &Path, e: &io::Error) -> ! {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::{Plot, Recorder, Table, Timebase};
+    use crate::{Plot, Recorder, SequenceDiagram, Table, Timebase};
 
     /// A fresh directory per test, removed on drop.
-    pub(super) struct TempDir(pub(super) PathBuf);
+    pub(crate) struct TempDir(pub(crate) PathBuf);
 
     impl TempDir {
-        pub(super) fn new(test: &str) -> Self {
+        pub(crate) fn new(test: &str) -> Self {
             let dir = env::temp_dir().join(format!("wavesnap-{}-{test}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
@@ -979,7 +996,10 @@ mod tests {
         run(&View::default(), UpdateMode::Always);
         let read = || {
             let read = |path: &Path| fs::read_to_string(path).unwrap();
-            (read(&files.accepted), read(&files.picture("svg")))
+            (
+                read(&files.accepted),
+                read(&picture_file(&files.accepted, None, "svg")),
+            )
         };
         let (snapshot, image) = read();
 
@@ -1045,7 +1065,7 @@ mod tests {
 
         assert!(run(3, &View::default()).passed());
         assert_eq!(there(), ["svg", "wave"], "the table is gone");
-        fs::write(files.picture("md"), "# My notes").unwrap();
+        fs::write(picture_file(&files.accepted, None, "md"), "# My notes").unwrap();
         assert!(run(3, &View::default()).passed());
         assert_eq!(there(), ["md", "svg", "wave"]);
     }
@@ -1072,10 +1092,13 @@ mod tests {
         let dir = TempDir::new("order");
         let files = dir.files();
         run(&files, &w, UpdateMode::Always);
-        let image = fs::read_to_string(files.picture("svg")).unwrap();
-        fs::remove_file(files.picture("svg")).unwrap();
+        let image = fs::read_to_string(picture_file(&files.accepted, None, "svg")).unwrap();
+        fs::remove_file(picture_file(&files.accepted, None, "svg")).unwrap();
         assert!(matches!(run(&files, &w, UpdateMode::New), Outcome::Match));
-        assert_eq!(fs::read_to_string(files.picture("svg")).unwrap(), image);
+        assert_eq!(
+            fs::read_to_string(picture_file(&files.accepted, None, "svg")).unwrap(),
+            image
+        );
     }
 
     /// The file doesn't say either which signals change steadily.
@@ -1095,9 +1118,12 @@ mod tests {
         let dir = TempDir::new("slopes");
         let files = dir.files();
         run(&files, &w, UpdateMode::Always);
-        let image = fs::read_to_string(files.picture("svg")).unwrap();
+        let image = fs::read_to_string(picture_file(&files.accepted, None, "svg")).unwrap();
         assert!(matches!(run(&files, &w, UpdateMode::New), Outcome::Match));
-        assert_eq!(fs::read_to_string(files.picture("svg")).unwrap(), image);
+        assert_eq!(
+            fs::read_to_string(picture_file(&files.accepted, None, "svg")).unwrap(),
+            image
+        );
     }
 
     #[test]
@@ -1151,7 +1177,7 @@ mod tests {
         let dir = TempDir::new("mark");
         let files = dir.files();
         run(&files, &pump(3), UpdateMode::Always);
-        let path = files.picture("svg");
+        let path = picture_file(&files.accepted, None, "svg");
         let passes = |image: &str| {
             fs::write(&path, image).unwrap();
             run(&files, &pump(3), UpdateMode::No)
@@ -1182,37 +1208,140 @@ mod tests {
 
         // New, pending: the image of the new snapshot, no diff image.
         run(&files, &pump(3), UpdateMode::New);
-        assert!(exists(files.pending_picture("svg")) && !exists(files.diff_picture()));
-        assert!(!exists(files.picture("svg")));
+        assert!(
+            exists(picture_file(&files.accepted, None, "svg.new"))
+                && !exists(picture_file(&files.accepted, None, "diff.svg"))
+        );
+        assert!(!exists(picture_file(&files.accepted, None, "svg")));
 
         // Accepted: image next to it, pending images gone.
         run(&files, &pump(3), UpdateMode::Always);
-        let image = fs::read_to_string(files.picture("svg")).unwrap();
+        let image = fs::read_to_string(picture_file(&files.accepted, None, "svg")).unwrap();
         assert_eq!(image, render::document(&pump(3), &View::default()).text);
-        assert!(!exists(files.pending_picture("svg")));
+        assert!(!exists(picture_file(&files.accepted, None, "svg.new")));
 
         // Mismatch: pending image plus diff image; the accepted image stays.
         let outcome = run(&files, &pump(5), UpdateMode::New);
-        let Outcome::Mismatch { diff_picture, .. } = &outcome else {
+        let Outcome::Mismatch { diff_pictures, .. } = &outcome else {
             panic!("{outcome:?}")
         };
         assert_eq!(
-            diff_picture.as_deref(),
-            Some(Path::new("tests/snapshots/pump__startup.diff.svg"))
+            diff_pictures[..],
+            [Path::new("tests/snapshots/pump__startup.diff.svg")]
         );
-        assert!(exists(files.pending_picture("svg")) && exists(files.diff_picture()));
-        assert_eq!(fs::read_to_string(files.picture("svg")).unwrap(), image);
+        assert!(
+            exists(picture_file(&files.accepted, None, "svg.new"))
+                && exists(picture_file(&files.accepted, None, "diff.svg"))
+        );
+        assert_eq!(
+            fs::read_to_string(picture_file(&files.accepted, None, "svg")).unwrap(),
+            image
+        );
 
         // Match again: pending files and images cleaned up.
         run(&files, &pump(3), UpdateMode::New);
-        assert!(!exists(files.pending_picture("svg")) && !exists(files.diff_picture()));
+        assert!(
+            !exists(picture_file(&files.accepted, None, "svg.new"))
+                && !exists(picture_file(&files.accepted, None, "diff.svg"))
+        );
 
         // A snapshot without image gets one on match, except with WAVESNAP_UPDATE=no.
-        fs::remove_file(files.picture("svg")).unwrap();
+        fs::remove_file(picture_file(&files.accepted, None, "svg")).unwrap();
         run(&files, &pump(3), UpdateMode::No);
-        assert!(!exists(files.picture("svg")));
+        assert!(!exists(picture_file(&files.accepted, None, "svg")));
         run(&files, &pump(3), UpdateMode::New);
-        assert!(exists(files.picture("svg")));
+        assert!(exists(picture_file(&files.accepted, None, "svg")));
+    }
+
+    /// A view with several pictures has one recording, and everything happens to all of its pictures.
+    #[test]
+    fn several_pictures() {
+        let dir = TempDir::new("several");
+        let files = dir.files();
+        let record = |start: u64, text: &str| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let on = rec.bool("on");
+            for t in 0..8 {
+                rec.tick(t);
+                rec.set(on, t >= start);
+                if t == 2 {
+                    rec.message("plc", "pump", text);
+                }
+            }
+            rec.finish()
+        };
+        let view = || View::of(Table::of(["on"]));
+        let both = view().also("messages", SequenceDiagram::all());
+        let check = |w: &Recording, view: &View, mode| {
+            check_files(&files, "startup", "tests/pump.rs:12", w, view, mode)
+        };
+        let there = || {
+            let all = fs::read_dir(dir.0.join("snapshots")).unwrap();
+            let name = |entry: io::Result<fs::DirEntry>| entry.unwrap().file_name();
+            let mut all: Vec<String> = all
+                .map(|entry| name(entry).into_string().unwrap())
+                .map(|name| name.replace("pump__startup.", ""))
+                .collect();
+            all.sort();
+            all
+        };
+        let old = record(3, "start");
+        check(&old, &both, UpdateMode::New);
+        assert_eq!(
+            there(),
+            ["md.new", "messages.svg.new", "review", "wave.new"]
+        );
+        check(&old, &both, UpdateMode::Always);
+        let accepted = ["md", "messages.svg", "wave"];
+        assert_eq!(there(), accepted);
+
+        let new = record(5, "open");
+        let outcome = check(&new, &both, UpdateMode::New);
+        let pending = [
+            "diff.svg",
+            "md",
+            "md.new",
+            "messages.diff.svg",
+            "messages.svg",
+            "messages.svg.new",
+            "review",
+            "wave",
+            "wave.new",
+        ];
+        assert_eq!(there(), pending);
+        let report = outcome.report(&TermOptions::default().width(60));
+        let start = "snapshot `startup` differs (tests/pump.rs:12)
+  accepted: tests/snapshots/pump__startup.wave
+  new:      tests/snapshots/pump__startup.wave.new
+  picture:  tests/snapshots/pump__startup.diff.svg
+  picture:  tests/snapshots/pump__startup.messages.diff.svg
+
+@ [tick]  for [tick]  on
+";
+        assert!(report.starts_with(start), "{report}");
+        assert!(report.contains("\n\nmessages\n"), "{report}");
+        assert!(!report.contains("also differs"), "{report}");
+
+        // Passing again, also for images that may not be written.
+        assert!(check(&old, &both, UpdateMode::New).passed());
+        assert_eq!(there(), accepted);
+        let path = picture_file(&files.accepted, Some("messages"), "svg");
+        let own = fs::read_to_string(&path).unwrap();
+        let other = render::document(&new, &View::of(SequenceDiagram::all())).text;
+        fs::write(&path, other).unwrap();
+        let outcome = check(&old, &both, UpdateMode::No);
+        let Outcome::WrongPicture { picture, .. } = &outcome else {
+            panic!("{outcome:?}")
+        };
+        assert!(picture.ends_with("pump__startup.messages.svg"));
+        fs::write(&path, own).unwrap();
+
+        // The view no longer has it, or calls it differently.
+        let renamed = view().also("telegrams", SequenceDiagram::all());
+        assert!(check(&old, &renamed, UpdateMode::New).passed());
+        assert_eq!(there(), ["md", "telegrams.svg", "wave"]);
+        assert!(check(&old, &view(), UpdateMode::New).passed());
+        assert_eq!(there(), ["md", "wave"]);
     }
 
     #[test]

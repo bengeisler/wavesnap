@@ -79,6 +79,8 @@
 //! - [`SequenceDiagram`] draws messages as arrows between the participants.
 //! - With [`Representation`](representation::Representation), you can write your own.
 //!
+//! If one picture can't show everything, a view can have [several](View::also).
+//!
 //! The picture is made from the data, and isn't compared. This gives you two guarantees:
 //!
 //! - **If only the picture changes, no test fails.** You can choose another view at any time.

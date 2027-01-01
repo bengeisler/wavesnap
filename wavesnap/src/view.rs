@@ -85,8 +85,11 @@ pub struct View {
     /// `(name, abbreviation)`, in the order of the legend.
     pub(crate) abbreviations: Vec<(Box<str>, Box<str>)>,
     radix: BTreeMap<Box<str>, Radix>,
-    representation: Arc<dyn Representation>,
-    /// What the representation of a test made. It is used instead.
+    /// The pictures with their names. That of the first one is empty.
+    pictures: Vec<(Box<str>, Arc<dyn Representation>)>,
+    /// If it stands for only one of them, which one.
+    picked: Option<usize>,
+    /// What the representations of a test made. It is used instead.
     replay: Option<Arc<Replay>>,
     /// What two recordings are called that are compared with each other. Without, one is accepted and the other one new.
     pub(crate) names: Option<[Box<str>; 2]>,
@@ -110,11 +113,121 @@ impl View {
             legend: Vec::new(),
             abbreviations: Vec::new(),
             radix: BTreeMap::new(),
-            representation: Arc::new(representation),
+            pictures: vec![("".into(), Arc::new(representation))],
+            picked: None,
             replay: None,
             names: None,
             not_compared: Vec::new(),
         }
+    }
+
+    /// Adds another picture of the same recording. Here, a table shows how long each state takes, and a sequence diagram shows
+    /// the messages:
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use wavesnap::{Recorder, SequenceDiagram, Table, Timebase, View, assert_snapshot};
+    ///
+    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
+    /// let state = rec.enumeration("state", ["Off", "Starting", "On"]);
+    /// rec.set(state, "Off");
+    /// rec.tick(20);
+    /// rec.message("plc", "drive", "enable");
+    /// rec.set(state, "Starting");
+    /// rec.tick(65);
+    /// rec.message("drive", "plc", "ready");
+    /// rec.set(state, "On");
+    /// rec.tick(100);
+    ///
+    /// let view = View::of(Table::of(["state"])).also("messages", SequenceDiagram::all());
+    /// assert_snapshot("also", &rec.finish(), &view);
+    /// ```
+    ///
+    /// The recording is stored once, and you review and accept all of its pictures together. The name is part of the file of the
+    /// picture:
+    ///
+    /// | File | |
+    /// |---|---|
+    /// | `doc__also.wave` | the recording |
+    /// | `doc__also.md` | the table |
+    /// | `doc__also.messages.svg` | the sequence diagram |
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__also.md"))]
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__also.messages.svg"))]
+    ///
+    /// The title, the explanations, the abbreviations and the radix are the same for all pictures. If something differs that none
+    /// of them shows, one of them draws or names it.
+    ///
+    /// # Panics
+    /// If `name` is empty, already used, `agree` or `diff`, or has characters other than `A-Z a-z 0-9 _ -`.
+    #[must_use]
+    #[track_caller]
+    pub fn also(mut self, name: &str, representation: impl Representation + 'static) -> Self {
+        assert!(
+            is_picture_name(name),
+            "wavesnap: a picture can't be called {name:?}: use A-Z a-z 0-9 _ -, but not `agree` or `diff`"
+        );
+        // Some file systems don't distinguish between upper and lower case.
+        let is_known = (self.pictures.iter()).any(|(other, _)| other.eq_ignore_ascii_case(name));
+        assert!(!is_known, "wavesnap: two pictures are called {name:?}");
+        (self.pictures).push((name.into(), Arc::new(representation)));
+        self
+    }
+
+    /// Each picture as a view of its own, with the name from [`also`](Self::also). The first one has none. Use it with functions
+    /// that make a single picture, such as [`render::document`](crate::render::document):
+    ///
+    /// ```
+    /// use wavesnap::render::document;
+    /// use wavesnap::{Plot, Recorder, Table, Timebase, View};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// let on = rec.bool("on");
+    /// rec.set(on, true);
+    /// let recording = rec.finish();
+    ///
+    /// let view = View::of(Plot::all()).also("steps", Table::all());
+    /// let files: Vec<_> = (view.pictures())
+    ///     .map(|(name, picture)| (name, document(&recording, &picture).extension))
+    ///     .collect();
+    /// assert_eq!(files, [(None, "svg"), (Some("steps"), "md")]);
+    /// ```
+    pub fn pictures(&self) -> impl Iterator<Item = (Option<&str>, View)> {
+        let all = match self.picked {
+            Some(i) => i..i + 1,
+            None => 0..self.pictures.len(),
+        };
+        all.map(|i| {
+            // One that is picked already is the only one.
+            let name = (self.picked.is_none() && i > 0).then(|| &*self.pictures[i].0);
+            (name, self.picking(i))
+        })
+    }
+
+    fn picking(&self, i: usize) -> Self {
+        Self {
+            picked: Some(i),
+            ..self.clone()
+        }
+    }
+
+    /// All pictures, also if it stands for only one of them, and the position of this one.
+    pub(crate) fn with_others(&self) -> (Vec<Self>, usize) {
+        let all = (0..self.pictures.len()).map(|i| self.picking(i));
+        (all.collect(), self.current())
+    }
+
+    /// The position of the picture that is drawn.
+    fn current(&self) -> usize {
+        self.picked.unwrap_or(0)
+    }
+
+    /// Without what is the same for all pictures and already stands above the first one.
+    pub(crate) fn below_another(mut self) -> Self {
+        self.title = None;
+        self.legend.clear();
+        self
     }
 
     /// Another picture, in which everything is called as in this one.
@@ -122,7 +235,8 @@ impl View {
         Self {
             title: None,
             legend: Vec::new(),
-            representation: Arc::new(representation),
+            pictures: vec![("".into(), Arc::new(representation))],
+            picked: None,
             replay: None,
             not_compared: Vec::new(),
             ..self.clone()
@@ -261,7 +375,12 @@ impl View {
         self
     }
 
+    /// The pictures of a test, of which only the names and what they made is known.
     pub(crate) fn replaying(mut self, replay: Replay) -> Self {
+        let unknown: Arc<dyn Representation> = Arc::new(Plot::all());
+        self.pictures = (replay.names())
+            .map(|name| (name.into(), Arc::clone(&unknown)))
+            .collect();
         self.replay = Some(Arc::new(replay));
         self
     }
@@ -298,14 +417,15 @@ impl View {
     }
 
     pub(crate) fn output(&self) -> Output {
-        (self.replay.as_ref()).map_or_else(|| self.representation.output(), |r| r.output())
+        let i = self.current();
+        (self.replay.as_ref()).map_or_else(|| self.pictures[i].1.output(), |r| r.output(i))
     }
 
     /// The rows for `recording`.
     pub(crate) fn lay_out(&self, recording: &Recording) -> Vec<Laid> {
         match &self.replay {
-            Some(replay) => replay.rows(recording),
-            None => representation::lay_out(&*self.representation, recording),
+            Some(replay) => replay.rows(self.current(), recording),
+            None => representation::lay_out(&*self.pictures[self.current()].1, recording),
         }
     }
 
@@ -343,8 +463,23 @@ impl View {
             }
         }
         self.check_abbreviations(recording)?;
-        representation::check(&*self.representation, recording)
+        for (name, representation) in &self.pictures {
+            representation::check(&**representation, recording).map_err(|e| match &**name {
+                "" => e,
+                name => format!("in the picture `{name}`, {e}"),
+            })?;
+        }
+        Ok(())
     }
+}
+
+/// Whether a picture can have this name, which is part of that of its file. `agree` and `diff` are there for other files.
+pub(crate) fn is_picture_name(name: &str) -> bool {
+    let is_valid = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let is_taken = ["agree", "diff"]
+        .iter()
+        .any(|other| name.eq_ignore_ascii_case(other));
+    !name.is_empty() && name.chars().all(is_valid) && !is_taken
 }
 
 /// The options for one signal.

@@ -5,12 +5,15 @@ use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use super::{Base, SnapshotFiles, UpdateMode, fail, pending_of, remove, source_of, write};
+use super::{
+    Base, SnapshotFiles, UpdateMode, fail, pending_of, remove, remove_pictures, source_of, write,
+    write_accepted_pictures, write_differences,
+};
 use crate::diff::{Diff, diff};
 use crate::format::Snapshot;
 use crate::recording::Recording;
 use crate::render::{self, TermOptions, terminal_diff};
-use crate::review;
+use crate::review::{self, Pictures};
 use crate::signal::{SignalDecl, Tolerance};
 use crate::time::Tick;
 use crate::view::View;
@@ -144,6 +147,8 @@ pub fn assert_agree(
 /// assert!(picture.text.contains(">simulated</text>"));
 /// ```
 ///
+/// If the view has [several pictures](View::also), this is the first one. For the others, use [`View::pictures`].
+///
 /// # Panics
 /// For the same reasons as `assert_agree`, but not if the recordings don't agree.
 #[must_use]
@@ -222,29 +227,33 @@ impl<'a> Pair<'a> {
             files.remove_pending();
             if mode != UpdateMode::No {
                 self.write_rule(&files.rule, source);
-                self.write_picture(files);
+                write_accepted_pictures(&files.rule, &self.view, |view| {
+                    render::document_agreeing(self.expected, &self.actual, &self.diff, view)
+                });
             }
             return None;
         }
-        let picture = (mode != UpdateMode::No).then(|| self.write_pending(files, source));
-        Some(self.report(source, picture))
+        let pictures = match mode {
+            UpdateMode::No => Vec::new(),
+            _ => self.write_pending(files, source),
+        };
+        Some(self.report(source, &pictures))
     }
 
-    fn report(&self, source: &str, picture: Option<PathBuf>) -> String {
+    fn report(&self, source: &str, pictures: &[PathBuf]) -> String {
         let [first, second] = self.names;
         let mut out = format!(
             "`{}`: {second} doesn't agree with {first} ({source})\n",
             self.name
         );
-        let is_written = picture.is_some();
-        if let Some(picture) = picture {
+        for picture in pictures {
             let _ = writeln!(out, "  picture: {}", picture.display());
         }
         out.push('\n');
         // One above the other: in so few rows, one curve would cover the other one.
         let opts = TermOptions::from_env().overlay(false);
         out += &terminal_diff(self.expected, &self.actual, &self.diff, &self.view, &opts);
-        if is_written {
+        if !pictures.is_empty() {
             out += "\nlook at it with `cargo wavesnap review`\n";
         }
         out
@@ -274,32 +283,14 @@ impl<'a> Pair<'a> {
         }
     }
 
-    fn write_picture(&self, files: &AgreeFiles) {
-        let picture =
-            render::document_agreeing(self.expected, &self.actual, &self.diff, &self.view);
-        let path = files.picture(picture.extension);
-        if fs::read_to_string(&path).ok().as_deref() != Some(&picture.text) {
-            write(&path, &picture.text);
-        }
-        for other in ["svg", "md"] {
-            let path = files.picture(other);
-            let is_ours = || fs::read_to_string(&path).is_ok_and(|text| render::is_document(&text));
-            if other != picture.extension && is_ours() {
-                remove(&path);
-            }
-        }
-    }
-
-    /// Returns the picture, for messages.
-    fn write_pending(&self, files: &AgreeFiles, source: &str) -> PathBuf {
+    /// Returns the pictures, for messages.
+    fn write_pending(&self, files: &AgreeFiles, source: &str) -> Vec<PathBuf> {
         files.remove_pending();
         let text = review::write_pair(&self.view, self.expected, &self.actual, source);
         write(&pending_of(&files.rule), &text);
-        let picture = render::document_diff(self.expected, &self.actual, &self.diff, &self.view);
-        write(&files.diff_picture(), &picture.text);
-        files
-            .shown
-            .with_extension(format!("agree.diff.{}", picture.extension))
+        write_differences([&files.rule, &files.shown], &self.view, |view| {
+            render::document_diff(self.expected, &self.actual, &self.diff, view)
+        })
     }
 
     /// Compares what is checked with a [`Base`]. If it is less, it waits for a review there, with the old tolerance: with a
@@ -401,18 +392,10 @@ impl AgreeFiles {
         }
     }
 
-    fn picture(&self, extension: &str) -> PathBuf {
-        self.rule.with_extension(format!("agree.{extension}"))
-    }
-
-    fn diff_picture(&self) -> PathBuf {
-        self.rule.with_extension("agree.diff.svg")
-    }
-
     /// Removes everything that only exists while the test fails.
     fn remove_pending(&self) {
         remove(&pending_of(&self.rule));
-        remove(&self.diff_picture());
+        remove_pictures(&self.rule, &[Pictures::Differences]);
     }
 }
 
@@ -489,7 +472,7 @@ mod tests {
              signal level real prec=1\nsignal on bool\n\nend @20\n\n\
              tolerance time 1\ntolerance signal level 0.5\n"
         );
-        let picture = fs::read_to_string(files.picture("svg")).unwrap();
+        let picture = fs::read_to_string(review::picture_file(&files.rule, None, "svg")).unwrap();
 
         // Nothing can be accepted, and the picture stays as it was when they agreed.
         let bad = tank(4, 0.6, None);
@@ -511,7 +494,10 @@ mod tests {
             ];
             assert_eq!(files_in(&dir), all);
         }
-        assert_eq!(fs::read_to_string(files.picture("svg")).unwrap(), picture);
+        assert_eq!(
+            fs::read_to_string(review::picture_file(&files.rule, None, "svg")).unwrap(),
+            picture
+        );
         assert_eq!(fs::read_to_string(&files.rule).unwrap(), rule);
         // What `cargo wavesnap` reads is the same.
         let pending = fs::read_to_string(pending_of(&files.rule)).unwrap();
@@ -598,7 +584,7 @@ mod tests {
         assert!(picture.text.contains(line), "{}", picture.text);
 
         let failing = pair(&more, &less);
-        let report = failing.report("a.rs:1", None);
+        let report = failing.report("a.rs:1", &[]);
         assert!(report.contains("more: only in measured\n"), "{report}");
         // The field belongs to a message that isn't in the picture.
         assert!(

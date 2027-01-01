@@ -8,7 +8,9 @@ use std::process::Command;
 
 use wavesnap::format::Snapshot;
 use wavesnap::render::{TermOptions, is_document, terminal, terminal_diff};
-use wavesnap::review::{self, Pair, Review};
+use wavesnap::review::{
+    self, Pair, Pictures, Review, pictures_of, remove_file, remove_old_pictures,
+};
 use wavesnap::{Recording, View};
 
 /// Why a pending snapshot was not accepted or rejected.
@@ -95,15 +97,6 @@ impl Pending {
             .ok_or_else(|| format!("can't read `{shown}`: another version of wavesnap wrote it"))
     }
 
-    /// A file next to it, such as `<name>.svg` or `<name>.agree.svg`.
-    fn with(&self, extension: &str) -> PathBuf {
-        if self.is_pair() {
-            self.accepted.with_extension(format!("agree.{extension}"))
-        } else {
-            self.accepted.with_extension(extension)
-        }
-    }
-
     /// Whether there is an accepted one to compare it with.
     pub(crate) fn has_old(&self) -> bool {
         !self.is_new() && !self.is_unchecked() && !self.is_pair()
@@ -114,11 +107,25 @@ impl Pending {
         self.compared.as_ref().is_some_and(|c| c.is_unchecked)
     }
 
-    /// The picture that belongs to an unchecked one, with its extension: the test that knew how to show it is gone.
-    pub(crate) fn old_picture(&self) -> Option<(&'static str, String)> {
-        let read = |e| Some((e, fs::read_to_string(self.with(e)).ok()?));
-        let mut pictures = ["svg", "md"].into_iter().filter_map(read);
-        pictures.find(|(_, text)| self.is_unchecked() && is_document(text))
+    /// The pictures that belong to an unchecked one, if all of them are images: the test that knew how to show it is gone.
+    pub(crate) fn old_images(&self) -> Vec<String> {
+        if !self.is_unchecked() {
+            return Vec::new();
+        }
+        let files = pictures_of(&self.accepted, Pictures::Accepted).unwrap_or_default();
+        let ours = files.into_iter().filter_map(|(_, file)| {
+            let text = fs::read_to_string(&file)
+                .ok()
+                .filter(|text| is_document(text))?;
+            Some((file, text))
+        });
+        let (images, others): (Vec<_>, Vec<_>) =
+            ours.partition(|(file, _)| file.extension().is_some_and(|e| e == "svg"));
+        if others.is_empty() {
+            images.into_iter().map(|(_, text)| text).collect()
+        } else {
+            Vec::new()
+        }
     }
 
     /// Lines about what is checked less than in the base.
@@ -135,25 +142,9 @@ impl Pending {
         }
     }
 
-    /// The pictures the accepted snapshot may have: `<name>.svg` or `<name>.md`.
-    fn pictures(&self) -> [PathBuf; 2] {
-        ["svg", "md"].map(|e| self.with(e))
-    }
-
-    /// The picture of the pending snapshot (`<name>.svg.new` or `<name>.md.new`) and that of the
-    /// accepted one it replaces.
-    fn pending_pictures(&self) -> [(PathBuf, PathBuf); 2] {
-        ["svg", "md"].map(|e| (self.with(&format!("{e}.new")), self.with(e)))
-    }
-
-    /// The picture of the differences while pending: `<name>.diff.svg`.
-    pub(crate) fn diff_picture(&self) -> PathBuf {
-        self.with("diff.svg")
-    }
-
     /// The file that says how the test shows it (`<name>.review`), while pending.
     fn review(&self) -> PathBuf {
-        self.with("review")
+        self.accepted.with_extension("review")
     }
 
     /// How to show the recordings: as the test does, if it left a file for this version of wavesnap,
@@ -193,19 +184,18 @@ impl Pending {
             return Err(Problem::Changed);
         }
         parse(&text, &self.shown_new()).map_err(Problem::Invalid)?;
-        remove_if_exists(&self.diff_picture()).map_err(Problem::Io)?;
-        remove_if_exists(&self.review()).map_err(Problem::Io)?;
-        for (new, accepted) in self.pending_pictures() {
-            if !new.exists() {
-                continue;
-            }
-            fs::rename(new, &accepted).map_err(Problem::Io)?;
-            // The view may be of another type now.
-            for other in self.pictures().iter().filter(|p| **p != accepted) {
-                if fs::read_to_string(other).is_ok_and(|text| is_document(&text)) {
-                    remove_if_exists(other).map_err(Problem::Io)?;
-                }
-            }
+        self.remove(Pictures::Differences).map_err(Problem::Io)?;
+        remove_file(&self.review()).map_err(Problem::Io)?;
+        let mut accepted = Vec::new();
+        for (_, new) in pictures_of(&self.accepted, Pictures::Pending).map_err(Problem::Io)? {
+            // Without `.new`.
+            let file = new.with_extension("");
+            fs::rename(new, &file).map_err(Problem::Io)?;
+            accepted.push(file);
+        }
+        if !accepted.is_empty() {
+            // The view may have other ones now.
+            remove_old_pictures(&self.accepted, &accepted).map_err(Problem::Io)?;
         }
         Ok(fs::rename(&self.new, &self.accepted)?)
     }
@@ -215,11 +205,17 @@ impl Pending {
         if self.compared.is_some() {
             return Ok(());
         }
-        let pending = self.pending_pictures().map(|(new, _)| new);
-        for file in [self.diff_picture(), self.review()].iter().chain(&pending) {
-            remove_if_exists(file).map_err(Problem::Io)?;
-        }
+        self.remove(Pictures::Differences).map_err(Problem::Io)?;
+        self.remove(Pictures::Pending).map_err(Problem::Io)?;
+        remove_file(&self.review()).map_err(Problem::Io)?;
         Ok(fs::remove_file(&self.new)?)
+    }
+
+    fn remove(&self, which: Pictures) -> io::Result<()> {
+        for (_, file) in pictures_of(&self.accepted, which)? {
+            remove_file(&file)?;
+        }
+        Ok(())
     }
 
     /// The pending file's name for messages.
@@ -274,9 +270,9 @@ impl Pending {
         if let Some(note) = self.tolerance_note() {
             writeln!(out, "{note}").expect("writing to a String");
         }
-        let picture = self.diff_picture();
-        // That of a comparison is in `target`.
-        if self.compared.is_none() && picture.exists() {
+        let pictures = pictures_of(&self.accepted, Pictures::Differences).unwrap_or_default();
+        // Those of a comparison are in `target`.
+        for (_, picture) in pictures.iter().filter(|_| self.compared.is_none()) {
             let shown =
                 Path::new(&self.shown).with_file_name(picture.file_name().unwrap_or_default());
             writeln!(out, "picture: {}", shown.display()).expect("writing to a String");
@@ -371,13 +367,6 @@ pub(crate) struct Shown {
 
 const NOT_AS_IN_TEST: &str =
     "shown as curves of all signals: the test used another version of wavesnap, or ran again";
-
-fn remove_if_exists(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
-}
 
 /// Reads and parses a snapshot file; errors are ready to print (`shown` names the file).
 pub(crate) fn load(path: &Path, shown: &str) -> Result<Snapshot, String> {
@@ -556,12 +545,15 @@ pub(crate) mod tests {
 
         let image = wavesnap::render::document(&pump(2), &View::default()).text;
         dir.write("s/a.svg", &image);
-        assert_eq!(pending.old_picture(), None);
+        assert_eq!(pending.old_images().len(), 0);
         pending.compared.as_mut().unwrap().is_unchecked = true;
         assert_eq!((pending.status(), pending.has_old()), ("unchecked", false));
-        assert_eq!(pending.old_picture(), Some(("svg", image)));
+        assert_eq!(pending.old_images(), [&*image]);
+        dir.write("s/a.b.svg", &image);
+        assert_eq!(pending.old_images().len(), 2);
+        fs::remove_file(dir.0.join("s/a.b.svg")).unwrap();
         dir.write("s/a.svg", "<svg/>");
-        assert_eq!(pending.old_picture(), None, "someone else's image");
+        assert_eq!(pending.old_images().len(), 0, "someone else's image");
     }
 
     #[test]
@@ -705,6 +697,13 @@ pub(crate) mod tests {
         dir.write("s/b.svg.new", &ours(&curves));
         dir.write("s/b.md", "# My notes about b");
         dir.write("s/c.md.new", &ours(&table));
+        // It has several ones, and one of them is called differently now.
+        dir.write("s/a.new_name.svg.new", &ours(&curves));
+        dir.write("s/a.new_name.diff.svg", "differences");
+        dir.write("s/a.old_name.svg", &ours(&curves));
+        dir.write("s/a.someone.svg", "<svg>not ours</svg>");
+        dir.write("s/c.other.svg.new", &ours(&curves));
+        dir.write("s/c.other.diff.svg", "differences");
         let found = find(&dir.0).unwrap();
         found[0].accept(None).unwrap();
         found[1].accept(None).unwrap();
@@ -714,7 +713,16 @@ pub(crate) mod tests {
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         files.sort();
-        assert_eq!(files, ["a.md", "a.wave", "b.md", "b.svg", "b.wave"]);
+        let expected = [
+            "a.md",
+            "a.new_name.svg",
+            "a.someone.svg",
+            "a.wave",
+            "b.md",
+            "b.svg",
+            "b.wave",
+        ];
+        assert_eq!(files, expected);
     }
 
     #[test]

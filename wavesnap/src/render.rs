@@ -110,6 +110,7 @@ mod log;
 mod markers;
 mod names;
 mod path;
+mod pictures;
 mod plot;
 mod sides;
 pub(crate) use plot::{TimeLabels, value_text};
@@ -124,6 +125,7 @@ mod traffic;
 mod way;
 mod x_axis;
 
+use std::fmt::Write as _;
 use std::io::IsTerminal;
 use std::ops::Range;
 
@@ -358,7 +360,21 @@ impl TermOptions {
 /// ```
 #[must_use]
 pub fn terminal(recording: &Recording, view: &View, opts: &TermOptions) -> String {
-    draw(recording, view, opts).to_string()
+    below_each_other(view, |picture| draw(recording, picture, opts))
+}
+
+/// All pictures of a view. What is the same for all of them is only above the first one.
+fn below_each_other(view: &View, draw: impl Fn(&View) -> Drawing) -> String {
+    let mut out = String::new();
+    for (name, picture) in view.pictures() {
+        match name {
+            None => out += &draw(&picture).to_string(),
+            Some(name) => {
+                let _ = write!(out, "\n{name}\n{}", draw(&picture.below_another()));
+            }
+        }
+    }
+    out
 }
 
 /// Draws the differences between two recordings in the terminal. `diff` has to be the result of
@@ -415,7 +431,9 @@ pub fn terminal_diff(
     view: &View,
     opts: &TermOptions,
 ) -> String {
-    draw_diff(expected, actual, diff, view, opts).to_string()
+    below_each_other(view, |picture| {
+        draw_diff(expected, actual, diff, picture, opts)
+    })
 }
 
 /// The same as [`terminal`] or [`terminal_diff`], but in parts. This is for programs that scroll through the plots or have a
@@ -557,6 +575,7 @@ pub fn draw_diff(
         sides: Sides::of(view),
         ..opts.clone()
     };
+    let diff = &pictures::own(expected, actual, diff, view);
     if let Some(traffic) = Traffic::of(Some((expected, diff)), actual, view) {
         return traffic.terminal(opts);
     }
@@ -673,6 +692,7 @@ pub fn document_diff(
     diff: &Diff,
     view: &View,
 ) -> Document {
+    let diff = &pictures::own(expected, actual, diff, view);
     if let Some(traffic) = Traffic::of(Some((expected, diff)), actual, view) {
         return traffic.image();
     }
@@ -698,6 +718,7 @@ pub(crate) fn document_agreeing(
 ) -> Document {
     match Kind::of(view, &[expected, actual]) {
         Kind::Text => {
+            let diff = &pictures::own(expected, actual, diff, view);
             let grid = Grid::of_diff(expected.original(), actual.original(), diff, view);
             Document::new("md", grid.markdown())
         }
@@ -721,7 +742,11 @@ pub(crate) fn document_agreeing(
 #[must_use]
 pub fn interactive(expected: Option<&Recording>, actual: &Recording, view: &View) -> String {
     match expected {
-        Some(expected) => interactive::diff(expected, actual, &crate::diff(expected, actual), view),
+        Some(expected) => {
+            let diff = crate::diff(expected, actual);
+            let own = pictures::own(expected, actual, &diff, view);
+            interactive::diff(expected, actual, &own, view)
+        }
         None => interactive::recording(actual, view),
     }
 }
