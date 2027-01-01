@@ -1,359 +1,310 @@
 # The design of wavesnap
 
-How wavesnap works and why it is the way it is. For how to use it, see the
-[README](../README.md) and the [API documentation](https://docs.rs/wavesnap). Rules that a user
-can rely on (the file format, what counts as a difference) are specified there, not here. Where it
-is going is in [views.md](views.md).
+This document explains how wavesnap works inside, and why it is made like this. You need it if you want to change wavesnap,
+or if you wonder why it behaves the way it does. If you want to use it, read the [README](../README.md) and the
+[API documentation](https://docs.rs/wavesnap) instead.
 
-## Goal
+- [The idea](#the-idea)
+- [How it fits together](#how-it-fits-together)
+- [Recordings](#recordings)
+- [The file format](#the-file-format)
+- [Comparing](#comparing)
+- [Representations](#representations)
+- [Pictures](#pictures)
+- [Pictures of differences](#pictures-of-differences)
+- [Reviewing](#reviewing)
+- [How wavesnap is tested](#how-wavesnap-is-tested)
+- [Limits](#limits)
+- [What we tried and rejected](#what-we-tried-and-rejected)
+- [Ideas](#ideas)
 
-Snapshot testing, as `insta` does it for values, for *signals over time*. A test makes a
-recording, which is compared with an accepted snapshot. If they differ, the test fails with a
-drawing of both, and the change is accepted or rejected in a review.
+## The idea
 
-It is made for cyclic control logic (scan cycles, timers, motors, sensors), but nothing in it is
-domain specific.
+A test records what a system does over time. The first recording is accepted by a person, and from then on the test compares
+every new one with it. This is called snapshot testing. For single values, [`insta`](https://insta.rs) does it.
 
-## Principles
+A computer compares the data, but a person looks at a picture. This only works if the two always agree:
 
-- **Data is the truth, pictures are views.** What a test gives the recorder can make it fail, what it
-  gives the view can't.
-- **Snapshots are text**, made to be read in a pull request.
-- **Same input, same output**, on every platform: stable order, no float formatting, no timestamps.
-- **Nothing in production code.** The mapping from state to signals lives in the test.
-- **The library has no dependencies.** The command line tool may have some.
+> **If you approve the picture, you approve the data.**
 
-## Overview
+Most of the design follows from this sentence:
+
+- **Only the recording decides whether a test passes.** A test gives data to the recorder, and everything about the picture to
+  a view. A view can't make a test fail, and it can't hide a difference.
+- **A picture says what it doesn't show.** Signals that were left out are listed below it. A signal that differs is always
+  drawn.
+- **A review has to be easy.** If it isn't, people accept without looking. So the author of a test chooses the picture that
+  suits it: curves, a table, a sequence diagram, or one of their own.
+
+Three more decisions come from practice:
+
+- The accepted recordings are text, because people read them in pull requests.
+- The same test gives the same files on every computer. So there are no dates in them, and nothing depends on how a processor
+  rounds.
+- The code under test doesn't have to know wavesnap, and the library has no dependencies.
+
+## How it fits together
 
 ```text
- test code ──Recorder──► Recording ──write──► .wave file ──parse──► Recording
-                             │                                           │
-                             └────────────► diff(old, new) ◄─────────────┘
-                                                  │
-                                 View ──────────► Diff ──► terminal drawing, SVG image
+ test ──Recorder──► Recording ──write──► .wave file ──read──► Recording
+                        │                                         │
+                        └────────────► diff(old, new) ◄───────────┘
+                                             │
+                            View ──────────► Diff ──► drawing in the terminal, or a file
 ```
 
-Every arrow except the `Recorder` is a pure function over public, read-only data. The test runtime
-(`assert_snapshot`) and `cargo wavesnap` connect them to files.
+`assert_snapshot` and `cargo wavesnap` connect these steps to files. Apart from that, each arrow is a function that only
+depends on its input.
 
-| Module | |
+| Module | What it does |
 |---|---|
-| `time`, `signal`, `value`, `recording` | the data model |
-| `recording/builder` | builds recordings; the one place that enforces the invariants |
-| `record` | `Recorder`, and `Sampler` with `sample!` for whole structs |
-| `representation` | the interface for showing recordings: sections, rows and their blocks |
-| `view`, `table`, `sequence` | `View`, and the included representations `Plot`, `Table` and `Sequence` |
-| `annotation` | edges of signals; where markers and rulers occur |
-| `format` | the `.wave` format: writer, parser, errors |
-| `diff` | comparison |
-| `align` | matching two sequences, such as the rows of two tables |
-| `render` | pictures: `table` for everything made of rows, `diagram` for messages next to them; for curves `layout` (time axis), `plot` and `markers` (what to draw), `term` and `svg` (how); `traffic` makes curves from very many messages; `summary` names what differs; `interactive` is all of that as data for the page of the report |
-| `runtime` | `assert_snapshot`, `check`, snapshot files |
-| `review` | the file that tells `cargo wavesnap` how a test shows its recordings |
+| `time`, `signal`, `value`, `recording` | the data |
+| `recording/builder` | the only place that makes recordings, and checks that they follow the rules |
+| `record` | `Recorder`, `Sampler` and `sample!` |
+| `format` | reads and writes `.wave` files |
+| `diff` | compares two recordings |
+| `align` | finds out which rows of two tables, or which messages, belong together |
+| `representation` | the interface for your own representations |
+| `view`, `table`, `sequence` | `View`, and the representations `Plot`, `Table` and `Sequence` |
+| `annotation` | finds the places for markers and rulers |
+| `render` | draws everything, see [Pictures](#pictures) |
+| `runtime` | `assert_snapshot` and its files |
+| `review` | tells `cargo wavesnap` how a test shows its recordings |
 
-`cargo-wavesnap` is a separate crate, so that its dependencies never reach a test build.
+`cargo-wavesnap` is a crate of its own, so that its dependencies don't end up in your tests.
 
-## Data model
+## Recordings
 
-**Time is discrete.** A `Tick` is a number. What it means in real time is the `Timebase`. Irregular timestamps can be mapped to ticks by the user.
+**Time is counted in ticks.** A tick can be a cycle of a PLC or a step of a simulation. If the test says how long a tick is,
+the pictures show ms or s.
 
-**Only changes are stored** (sample-and-hold), per signal. That makes comparing and drawing
-independent of the number of ticks. The end is stored explicitly, because a quiet stretch at the end
-still counts.
+**Only changes are stored.** A signal keeps its value until the next change. So it doesn't matter for comparing and drawing
+how many ticks there are. The end is stored too, because it makes a difference whether nothing happened for one second or for
+ten.
 
-**Reals are fixed point.** A value is rounded once, when it is recorded, to the declared number of
-decimals (half to even, on the exact binary value). After that there are only integers, so equality
-is exact and the text is the same everywhere.
+**Numbers with decimals are rounded once**, when they are recorded. After that, wavesnap only calculates with whole numbers.
+So two values are either equal or not, and there are no surprises with the last digit.
 
-**Undefined is a value** of every kind, written `x`: before the first sample, for `None`, for a
-sensor fault. NaN and infinity are not recorded as undefined but panic, as they usually are a bug.
+**A signal can have no value**, for example before its first one, or because a sensor is broken. This is a value of its own
+(`x`). `NaN` and infinity aren't accepted, because they are usually a mistake in the program.
 
-**Ints have at most 128 bits signed or 127 unsigned**, so that every value fits an `i128`.
+**If the same things happen, the recordings are equal**, no matter how the test has recorded them. `RecordingBuilder` takes
+care of that, both for tests and for files. It reports everything unusual, and its callers decide what to do: a test may set
+the same value twice, but in a file this is an error.
 
-**A recording is canonical**: one history has exactly one representation. `RecordingBuilder` is the
-only way to make one, for the recorder and the parser alike. It reports what happened (unchanged,
-replaced, an error), and its callers decide: what the recorder ignores, such as a repeated value, is
-an error in a file. It is private, but free of recorder and parser specifics, so it could become a
-public interface for importers.
+**The fields of messages are signals too.** Their ticks are the positions of the messages. So types, units, tolerances and
+comparing only exist once.
 
-**A path is a signal or a group, never both**: `a` next to `a.b` could not be shown as a row and a
-group.
+There are two ways to record. For a few signals, a test declares each one. For a struct, `sample!` takes the names and types
+from its fields. You may ask why it isn't a derive macro. It would force the code under test to depend on wavesnap. And
+`serde` can't say how many decimal places, which unit or which tolerance a field has.
 
-**The fields of messages are signals of their own**, whose ticks are the positions of the messages. So
-types, units, tolerances, `sample!` and the comparison are the same for both, and exist once. Messages and
-log entries of one tick keep one common order.
+`sample!` finds out from the type of a field how to record it: first it looks for a type that wavesnap knows, then for
+`Display`, then for `Debug`. This has a consequence for new versions. If wavesnap learns a new type, it records existing
+fields in another way, so this is a breaking change.
 
-## Recording
-
-Misuse panics at the caller (`#[track_caller]`), as it is a bug in the test.
-
-There are two ways to record. Typed handles suit a few signals. For whole structs, a function maps
-the struct to signals, usually with `sample!`, which takes names from the fields and kinds from
-their types.
-
-- *Why no derive?* It would put a test concern, and a dependency, on production types.
-- *Why not serde?* It can't express precision, unit or tolerance, and is a heavy dependency.
-- *How does `sample!` pick the kind?* By autoref specialization: a type wavesnap knows, else its
-  `Display`, else its `Debug` form as an enum label. This works because the macro expands where the
-  types are concrete. A new type wavesnap knows therefore changes the kind of existing signals,
-  which is a breaking change.
-
-Enum labels are learned in the order in which they appear. Their indices differ between runs, so
-values are compared by label.
-
-A `Duration` without a unit gets the largest unit in which all its values are whole, so that it reads
-like the time axis. With a tolerance, the unit comes from the tolerance instead. Otherwise a tiny,
-tolerated difference could change the unit. A given unit converts the value, and only time units are
-accepted: a picture must not show 50 ms as 0.050 ms.
-
-**Units are data.** Durations of 2 s and 2 ms can both be recorded as `2`.
+Mistakes in a test panic, and the message names the line in the test.
 
 ## The file format
 
-The format is specified in the documentation of `wavesnap::format`. It is made for `git diff`: one
-change of one signal is one changed line. Hence one assignment per line, no column alignment, and
-absolute ticks.
+The [documentation of `format`](https://docs.rs/wavesnap/latest/wavesnap/format/) describes every line. The format is made
+for `git diff`: if one signal changes once more, there is one more line.
 
-- *Why an own format?* YAML and JSON per tick repeat everything. CSV has no place for types and
-  units, and long lines. VCD is a standard, but its diffs are unreadable.
-- *Why only one?* Every other format would need reading, writing and comparing as well, and
-  snapshots would stop being interchangeable. Flexibility belongs at the input and in the drawings.
-- *Why is the parser so strict?* It accepts only what the writer produces, apart from trailing
-  whitespace and Windows line endings, so every snapshot has one spelling. It checks this by writing
-  the parsed snapshot and comparing. No rule per misspelling is needed.
-- *Why hand-written?* The grammar is small and line based, and errors should point at the exact
-  place.
-- *Why sorted, and without enum labels?* The order in which a test declares signals and labels says
-  something about the picture, not about the data. When the accepted recording is drawn, it is arranged
-  like the new one.
-- *Why nothing about the view?* A better title would change the file, and the test would have to fail
-  or to rewrite an accepted snapshot.
-- *Versions:* files of every released version stay readable; `tests/format/compat` guards that.
+- **Why not an existing format?** YAML and JSON would repeat all names at every tick. CSV has no types and units. VCD is
+  the standard for digital signals, but nobody can read its differences.
+- **Why does wavesnap only read exactly what it writes?** So every recording has just one form, and a file can't drift away
+  through small edits. To check it, wavesnap writes what it has read and compares. If they differ, the message shows the
+  expected line.
+- **Why are the signals sorted?** Their order in the test only matters for the picture. If it were in the file, moving a line
+  in the test would change it.
+- **Why isn't the title in the file?** If it were, a better title would change an accepted file.
+- **What about new versions?** Files of every released version stay readable. The files in `tests/format/compat` make sure of
+  that.
 
-## Comparison
+## Comparing
 
-The rules are specified in the documentation of `wavesnap::diff`. The guiding one: **a test fails
-exactly if accepting would change the data in the file**, except for values within the tolerance.
+The [documentation of `diff`](https://docs.rs/wavesnap/latest/wavesnap/fn.diff.html) lists what counts as a difference. The
+rule behind it is simple: **a test fails if accepting the new recording would change the data in the file.** The only
+exception are values within their tolerance.
 
-The tolerance comes from the test, not from the file. Otherwise accepting a snapshot could loosen it
-unnoticed. It decides how to compare, so changing it alone is no difference.
+**The tolerance comes from the test, not from the file.** Otherwise one could accept a larger tolerance without noticing. When
+a test passes, it writes its tolerances into the file, so that a pull request shows a new one. It never writes the values,
+even if they are slightly different. Otherwise they could drift away a little with every run.
 
-**Every number can have a tolerance**, ints as well: raw values of analog inputs fluctuate like reals.
-The default is 0, as counters and step numbers have to match. A tolerance with more
-decimals than the signal is an error, for ints any fraction: rounding it to 0 would go unnoticed.
+**Whole numbers can have a tolerance too**, because the raw value of an analog input is never quite still. By default, all
+numbers have to match, because many of them are counters or steps.
 
-A passing test doesn't rewrite the values in its snapshot, not even within the tolerance. They can't creep that
-way. It does write its tolerances, except on CI. They are part of the diff of a pull request then, and once a larger
-one is merged, the next branch isn't told about it again.
+**A tolerance can change during a recording.** A signal may be allowed to differ more while it is moving. If this depends on
+a state, the test should record the state as well. Otherwise nobody notices that the larger tolerance lasts too long.
 
-**A tolerance applies until the next one**, like a value, as a signal may be noisy while it rises and has to
-be exact once it has settled. `sample!` evaluates it at each sample, so it can depend on the state. Then
-that state should be recorded as well: if it lasts longer in the new recording, so does the tolerance.
+**There is no tolerance in time.** If something happens one cycle later, the test fails. In control engineering, this is
+often exactly what matters.
 
-In a table or at an arrow, there is no band. A difference is a difference there as well, in red and green,
-and the tolerance of the signal follows: `1.18 → 1.20 (±0.05)`. Here too, the values have a background where the
-test fails. The terminal has none, so a sign follows a tolerance that is exceeded: `1.18 → 1.29 (±0.05) ✗`.
-Without a tolerance, every difference fails.
-
-There is no tolerance in time (an edge some ticks later).
-
-Messages are a sequence and are compared like the lines of a text: matched by sender, receiver and name in
-their order, so that as much as possible is equal.
-
-Log entries are matched by their text: first those at the same tick, then the others in their order. So one
-that comes later has moved, instead of being gone and new.
+**Messages are compared like the lines of a text.** wavesnap matches those with the same participants and name, so that as many as
+possible are equal. Log entries are matched by their text. So an entry that comes later has moved, instead of being gone and
+new.
 
 ## Representations
 
-`Plot` and `Table` use the same interface as everyone else's. A representation only names what to show.
-The core reads the values and writes them, so a representation can be confusing, but not wrong.
+`Plot`, `Table` and `Sequence` use the same interface as a representation that you write yourself. It answers two questions:
+where does a new row start, and what does the row show?
 
-**It is text or a drawing**, and always the same of the two, as that decides the type of the file next to
-the snapshot.
+A representation only names the signals and messages. wavesnap reads the values and writes them, marks what has changed, and
+lists what isn't shown. So a bad representation can be confusing, but it can't be wrong.
 
-- *Text is Markdown.* An SVG of a table has a fixed size, needs its own colors, and its changes can't
-  be read in a diff. HTML would have colors, but GitHub only shows its source.
-- *Its differences are HTML*, for the colors. They exist only while a snapshot is pending.
+**It is either a table or a drawing**, and never changes between the two, because the type of the file depends on it. A table
+is a Markdown file: GitHub shows it well, and you can read its changes. Its differences are a web page, because Markdown has no
+colors. This page only exists while a recording waits for a review.
 
-**Rows are matched by a key**, such as the step, and then so that as many cells as possible are the same.
-When a row starts isn't compared: if one step takes longer, all later ones start later, and only the
-duration of that one step is marked. The end of the recording is a row as well. It is
-compared literally: when it is, and how long the last row lasts. In a test that runs for a fixed time,
-the last row is marked if an earlier one takes longer. It did change, so the picture says so. A signal whose values can all be read
-from the table needs no line below it. Every other one that differs has one, so nothing is hidden whatever the representation does.
+**To compare two tables, wavesnap needs to know which rows belong together.** For this, each row has a key, such as the name of its
+step. If a step takes longer, all later rows start later. They aren't marked, because only the one step is the cause.
 
-**A diagram is laid out in characters**, for the terminal and for images, as all text is monospaced.
-Participants are as far apart as the longest field needs, and what is left is shared among those with
-longer labels. So a text can't overflow; if there isn't enough room, the picture is wider.
+The building blocks (a value, a bar, an arrow and so on) are fixed, because every output has to know them. Something
+completely different, such as a drawing of a plant, would need a new block.
 
-## Showing differences
+The interface is public from the first release, but it may change before version 1.0. Only other people's representations will
+show what it lacks.
 
-Accepted and new are drawn over each other, and the stretches where they differ are marked. That is how
-most tools for signals do it, and it is easier to grasp than any text.
+## Pictures
 
-**What can't be seen in an image has a close-up.** Curves may be less than 4 pixels apart (36.0 and 35.9 look
-the same), or a stretch may be that narrow. Then a letter marks the place, and the signal is drawn again below
-the picture, for as short a time as it takes to see the difference clearly. Of a long stretch, that is its
-start: as long as the curve itself changes much more, a small distance stays invisible.
+The terminal, the images and the web page all show the same. They get it from one place, called `Picture`, which
+says what there is to draw. `term` and `svg` draw it, and `interactive` hands it to the web page as data. `layout` decides
+about the time axis, `markers` about rulers, `traffic` about very many messages, and `table` and `diagram` about everything with
+rows.
 
-There are at most four close-ups, one per signal, with letters in the order of time, as what comes first may
-be the cause. Other places have a line, made from the data alone: `temp:
-differs 1500–1600 ms (by at most 0.1 °C)`. So do units, kinds and the end, which can't be drawn. The terminal
-is coarser, and its text is searched and copied, so there every signal that differs has a line, and the
-review tool can zoom.
+**States are boxes with their names.** A curve would suggest that one state is higher than another. A name is never
+cut off without saying so: if there isn't enough room, it is next to its box. If there are too many short states, they are
+drawn a second time below, but larger.
 
-**What didn't change stays in place**, as GitHub can lay two images over each other. The y-axis goes from one
-round value to another, and the width of a tick has steps (…, 4, 6, 8, 12 pixels, …). So a peak that is a bit
-higher moves nothing else, and a recording that is a bit longer only adds to the right. The scale comes from the
-recording alone, not from the image before it: otherwise, the same snapshot would look different depending on
-who accepted what.
+**A reference is drawn in the plot of another signal**, for example a setpoint. It is thin, and the signal itself is thicker,
+so you always know which one the plot is about.
 
-**An image says which data it shows:** `data 3f9a2c` in the corner are six digits of a hash. If only they
-differ between two images, something changed that can't be seen. And if they don't fit the snapshot, the image
-is wrong, after a forgotten commit or a bad merge. Where the test can't write it, as on CI, it fails.
+**Markers and rulers belong to an event, not to a time.** So they are always in the right place, even if the recording changes.
+A ruler has its time in it. There once was a summary for all of them, such as `2× 800 to 2500 ms`, but it didn't say which one
+took how long.
 
-**An image shows the whole recording.** If it has more ticks than the image has pixels, several share one. A
-pulse doesn't vanish that way, as it is still a line. In the terminal it would, so a tick has at least a
-column there, and only a part is shown if necessary.
+**Log entries are numbered lines through all plots**, and their texts are below. So you can see what the signals did at that
+time, and it also works with many entries.
 
-**A state is a box with its name in it**, as long as the state. A curve with a level for each state suggests an
-order that they don't have, and needs a row for each. So signals with names as values (enums and texts) have a
-strip of boxes, as in a logic analyzer. In a picture of differences, there is one for each recording: two names can't be
-drawn over each other. A box that is too short for its name has it outside, in at most three rows. What is the same
-in both recordings is named once, so a name above the strips is always a difference. If there are more short states than
-that, an image has a close-up with nothing but them, and in a narrow terminal there is a curve again: a name is never
-left out without saying so.
+**Thousands of messages are curves.** With an arrow for each, nobody would find the one that is missing. A curve of the time
+since the last message has a peak there.
 
-**A log entry is a numbered line through all plots**, with its text below. It answers what the signals did when
-the alarm came. The numbers stay readable with many entries, which texts in the plot wouldn't, and there is no
-second way to draw a few of them, as one more entry would change the whole picture. In a sequence diagram,
-each entry has a row across all participants, and there the order counts. If only the log differs, all signals
-of the view are drawn.
+**The whole recording is always visible.** If it is too long, wavesnap folds the times in which nothing happens. If this isn't
+enough, several ticks share a column, which then shows all of their values. So even the shortest pulse is visible.
 
-**A ruler in a sequence diagram is a bracket next to the arrows.** It answers how long a response took, whatever was
-sent in between, which would otherwise be a sum of the times on the left. The rows aren't to scale, so the time is a
-text. In a picture of differences, one bracket has both times. It goes to where the new recording ends if the response is
-missing: `130 → at least 390 ms`.
+**What doesn't change stays in the same place.** GitHub can lay two versions of an image over each other, and this only helps
+if they fit. So an axis always goes from one round number to another, and the width of a tick has fixed steps.
 
-**An explanation belongs to the view, a log entry to the data.** What the system says is logged, and a test
-fails if it says something else. What a reader should know about a value is written below the messages that
-have it (`Sequence::explain`), and can be rewritten at any time. So it is chosen by a field and its value, not
-by its position.
+**An image says which recording it shows.** In its corner is a short code, such as `data 3f9a2c`. If the code doesn't fit the
+recording, for example after a bad merge, the test fails on CI.
 
-A tolerance is drawn as a band around the accepted curve, so it is visible where the new one leaves it.
-Within the band, the curves are red and green as well wherever they are apart: the colors say that values
-aren't the same, the band says whether that is allowed. For the same reason, a signal that only differs
-within its tolerance is drawn if the test fails because of another one. What both recordings have is gray, so
-only differences have a color. The background is colored where the test fails, in every plot: green, or red if there
-are only accepted values. With straight lines, it goes from the last sample that matches to the next one
-that does, as the lines are apart there. The y-axis has room for the band, and is labelled at its limits. The
-terminal has too few dots for a band.
+Images follow the light or dark mode of the page. Their styles only apply to themselves, so you can put them into
+any page, such as `cargo doc`.
 
-Values are compared at the same time, nothing is shifted to make it match. A list that recognized shifts
-(`20 ms earlier: et from 110 ms`) was tried. It described how the matching had been done, not what had
-happened. A delay is easy to see in the picture.
+## Pictures of differences
 
-## Drawings
+![](../examples/servo/changes/power_on.svg)
 
-Both renderers draw the same `Picture`, made from recordings and a view. Every signal is a plot with a y-axis, bools and enums as
-well: one representation is easier to read than several.
+**Red is gone, green is new, and gray is the same.** This is how every other diff works. Dashes, signs and strikethrough say
+the same for people who can't tell the colors apart.
 
-- **Times on the axis are round** if stretches where nothing changes are folded so often that there isn't room
-  for the exact time after each. The axis is dashed there; a single fold has a `⋯`.
-- **What is left out is named.** Below a plot of some signals stand the names of the others. A signal
-  that differs is always drawn.
-- **Markers and rulers are attached to edges** instead of ticks, so they always match the recording. An
-  edge that an old recording doesn't have just doesn't occur.
-- **They explain what a signal does**, so they stand below its plot, with a line from the curve. The label is on
-  the left, like the name of a signal; a whole sentence is below. One marker is one row, never two in a row where
-  they would fit.
-- **Each bracket has its own time.** There was a summary, `move 2× 800 to 2500 ms`, but it didn't say which one took
-  how long. If a bracket is too short, its time is below it, like the names of states. Of very many, there are only
-  bars. In a picture of differences, a bracket that both recordings have is there once, and the others are red and
-  green.
-- **Very many messages are curves.** An arrow each would hide the one that is missing among thousands. The time
-  since the last message of a kind is a curve with a peak there, however long the recording is. It is an
-  ordinary signal, made from the messages, so differences and the terminal need nothing new. What counts as
-  unusual needs no settings: a gap of more than one and a half times the median. The sequence diagrams below
-  are parts of the whole one, made of the same rows.
-- **What is open is said**: a stretch that the recording cuts off has an arrow and "at least".
-- **The whole recording is shown**, in the terminal too. If the ticks don't fit, quiet stretches are folded; if
-  that isn't enough, several ticks share a column. It shows all of their values, so no pulse can vanish, and
-  what differs in less than a column has a close-up.
-- Accepted and new share one y-axis. They are drawn on top of each other with colors, and one above
-  the other without.
-- **Step is the default interpolation**, as a value computed once per cycle holds for the cycle.
-- **References** draw a setpoint or a limit in the plot of the measured value. They are ordinary signals and
-  compared like them: if the setpoint differs, the plot shows both, as the accepted value belongs to the
-  accepted setpoint. The value itself has the thicker line, and the names are at the ends of the thin ones.
+**The background shows where the test fails.** This isn't the same as a difference, because values can differ within their
+tolerance. The blue band around the accepted curve shows what is allowed. In tables and at messages, the tolerance
+follows the value: `1.18 → 1.29 (±0.05) ✗`.
 
-In the images, every plot has one signal and maybe its references, so color doesn't tell signals apart. In pictures of differences,
-it means the same everywhere, as in any other diff: **red is gone, green is new**, and what both have looks
-as usual. Curves are split where they part, so only what differs is red and green. Signs, dashes and
-strikethrough say the same without colors. Lines are 1 px wide, as steps are about where exactly they
-are. An image shows up to 640 ticks before quiet stretches are folded.
+**States and names are above each other**, because one can't draw two names in the same place.
 
-SVG images are committed next to the snapshots, so a pull request shows the picture. They follow the
-light or dark theme, and their CSS is scoped, so they can be embedded in rustdoc, as in
-`wavesnap::examples`. They are rewritten when the test runs, so a change of the renderer or the view
-reaches them.
+**If a reference changes, the plot shows both.** An accepted value belongs to its accepted setpoint. With only the new
+setpoint, it would look as if it had missed a target that it never had.
 
-## Test runtime
+**What is too small to see is drawn a second time.** A difference can be shorter than a pixel, or as small as the one between
+36.0 and 35.9. A letter marks the place, and the same place is drawn below, but larger. There are at most four of these
+close-ups, for one place per signal. The other differences are listed as text. In the terminal, everything is listed, because its
+pictures are coarser, and because you can search and copy text.
 
-- **Names are required.** Deriving them from the test's name fails with some test runners, and
-  explicit ones work in loops, helpers and threads.
-- **Functions, not macros.** `#[track_caller]` gives the test's file, which is all that is needed.
-  Snapshots inside the source code, the main reason for macros, make no sense for recordings.
-- **No state in the process.** Pending snapshots are files (`.wave.new`), which works with every test
-  runner, and the review finds them by searching.
-- On CI nothing is written.
+**Nothing is moved to make it fit.** Values are always compared at the same time. If something is late, you see two edges
+next to each other.
 
 ## Reviewing
 
-`cargo wavesnap review` accepts only the content it showed. If a test has written a new version
-since, it has to be reviewed again. The `.wave.new` file is moved last, so a failed accept leaves the
-snapshot pending.
+**Everything a review needs is in files.** A failing test writes the new recording, its picture and a picture of the
+differences. Only the test knows the representation, so it also writes a `.review` file with what the representation has
+made. `cargo wavesnap` can then draw it again in any size. The file is only meant for the same version. If it doesn't fit,
+`cargo wavesnap` says so and draws all signals as curves.
 
-The interactive view is a state machine that takes keys and a function that draws it, so both are
-tested without a terminal.
+**You can only accept what you have seen.** If the test has run again in the meantime, you have to look again.
 
-`report` writes one HTML file without external resources, which can be attached to a CI run. It can't
-accept anything, so it has the commands to copy.
+**The web page is a single file** that loads nothing from the internet, so CI can attach it to a pull request. It draws the
+curves itself, because you can zoom in, but it gets all positions and texts from `interactive`. It is plain JavaScript in
+`cargo-wavesnap/src/report`, without a build step.
 
-The page draws the curves itself, as one can zoom in it. To show the same as the images and the terminal, it knows
-nothing about recordings: `render::interactive` gives it the rows of the same `Picture`, with y-axes, positions and the
-texts of values. Only the time is up to the page, and the labels of decimal numbers, since their range changes with the
-zoom. Diagrams and tables come as they are, with classes on what is gone and new, which is enough for all views. The page
-is plain JavaScript in `cargo-wavesnap/src/report/`, without a build step.
+**A branch can be reviewed even if everything is accepted.** This matters when a colleague or an agent has written the code.
+They have accepted their own recordings, so all tests pass. The pull request only shows hundreds of changed lines. Two
+mistakes are even harder to see: a tolerance that is now so large that the test passes, and a test that is gone.
+`--base main` runs the tests against the recordings that `main` had when the branch started. First it shows what is checked
+less than before, with the old tolerance in the picture.
 
-`--base REV` compares with the snapshots of another commit: the merge base of `REV` and `HEAD`. `git show` writes
-them to `target/wavesnap/base`, and `WAVESNAP_BASE` tells the tests to compare with those, and to write everything
-there. So it isn't another way to compare, and the project isn't touched. Each test also leaves what it has
-recorded (`.wave.checked`), even if it is the same. That tells which snapshots are still checked, and with which
-tolerances.
+For this, `cargo wavesnap` writes the recordings of `main` to `target/wavesnap/base`, and the variable `WAVESNAP_BASE` tells
+the tests to compare with them. Each test also notes what it has recorded. This is how wavesnap knows which recordings are no
+longer checked.
 
-## Tests
+**`assert_snapshot` needs a name.** Some tools run tests in a way that hides the name of the test, and a name also works in
+loops and helper functions. It is a function and not a macro, because the file of the test is all that it needs to know.
 
-- **Model test of the builder:** random operations, valid and invalid, run against the builder and a
-  naive model that stores every value at every tick.
-- **Properties of the format:** what is written can be read back, one change is one line, and the
-  parser never panics on mutated files.
-- **Properties of the comparison:** it agrees with comparing tick by tick, and is empty exactly if
-  the file wouldn't change.
-- **Corpus** in `wavesnap/tests/format`: valid files, one invalid file for each kind of error, and
-  the frozen files of every format version.
-- **Fuzzing** of the parser in `wavesnap/fuzz`. It needs nightly, so it is not part of the
-  workspace:
+## How wavesnap is tested
 
-  ```sh
-  cd wavesnap
-  cargo +nightly fuzz run parse fuzz/corpus/parse tests/format/valid tests/format/invalid
-  ```
+wavesnap doesn't test itself with wavesnap, because a mistake in comparing would hide itself. It uses `insta`, and a second,
+simple implementation to compare with.
+
+- **Recordings:** random operations run against the builder and against a simple model that stores every value at every tick.
+- **Comparing:** the result has to be the same as if one compared tick by tick. There are no differences exactly if the file
+  wouldn't change.
+- **The file format:** whatever is written can be read again. The parser never panics, even on damaged files. In
+  `wavesnap/tests/format` there is a file for each kind of mistake, and the files of each released version.
+- **Pictures:** if one value changes, the picture changes, or the signal is listed below it. Everything else stays in place.
+- **Documentation:** all examples are tests, and the pictures in them are their results.
+
+There is also a fuzz test for the parser. It needs nightly Rust, so it isn't part of the workspace:
+
+```sh
+cd wavesnap
+cargo +nightly fuzz run parse fuzz/corpus/parse tests/format/valid tests/format/invalid
+```
+
+The recordings in [`media`](media) are made by [`record.sh`](media/record.sh). Run it if the review or the web page look
+different.
+
+## Limits
+
+- **You can't see what isn't recorded.** This includes what is lost by rounding. If a signal changes several times within a
+  tick, only the last value counts. So a step that is over within one cycle is missing.
+- **A step that directly follows itself** looks like one long step, because only changes are stored.
+- **Within a tick**, wavesnap doesn't know whether a signal changed before or after a message.
+- **Titles and explanations can be wrong**, because nobody checks them.
+- **People overlook things.** wavesnap can only make the important part small and easy to see.
+
+## What we tried and rejected
+
+- **A list of changes in words**, such as `20 ms earlier: et from 110 ms`. It was correct for 300 000 pairs of random
+  recordings, and nobody could tell from it what had happened. In the picture, you see it at once.
+- **Finding signals that only moved in time.** wavesnap would have to guess what belongs together, and its explanation would be
+  hard to follow.
+- **A fixed set of views that are described in the file.** `cargo wavesnap` could draw them without the test, but nobody could
+  add one.
+- **Comparing only what the picture shows.** Then a different picture would change what the test checks.
+- **Failing if only the picture has changed.** A better title is no reason to stop a build.
+- **Writing messages as text.** `start speed=50` and `start speed=60` would be two different messages, and the speed couldn't
+  have a tolerance.
+- **Options of the picture next to the recorded values**, such as `pressure: prec(2).scale(..)`. It would be shorter, but it
+  wouldn't be clear any more what can make a test fail.
+- **Pictures of differences in the repository.** They are out of date with the next commit.
+- **Forbidding agents to accept recordings.** Nothing could enforce it. It is better to show what they have accepted.
 
 ## Ideas
 
-- Export to VCD or CSV, and import through the builder
+- When accepting everything at once, say how many of the recordings nobody has looked at
+- An extension for VS Code
+- Read and write VCD or CSV files
+- Ignore signals or times that are different in each run
+- Several representations in one view
 - PNG images
-- Masking signals or time ranges that differ from run to run
-- Recognizing shifted signals ("same shape, two cycles later")
-- Reviewing in an editor
