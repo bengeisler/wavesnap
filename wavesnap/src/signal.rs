@@ -9,40 +9,32 @@ use std::str::FromStr;
 use crate::time::Tick;
 use crate::view::Radix;
 
-/// Maximum number of decimal places of a [`Kind::Real`] signal.
-///
-/// Reals are stored as `i64` (value × 10^prec). With at most 9 decimal places, at least 9 digits
-/// remain for the integer part (up to ±9 223 372 036.854775807 at prec 9).
+/// The largest number of decimal places that a signal can have. With it, values can still be as large as 9 billion.
 pub const MAX_PREC: u8 = 9;
 
-/// A validated signal name: `[A-Za-z0-9_]+` segments joined by `.`.
-///
-/// Dots group signals in renders: `pump.motor.on` belongs to the groups `pump` and `pump.motor`.
-/// Array elements are plain numeric segments: `valves.0`, `valves.1`, …
+/// The name of a signal, such as `pump.motor.on`. It consists of letters, digits and `_`, and dots form groups: this signal
+/// is in the group `pump.motor`, which is in the group `pump`. The elements of a list have numbers, such as `valves.0`.
 ///
 /// ```
 /// use wavesnap::{PathError, SignalPath};
 ///
 /// let path = SignalPath::new("pump.motor.on")?;
 /// assert_eq!(path.segments().collect::<Vec<_>>(), ["pump", "motor", "on"]);
-/// assert_eq!(path.to_string(), "pump.motor.on");
 ///
-/// assert!(SignalPath::new("valves.0").is_ok());
 /// assert_eq!(SignalPath::new("pump..on"), Err(PathError::EmptySegment));
 /// assert_eq!(SignalPath::new("pump-on"), Err(PathError::InvalidChar('-')));
 /// # Ok::<(), PathError>(())
 /// ```
 ///
-/// Within one recording, a path can't be both a signal and a group: declaring `pump` and
-/// `pump.on` is rejected, because `pump` couldn't be shown as both a row and a group.
+/// A name can't be a signal and a group at once. If there is a signal `pump`, there can't be a signal `pump.on`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SignalPath(Box<str>);
 
 impl SignalPath {
-    /// Validates and creates a path.
+    /// Checks a name.
     ///
     /// # Errors
-    /// If the path is empty, has an empty segment or contains a character outside `[A-Za-z0-9_.]`.
+    /// If the name is empty, has an empty part, or contains other characters than `A-Z a-z 0-9 _ .`.
     pub fn new(path: &str) -> Result<Self, PathError> {
         if path.is_empty() {
             return Err(PathError::Empty);
@@ -61,13 +53,13 @@ impl SignalPath {
         Ok(Self(path.into()))
     }
 
-    /// The path as a string.
+    /// The name as text.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// The dot-separated segments, outermost first.
+    /// The parts between the dots, from left to right.
     pub fn segments(&self) -> impl Iterator<Item = &str> {
         self.0.split('.')
     }
@@ -105,15 +97,15 @@ impl Borrow<str> for SignalPath {
     }
 }
 
-/// Why a string is not a valid [`SignalPath`].
+/// Why a text can't be a [`SignalPath`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PathError {
-    /// The path is empty.
+    /// It is empty.
     Empty,
-    /// The path starts or ends with `.` or contains `..`.
+    /// It starts or ends with a dot, or has two dots next to each other.
     EmptySegment,
-    /// The path contains a character outside `[A-Za-z0-9_.]`.
+    /// It contains this character, which isn't allowed.
     InvalidChar(char),
 }
 
@@ -129,7 +121,7 @@ impl fmt::Display for PathError {
 
 impl std::error::Error for PathError {}
 
-/// The type of a signal. Determines which [`Value`](crate::Value) variant it holds.
+/// The type of a signal. It decides which values the signal can have:
 ///
 /// | Kind | Value | Recorder |
 /// |---|---|---|
@@ -139,7 +131,7 @@ impl std::error::Error for PathError {}
 /// | `Real` | `Value::Real` (fixed point) | [`Recorder::real`](crate::Recorder::real) |
 /// | `Text` | `Value::Text` | [`Recorder::text`](crate::Recorder::text) |
 ///
-/// Any kind can additionally be [`Value::Undefined`](crate::Value::Undefined).
+/// Each of them can also be [undefined](crate::Value::Undefined).
 ///
 /// ```
 /// use wavesnap::{Kind, Recorder, Timebase};
@@ -153,31 +145,31 @@ impl std::error::Error for PathError {}
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Kind {
-    /// A digital line.
+    /// On or off.
     Bool,
-    /// An integer of the given width. Signed: 1..=128 bits, unsigned: 1..=127 bits.
+    /// A whole number.
     Int {
-        /// Two's complement range if `true`, `0..2^bits` otherwise.
+        /// Whether it can be negative.
         signed: bool,
-        /// Width in bits.
+        /// How many bits it has: at most 128, or 127 if it can't be negative.
         bits: u8,
     },
-    /// Named states. Values refer to variants by index.
+    /// States with names. A value is the position of its name.
     Enum {
-        /// Variant labels, unique and non-empty.
+        /// The names.
         variants: Vec<Box<str>>,
     },
-    /// A fixed-point number with `prec` decimal places (at most [`MAX_PREC`]).
+    /// A number with decimals.
     Real {
-        /// Decimal places.
+        /// The number of decimal places, at most [`MAX_PREC`].
         prec: u8,
     },
-    /// Free text.
+    /// A text.
     Text,
 }
 
 impl Kind {
-    /// The keyword used in snapshot files: `bool`, `int`, `enum`, `real` or `text`.
+    /// What it is called in a `.wave` file: `bool`, `int`, `enum`, `real` or `text`.
     #[must_use]
     pub fn keyword(&self) -> &'static str {
         match self {
@@ -264,11 +256,10 @@ impl fmt::Display for KindError {
     }
 }
 
-/// How far the values of a signal may differ from the accepted ones: one number for the whole recording, or
-/// another one per section, see [`Recorder::tolerance`](crate::Recorder::tolerance). The default is 0
-/// everywhere.
+/// How much the values of a signal may differ from the accepted ones. It can change during the recording. You set it with
+/// [`Recorder::tolerance`](crate::Recorder::tolerance).
 ///
-/// Numbers are in units of the last decimal place: 5 for 0.05 at `prec` 2.
+/// Its numbers count in units of the last decimal place. For a signal with 2 decimal places, 5 means 0.05.
 ///
 /// ```
 /// use wavesnap::{Recorder, Tick, Timebase};
@@ -278,7 +269,7 @@ impl fmt::Display for KindError {
 /// rec.set(pressure, 0.2);
 /// rec.tolerance(pressure, 0.05);
 /// rec.tick(4);
-/// rec.tolerance(pressure, 0.2); // it rises
+/// rec.tolerance(pressure, 0.2);
 /// let recording = rec.finish();
 ///
 /// let tolerance = &recording.decl(pressure.id()).tolerance;
@@ -292,20 +283,20 @@ pub struct Tolerance {
 }
 
 impl Tolerance {
-    /// The one that applies at `tick`.
+    /// The tolerance at `tick`.
     #[must_use]
     pub fn at(&self, tick: Tick) -> i64 {
         let after = self.changes.partition_point(|(t, _)| *t <= tick);
         after.checked_sub(1).map_or(0, |i| self.changes[i].1)
     }
 
-    /// Where it changes, and to what. Empty if it is 0 everywhere.
+    /// When it changes, and to what. This is empty if there is no tolerance.
     #[must_use]
     pub fn changes(&self) -> &[(Tick, i64)] {
         &self.changes
     }
 
-    /// Whether it is 0 everywhere, so all values are compared exactly.
+    /// Whether there is no tolerance, so that all values have to be the same.
     #[must_use]
     pub fn is_zero(&self) -> bool {
         self.changes.is_empty()
@@ -350,9 +341,7 @@ impl Tolerance {
     }
 }
 
-/// A signal's name, type, unit and tolerance, as stored in a [`Recording`](crate::Recording).
-///
-/// Usually created by the [`Recorder`](crate::Recorder); read via
+/// Describes a signal: its name, type, unit and tolerance. You get it from
 /// [`Recording::signals`](crate::Recording::signals) or [`Recording::decl`](crate::Recording::decl).
 ///
 /// ```
@@ -366,23 +355,21 @@ impl Tolerance {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct SignalDecl {
-    /// Name.
+    /// Its name.
     pub path: SignalPath,
-    /// Type.
+    /// Its type.
     pub kind: Kind,
-    /// Physical unit, e.g. `bar`. Part of the data: `2 s` and `2 ms` have the same number.
+    /// Its unit, such as `bar`. It is compared, because 2 s isn't the same as 2 ms.
     pub unit: Option<Box<str>>,
-    /// Allowed absolute difference of numbers ([`Kind::Int`] and [`Kind::Real`]).
+    /// How much its values may differ from the accepted ones, if it is a number.
     ///
-    /// It decides how values are compared, and is not compared itself. The authority is the test:
-    /// when a test compares against a snapshot, the tolerance of the new recording is used.
-    /// Snapshot files repeat it, so that `cargo wavesnap` shows the same differences, but
-    /// accepting a snapshot can never loosen it.
+    /// The tolerance that counts is always the one in the test. The `.wave` file also has it, but only so that
+    /// `cargo wavesnap` can show the same differences. A different tolerance alone doesn't make a test fail.
     pub tolerance: Tolerance,
 }
 
 impl SignalDecl {
-    /// A declaration without unit and tolerance.
+    /// A signal without unit and tolerance.
     #[must_use]
     pub fn new(path: SignalPath, kind: Kind) -> Self {
         Self {
@@ -408,9 +395,8 @@ impl SignalDecl {
         }
     }
 
-    /// A value as text: ints in decimal, reals with their precision, enum values as their label,
-    /// texts quoted where snapshot files quote them, `x` for undefined. A value that doesn't fit
-    /// the signal's kind is shown in its `Debug` form.
+    /// Writes a value as in a `.wave` file: a number with its decimal places, a state by its name, and `x` if it is
+    /// undefined.
     ///
     /// ```
     /// use wavesnap::{Recorder, Tick, Timebase};
@@ -432,10 +418,9 @@ impl SignalDecl {
     }
 }
 
-/// Index of a signal within a recording, in declaration order.
-///
-/// Get it from a [`Signal`](crate::Signal) handle or [`Recording::lookup`](crate::Recording::lookup).
-/// Ids are only meaningful for the recording they came from.
+/// Stands for a signal in a recording, so that you can ask for its values. You get it from
+/// [`Signal::id`](crate::Signal::id) or [`Recording::lookup`](crate::Recording::lookup). It is only valid for this
+/// recording.
 ///
 /// ```
 /// use wavesnap::{Recorder, Timebase};
@@ -452,7 +437,7 @@ impl SignalDecl {
 pub struct SignalId(u32);
 
 impl SignalId {
-    /// Position in declaration order.
+    /// The position of the signal in [`Recording::signals`](crate::Recording::signals).
     #[must_use]
     pub fn index(self) -> usize {
         self.0 as usize

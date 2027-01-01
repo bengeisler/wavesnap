@@ -1,8 +1,10 @@
 //! The `.wave` snapshot file format.
 //!
-//! A snapshot file is plain text, optimized for reading in `git diff`: one change of one signal is
-//! one line. The writer is the [`Display`](std::fmt::Display) impl of [`Snapshot`]; its output is a
-//! pure function of the data, so equal snapshots always produce byte-identical files.
+//! You only need this page if you want to read or write such files yourself, or if you wonder what a line in a pull request
+//! means.
+//!
+//! A `.wave` file is an accepted recording as text. Each change of a signal is a line of its own, so that `git diff` shows
+//! exactly what has changed. Equal recordings always give the same file. [`Snapshot`] reads and writes it.
 //!
 //! # Example
 //!
@@ -162,9 +164,8 @@ pub const FORMAT_VERSION: u32 = 1;
 /// Header keys with a fixed meaning; extra keys must not use them.
 const RESERVED_KEYS: [&str; 5] = ["version", "source", "expression", "time-unit", "period"];
 
-/// A snapshot file: metadata plus the recording.
-///
-/// `to_string()` produces the file content (see the [module docs](self) for the format).
+/// The content of a `.wave` file: a recording, and where it comes from. `to_string()` writes the [format](self), and
+/// `parse()` reads it.
 ///
 /// ```
 /// use wavesnap::format::Snapshot;
@@ -197,14 +198,14 @@ const RESERVED_KEYS: [&str; 5] = ["version", "source", "expression", "time-unit"
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Snapshot {
-    /// Metadata.
+    /// Where the recording comes from.
     pub header: Header,
-    /// The recorded signals.
+    /// The recording.
     pub recording: Recording,
 }
 
 impl Snapshot {
-    /// A snapshot with an empty header.
+    /// A file without information on where the recording comes from.
     #[must_use]
     pub fn new(recording: Recording) -> Self {
         Self {
@@ -261,9 +262,7 @@ impl FromStr for Snapshot {
     }
 }
 
-/// Snapshot metadata. Never affects comparison.
-///
-/// The timebase is part of the [`Recording`]; the header holds where the snapshot came from.
+/// Where a recording comes from. This is never compared.
 ///
 /// ```
 /// use wavesnap::format::Header;
@@ -277,9 +276,9 @@ impl FromStr for Snapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct Header {
-    /// Where the assertion is: `path/to/test.rs:line`.
+    /// The line of the test: `path/to/test.rs:line`.
     pub source: Option<String>,
-    /// The asserted expression, as written in the test.
+    /// What the test passes to `assert_snapshot`.
     pub expression: Option<String>,
     extra: Vec<(String, String)>,
 }

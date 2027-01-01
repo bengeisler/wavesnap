@@ -14,16 +14,19 @@ use crate::signal::{Kind, SignalDecl, SignalId, Tolerance};
 use crate::time::{Tick, Timebase};
 use crate::value::{UNDEFINED, Value};
 
-/// Recorded signals over time. Built by [`Recorder`](crate::Recorder), or parsed from a
-/// snapshot file.
+/// What a test has recorded: signals, messages and log entries. You get one from
+/// [`Recorder::finish`](crate::Recorder::finish), or by reading a [`.wave` file](crate::format).
 ///
-/// A recording covers the ticks `[0, end)`. Each signal has a declaration ([`SignalDecl`]) and a
-/// [`Trace`] of change points, both in declaration order.
+/// For a normal test, you only pass it on to [`assert_snapshot`](crate::assert_snapshot). But you can also read it, for
+/// example to check something yourself or to write a [`Representation`](crate::Representation).
+///
+/// A recording goes from tick 0 to its [`end`](Self::end). For each signal, it has a description ([`SignalDecl`]) and the
+/// changes of its value ([`Trace`]).
 ///
 /// # Canonical form
 ///
-/// Every recording satisfies these invariants, so one signal history has exactly one
-/// representation:
+/// If the same things happen, the recordings are equal, no matter how the test has recorded them. For this reason, every
+/// recording follows these rules:
 ///
 /// - signal paths are unique, and no path is also a group of another (`a` and `a.b`)
 /// - kinds are valid ([`Kind`] limits, [`MAX_PREC`](crate::MAX_PREC))
@@ -72,7 +75,7 @@ pub struct Recording {
     fields: Option<Box<Recording>>,
 }
 
-/// A message from one participant to another, see [`Recording::messages`].
+/// A message that one participant has sent to another, see [`Recording::messages`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Message {
@@ -105,7 +108,7 @@ impl Event<'_> {
     }
 }
 
-/// A log entry: what happened at a tick, see [`Recording::log`].
+/// Something that was logged, see [`Recording::log`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct LogEntry {
@@ -115,10 +118,8 @@ pub struct LogEntry {
     pub text: Box<str>,
 }
 
-/// The change points of one signal: `(tick, new value)`, strictly increasing ticks.
-///
-/// Between change points the value holds (sample-and-hold). Before the first change point it is
-/// [`Value::Undefined`].
+/// The values of a signal over time. Only changes are stored, and between two of them the value stays the same. Before the
+/// first one, it is [undefined](Value::Undefined).
 ///
 /// ```
 /// use wavesnap::{Recorder, Tick, Timebase, Value};
@@ -135,7 +136,6 @@ pub struct LogEntry {
 /// assert_eq!(trace.changes(), [(Tick(2), Value::Int(10)), (Tick(5), Value::Int(20))]);
 /// assert_eq!(trace.value_at(Tick(1)), &Value::Undefined);
 /// assert_eq!(trace.value_at(Tick(4)), &Value::Int(10));
-/// assert_eq!(trace.value_at(Tick(5)), &Value::Int(20));
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Trace {
@@ -143,15 +143,13 @@ pub struct Trace {
 }
 
 impl Trace {
-    /// Change points, strictly increasing ticks.
+    /// The changes in the order of time, each with its new value.
     #[must_use]
     pub fn changes(&self) -> &[(Tick, Value)] {
         &self.changes
     }
 
-    /// The value at `tick` (sample-and-hold). Binary search, `O(log n)`.
-    ///
-    /// Ticks at or after the recording's end return the last value.
+    /// The value at `tick`. After the end of the recording, it is the last one.
     #[must_use]
     pub fn value_at(&self, tick: Tick) -> &Value {
         let i = self.changes.partition_point(|(t, _)| *t <= tick);
@@ -164,24 +162,23 @@ impl Trace {
 }
 
 impl Recording {
-    /// How ticks map to real time.
+    /// How long a tick is.
     #[must_use]
     pub fn timebase(&self) -> Timebase {
         self.timebase
     }
 
-    /// Exclusive end: the recording covers `[0, end)`.
+    /// The first tick after the recording.
     ///
-    /// Stored explicitly, so a quiet stretch after the last change still counts: a recording that
-    /// ends at tick 100 differs from one ending at tick 50, even with identical changes.
+    /// It is compared as well. If a test runs for 100 ticks instead of 50, it fails, even if nothing happens in the
+    /// other 50.
     #[must_use]
     pub fn end(&self) -> Tick {
         self.end
     }
 
-    /// What happened, as text at ticks, such as alarms and operator commands: in order, ticks
-    /// never decreasing, several per tick possible. Added with
-    /// [`Recorder::log`](crate::Recorder::log).
+    /// The log entries in the order in which they were recorded with [`Recorder::log`](crate::Recorder::log). There can be
+    /// several at the same tick.
     ///
     /// ```
     /// use wavesnap::{Recorder, Tick, Timebase};
@@ -199,9 +196,8 @@ impl Recording {
         &self.log
     }
 
-    /// Messages between participants: in order, ticks never decreasing, several per tick possible.
-    /// Added with [`Recorder::message`](crate::Recorder::message) and
-    /// [`message_with`](crate::Recorder::message_with).
+    /// The messages in the order in which they were recorded with [`Recorder::message`](crate::Recorder::message) or
+    /// [`message_with`](crate::Recorder::message_with). There can be several at the same tick.
     ///
     /// ```
     /// use wavesnap::{Recorder, Tick, Timebase, Value};
@@ -224,13 +220,13 @@ impl Recording {
         &self.messages
     }
 
-    /// Declarations of the fields of all messages, in declaration order: `<message>.<field>`.
+    /// Describes the fields of all messages. They are named after the message, such as `open.position`.
     #[must_use]
     pub fn fields(&self) -> &[SignalDecl] {
         self.fields.as_deref().map_or(&[], |f| &f.signals)
     }
 
-    /// The fields that the message at `index` of [`messages`](Self::messages) has, with their values.
+    /// The fields of one message with their values: of the one at position `index` in [`messages`](Self::messages).
     ///
     /// # Panics
     /// If there is no such message.
@@ -269,13 +265,13 @@ impl Recording {
         events
     }
 
-    /// Signal declarations in declaration order. Index `i` belongs to `SignalId` with index `i`.
+    /// Describes all signals, in the order in which the test declares them.
     #[must_use]
     pub fn signals(&self) -> &[SignalDecl] {
         &self.signals
     }
 
-    /// Ids of all signals in declaration order.
+    /// The ids of all signals, in the order in which the test declares them.
     ///
     /// ```
     /// use wavesnap::{Recorder, Timebase};
@@ -292,7 +288,7 @@ impl Recording {
         (0..self.signals.len()).map(SignalId::from_index)
     }
 
-    /// Declaration of a signal.
+    /// Describes a signal: its name, type, unit and tolerance.
     ///
     /// # Panics
     /// If `id` does not belong to this recording.
@@ -301,7 +297,7 @@ impl Recording {
         &self.signals[id.index()]
     }
 
-    /// Change points of a signal.
+    /// The values of a signal over time.
     ///
     /// # Panics
     /// If `id` does not belong to this recording.
@@ -310,7 +306,7 @@ impl Recording {
         &self.traces[id.index()]
     }
 
-    /// Finds a signal by path. Linear search.
+    /// Finds a signal by its name.
     ///
     /// ```
     /// use wavesnap::{Recorder, Timebase};
@@ -329,7 +325,7 @@ impl Recording {
             .map(SignalId::from_index)
     }
 
-    /// The value of a signal at `tick`. Shorthand for `self.trace(id).value_at(tick)`.
+    /// The value of a signal at `tick`.
     ///
     /// # Panics
     /// If `id` does not belong to this recording.

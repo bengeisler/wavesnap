@@ -7,10 +7,7 @@ use std::fmt;
 
 use crate::signal::Kind;
 
-/// The value of a signal at a point in time.
-///
-/// Values are untyped; the signal's [`Kind`] says which variant is valid. Every kind also
-/// accepts [`Value::Undefined`].
+/// The value of a signal at some time. Which variant it has depends on the [`Kind`] of the signal.
 ///
 /// ```
 /// use wavesnap::{Recorder, Tick, Timebase, Value};
@@ -23,28 +20,28 @@ use crate::signal::Kind;
 /// rec.set(state, "Run");
 /// let recording = rec.finish();
 ///
-/// // Before the first sample, every signal is undefined.
+/// // A signal is undefined until it gets its first value.
 /// assert_eq!(recording.value_at(pressure.id(), Tick(0)), &Value::Undefined);
-/// // Reals are fixed point: 1.25 at prec 2 is stored as 125.
+/// // A number with decimals counts in units of the last one: 1.25 is stored as 125.
 /// assert_eq!(recording.value_at(pressure.id(), Tick(1)), &Value::Real(125));
-/// // Enums store the variant index; the label lives in the declaration.
+/// // A state is the position of its name.
 /// assert_eq!(recording.value_at(state.id(), Tick(1)), &Value::Enum(1));
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum Value {
-    /// No known value: before the first sample, `None`, a fault.
+    /// There is no value: not yet, or because it is `None`, or because of a fault.
     #[default]
     Undefined,
-    /// Value of a [`Kind::Bool`] signal.
+    /// Of a [`Kind::Bool`].
     Bool(bool),
-    /// Value of a [`Kind::Int`] signal.
+    /// Of a [`Kind::Int`].
     Int(i128),
-    /// Value of a [`Kind::Enum`] signal: index into its variants.
+    /// Of a [`Kind::Enum`]: the position of the state in its list of names.
     Enum(u32),
-    /// Value of a [`Kind::Real`] signal: the number × 10^prec.
+    /// Of a [`Kind::Real`]: the number in units of its last decimal place, such as 125 for 1.25.
     Real(i64),
-    /// Value of a [`Kind::Text`] signal.
+    /// Of a [`Kind::Text`].
     Text(Box<str>),
 }
 

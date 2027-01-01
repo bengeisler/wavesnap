@@ -9,40 +9,36 @@ use crate::signal::{Kind, SignalDecl, SignalId, SignalPath, Tolerance};
 use crate::time::{Tick, Timebase};
 use crate::value::{UNDEFINED, Value};
 
-/// Compares an accepted recording (`old`) with a new one.
+/// Compares an accepted recording (`old`) with a new one. [`assert_snapshot`](crate::assert_snapshot) does this for you,
+/// so you only need it to draw or check something yourself.
 ///
-/// # When two recordings differ
+/// # What counts as a difference
 ///
-/// A snapshot test fails exactly if accepting the new recording would change the data in the
-/// [snapshot file](crate::format), except for **numbers within tolerance**: ints and reals are equal if
-/// `|old − new| ≤ tolerance`, with the tolerance that `new` has at that tick (in a test, `new` comes from the
-/// test code, which is the authority).
-///
-/// | Difference | Reported as |
+/// | Difference | Where you find it |
 /// |---|---|
-/// | values | [`Change::Changed`] with the [`spans`](Change::Changed::spans) where they differ |
-/// | a signal's kind (`int u8` → `int u16`, `prec=2` → `prec=3`) | [`Change::Changed`] with [`kind`](Change::Changed::kind) |
-/// | a signal's unit | [`Change::Changed`] with [`unit`](Change::Changed::unit) |
-/// | a signal only in one recording | [`Change::Added`], [`Change::Removed`] |
-/// | `end` | [`Diff::end`] |
-/// | messages, their ticks and the values of their fields | [`Diff::messages`] |
-/// | kinds and units of fields | [`Diff::fields`] |
-/// | log entries | [`Diff::log`] |
-/// | timebase, order of messages and log entries within a tick | [`Diff::notes`] |
+/// | a signal has other values | [`Change::Changed`], with the [`spans`](Change::Changed::spans) in which they differ |
+/// | a signal has another type (`u8` and `u16`, or 2 and 3 decimal places) | [`Change::Changed`] with [`kind`](Change::Changed::kind) |
+/// | a signal has another unit | [`Change::Changed`] with [`unit`](Change::Changed::unit) |
+/// | a signal is only in one of the recordings | [`Change::Added`], [`Change::Removed`] |
+/// | one recording is longer | [`Diff::end`] |
+/// | a message is missing, was sent at another time, or has other values | [`Diff::messages`] |
+/// | a field of a message has another type or unit | [`Diff::fields`] |
+/// | a log entry is missing, comes at another time, or says something else | [`Diff::log`] |
+/// | a tick has another length, or things happen in another order within a tick | [`Diff::notes`] |
 ///
-/// The order of signals, the labels an enum could have, and tolerances are not compared, and
-/// neither is anything about the [`View`](crate::View).
+/// # What doesn't count
 ///
-/// Values are compared on `[0, min(old end, new end))`; beyond that, only one recording has data
-/// and [`Diff::end`] reports it. When a kind changes, values are still compared where that
-/// means something: ints numerically, reals by exact value across precisions, enums by label.
-/// Values of different categories (a bool and a text) are never equal, but `x` always equals `x`.
+/// - Numbers that are within their tolerance. The tolerance of the `new` recording counts, because it comes from the test.
+/// - The order of the signals, states that never occur, and the tolerances themselves.
+/// - Everything that belongs to the [`View`](crate::View).
 ///
-/// Messages are compared like the lines of a text: those with the same participants and name are
-/// matched in their order, so that as much as possible is equal.
+/// # In detail
 ///
-/// The diff holds no values; renderers read them from the two recordings. Computing it merges
-/// change points and never walks ticks, so huge tick numbers cost nothing.
+/// If one recording is longer, values are only compared up to the end of the shorter one. If the type of a signal has
+/// changed, its values are still compared as far as possible, so that 7 is the same as `u8` and as `u16`.
+///
+/// Messages are compared like the lines of two texts: wavesnap matches those with the same participants and name, so that as
+/// many as possible are the same. What is left was added or removed.
 ///
 /// # Example
 ///
@@ -341,14 +337,13 @@ pub(crate) fn log_pairs(old: &Recording, new: &Recording) -> Vec<Pair> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Diff {
-    /// Signals that differ, in `new`'s declaration order; removed signals at their old
-    /// position. Unchanged signals are not listed.
+    /// The signals that differ, in the order of the new recording.
     pub signals: Vec<SignalDiff>,
-    /// Messages that differ, in their order.
+    /// The messages that differ.
     pub messages: Vec<MessageDiff>,
-    /// Fields of messages whose kind or unit differs, or that only one recording has.
+    /// The fields of messages that have another type or unit, or that are only in one of the recordings.
     pub fields: Vec<SignalDiff>,
-    /// `(old end, new end)` if the ends differ.
+    /// The ends of the accepted and the new recording, if they differ.
     pub end: Option<(Tick, Tick)>,
     /// Log entries that differ, in the order of their ticks. If they only changed their order within a tick, that is a
     /// [`Note::LogOrder`].
@@ -358,7 +353,7 @@ pub struct Diff {
 }
 
 impl Diff {
-    /// Whether there are no differences, i.e. a snapshot test passes.
+    /// Whether there are no differences, so that the test passes.
     ///
     /// ```
     /// use wavesnap::{Recorder, Timebase, diff};
@@ -425,19 +420,19 @@ pub struct SignalDiff {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Change {
-    /// Only in the new recording.
+    /// The signal is only in the new recording.
     Added,
-    /// Only in the old recording.
+    /// The signal is only in the accepted recording.
     Removed,
-    /// In both, with a different kind, unit or values.
+    /// The signal is in both, with another type, unit or other values.
     #[non_exhaustive]
     Changed {
-        /// `(old, new)` if the kind changed. Enum label lists are not compared.
+        /// The accepted and the new type, if they differ.
         kind: Option<(Kind, Kind)>,
-        /// `(old, new)` if the unit changed.
+        /// The accepted and the new unit, if they differ.
         #[allow(clippy::type_complexity, reason = "a pair of optional texts")]
         unit: Option<(Option<Box<str>>, Option<Box<str>>)>,
-        /// The longest stretches of ticks where the values differ, sorted and not touching.
+        /// When the values differ.
         spans: Vec<Range<Tick>>,
     },
 }
