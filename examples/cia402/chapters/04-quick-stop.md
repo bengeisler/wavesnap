@@ -19,7 +19,7 @@ Object `0x605A` defines what the drive does in `QuickStopActive`:
 
 ## Record Quick Stop with a velocity reference
 
-The test moves the axis towards 200 mm and clears bit 2 at 260 ms. `Plot::reference("demand_velocity", "velocity")` draws the drive's planned ramp as a thin line inside the actual velocity plot, and `Plot::range` locks the y-axis from -250 to 450 mm/s:
+The test lowers the vertical axis towards -200 mm at -400 mm/s and clears bit 2 at 260 ms. `Plot::reference("demand_velocity", "velocity")` draws the drive's planned ramp as a thin line inside the actual velocity plot, and `Plot::range` locks the y-axis from -650 to 50 mm/s:
 
 ```rust
 fn quick_stop_view() -> View {
@@ -32,39 +32,39 @@ fn quick_stop_view() -> View {
         "position",
     ])
     .reference("demand_velocity", "velocity")
-    .range("velocity", -250.0, 450.0)
+    .range("velocity", -650.0, 50.0)
     .interpolation("velocity", Interpolation::Linear)
     .interpolation("position", Interpolation::Linear)
     .marker("bit 2 falls: Quick Stop", Edge::bit_fall("controlword", 2))
     .ruler(
         "decel",
         Edge::becomes("state", "QuickStopActive"),
-        Edge::below("velocity", 1),
+        Edge::above("velocity", -1),
     );
 
     View::of(plot)
-        .title("Quick Stop (0x605A = 2: quick-stop ramp to SwitchOnDisabled)")
+        .title("Quick Stop while lowering (0x605A = 2: quick-stop ramp to SwitchOnDisabled)")
         .radix("controlword", Radix::Hex)
 }
 ```
 
-With `0x605A = 2` (`QuickStopRamp`), the drive brakes at `4000 mm/s²` in 100 ms, closes the brake while holding the load, and transitions via T12 to `SwitchOnDisabled`:
+With `0x605A = 2` (`QuickStopRamp`), the drive brakes at `4000 mm/s²` in 99 ms, closes the brake while holding the load, and transitions via T12 to `SwitchOnDisabled`:
 
 ![](../tests/snapshots/ch04_quick_stop__quick_stop_ramp.svg)
 
 ## Compare `0x605A = 2` against `0x605A = 6` (stay and resume)
 
-With `0x605A = 6` (`QuickStopStay`), the drive uses the same quick-stop ramp, but keeps torque on and stays in `QuickStopActive`. When the PLC sends `0x000F` again at 410 ms, the drive returns to `OperationEnabled` (T16) and finishes the move without running the full boot sequence:
+With `0x605A = 6` (`QuickStopStay`), the drive uses the same quick-stop ramp, but keeps torque on and stays in `QuickStopActive`. When the PLC sends `0x000F` again at 410 ms, the drive returns to `OperationEnabled` (T16) and finishes lowering to -200 mm without running the full boot sequence:
 
 ![](../changes/ch04_option_stay.svg)
 
 ## What goes wrong: `0x605A = 0` (coast) on a vertical axis
 
-Setting `0x605A = 0` (`Disable`) cuts motor torque immediately. On a vertical axis, gravity accelerates the load downwards during the 30 ms that the holding brake takes to close:
+Setting `0x605A = 0` (`Disable`) cuts motor torque immediately. Because the vertical axis is lowering a load, gravity accelerates it further downwards from -400 mm/s to -600 mm/s during the 30 ms that the holding brake takes to close, until the mechanical brake slams shut on the falling load:
 
 ![](../changes/ch04_option_coast.svg)
 
-Because `velocity` has a fixed y-axis range, you see the drop below 0 mm/s immediately against the accepted ramp.
+Because `velocity` has a fixed y-axis range, you see the free-fall spike to -600 mm/s immediately against the controlled braking ramp.
 
 ---
 

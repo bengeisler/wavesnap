@@ -24,7 +24,7 @@ fn quick_stop(option: QuickStopOption, resume: bool) -> Recording {
     let mut rx = RxPdo {
         controlword: cw::ENABLE_OP_CMD,
         mode: Mode::ProfilePosition,
-        target_position: 200.0,
+        target_position: -200.0,
     };
 
     for t in 0..550 {
@@ -45,7 +45,7 @@ fn quick_stop(option: QuickStopOption, resume: bool) -> Recording {
             cw::ENABLE_OP_CMD
         };
         if resume && t >= 415 {
-            rx.target_position = 200.0;
+            rx.target_position = -200.0;
         }
 
         axis.cycle(rx);
@@ -75,18 +75,18 @@ fn quick_stop_view() -> View {
         "position",
     ])
     .reference("demand_velocity", "velocity")
-    .range("velocity", -250.0, 450.0)
+    .range("velocity", -650.0, 50.0)
     .interpolation("velocity", Interpolation::Linear)
     .interpolation("position", Interpolation::Linear)
     .marker("bit 2 falls: Quick Stop", Edge::bit_fall("controlword", 2))
     .ruler(
         "decel",
         Edge::becomes("state", "QuickStopActive"),
-        Edge::below("velocity", 1),
+        Edge::above("velocity", -1),
     );
 
     View::of(plot)
-        .title("Quick Stop (0x605A = 2: quick-stop ramp to SwitchOnDisabled)")
+        .title("Quick Stop while lowering (0x605A = 2: quick-stop ramp to SwitchOnDisabled)")
         .radix("controlword", Radix::Hex)
 }
 

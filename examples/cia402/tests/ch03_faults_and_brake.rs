@@ -23,7 +23,7 @@ fn fault_and_reset(hold_bit7_early: bool) -> Recording {
     let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
     rec.trigger(Edge::becomes("state", "FaultReactionActive"))
         .before(15)
-        .after(130);
+        .after(100);
 
     let mut rx = RxPdo {
         controlword: cw::ENABLE_OP_CMD,
@@ -54,8 +54,6 @@ fn fault_and_reset(hold_bit7_early: bool) -> Recording {
                     cw::DISABLE_VOLTAGE
                 }
             }
-            State::SwitchOnDisabled => cw::SHUTDOWN,
-            State::ReadyToSwitchOn => cw::SWITCH_ON_CMD,
             _ => cw::DISABLE_VOLTAGE,
         };
 

@@ -1,6 +1,6 @@
 ---
 version: 1
-source: examples/cia402/tests/ch03_faults_and_brake.rs:119
+source: examples/cia402/tests/ch03_faults_and_brake.rs:117
 time-unit: cycle
 period: 1ms
 zero: 15
@@ -70,73 +70,5 @@ signal torque real prec=0 unit=%
   state=SwitchOnDisabled
   statusword=592
 @78
-  controlword=6
-@79
-  state=ReadyToSwitchOn
-  statusword=561
-@80
-  controlword=7
-@89
-  state=SwitchedOn
-  statusword=563
-@90
   controlword=0
-@91
-  state=SwitchOnDisabled
-  statusword=592
-@92
-  controlword=6
-@93
-  state=ReadyToSwitchOn
-  statusword=561
-@94
-  controlword=7
-@103
-  state=SwitchedOn
-  statusword=563
-@104
-  controlword=0
-@105
-  state=SwitchOnDisabled
-  statusword=592
-@106
-  controlword=6
-@107
-  state=ReadyToSwitchOn
-  statusword=561
-@108
-  controlword=7
-@117
-  state=SwitchedOn
-  statusword=563
-@118
-  controlword=0
-@119
-  state=SwitchOnDisabled
-  statusword=592
-@120
-  controlword=6
-@121
-  state=ReadyToSwitchOn
-  statusword=561
-@122
-  controlword=7
-@131
-  state=SwitchedOn
-  statusword=563
-@132
-  controlword=0
-@133
-  state=SwitchOnDisabled
-  statusword=592
-@134
-  controlword=6
-@135
-  state=ReadyToSwitchOn
-  statusword=561
-@136
-  controlword=7
-@145
-  state=SwitchedOn
-  statusword=563
-end @146
+end @116

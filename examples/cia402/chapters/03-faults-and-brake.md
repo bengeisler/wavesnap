@@ -13,13 +13,13 @@ Two rules in CiA 402 trip up many PLC programs:
 
 ## Trigger on the fault reaction
 
-In a real test, the drive may move for seconds before hitting an obstacle. `Recorder::trigger` starts the recording 15 ms before `FaultReactionActive` and keeps 130 ms after it, so the test does not depend on how long the move took before:
+In a real test, the drive may move for seconds before hitting an obstacle. `Recorder::trigger` starts the recording 15 ms before `FaultReactionActive` and keeps 100 ms after it, so the test does not depend on how long the move took before:
 
 ```rust
     let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
     rec.trigger(Edge::becomes("state", "FaultReactionActive"))
         .before(15)
-        .after(130);
+        .after(100);
 ```
 
 When `0x603F` changes to a non-zero error code, the test records it as a log entry:
@@ -73,7 +73,7 @@ fn fault_view() -> View {
 
 ![](../tests/snapshots/ch03_faults_and_brake__fault_reset.svg)
 
-At `0 ms`, the following error has been above 5 mm for 10 ms and entry `1` logs `0x603F fault 0x8611`. The `brake hold` ruler confirms that the motor holds 30 % torque for 40 ms while the brake closes. At `60 ms`, bit 7 of `controlword` rises (`0x0000 -> 0x0080`), and 1 ms later `statusword` leaves `Fault` (`0x0218 -> 0x0250`).
+At `0 ms`, the following error has been above 5 mm for 10 ms and entry `1` logs `0x603F fault 0x8611`. The `brake hold` ruler confirms that the motor keeps torque on for 40 ms while the brake closes. At `61 ms`, bit 7 of `controlword` rises (`0x0000 -> 0x0080`), and 1 ms later `statusword` leaves `Fault` (`0x0218 -> 0x0250`, after `21 ms` in `Fault`).
 
 ## What goes wrong 1: holding bit 7 high too early
 

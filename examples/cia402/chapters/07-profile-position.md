@@ -110,7 +110,7 @@ fn pp_view() -> View {
 
 ![](../tests/snapshots/ch07_profile_position__pp_buffered.curves.svg)
 
-At `200 ms`, the axis is halfway to `80 mm` when the PLC handshakes `160 mm`. Because bit 5 is `0`, the drive slows down to standstill at `80 mm` (`410 ms`) and only then accelerates to `160 mm`.
+At `200 ms`, the axis is halfway to `80 mm` when the PLC handshakes `160 mm`. Because bit 5 is `0`, the drive slows down to standstill at `80 mm` (`414 ms`) and only then accelerates to `160 mm` (reaching `0x0637` at `810 ms`).
 
 ## What goes wrong 1: forgetting to clear bit 4
 
