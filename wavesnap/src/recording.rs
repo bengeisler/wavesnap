@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::signal::{Kind, SignalDecl, SignalId, SignalPath, Tolerance};
+use crate::signal::{Deviation, Kind, SignalDecl, SignalId, SignalPath, Tolerance};
 use crate::time::{Tick, Timebase};
 use crate::value::{UNDEFINED, Value};
 
@@ -238,9 +238,9 @@ impl Recording {
                 let mut decl = decl.clone();
                 let tolerance = std::mem::take(&mut decl.tolerance);
                 decl.tolerance.set_from(Tick(0), tolerance.at(ticks.start));
-                for (tick, units) in tolerance.changes() {
+                for (tick, deviation) in tolerance.changes() {
                     if ticks.start < *tick && *tick < ticks.end {
-                        decl.tolerance.set_from(place(*tick), *units);
+                        decl.tolerance.set_from(place(*tick), *deviation);
                     }
                 }
                 decl
@@ -675,12 +675,12 @@ impl Recording {
                 .map_err(|e| format!("{}: {e}", decl.path))?;
             // One from the start on is fine even in an empty recording.
             let end = self.end.max(Tick(1));
-            let mut before = (None, 0);
-            for &(tick, units) in decl.tolerance.changes() {
-                if before.0 >= Some(tick) || before.1 == units || tick >= end {
+            let mut before = (None, Deviation::default());
+            for &(tick, deviation) in decl.tolerance.changes() {
+                if before.0 >= Some(tick) || before.1 == deviation || tick >= end {
                     return Err(format!("{}: tolerance not canonical at {tick}", decl.path));
                 }
-                before = (Some(tick), units);
+                before = (Some(tick), deviation);
             }
             if !paths.insert(decl.path.as_str()) {
                 return Err(format!("{}: duplicate path", decl.path));
@@ -936,7 +936,8 @@ mod tests {
             let mut w = rec.finish();
             w.end = Tick(end);
             for &(tick, units) in sections {
-                w.signals[0].tolerance.set_from(Tick(tick), units);
+                let deviation = Deviation::of_units(units);
+                w.signals[0].tolerance.set_from(Tick(tick), deviation);
             }
             w.check_invariants().is_ok()
         };

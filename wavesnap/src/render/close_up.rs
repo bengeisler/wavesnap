@@ -16,6 +16,7 @@ use super::svg::{
 use crate::recording::Recording;
 use crate::signal::SignalId;
 use crate::time::Tick;
+use crate::view::Look;
 
 /// An image has at most this many, and as many again of states.
 pub(super) const MOST: usize = 4;
@@ -73,7 +74,11 @@ impl Part {
             .map(|(w, side)| Side {
                 w,
                 id: SignalId::from_index(0),
-                look: side.look,
+                // It is there to see details.
+                look: Look {
+                    range: None,
+                    ..side.look
+                },
             })
             .collect();
         if let [old, new] = sides[..] {
@@ -548,7 +553,7 @@ mod tests {
         let ticks = |span: Range<u64>, by: f64| {
             let (old, new) = (record(&["p"], &(0..0), 0.0), record(&["p"], &span, by));
             let spans = [Tick(span.start)..Tick(span.end)];
-            let look = crate::view::Look::default();
+            let look = Look::default();
             let id = SignalId::from_index(0);
             let side = |w| Side { w, id, look };
             let track = Track::between("p", side(&old), side(&new), &spans);
@@ -667,7 +672,7 @@ mod tests {
         old.set(p, 1);
         new.set(q, true);
         let (old, new) = (old.finish(), new.finish());
-        let look = crate::view::Look::default();
+        let look = Look::default();
         let id = SignalId::from_index(0);
         let side = |w| Side { w, id, look };
         let spans = [Tick(0)..Tick(1)];

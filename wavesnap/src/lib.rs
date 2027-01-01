@@ -44,7 +44,8 @@
 //! Two recordings are the same if all values are the same at each tick. If something happens one tick later, they differ.
 //! [`diff()`] lists all rules. You can loosen them in three ways:
 //!
-//! - **With a [tolerance](Recorder::tolerance)**, a number may differ a little. This is for measured and calculated values.
+//! - **With a [tolerance](Recorder::tolerance)**, a number may differ a little. This is for measured and calculated values. It
+//!   can also be a [percentage](Recorder::tolerance_percent) of the value.
 //! - **With a [tolerance of the time](Recorder::time_tolerance)**, everything may happen a little earlier or later. This is for
 //!   measurements.
 //! - **Over another signal than the time.** A press has to have the right force at the right position, no matter when it gets
@@ -192,7 +193,7 @@ mod view;
 pub mod data {
     pub use crate::recording::{LogEntry, Message, Trace};
     pub use crate::signal::{
-        Kind, MAX_PREC, PathError, SignalDecl, SignalId, SignalPath, Tolerance,
+        Deviation, Kind, MAX_PREC, PathError, SignalDecl, SignalId, SignalPath, Tolerance,
     };
     pub use crate::time::TimeUnit;
     pub use crate::value::Value;

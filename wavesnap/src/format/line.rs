@@ -38,14 +38,15 @@ pub(super) enum Item<'a> {
     },
 }
 
-/// `tolerance signal <path> <decimal> @<tick> <decimal> ..`, or the same with `field` and `#<message>`.
+/// `tolerance signal <path> <deviation> @<tick> <deviation> ..`, or the same with `field` and `#<message>`. A deviation is a
+/// decimal, a percentage, or both.
 #[derive(Debug)]
 pub(super) struct ToleranceLine<'a> {
     pub(super) is_field: bool,
     pub(super) path: &'a str,
     pub(super) path_span: Span,
     /// The first one applies from 0.
-    pub(super) sections: Vec<(u64, Span, Token)>,
+    pub(super) sections: Vec<(u64, Span, Vec<Token>)>,
 }
 
 /// A line after the declarations.
@@ -177,7 +178,7 @@ pub(super) fn tolerance_line(line: &str) -> Result<ToleranceLine<'_>, LineError>
         return Err(c.expected("a signal path"));
     }
     c.expect(" ", "a space after the signal path")?;
-    let mut sections = vec![(0, path_span.clone(), c.token("a decimal number")?)];
+    let mut sections = vec![(0, path_span.clone(), deviation(&mut c)?)];
     while !c.is_eol() {
         let (mark, what) = if is_field {
             (" #", "`#<message> <value>` or end of line")
@@ -187,7 +188,7 @@ pub(super) fn tolerance_line(line: &str) -> Result<ToleranceLine<'_>, LineError>
         c.expect(mark, what)?;
         let (from, span) = c.number("a number")?;
         c.expect(" ", "a space before the tolerance")?;
-        sections.push((from, span, c.token("a decimal number")?));
+        sections.push((from, span, deviation(&mut c)?));
     }
     Ok(ToleranceLine {
         is_field,
@@ -195,6 +196,20 @@ pub(super) fn tolerance_line(line: &str) -> Result<ToleranceLine<'_>, LineError>
         path_span,
         sections,
     })
+}
+
+/// `0.05`, `2%` or `0.05 2%`.
+fn deviation(c: &mut Cursor) -> Result<Vec<Token>, LineError> {
+    let mut tokens = vec![c.token("a decimal number")?];
+    let next = c
+        .rest()
+        .strip_prefix(' ')
+        .and_then(|rest| rest.split(' ').next());
+    if !tokens[0].text.ends_with('%') && next.is_some_and(|next| next.ends_with('%')) {
+        c.expect(" ", "a space before the percentage")?;
+        tokens.push(c.token("a percentage")?);
+    }
+    Ok(tokens)
 }
 
 pub(super) fn body_line(line: &str) -> Result<BodyLine<'_>, LineError> {

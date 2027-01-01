@@ -5,7 +5,7 @@ use crate::diff::{Change, diff};
 use crate::recording::Recording;
 use crate::recording::over::align;
 use crate::render::{TimeLabels, largest_difference};
-use crate::signal::{Kind, SignalDecl, Tolerance};
+use crate::signal::{Deviation, Kind, SignalDecl, Tolerance};
 use crate::time::Tick;
 use crate::value::Value;
 
@@ -136,8 +136,15 @@ fn find<'a>(w: &'a Recording, decl: &SignalDecl) -> Option<&'a SignalDecl> {
 }
 
 /// The tolerance of `old` at `tick`, in units of the last decimal of `new`. Rounded down.
-fn units(old: &SignalDecl, new: &SignalDecl, tick: Tick) -> i64 {
-    let units = old.tolerance.at(tick);
+fn converted(old: &SignalDecl, new: &SignalDecl, tick: Tick) -> Deviation {
+    let deviation = old.tolerance.at(tick);
+    Deviation {
+        units: units(old, new, deviation.units),
+        ..deviation
+    }
+}
+
+fn units(old: &SignalDecl, new: &SignalDecl, units: i64) -> i64 {
     let (Some(from), Some(to)) = (old.kind.decimals(), new.kind.decimals()) else {
         return units;
     };
@@ -164,23 +171,36 @@ fn looser_from(old: &SignalDecl, new: &SignalDecl) -> Option<Tick> {
     let ticks = ticks(old, new).into_iter();
     ticks
         .into_iter()
-        .find(|&tick| new.tolerance.at(tick) > units(old, new, tick))
+        .find(|&tick| allows_more(new.tolerance.at(tick), converted(old, new, tick)))
 }
 
-/// What both allow.
+/// Whether `a` allows more than `b`, at least of some values.
+fn allows_more(a: Deviation, b: Deviation) -> bool {
+    a.units > b.units || a.hundredths > b.hundredths
+}
+
+/// The tolerance of `new` where it allows nothing more, else that of `old`.
 fn strictest(old: &SignalDecl, new: &SignalDecl) -> Tolerance {
     let mut tolerance = Tolerance::default();
     for tick in ticks(old, new) {
-        tolerance.set_from(tick, new.tolerance.at(tick).min(units(old, new, tick)));
+        let (was, is) = (converted(old, new, tick), new.tolerance.at(tick));
+        tolerance.set_from(tick, if allows_more(is, was) { was } else { is });
     }
     tolerance
 }
 
 /// `none`, `±0.5` or `±0.5 °C`.
 fn text(decl: &SignalDecl, tick: Tick, with_unit: bool) -> String {
-    let units = decl.tolerance.at(tick);
-    if units == 0 {
+    let deviation = decl.tolerance.at(tick);
+    if deviation.is_zero() {
         return "none".to_owned();
+    }
+    let percent = deviation
+        .percent_text()
+        .map(|percent| format!("±{percent}"));
+    let units = deviation.units;
+    if let Some(percent) = percent.clone().filter(|_| units == 0) {
+        return percent;
     }
     let value = match decl.kind {
         Kind::Real { .. } => Value::Real(units),
@@ -188,7 +208,8 @@ fn text(decl: &SignalDecl, tick: Tick, with_unit: bool) -> String {
     };
     let unit = decl.unit.as_deref().filter(|_| with_unit);
     let unit = unit.map_or_else(String::new, |unit| format!(" {unit}"));
-    format!("±{}{unit}", decl.format_value(&value))
+    let percent = percent.map_or_else(String::new, |percent| format!(" or {percent}"));
+    format!("±{}{unit}{percent}", decl.format_value(&value))
 }
 
 #[cfg(test)]
@@ -245,6 +266,30 @@ mod tests {
             rec.set(y, if position < edge { 0 } else { 10 });
         }
         rec.finish()
+    }
+
+    #[test]
+    fn percentages() {
+        let record = |value: f64, tolerance: f64, percent: f64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let x = rec.real("x", 1);
+            rec.unit(x, "l");
+            rec.tolerance(x, tolerance);
+            rec.tolerance_percent(x, percent);
+            rec.set(x, value);
+            rec.finish()
+        };
+        let old = record(100.0, 0.5, 2.0);
+        let less = |new: &Recording| checks_less(&old, new);
+        assert_eq!(less(&record(100.0, 0.5, 1.5)), [""; 0]);
+        assert_eq!(
+            less(&record(104.0, 0.5, 5.0)),
+            ["tolerance of x: ±0.5 or ±2% → ±0.5 l or ±5%, which hides a difference of 4.0 l"]
+        );
+        // What one of them allows more decides. Then the old tolerance shows what is hidden.
+        let mixed = record(102.0, 3.0, 0.0);
+        assert_eq!(less(&mixed), ["tolerance of x: ±0.5 or ±2% → ±3.0 l"]);
+        assert!(diff(&old, &as_strict_as(&old, &mixed)).is_empty());
     }
 
     #[test]

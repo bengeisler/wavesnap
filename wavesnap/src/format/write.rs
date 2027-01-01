@@ -100,13 +100,19 @@ pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::
             if *start > Tick(0) {
                 write!(out, " {}", format_fixed(0, decimals))?;
             }
-            for (tick, units) in decl.tolerance.changes() {
+            for (tick, deviation) in decl.tolerance.changes() {
                 match (tick, what) {
                     (Tick(0), _) => {}
                     (Tick(index), "field") => write!(out, " #{index}")?,
                     _ => write!(out, " {tick}")?,
                 }
-                write!(out, " {}", format_fixed(*units, decimals))?;
+                let percent = deviation.percent_text();
+                if deviation.units != 0 || percent.is_none() {
+                    write!(out, " {}", format_fixed(deviation.units, decimals))?;
+                }
+                if let Some(percent) = percent {
+                    write!(out, " {percent}")?;
+                }
             }
             out.write_char('\n')?;
         }

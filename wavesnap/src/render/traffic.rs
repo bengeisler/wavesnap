@@ -20,7 +20,7 @@ use crate::diff::{Diff, LogDiff, MessageDiff, field_tolerance};
 use crate::recording::Recording;
 use crate::recording::builder::RecordingBuilder;
 use crate::review::mark;
-use crate::signal::{Kind, SignalDecl, SignalId, SignalPath};
+use crate::signal::{Deviation, Kind, SignalDecl, SignalId, SignalPath};
 use crate::time::Tick;
 use crate::value::Value;
 use crate::view::{Interpolation, Plot, View};
@@ -823,8 +823,8 @@ fn curves(
         .collect();
     // A message may be too late, and the one before too early.
     let may_differ = |ticks: u64| match lengths.value(ticks.saturating_mul(2)) {
-        Value::Real(units) => units,
-        _ => 0,
+        Value::Real(units) => Deviation::of_units(units),
+        _ => Deviation::default(),
     };
     builder.time_tolerance = w.time_tolerance().div_ceil(step);
     for id in curves.iter().filter_map(|curve| curve.gap) {

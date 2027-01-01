@@ -206,7 +206,8 @@ pub(crate) fn align<'a>(
     let (old_points, new_points) = (points(old, a, prec), points(new, b, prec));
     let scale = 10_i128.pow(u32::from(prec - decimals(decl)));
     let pairs = pairs(&old_points, &new_points, |point| {
-        i128::from(decl.tolerance.at(point.ticks.start)) * scale
+        let deviation = decl.tolerance.at(point.ticks.start);
+        deviation.around_scaled(point.position.unwrap_or(0), scale)
     });
     let is_same = |pair: &Pair| match *pair {
         Pair::Both(i, j) => old_points[i].ticks.start == new_points[j].ticks.start,
@@ -414,8 +415,8 @@ impl<'a> Placed<'a> {
             .map(|decl| {
                 let mut placed = decl.clone();
                 placed.tolerance = Tolerance::default();
-                for (tick, units) in decl.tolerance.changes() {
-                    placed.tolerance.set_from(self.place(*tick), *units);
+                for (tick, deviation) in decl.tolerance.changes() {
+                    placed.tolerance.set_from(self.place(*tick), *deviation);
                 }
                 placed
             })
@@ -603,7 +604,7 @@ impl<'a> Reach<'a> {
                 let p = px.max(py);
                 let scaled = |x: i128, prec| x.saturating_mul(10_i128.pow(u32::from(p - prec)));
                 let apart = scaled(x, px).saturating_sub(scaled(y, py)).saturating_abs();
-                apart <= i128::from(tolerance.at(end)) * scale
+                apart <= tolerance.at(end).around_scaled(scaled(x, px), *scale)
             }
         }
     }
@@ -621,7 +622,9 @@ impl<'a> Reach<'a> {
                 tolerance,
                 scale,
             } => {
-                let reach = i128::from(tolerance.at(tick)) * scale;
+                let at = points.partition_point(|p| p.ticks.start <= tick);
+                let position = points.get(at.checked_sub(1)?)?.position?;
+                let reach = tolerance.at(tick).around_scaled(position, *scale);
                 let (window, edges) = window_of(points, tick, reach)?;
                 let ticks = |i: usize| &points[i].ticks;
                 // The last tick of the point before, or the first one of the next.
@@ -801,10 +804,10 @@ fn during<'a>(w: &'a Recording, id: SignalId, ticks: &Range<Tick>) -> Vec<(Tick,
         .collect()
 }
 
-/// What a tolerance allows at least: numbers are rounded, so the last decimal can always be off by one.
-fn least(decl: &SignalDecl, tick: Tick) -> i128 {
-    let rounding = i64::from(matches!(decl.kind, Kind::Real { .. }));
-    decl.tolerance.at(tick).max(rounding).into()
+/// What a tolerance allows at least around `expected`: numbers are rounded, so the last decimal can always be off by one.
+fn least(decl: &SignalDecl, tick: Tick, expected: i128) -> i128 {
+    let rounding = i128::from(matches!(decl.kind, Kind::Real { .. }));
+    decl.tolerance.at(tick).around(expected).max(rounding)
 }
 
 /// Which of these `values` one would miss if one only saw `from` and `to`, before and after them:
@@ -818,7 +821,10 @@ fn missed(decl: &SignalDecl, values: &[(Tick, &Value)], from: &Value, to: &Value
     {
         let beyond = |x: i128| a.min(b).saturating_sub(x).max(x.saturating_sub(a.max(b)));
         let farthest = (values.iter().enumerate())
-            .map(|(i, (tick, value))| (beyond(units(value).unwrap_or(a)) - least(decl, *tick), i))
+            .map(|(i, (tick, value))| {
+                let x = units(value).unwrap_or(a);
+                (beyond(x) - least(decl, *tick, x), i)
+            })
             .max_by_key(|(far, i)| (*far, std::cmp::Reverse(*i)));
         let Some((1.., i)) = farthest else {
             return Vec::new();
@@ -893,7 +899,7 @@ fn needed(
             let missed = missed(decl, &during(w, id, &ticks), low, high);
             let is_other = match (units(&from), units(&to)) {
                 (Some(a), Some(b)) => {
-                    a.saturating_sub(b).saturating_abs() > least(decl, ticks.start)
+                    a.saturating_sub(b).saturating_abs() > least(decl, ticks.start, a)
                 }
                 _ => from != to,
             };
@@ -910,7 +916,7 @@ fn needed(
             let (a, b) = (w.value_at(id, *start), w.value_at(id, last));
             match (units(a), units(b)) {
                 (Some(a), Some(b)) => {
-                    a.saturating_sub(b).saturating_abs() > least(w.decl(id), last)
+                    a.saturating_sub(b).saturating_abs() > least(w.decl(id), last, a)
                 }
                 _ => a != b,
             }
@@ -1054,8 +1060,9 @@ fn resampled(
                 _ => value_of(w, old_id, point),
             };
             b.set(id, value).map_err(text)?;
-            let units = w.decl(old_id).tolerance.at(held);
-            b.set_tolerance(id, Tick(n as u64), units).map_err(text)?;
+            let deviation = w.decl(old_id).tolerance.at(held);
+            b.set_tolerance(id, Tick(n as u64), deviation)
+                .map_err(text)?;
         }
         let next = passed.get(n + 1).map(|next| next.tick);
         while let Some(event) = events.next_if(|e| next.is_none_or(|next| e.tick() < next)) {

@@ -96,6 +96,7 @@ pub struct Opts {
     prec: Option<u8>,
     unit: Option<Box<str>>,
     tolerance: Option<f64>,
+    percent: Option<f64>,
     hold: bool,
 }
 
@@ -352,6 +353,11 @@ impl<'r> Sampler<'r> {
             let id = self.state.slots[pos].id;
             (self.rec.apply_tolerance(id, tolerance)).unwrap_or_else(|e| fail_at(location, e));
         }
+        if let Some(percent) = opts.percent {
+            let id = self.state.slots[pos].id;
+            (self.rec.apply_tolerance_percent(id, percent))
+                .unwrap_or_else(|e| fail_at(location, e));
+        }
         if opts.hold {
             let id = self.state.slots[pos].id;
             if let Err(e) = self.rec.hold_id(id) {
@@ -524,7 +530,7 @@ impl<V: SampleValue> Field<'_, '_, V> {
     /// let recording = rec.finish();
     /// let tolerance = &recording.decl(recording.lookup("tank.level").unwrap()).tolerance;
     /// // In units of the last decimal place.
-    /// assert_eq!((tolerance.at(Tick(0)), tolerance.at(Tick(1))), (5, 1));
+    /// assert_eq!((tolerance.at(Tick(0)).units, tolerance.at(Tick(1)).units), (5, 1));
     /// ```
     ///
     /// In this case, also record what the tolerance depends on, like `filling` here. Otherwise nobody notices if the tank is
@@ -537,6 +543,17 @@ impl<V: SampleValue> Field<'_, '_, V> {
     )]
     pub fn tolerance(mut self, tolerance: impl Into<f64>) -> Self {
         self.opts.tolerance = Some(tolerance.into());
+        self
+    }
+
+    /// Allows the value to differ by a percentage of the expected one, as in [`Recorder::tolerance_percent`]. With a
+    /// [`tolerance`](Self::tolerance) as well, the one that allows more counts.
+    #[allow(
+        clippy::return_self_not_must_use,
+        reason = "dropping the guard writes the value; `s.field(..).prec(2);` must not warn"
+    )]
+    pub fn tolerance_percent(mut self, percent: impl Into<f64>) -> Self {
+        self.opts.percent = Some(percent.into());
         self
     }
 
@@ -1489,7 +1506,7 @@ mod tests {
         });
         let w = rec.finish();
         assert_eq!(
-            w.decl(w.lookup("p").unwrap()).tolerance.changes(),
+            w.decl(w.lookup("p").unwrap()).tolerance.in_units(),
             [(Tick(0), 5)]
         );
     }
@@ -1512,7 +1529,7 @@ mod tests {
         });
         let w = rec.finish();
         let tolerances: Vec<_> = (w.signals().iter())
-            .map(|d| (d.path.as_str(), d.tolerance.at(Tick(0))))
+            .map(|d| (d.path.as_str(), d.tolerance.at(Tick(0)).units))
             .collect();
         assert_eq!(
             tolerances,
@@ -1535,7 +1552,7 @@ mod tests {
             let decl = &w.signals()[0];
             (
                 decl.unit.as_deref().map(str::to_owned),
-                decl.tolerance.changes().to_vec(),
+                decl.tolerance.in_units(),
             )
         };
         let (s, us) = (Some("s".to_owned()), Some("us".to_owned()));

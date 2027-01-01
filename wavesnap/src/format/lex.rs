@@ -56,6 +56,11 @@ impl<'a> Cursor<'a> {
         self.pos == self.line.len()
     }
 
+    /// What is left of the line.
+    pub(super) fn rest(&self) -> &'a str {
+        &self.line[self.pos..]
+    }
+
     pub(super) fn peek(&self) -> Option<char> {
         self.line[self.pos..].chars().next()
     }

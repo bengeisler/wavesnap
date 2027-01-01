@@ -11,7 +11,7 @@ use crate::recording::{LogEntry, Message, Recording};
 use crate::render::value_text;
 use crate::signal::{Kind, SignalId};
 use crate::time::Tick;
-use crate::view::{Interpolation, Look, Radix, Scale, one_line};
+use crate::view::{Interpolation, Look, Radix, Scale, one_line, valid_range};
 
 /// How a recording is shown. [`Plot`](crate::Plot), [`Table`](crate::Table) and [`SequenceDiagram`](crate::SequenceDiagram) are
 /// representations, and you can write your own if none of them fits.
@@ -456,6 +456,16 @@ impl Curve<'_> {
     /// How the values are spread over the y-axis, as in [`Plot::scale`](crate::Plot::scale).
     pub fn scale(self, scale: Scale) -> Self {
         self.block.look.scale = scale;
+        self
+    }
+
+    /// From where to where the y-axis goes, as in [`Plot::range`](crate::Plot::range).
+    ///
+    /// # Panics
+    /// If `low` isn't smaller than `high`.
+    #[track_caller]
+    pub fn range(self, low: f64, high: f64) -> Self {
+        self.block.look.range = Some(valid_range(low, high));
         self
     }
 

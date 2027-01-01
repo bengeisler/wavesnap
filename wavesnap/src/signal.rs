@@ -257,10 +257,80 @@ impl fmt::Display for KindError {
     }
 }
 
-/// How much the values of a signal may differ from the accepted ones. It can change during the recording. You set it with
-/// [`Recorder::tolerance`](crate::Recorder::tolerance).
+/// How far a value may be from the expected one.
 ///
-/// Its numbers count in units of the last decimal place. For a signal with 2 decimal places, 5 means 0.05.
+/// ```
+/// use wavesnap::{Recorder, Tick, Timebase};
+///
+/// let mut rec = Recorder::new(Timebase::ticks());
+/// let speed = rec.real("speed", 1);
+/// rec.tolerance(speed, 5.0);
+/// rec.tolerance_percent(speed, 2.0);
+/// let recording = rec.finish();
+///
+/// let deviation = recording.decl(speed.id()).tolerance.at(Tick(0));
+/// assert_eq!((deviation.units, deviation.percent()), (50, 2.0));
+/// // At 100.0, it is 5.0, and at 1000.0, it is 20.0.
+/// assert_eq!((deviation.around(1000), deviation.around(10_000)), (50, 200));
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Deviation {
+    /// In units of the last decimal place. For a signal with 2 decimal places, 5 means 0.05.
+    pub units: i64,
+    /// Hundredths of a percent of the expected value.
+    pub(crate) hundredths: u16,
+}
+
+/// All of a value, in hundredths of a percent.
+const WHOLE: i128 = 10_000;
+
+impl Deviation {
+    pub(crate) fn of_units(units: i64) -> Self {
+        Self {
+            units,
+            hundredths: 0,
+        }
+    }
+
+    /// Percent of the expected value.
+    #[must_use]
+    pub fn percent(&self) -> f64 {
+        f64::from(self.hundredths) / 100.0
+    }
+
+    /// Whether the value has to be the same.
+    #[must_use]
+    pub fn is_zero(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// How far a value may be from `expected`: by [`units`](Self::units) or by [`percent`](Self::percent), whatever is
+    /// more. Both count in units of the last decimal place. It is rounded down.
+    #[must_use]
+    pub fn around(&self, expected: i128) -> i128 {
+        self.around_scaled(expected, 1)
+    }
+
+    /// The same for an expected value with more decimal places: `scale` is how many of its units are one of the tolerance.
+    pub(crate) fn around_scaled(self, expected: i128, scale: i128) -> i128 {
+        let (size, part) = (expected.saturating_abs(), i128::from(self.hundredths));
+        // In two steps, as very large numbers would overflow.
+        let share = size / WHOLE * part + size % WHOLE * part / WHOLE;
+        share.max(i128::from(self.units).saturating_mul(scale))
+    }
+
+    /// `2%`, `0.5%`; `None` without a percentage.
+    pub(crate) fn percent_text(self) -> Option<String> {
+        let text = format!("{}.{:02}", self.hundredths / 100, self.hundredths % 100);
+        let text = text.trim_end_matches('0').trim_end_matches('.');
+        (self.hundredths > 0).then(|| format!("{text}%"))
+    }
+}
+
+/// How much the values of a signal may differ from the accepted ones. It can change during the recording. You set it with
+/// [`Recorder::tolerance`](crate::Recorder::tolerance) and
+/// [`Recorder::tolerance_percent`](crate::Recorder::tolerance_percent).
 ///
 /// ```
 /// use wavesnap::{Recorder, Tick, Timebase};
@@ -274,27 +344,34 @@ impl fmt::Display for KindError {
 /// let recording = rec.finish();
 ///
 /// let tolerance = &recording.decl(pressure.id()).tolerance;
-/// assert_eq!((tolerance.at(Tick(3)), tolerance.at(Tick(4))), (5, 20));
-/// assert_eq!(tolerance.changes(), [(Tick(0), 5), (Tick(4), 20)]);
+/// // In units of the last decimal place.
+/// assert_eq!((tolerance.at(Tick(3)).units, tolerance.at(Tick(4)).units), (5, 20));
+/// assert_eq!(tolerance.changes().len(), 2);
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Tolerance {
     /// Strictly increasing ticks, no value equal to the one before, which is 0 at the start.
-    changes: Vec<(Tick, i64)>,
+    changes: Vec<(Tick, Deviation)>,
 }
 
 impl Tolerance {
     /// The tolerance at `tick`.
     #[must_use]
-    pub fn at(&self, tick: Tick) -> i64 {
+    pub fn at(&self, tick: Tick) -> Deviation {
         let after = self.changes.partition_point(|(t, _)| *t <= tick);
-        after.checked_sub(1).map_or(0, |i| self.changes[i].1)
+        (after.checked_sub(1)).map_or_else(Deviation::default, |i| self.changes[i].1)
     }
 
     /// When it changes, and to what. This is empty if there is no tolerance.
     #[must_use]
-    pub fn changes(&self) -> &[(Tick, i64)] {
+    pub fn changes(&self) -> &[(Tick, Deviation)] {
         &self.changes
+    }
+
+    /// The changes without percentages.
+    #[cfg(test)]
+    pub(crate) fn in_units(&self) -> Vec<(Tick, i64)> {
+        self.changes.iter().map(|(t, d)| (*t, d.units)).collect()
     }
 
     /// Whether there is no tolerance, so that all values have to be the same.
@@ -303,11 +380,11 @@ impl Tolerance {
         self.changes.is_empty()
     }
 
-    /// Applies `units` from `tick` on, in place of what applied from there.
-    pub(crate) fn set_from(&mut self, tick: Tick, units: i64) {
+    /// Applies `deviation` from `tick` on, in place of what applied from there.
+    pub(crate) fn set_from(&mut self, tick: Tick, deviation: Deviation) {
         self.changes.retain(|(t, _)| *t < tick);
-        if self.at(tick) != units {
-            self.changes.push((tick, units));
+        if self.at(tick) != deviation {
+            self.changes.push((tick, deviation));
         }
     }
 
@@ -318,13 +395,13 @@ impl Tolerance {
 
     /// Divides all numbers, which must be multiples of `divisor`.
     pub(crate) fn divide(&mut self, divisor: i64) {
-        for (_, units) in &mut self.changes {
-            debug_assert_eq!(*units % divisor, 0);
-            *units /= divisor;
+        for (_, deviation) in &mut self.changes {
+            debug_assert_eq!(deviation.units % divisor, 0);
+            deviation.units /= divisor;
         }
     }
 
-    /// The parts of `spans` where it is 0.
+    /// The parts of `spans` where it is 0, apart from a percentage.
     pub(crate) fn exact_in(&self, spans: &[Range<Tick>]) -> Vec<Range<Tick>> {
         let mut out = Vec::new();
         for span in spans {
@@ -332,7 +409,7 @@ impl Tolerance {
                 (self.changes.iter().map(|(t, _)| *t)).filter(|t| span.start < *t && *t < span.end);
             let mut from = span.start;
             for to in inside.chain([span.end]) {
-                if self.at(from) == 0 {
+                if self.at(from).units == 0 {
                     out.push(from..to);
                 }
                 from = to;
@@ -389,8 +466,11 @@ impl SignalDecl {
     pub(crate) fn check_tolerance(&self) -> Result<(), String> {
         match self.kind.decimals() {
             _ if self.tolerance.is_zero() => Ok(()),
-            Some(_) if self.tolerance.changes.iter().any(|(_, units)| *units < 0) => {
+            Some(_) if self.tolerance.changes.iter().any(|(_, d)| d.units < 0) => {
                 Err("negative tolerance".to_owned())
+            }
+            Some(_) if (self.tolerance.changes.iter()).any(|(_, d)| d.hundredths > 10_000) => {
+                Err("a tolerance of more than 100 %".to_owned())
             }
             Some(_) => Ok(()),
             None => Err(format!(
@@ -466,12 +546,26 @@ mod tests {
         };
         assert_eq!(exact(&tolerance, 1, 9), [(1, 9)]);
         for (tick, units) in [(2, 5), (4, 0), (6, 1), (8, 0)] {
-            tolerance.set_from(Tick(tick), units);
+            tolerance.set_from(Tick(tick), Deviation::of_units(units));
         }
         assert_eq!(exact(&tolerance, 0, 10), [(0, 2), (4, 6), (8, 10)]);
         assert_eq!(exact(&tolerance, 4, 6), [(4, 6)], "changes at both ends");
         assert_eq!(exact(&tolerance, 4, 8), [(4, 6)]);
         assert_eq!(exact(&tolerance, 2, 4), []);
+    }
+
+    #[test]
+    fn whatever_is_more_counts() {
+        let d = |units, hundredths| Deviation { units, hundredths };
+        assert_eq!(d(5, 0).around(1_000_000), 5);
+        assert_eq!(d(0, 200).around(1000), 20);
+        assert_eq!(d(0, 200).around(-1049), 20, "rounded down");
+        assert_eq!((d(5, 200).around(100), d(5, 200).around(1000)), (5, 20));
+        assert_eq!(d(5, 200).around_scaled(10_000, 10), 200);
+        assert_eq!(d(0, 10_000).around(i128::MIN), i128::MAX);
+        let texts = [200, 250, 5, 10_000].map(|h| d(0, h).percent_text().unwrap());
+        assert_eq!(texts, ["2%", "2.5%", "0.05%", "100%"]);
+        assert_eq!(d(1, 0).percent_text(), None);
     }
 
     #[test]

@@ -15,7 +15,7 @@ use super::{Event, Recording};
 use crate::annotation::Edge;
 use crate::format::{Header, Snapshot};
 use crate::sequence::SequenceDiagram;
-use crate::signal::{Kind, SignalDecl, SignalId, SignalPath, Tolerance};
+use crate::signal::{Deviation, Kind, SignalDecl, SignalId, SignalPath, Tolerance};
 use crate::time::{Tick, Timebase};
 use crate::value::Value;
 use crate::view::{Interpolation, Plot, Radix, Scale, View};
@@ -73,7 +73,7 @@ fn timebase() -> impl Strategy<Value = Timebase> {
 }
 
 /// A declaration for signal `i`: every other one inside group `grp`.
-fn decl(i: usize, kind: Kind, unit: Option<&str>, tolerance: &[(u64, i64)]) -> SignalDecl {
+fn decl(i: usize, kind: Kind, unit: Option<&str>, tolerance: &[(u64, Deviation)]) -> SignalDecl {
     let path = if i.is_multiple_of(2) {
         format!("sig{i}")
     } else {
@@ -82,8 +82,8 @@ fn decl(i: usize, kind: Kind, unit: Option<&str>, tolerance: &[(u64, i64)]) -> S
     let mut decl = SignalDecl::new(SignalPath::new(&path).unwrap(), kind);
     decl.unit = unit.map(Into::into);
     if decl.kind.decimals().is_some() {
-        for &(tick, units) in tolerance {
-            decl.tolerance.set_from(Tick(tick), units);
+        for &(tick, deviation) in tolerance {
+            decl.tolerance.set_from(Tick(tick), deviation);
         }
     }
     decl
@@ -260,7 +260,9 @@ fn field_decls() -> Vec<SignalDecl> {
         decl("open.ramp.up", Kind::Real { prec: 2 }),
         decl("ack.position", int),
     ];
-    fields[0].tolerance.set_from(Tick(0), 5);
+    fields[0]
+        .tolerance
+        .set_from(Tick(0), Deviation::of_units(5));
     fields[2].unit = Some("ms".into());
     fields
 }
@@ -382,7 +384,7 @@ pub(crate) fn recording_with_one_event_changed() -> impl Strategy<Value = (Recor
 
 /// A recording with a view of it: any selection of signals, all options, some of which don't fit.
 pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
-    let looks = vec((any::<Index>(), 0..5u8, any::<Index>()), 0..6);
+    let looks = vec((any::<Index>(), 0..6u8, any::<Index>()), 0..6);
     let edges = vec(
         (
             prop::sample::select(vec!["start", "a b", "x", ""]),
@@ -417,6 +419,7 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
                         0 => plot.scale(signal, Scale::SymLog),
                         1 => plot.interpolation(signal, Interpolation::Linear),
                         2 => plot.reference(signal, path(other)),
+                        5 => plot.range(signal, -3.0, 200.0),
                         _ => {
                             radix =
                                 Some((signal, if option == 3 { Radix::Hex } else { Radix::Bin }));
@@ -461,8 +464,16 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
         })
 }
 
-/// Where a tolerance changes, counted from the first possible change of a value. None, one, or several.
-const TOLERANCES: &[&[(u64, i64)]] = &[&[], &[(0, 5)], &[(0, 1), (2, 0), (4, 5)], &[(3, 5)]];
+/// Where a tolerance changes, counted from the first possible change of a value, its units, and hundredths of a percent. None,
+/// one, or several.
+const TOLERANCES: &[&[(u64, i64, u16)]] = &[
+    &[],
+    &[(0, 5, 0)],
+    &[(0, 1, 0), (2, 0, 0), (4, 5, 0)],
+    &[(3, 5, 0)],
+    &[(0, 0, 250)],
+    &[(0, 1, 2000), (2, 0, 2000), (4, 5, 0)],
+];
 
 /// Arbitrary recordings with 0–4 signals of every kind, without events.
 fn plain_recording() -> impl Strategy<Value = Recording> {
@@ -498,9 +509,11 @@ fn plain_recording() -> impl Strategy<Value = Recording> {
                 .map(|(t, _)| t.0)
                 .max();
             let end = last.map_or(0, |t| t + 1) + extra;
-            let sections = |tolerance: &[(u64, i64)]| -> Vec<(u64, i64)> {
-                let from =
-                    |(tick, units): &(u64, i64)| (if *tick == 0 { 0 } else { base + tick }, *units);
+            let sections = |tolerance: &[(u64, i64, u16)]| -> Vec<(u64, Deviation)> {
+                let from = |&(tick, units, hundredths): &(u64, i64, u16)| {
+                    let deviation = Deviation { units, hundredths };
+                    (if tick == 0 { 0 } else { base + tick }, deviation)
+                };
                 let sections = tolerance.iter().map(from);
                 sections.filter(|(tick, _)| *tick < end).collect()
             };

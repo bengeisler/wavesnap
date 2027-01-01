@@ -39,7 +39,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use super::{LogEntry, Message, Recording, Trace};
-use crate::signal::{Kind, KindError, SignalDecl, SignalId, SignalPath, validate_label};
+use crate::signal::{Deviation, Kind, KindError, SignalDecl, SignalId, SignalPath, validate_label};
 use crate::time::{Tick, Timebase};
 use crate::value::{UNDEFINED, Value, ValueError};
 
@@ -298,10 +298,22 @@ impl RecordingBuilder {
         &mut self,
         id: SignalId,
         tick: Tick,
-        units: i64,
+        deviation: Deviation,
+    ) -> Result<(), BuildError> {
+        self.change_tolerance(id, tick, |current| *current = deviation)
+    }
+
+    /// The same for only a part of it.
+    pub(crate) fn change_tolerance(
+        &mut self,
+        id: SignalId,
+        tick: Tick,
+        change: impl FnOnce(&mut Deviation),
     ) -> Result<(), BuildError> {
         let decl = (self.signals.get_mut(id.index())).ok_or(BuildError::UnknownSignal(id))?;
-        decl.tolerance.set_from(tick, units);
+        let mut deviation = decl.tolerance.at(tick);
+        change(&mut deviation);
+        decl.tolerance.set_from(tick, deviation);
         Ok(())
     }
 
@@ -554,7 +566,7 @@ mod tests {
     fn only_numbers_have_a_tolerance() {
         let mut b = builder();
         let mut on = bool_decl("on");
-        on.tolerance.set_from(Tick(0), 1);
+        on.tolerance.set_from(Tick(0), Deviation::of_units(1));
         assert_eq!(
             b.declare(on).unwrap_err().to_string(),
             "signal `on`: only numbers have a tolerance, this one is bool"
@@ -566,12 +578,12 @@ mod tests {
                 bits: 16,
             },
         );
-        raw.tolerance.set_from(Tick(0), -1);
+        raw.tolerance.set_from(Tick(0), Deviation::of_units(-1));
         assert_eq!(
             b.declare(raw.clone()).unwrap_err().to_string(),
             "signal `raw`: negative tolerance"
         );
-        raw.tolerance.set_from(Tick(0), 1);
+        raw.tolerance.set_from(Tick(0), Deviation::of_units(1));
         assert!(b.declare(raw).is_ok());
     }
 

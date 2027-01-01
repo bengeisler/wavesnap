@@ -702,6 +702,43 @@ impl Recorder {
         }
     }
 
+    /// Applies a tolerance of `percent` like [`apply_tolerance`](Self::apply_tolerance).
+    fn apply_tolerance_percent(&mut self, id: SignalId, percent: f64) -> Result<(), String> {
+        let decl = self.builder.decl(id).map_err(|e| e.to_string())?;
+        let path = &decl.path;
+        if decl.kind.decimals().is_none() {
+            return Err(format!(
+                "signal `{path}` is a {}, only numbers have a tolerance",
+                decl.kind.keyword()
+            ));
+        }
+        if !(0.0..=100.0).contains(&percent) {
+            return Err(format!(
+                "signal `{path}`: a tolerance has 0 to 100 %, got {percent}"
+            ));
+        }
+        let hundredths = quantize(percent, 2).unwrap_or_default();
+        if !is_exact(percent, hundredths, 2) {
+            return Err(format!(
+                "signal `{path}`: a tolerance of {percent} % has more than 2 decimal places"
+            ));
+        }
+        let hundredths = u16::try_from(hundredths).map_err(|e| e.to_string())?;
+        let from = self.tolerance_from(id);
+        (self.builder)
+            .change_tolerance(id, from, |deviation| deviation.hundredths = hundredths)
+            .map_err(|e| e.to_string())
+    }
+
+    /// From when on a new tolerance applies. Before the first value, there is nothing to compare, and the file is shorter.
+    fn tolerance_from(&self, id: SignalId) -> Tick {
+        if self.builder.has_past(id) {
+            self.builder.cursor()
+        } else {
+            Tick(0)
+        }
+    }
+
     /// Applies `tolerance` from the current tick on, or from the start if there is no value yet.
     fn apply_tolerance(&mut self, id: SignalId, tolerance: f64) -> Result<(), String> {
         let decl = self.builder.decl(id).map_err(|e| e.to_string())?;
@@ -742,14 +779,9 @@ impl Recorder {
                 }
             });
         }
-        // Before the first value, there is nothing to compare, and the file is shorter.
-        let from = if self.builder.has_past(id) {
-            self.builder.cursor()
-        } else {
-            Tick(0)
-        };
-        self.builder
-            .set_tolerance(id, from, units)
+        let from = self.tolerance_from(id);
+        (self.builder)
+            .change_tolerance(id, from, |deviation| deviation.units = units)
             .map_err(|e| e.to_string())
     }
 
@@ -942,8 +974,10 @@ impl Recorder {
     ///
     /// // Like the values, it is stored in units of the last decimal place.
     /// let tolerance = &recording.decl(pressure.id()).tolerance;
-    /// assert_eq!((tolerance.at(Tick(3)), tolerance.at(Tick(4))), (5, 20));
+    /// assert_eq!((tolerance.at(Tick(3)).units, tolerance.at(Tick(4)).units), (5, 20));
     /// ```
+    ///
+    /// For large and small values, a [percentage](Self::tolerance_percent) can fit better.
     ///
     /// If you change a tolerance, the test doesn't fail, but the `.wave` file changes. So you see it in a pull request.
     ///
@@ -953,6 +987,32 @@ impl Recorder {
     #[track_caller]
     pub fn tolerance<T: Numeric>(&mut self, signal: Signal<T>, tolerance: impl Into<f64>) {
         ok(self.apply_tolerance(signal.id, tolerance.into()));
+    }
+
+    /// Allows a number to differ by a percentage of the expected value. So the tolerance is larger where the values are larger.
+    ///
+    /// Near zero, a percentage allows almost nothing. So give it a [fixed tolerance](Self::tolerance) as well: for each value, the
+    /// one that allows more counts. This speed may differ by 5 %, or by 20 rpm if that is more:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__tolerance_percent.svg"))]
+    ///
+    /// ```
+    /// use wavesnap::{Recorder, Timebase};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// let speed = rec.real("speed", 0);
+    /// rec.unit(speed, "rpm");
+    /// rec.tolerance(speed, 20.0);
+    /// rec.tolerance_percent(speed, 5.0);
+    /// ```
+    ///
+    /// Apart from that, it works like a fixed tolerance.
+    ///
+    /// # Panics
+    /// If `percent` isn't between 0 and 100, if it has more than 2 decimal places, or if `signal` is from another recorder.
+    #[track_caller]
+    pub fn tolerance_percent<T: Numeric>(&mut self, signal: Signal<T>, percent: impl Into<f64>) {
+        ok(self.apply_tolerance_percent(signal.id, percent.into()));
     }
 
     /// Compares where `signal` has the same value, instead of at the same tick.
@@ -1454,7 +1514,9 @@ impl Recorder {
                 .changes()
                 .iter()
                 .map(|(_, units)| *units);
-            let mut nanos: Vec<i64> = tolerances.filter(|units| *units != 0).collect();
+            let mut nanos: Vec<i64> = (tolerances.map(|deviation| deviation.units))
+                .filter(|units| *units != 0)
+                .collect();
             nanos.extend(self.builder.exact_reals(id));
             let (unit, prec, divisor) = if let Some(unit) = unit {
                 let (prec, divisor) = sample::duration_prec(&unit, nanos);
@@ -1769,7 +1831,7 @@ mod tests {
             w.trace(n).changes(),
             [(Tick(0), Value::Int(1)), (Tick(2), Value::Int(2))]
         );
-        assert_eq!(w.decl(n).tolerance.changes(), [(Tick(1), 1)]);
+        assert_eq!(w.decl(n).tolerance.in_units(), [(Tick(1), 1)]);
         assert_eq!(messages(&w), ["m t=4", "m t=5", "m t=6", "m t=7"]);
         let log: Vec<&str> = w.log().iter().map(|e| &*e.text).collect();
         assert_eq!(log, ["4", "5", "6", "7"]);
@@ -2006,7 +2068,7 @@ mod tests {
         r.tolerance(p, 0.05);
         let w = r.finish();
         assert_eq!(w.decl(p.id()).unit.as_deref(), Some("bar"));
-        assert_eq!(w.decl(p.id()).tolerance.changes(), [(Tick(0), 5)]);
+        assert_eq!(w.decl(p.id()).tolerance.in_units(), [(Tick(0), 5)]);
     }
 
     #[test]
@@ -2107,7 +2169,7 @@ mod tests {
             let mut r = Recorder::new(Timebase::ticks());
             let p = r.real("p", prec);
             r.apply_tolerance(p.id, tolerance)?;
-            Ok(r.finish().signals()[0].tolerance.at(Tick(0)))
+            Ok(r.finish().signals()[0].tolerance.at(Tick(0)).units)
         };
         let error = |text: &str| Err(text.to_owned());
         assert_eq!(tolerance(2, 0.05), Ok(5));
@@ -2129,6 +2191,48 @@ mod tests {
     }
 
     #[test]
+    fn a_percentage_of_the_expected_value() {
+        let record = |speeds: [f64; 3]| {
+            let mut r = Recorder::new(Timebase::ticks());
+            let speed = r.real("speed", 1);
+            r.tolerance(speed, 0.5);
+            r.tolerance_percent(speed, 2.0);
+            for (t, value) in (0..).zip(speeds) {
+                r.tick(t);
+                r.set(speed, value);
+            }
+            r.finish()
+        };
+        let expected = record([1.0, 100.0, -1000.0]);
+        let spans = |actual| {
+            let d = crate::diff(&expected, &record(actual));
+            let spans = d.signals.into_iter().map(|signal| match signal.change {
+                crate::diff::Change::Changed { spans, .. } => spans,
+                _ => unreachable!("it is in both"),
+            });
+            spans.flatten().collect::<Vec<_>>()
+        };
+        assert_eq!(spans([1.5, 102.0, -1020.0]), []);
+        assert_eq!(spans([0.5, 98.0, -980.0]), []);
+        assert_eq!(
+            spans([1.6, 102.1, -1020.1]),
+            [Tick(0)..Tick(3)],
+            "2 % of 102.1 would be enough"
+        );
+        let error = |percent: f64| {
+            let mut r = Recorder::new(Timebase::ticks());
+            let id = r.real("p", 1).id();
+            r.apply_tolerance_percent(id, percent).unwrap_err()
+        };
+        assert_eq!(
+            error(-1.0),
+            "signal `p`: a tolerance has 0 to 100 %, got -1"
+        );
+        assert!(error(f64::NAN).ends_with("got NaN"));
+        assert!(error(0.125).ends_with("0.125 % has more than 2 decimal places"));
+    }
+
+    #[test]
     fn a_tolerance_applies_until_the_next_one() {
         let mut r = Recorder::new(Timebase::ticks());
         r.tick(2);
@@ -2145,10 +2249,10 @@ mod tests {
         let w = r.finish();
         let tolerance = &w.decl(p.id()).tolerance;
         assert_eq!(
-            tolerance.changes(),
+            tolerance.in_units(),
             [(Tick(0), 5), (Tick(4), 30), (Tick(8), 0)]
         );
-        let at = |t| tolerance.at(Tick(t));
+        let at = |t| tolerance.at(Tick(t)).units;
         assert_eq!(
             (at(0), at(3), at(4), at(7), at(8), at(99)),
             (5, 5, 30, 30, 0, 0)

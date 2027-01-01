@@ -9,7 +9,7 @@ use std::ops::Range;
 use crate::align::{Pair, align, align_many};
 use crate::recording::over::{Reach, align as align_points};
 use crate::recording::{LogEntry, Message, Recording, Trace};
-use crate::signal::{Kind, SignalDecl, SignalId, SignalPath, Tolerance};
+use crate::signal::{Deviation, Kind, SignalDecl, SignalId, SignalPath, Tolerance};
 use crate::time::{Tick, Timebase};
 use crate::value::{UNDEFINED, Value};
 
@@ -334,7 +334,7 @@ fn messages(
 }
 
 /// How far the field `decl` of the message at position `index` may differ.
-pub(crate) fn field_tolerance(decl: &SignalDecl, index: usize) -> i64 {
+pub(crate) fn field_tolerance(decl: &SignalDecl, index: usize) -> Deviation {
     decl.tolerance.at(Tick(index as u64))
 }
 
@@ -610,7 +610,7 @@ fn spans(
 ) -> Vec<Range<Tick>> {
     let (old_changes, new_changes) = (expected.changes(), actual.changes());
     let (mut oi, mut ni, mut ti) = (0, 0, 0);
-    let mut allowed = 0;
+    let mut allowed = Deviation::default();
     let (mut old_value, mut new_value) = (&UNDEFINED, &UNDEFINED);
     let mut out: Vec<Range<Tick>> = Vec::new();
     let mut t = Tick(0);
@@ -623,8 +623,8 @@ fn spans(
             new_value = v;
             ni += 1;
         }
-        while let Some((_, units)) = tolerance.changes().get(ti).filter(|(tick, _)| *tick <= t) {
-            allowed = *units;
+        while let Some((_, now)) = tolerance.changes().get(ti).filter(|(tick, _)| *tick <= t) {
+            allowed = *now;
             ti += 1;
         }
         let changes = [old_changes.get(oi), new_changes.get(ni)];
@@ -655,7 +655,7 @@ pub(crate) fn is_within_reach(
     od: &SignalDecl,
     (tick, value): (Tick, &Value),
     nd: &SignalDecl,
-    tolerance: i64,
+    tolerance: Deviation,
 ) -> bool {
     let (Value::Real(x), Kind::Real { prec: pa }, Kind::Real { prec: pb }) =
         (value, &od.kind, &nd.kind)
@@ -671,9 +671,11 @@ pub(crate) fn is_within_reach(
     }
     let p = *pa.max(pb);
     let scale = |units: i128, from: u8| units * 10_i128.pow(u32::from(p - from));
-    let (x, tolerance) = (scale((*x).into(), *pb), scale(tolerance.into(), *pb));
+    let (x, one) = (scale((*x).into(), *pb), scale(1, *pb));
+    let around = |expected: i128| tolerance.around_scaled(expected, one);
     (reach.extent(id, tick)).is_some_and(|[low, high]| {
-        scale(low, *pa) - tolerance <= x && x <= scale(high, *pa) + tolerance
+        let (low, high) = (scale(low, *pa), scale(high, *pa));
+        low - around(low) <= x && x <= high + around(high)
     })
 }
 
@@ -683,12 +685,12 @@ pub(crate) fn same_value(
     od: &SignalDecl,
     actual: &Value,
     nd: &SignalDecl,
-    tolerance: i64,
+    tolerance: Deviation,
 ) -> bool {
     match (expected, actual) {
         (Value::Undefined, Value::Undefined) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
-        (Value::Int(a), Value::Int(b)) => a.abs_diff(*b) <= u128::from(tolerance.unsigned_abs()),
+        (Value::Int(a), Value::Int(b)) => a.abs_diff(*b) <= tolerance.around(*a).unsigned_abs(),
         (Value::Text(a), Value::Text(b)) => a == b,
         (Value::Enum(a), Value::Enum(b)) => label(od, *a) == label(nd, *b),
         (Value::Real(a), Value::Real(b)) => {
@@ -710,10 +712,11 @@ fn label(decl: &SignalDecl, index: u32) -> &str {
 
 /// `|a − b| ≤ tolerance`, exact: `a` at precision `pa`, `b` and `tolerance` at `pb`. Both are
 /// scaled to the finer precision in `i128` (`i64::MAX × 10⁹` fits).
-fn reals_close(a: i64, pa: u8, b: i64, pb: u8, tolerance: i64) -> bool {
+fn reals_close(a: i64, pa: u8, b: i64, pb: u8, tolerance: Deviation) -> bool {
     let p = pa.max(pb);
     let scale = |v: i64, from: u8| i128::from(v) * 10i128.pow(u32::from(p - from));
-    (scale(a, pa) - scale(b, pb)).abs() <= scale(tolerance, pb)
+    let (a, b) = (scale(a, pa), scale(b, pb));
+    (a - b).abs() <= tolerance.around_scaled(a, scale(1, pb))
 }
 
 #[cfg(test)]
@@ -727,11 +730,12 @@ pub(crate) mod tests {
 
     #[test]
     fn reals_across_precisions() {
-        assert!(reals_close(150, 2, 15, 1, 0)); // 1.50 = 1.5
-        assert!(!reals_close(151, 2, 15, 1, 0));
-        assert!(reals_close(151, 2, 15, 1, 1)); // tolerance 0.1 at prec 1
-        assert!(reals_close(i64::MIN, 0, i64::MIN, 0, 0));
-        assert!(!reals_close(i64::MAX, 0, i64::MIN, 9, i64::MAX));
+        let d = Deviation::of_units;
+        assert!(reals_close(150, 2, 15, 1, d(0))); // 1.50 = 1.5
+        assert!(!reals_close(151, 2, 15, 1, d(0)));
+        assert!(reals_close(151, 2, 15, 1, d(1))); // tolerance 0.1 at prec 1
+        assert!(reals_close(i64::MIN, 0, i64::MIN, 0, d(0)));
+        assert!(!reals_close(i64::MAX, 0, i64::MIN, 9, d(i64::MAX)));
     }
 
     #[test]

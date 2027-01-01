@@ -111,6 +111,29 @@ fn tolerance() {
     draw("tolerance", &run(1.5), &run(1.8), &View::default());
 }
 
+/// A speed that may differ by 5 %, or by 20 rpm if that is more.
+#[test]
+fn tolerance_percent() {
+    let run = |to: f64| {
+        let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(100)));
+        let speed = rec.real("speed", 0);
+        rec.unit(speed, "rpm");
+        rec.tolerance(speed, 20.0);
+        rec.tolerance_percent(speed, 5.0);
+        for t in 0..60_u32 {
+            rec.tick(t.into());
+            rec.set(speed, to * f64::from(t.saturating_sub(5).min(40)) / 40.0);
+        }
+        rec.finish()
+    };
+    draw(
+        "tolerance_percent",
+        &run(1500.0),
+        &run(1620.0),
+        &View::default(),
+    );
+}
+
 /// A command that has to be repeated.
 #[test]
 fn sequence() {

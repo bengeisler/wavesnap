@@ -24,7 +24,7 @@ use crate::recording::Recording;
 use crate::recording::over::Reach;
 use crate::representation::{Block, Output};
 use crate::review::mark;
-use crate::signal::{Kind, SignalDecl, SignalId};
+use crate::signal::{Deviation, Kind, SignalDecl, SignalId};
 use crate::time::Tick;
 use crate::value::Value;
 use crate::view::{Radix, View};
@@ -838,11 +838,22 @@ fn participants(sides: &[&Side]) -> Vec<Box<str>> {
     all
 }
 
-/// `(±0.05)`, after two values that aren't the same.
-fn tolerance_text(decl: &SignalDecl, radix: Radix, tolerance: i64) -> String {
+/// `(±0.05)`, after two values that aren't the same: how far the `expected` one allows the other one to be.
+fn tolerance_text(
+    decl: &SignalDecl,
+    radix: Radix,
+    deviation: Deviation,
+    expected: &Value,
+) -> String {
+    let expected = match expected {
+        Value::Int(i) => *i,
+        Value::Real(units) => i128::from(*units),
+        _ => 0,
+    };
+    let units = deviation.around(expected);
     let tolerance = match decl.kind {
-        Kind::Real { .. } => Value::Real(tolerance),
-        _ => Value::Int(tolerance.into()),
+        Kind::Real { .. } => Value::Real(i64::try_from(units).unwrap_or(i64::MAX)),
+        _ => Value::Int(units),
     };
     format!("(±{})", value_text(decl, radix, &tolerance))
 }
@@ -886,7 +897,7 @@ fn arrow(
     };
     for &(decl, value) in &message.fields {
         let values = match find(&before.fields, decl).map(|i| before.fields[i]) {
-            Some((od, ov)) if same_value(ov, od, value, decl, 0) => {
+            Some((od, ov)) if same_value(ov, od, value, decl, Deviation::default()) => {
                 vec![(decl, value, Tone::Value)]
             }
             Some((od, ov)) => {
@@ -894,7 +905,7 @@ fn arrow(
                 if !decl.tolerance.is_zero() && same_type(od, decl) {
                     let tolerance = field_tolerance(decl, message.index);
                     let is_allowed = same_value(ov, od, value, decl, tolerance);
-                    let text = tolerance_text(decl, side.view.radix_of_field(decl), tolerance);
+                    let text = tolerance_text(decl, side.view.radix_of_field(decl), tolerance, ov);
                     let tone = if is_allowed {
                         Tone::Allowed
                     } else {
@@ -1690,8 +1701,12 @@ impl<'a> Compare<'a> {
         let text = || match b.w.over() {
             Some(id) => {
                 let decl = b.w.decl(id);
+                let deviation = decl.tolerance.at(Tick(0));
+                if let Some(percent) = deviation.percent_text() {
+                    return format!("(±{percent})");
+                }
                 let radix = b.view.radix_of(decl.path.as_str());
-                tolerance_text(decl, radix, decl.tolerance.at(Tick(0)))
+                tolerance_text(decl, radix, deviation, &Value::Undefined)
             }
             None => format!("(±{})", b.length(b.w.time_tolerance())),
         };
@@ -1733,10 +1748,10 @@ impl<'a> Compare<'a> {
             let (od, nd) = (self.old.decl(*old_id), self.new.decl(*new_id));
             let a = self.old.value_at(*old_id, *from);
             let b = self.new.value_at(*new_id, *to);
-            differs |= !same_value(a, od, b, nd, 0);
+            differs |= !same_value(a, od, b, nd, Deviation::default());
             if !nd.tolerance.is_zero() && same_type(od, nd) {
                 let radix = view.radix_of(nd.path.as_str());
-                tolerance = Some(tolerance_text(nd, radix, nd.tolerance.at(*to)));
+                tolerance = Some(tolerance_text(nd, radix, nd.tolerance.at(*to), a));
             }
         }
         if let (Some(x), Some(y)) = (x, y)

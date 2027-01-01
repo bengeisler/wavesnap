@@ -23,7 +23,7 @@ use super::line::{
 };
 use super::{FORMAT_VERSION, Header, Snapshot};
 use crate::recording::builder::{BuildError, RecordingBuilder, SetOutcome};
-use crate::signal::{Kind, SignalDecl, SignalId, SignalPath};
+use crate::signal::{Deviation, Kind, SignalDecl, SignalId, SignalPath};
 use crate::time::{Tick, TimeUnit, Timebase};
 use crate::value::{Value, parse_fixed};
 
@@ -286,6 +286,18 @@ fn tolerances(
     Ok(())
 }
 
+/// Hundredths of `2`, `0.5` or `100`. Other ways to write them aren't canonical.
+fn parse_percent(text: &str) -> Option<u16> {
+    let decimals = text
+        .split_once('.')
+        .map_or(0, |(_, decimals)| decimals.len());
+    let prec = u8::try_from(decimals).ok().filter(|prec| *prec <= 2)?;
+    let hundredths = parse_fixed(text, prec)?.checked_mul(10_i64.pow(u32::from(2 - prec)))?;
+    u16::try_from(hundredths)
+        .ok()
+        .filter(|h| (1..=10_000).contains(h))
+}
+
 /// Applies a `tolerance` line.
 fn tolerance(
     parsed: &ToleranceLine,
@@ -308,26 +320,43 @@ fn tolerance(
     };
     let only = parsed.sections.len() == 1;
     let mut after = None;
-    for (from, span, value) in &parsed.sections {
+    for (from, span, tokens) in &parsed.sections {
         if after.is_some_and(|after| *from <= after || *from >= end.0) {
             let message = "a tolerance must change after the one before and before the end";
             return Err(invalid(span, message.into()));
         }
         after = Some(*from);
-        // Without any, there is no line.
-        let units = parse_fixed(&value.text, decimals)
-            .filter(|units| *units > 0 || (*units == 0 && !only))
-            .ok_or_else(|| {
+        let mut deviation = Deviation::default();
+        for value in tokens {
+            // Without any, there is no line.
+            let may_be_zero = !only && tokens.len() == 1;
+            let is_valid = match value.text.strip_suffix('%') {
+                Some(percent) => {
+                    let hundredths = parse_percent(percent);
+                    deviation.hundredths = hundredths.unwrap_or_default();
+                    hundredths.is_some()
+                }
+                None => match parse_fixed(&value.text, decimals) {
+                    Some(units) if units > 0 || (units == 0 && may_be_zero) => {
+                        deviation.units = units;
+                        true
+                    }
+                    _ => false,
+                },
+            };
+            if !is_valid {
                 let expected = match decimals {
                     0 => "a positive whole number".to_owned(),
                     n => format!("a positive number with {n} decimal places"),
                 };
-                invalid(
-                    &value.span,
-                    format!("invalid tolerance `{}`, expected {expected}", value.text),
-                )
-            })?;
-        (builder.set_tolerance(id, Tick(*from), units)).map_err(|_| unknown())?;
+                let message = format!(
+                    "invalid tolerance `{}`, expected {expected} or a percentage",
+                    value.text
+                );
+                return Err(invalid(&value.span, message));
+            }
+        }
+        (builder.set_tolerance(id, Tick(*from), deviation)).map_err(|_| unknown())?;
     }
     Ok(())
 }

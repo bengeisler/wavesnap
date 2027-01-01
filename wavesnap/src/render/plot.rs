@@ -29,7 +29,7 @@ use crate::recording::{Event, Recording};
 use crate::representation::{Curves, Laid, Output, lay_out};
 use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::{Tick, Timebase};
-use crate::value::{Value, format_fixed};
+use crate::value::{Value, format_fixed, quantize};
 use crate::view::{Interpolation, Look, Plot, Radix, Scale, View};
 
 /// Widest y label; renderers cut longer enum and text labels. Longer decimal numbers switch to
@@ -219,21 +219,22 @@ fn allowed(
         return None;
     }
     let value = old_side.value_at(tick)?;
-    let tolerance = Number {
-        units: i128::from(new.tolerance.at(tick)),
+    let one = Number {
+        units: 1,
         prec: new.kind.decimals()?,
     };
     let number = Number::of(old, value)?;
     let of = |units| Number { units, ..number };
     let extent = reach.and_then(|reach| reach.extent(old_side.id, tick));
     let [low, high] = extent.map_or([number, number], |extent| extent.map(of));
-    let (low, tolerance, prec) = low.aligned(tolerance)?;
+    let (low, one, prec) = low.aligned(one)?;
     let high = high.aligned(Number { units: 0, prec })?.0;
-    let mut low = low.saturating_sub(tolerance);
+    let around = |expected| new.tolerance.at(tick).around_scaled(expected, one);
+    let mut low = low.saturating_sub(around(low));
     if matches!(new.kind, Kind::Int { signed: false, .. }) {
         low = low.max(0);
     }
-    let high = high.saturating_add(tolerance);
+    let high = high.saturating_add(around(high));
     Some([low, high].map(|units| Number { units, prec }))
 }
 
@@ -1259,7 +1260,26 @@ impl YAxis {
             return axis;
         };
         let [mut low, mut high] = [low, high].map(|(x, side, value)| (x, side, value.clone()));
-        if rounded && let Some(ends) = round_ends(last, low.0, high.0) {
+        let wanted = last
+            .look
+            .range
+            .map(|ends| ends.map(|end| value_near(last, end)));
+        if let Some([Some(wanted_low), Some(wanted_high)]) = wanted {
+            // One that is exceeded becomes round again.
+            let is_low = wanted_low.0.compare(low.0) != Ordering::Greater;
+            let is_high = wanted_high.0.compare(high.0) != Ordering::Less;
+            let own = |(x, value): (Number, Value)| (x, last, value);
+            if is_low {
+                low = own(wanted_low);
+            }
+            if is_high {
+                high = own(wanted_high);
+            }
+            if rounded && let Some([below, above]) = round_ends(last, low.0, high.0) {
+                low = if is_low { low } else { own(below) };
+                high = if is_high { high } else { own(above) };
+            }
+        } else if rounded && let Some(ends) = round_ends(last, low.0, high.0) {
             [low, high] = ends.map(|(x, value)| (x, last, value));
         }
         if scale == Scale::Linear {
@@ -1588,6 +1608,16 @@ fn round_values(side: Side, low: Number, high: Number, near_ends: bool) -> Vec<V
         .filter(|x| x.abs_diff(low) >= least && x.abs_diff(high) >= least)
         .filter_map(|x| value_of(side, x, finest))
         .collect()
+}
+
+/// The value of a signal that is next to `x`.
+fn value_near(side: Side, x: f64) -> Option<(Number, Value)> {
+    let units = quantize(x, side.decl().kind.decimals()?).ok()?;
+    let value = match side.decl().kind {
+        Kind::Real { .. } => Value::Real(units),
+        _ => Value::Int(units.into()),
+    };
+    Some((Number::of(side.decl(), &value)?, value))
 }
 
 /// The next round values around `low` and `high`; for a symlog axis, powers of ten. `None` if there are none,
@@ -2099,6 +2129,31 @@ mod tests {
         rec.set(sb, b);
         rec.set(late, true);
         rec.finish()
+    }
+
+    /// A fixed range applies exactly, and goes on to the next round value where something is beyond it.
+    #[test]
+    fn a_range_is_the_least_that_is_shown() {
+        let labels = |values: [f64; 2], for_image: bool| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let p = rec.real("p", 1);
+            for (t, value) in (0..).zip(values) {
+                rec.tick(t);
+                rec.set(p, value);
+            }
+            let w = rec.finish();
+            let view = View::of(Plot::all().range("p", 0.0, 16.5));
+            let picture = Picture::of_recording(&w, &view);
+            let axis = &picture.tracks[0].axes(for_image)[0];
+            let at = |x: f64| axis.ticks.iter().find(|(at, _)| (at - x).abs() < 1e-9);
+            [axis.low, axis.high].map(|position| at(position).unwrap().1.clone())
+        };
+        for for_image in [true, false] {
+            assert_eq!(labels([4.0, 5.0], for_image), ["0.0", "16.5"]);
+        }
+        assert_eq!(labels([4.0, 17.0], true), ["0.0", "20.0"]);
+        assert_eq!(labels([4.0, 17.0], false), ["0.0", "17.0"]);
+        assert_eq!(labels([-3.0, 5.0], true), ["-5.0", "16.5"]);
     }
 
     #[test]

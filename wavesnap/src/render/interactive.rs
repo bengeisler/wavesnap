@@ -351,6 +351,7 @@ fn axis(axis: &YAxis, side: Side) -> String {
         .with("levels", (side.category() != Category::Number).to_string())
         .with("states", side.category().has_states().to_string())
         .with("ticks", list(ticks))
+        .with("isFixed", side.look.range.is_some().to_string())
         .with("notes", list(axis.legend.iter().map(|line| string(line))));
     if let Some(digits) = plain_digits(side) {
         out = out

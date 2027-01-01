@@ -271,6 +271,8 @@ impl Lines {
             }
             Block::Note { name, text } => self.line(&["note", name, text]),
             Block::Curve(curve) => {
+                let range = curve.look.range.map(|ends| ends.map(|end| end.to_string()));
+                let [low, high] = range.unwrap_or_default();
                 let mut fields = vec![
                     "curve",
                     &curve.signal,
@@ -283,6 +285,8 @@ impl Lines {
                         Some(Interpolation::Step) => "step",
                         Some(Interpolation::Linear) => "linear",
                     },
+                    &low,
+                    &high,
                 ];
                 fields.extend(curve.references.iter().map(|g| &**g));
                 self.line(&fields);
@@ -434,10 +438,22 @@ fn block(fields: &[&str]) -> Option<Block> {
             name: name.into(),
             text: text.into(),
         },
-        ["curve", signal, scale, interpolation, ref references @ ..] => Block::Curve(CurveBlock {
+        [
+            "curve",
+            signal,
+            scale,
+            interpolation,
+            low,
+            high,
+            ref references @ ..,
+        ] => Block::Curve(CurveBlock {
             signal: signal.into(),
             look: Look {
                 radix: Radix::default(),
+                range: match (low, high) {
+                    ("", "") => None,
+                    (low, high) => Some([low.parse().ok()?, high.parse().ok()?]),
+                },
                 scale: match scale {
                     "linear" => Scale::Linear,
                     "symlog" => Scale::SymLog,

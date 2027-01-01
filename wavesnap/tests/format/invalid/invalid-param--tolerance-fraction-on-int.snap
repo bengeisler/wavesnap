@@ -1,7 +1,7 @@
 ---
 source: wavesnap/tests/format.rs
 ---
-error: invalid tolerance `0.5`, expected a positive whole number
+error: invalid tolerance `0.5`, expected a positive whole number or a percentage
   --> invalid-param--tolerance-fraction-on-int.wave:11:22
    |
 11 | tolerance signal raw 0.5

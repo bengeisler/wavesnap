@@ -586,6 +586,9 @@ class Plot {
   /** What of a number axis is shown: only what occurs in this part, if its labels can be made here. */
   rangeOf(track, axis) {
     if (track.levels || track.axes[axis].digits === undefined) return null;
+    // Of a part, one wants to see details.
+    const isWhole = this.from === 0 && this.to === this.recording.full;
+    if (track.axes[axis].isFixed && isWhole) return [track.axes[axis].low, track.axes[axis].high];
     const sides = track.sides().filter((side) => side.axis === axis);
     let [low, high] = extent(sides, this.from, this.to);
     for (const { band } of track.signals()) {

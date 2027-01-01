@@ -316,10 +316,12 @@ impl View {
 }
 
 /// The options for one signal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) struct Look {
     pub(crate) radix: Radix,
     pub(crate) scale: Scale,
+    /// The lowest and highest value of the y-axis, unless there are others beyond them.
+    pub(crate) range: Option<[f64; 2]>,
     /// `None`: as the recording says, see [`SignalDecl::steady`].
     pub(crate) interpolation: Option<Interpolation>,
 }
@@ -372,11 +374,12 @@ impl Look {
 /// ```
 ///
 /// The test panics if the plot names a signal that isn't recorded, or has an option that doesn't fit its signal.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Plot {
     /// Signals and groups, in order; `None`: all signals.
     signals: Option<Vec<Box<str>>>,
     scale: BTreeMap<Box<str>, Scale>,
+    range: BTreeMap<Box<str>, [f64; 2]>,
     interpolation: BTreeMap<Box<str>, Interpolation>,
     /// Each reference with a signal in whose plot it is drawn.
     references: BTreeSet<(Box<str>, Box<str>)>,
@@ -426,6 +429,44 @@ impl Plot {
     #[must_use]
     pub fn scale(mut self, signal: &str, scale: Scale) -> Self {
         self.scale.insert(signal.into(), scale);
+        self
+    }
+
+    /// Lets the y-axis of a number go from `low` to `high`. Otherwise, it goes from about the smallest to the largest value,
+    /// so that you see as much as possible. With the same range, you can compare two plots with each other:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__range.svg"))]
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use wavesnap::{Plot, Recorder, Timebase, View, assert_snapshot};
+    ///
+    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_secs(1)));
+    /// let (left, right) = (rec.real("motor_left.current", 1), rec.real("motor_right.current", 1));
+    /// for signal in [left, right] {
+    ///     rec.unit(signal, "A");
+    /// }
+    /// for t in 0..40_u32 {
+    ///     let load = (f64::from(t) / 4.0).sin();
+    ///     rec.tick(t.into());
+    ///     rec.set(left, 5.0 + 4.0 * load);
+    ///     rec.set(right, 5.0 + 0.4 * load);
+    /// }
+    ///
+    /// let plot = Plot::all()
+    ///     .range("motor_left.current", 0.0, 10.0)
+    ///     .range("motor_right.current", 0.0, 10.0);
+    /// assert_snapshot("range", &rec.finish(), &View::of(plot));
+    /// ```
+    ///
+    /// Nothing is cut off: if a value is beyond the range, the axis goes further.
+    ///
+    /// # Panics
+    /// If `low` isn't smaller than `high`.
+    #[must_use]
+    #[track_caller]
+    pub fn range(mut self, signal: &str, low: f64, high: f64) -> Self {
+        self.range.insert(signal.into(), valid_range(low, high));
         self
     }
 
@@ -606,6 +647,9 @@ impl Representation for Plot {
             if let Some(scale) = self.scale.get(path.as_str()) {
                 curve = curve.scale(*scale);
             }
+            if let Some([low, high]) = self.range.get(path.as_str()) {
+                curve = curve.range(*low, *high);
+            }
             if let Some(interpolation) = self.interpolation.get(path.as_str()) {
                 curve = curve.interpolation(*interpolation);
             }
@@ -641,6 +685,9 @@ impl Representation for Plot {
         for path in self.scale.keys() {
             number(recording, "scale", path)?;
         }
+        for path in self.range.keys() {
+            number(recording, "range", path)?;
+        }
         for path in self.interpolation.keys() {
             number(recording, "interpolation", path)?;
         }
@@ -650,6 +697,16 @@ impl Representation for Plot {
         }
         Ok(())
     }
+}
+
+#[track_caller]
+pub(crate) fn valid_range(low: f64, high: f64) -> [f64; 2] {
+    let is_valid = low < high && low.is_finite() && high.is_finite();
+    assert!(
+        is_valid,
+        "wavesnap: a range goes from a smaller to a larger number, got {low} to {high}"
+    );
+    [low, high]
 }
 
 /// Checks that each name is a signal or a group.
