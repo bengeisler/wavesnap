@@ -11,22 +11,34 @@ use crate::signal::{Kind, SignalId};
 use crate::time::Tick;
 use crate::value::{Value, value_from_text};
 
-/// A change of a signal, for [`Plot::marker`](crate::Plot::marker) and
-/// [`Plot::ruler`](crate::Plot::ruler). It occurs at every change that matches, except changes from
-/// undefined.
+/// A moment at which a signal changes in a certain way. [`Plot::marker`](crate::Plot::marker) and
+/// [`Plot::ruler`](crate::Plot::ruler) use it to find the places in a recording.
+///
+#[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__edge.svg"))]
 ///
 /// ```
-/// use wavesnap::Edge;
+/// use wavesnap::{Edge, Plot, Recorder, Timebase, View, assert_snapshot};
 ///
-/// let on = Edge::rise("pump.on");
-/// let off = Edge::fall("pump.on");
-/// let any = Edge::change("pump.level");
-/// let running = Edge::becomes("pump.state", "Running");
-/// let full = Edge::becomes("pump.level", 100);
-/// let too_high = Edge::above("pump.level", 90);
-/// assert_eq!(running.to_string(), "pump.state=Running");
-/// assert_eq!(on.to_string(), "pump.on:rise");
+/// let mut rec = Recorder::new(Timebase::ticks());
+/// let (on, level) = (rec.bool("on"), rec.int::<u8>("level"));
+/// let mode = rec.enumeration("mode", ["Manual", "Automatic"]);
+/// for t in 0..40 {
+///     rec.tick(t);
+///     rec.set(on, (5..30).contains(&t));
+///     rec.set(level, if t < 30 { 2 * t as u8 } else { 120 - 2 * t as u8 });
+///     rec.set(mode, if t < 15 { "Manual" } else { "Automatic" });
+/// }
+///
+/// let plot = Plot::all()
+///     .marker("rise", Edge::rise("on"))
+///     .marker("fall", Edge::fall("on"))
+///     .marker("above 45", Edge::above("level", 45))
+///     .marker("below 45", Edge::below("level", 45))
+///     .marker("becomes", Edge::becomes("mode", "Automatic"));
+/// assert_snapshot("edge", &rec.finish(), &View::of(plot));
 /// ```
+///
+/// If this happens several times, each time counts. The first value of a signal isn't a change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edge {
     path: String,
@@ -46,56 +58,59 @@ enum Condition {
 }
 
 impl Edge {
-    /// A bool signal turning on.
+    /// A bool turns on.
     #[must_use]
     pub fn rise(path: &str) -> Self {
         Self::new(path, Condition::Rise)
     }
 
-    /// A bool signal turning off.
+    /// A bool turns off.
     #[must_use]
     pub fn fall(path: &str) -> Self {
         Self::new(path, Condition::Fall)
     }
 
-    /// Any change of a signal.
+    /// A signal changes, no matter how.
     #[must_use]
     pub fn change(path: &str) -> Self {
         Self::new(path, Condition::Change)
     }
 
-    /// A signal changing to `value`: a bool, a number, an enum label or a text. A real can't have
-    /// more decimals than the signal; a [`Duration`](std::time::Duration) sampled without unit is
-    /// given in the unit it is recorded in (see the snapshot file).
+    /// A signal changes to exactly this value: a bool, a number, the name of a state, or a text.
     ///
     /// ```
     /// use wavesnap::{Edge, Plot};
     ///
     /// let plot = Plot::all()
-    ///     .marker("started", Edge::becomes("on", true))
+    ///     .marker("started", Edge::becomes("state", "Running"))
     ///     .marker("half full", Edge::becomes("level", 0.5));
     /// ```
+    ///
+    /// The value can't have more decimal places than the signal. If you sample a [`Duration`](std::time::Duration) without a
+    /// unit, wavesnap chooses one. Look it up in the `.wave` file, and give the value in that unit.
     #[must_use]
     pub fn becomes(path: &str, value: impl fmt::Display) -> Self {
         Self::new(path, Condition::Becomes(value.to_string()))
     }
 
-    /// An int or real signal becoming greater than `limit`, which can't have more decimals than the signal.
+    /// A number becomes greater than `limit`.
     ///
-    /// For a noisy signal, a ruler can end at another limit than where it starts. In between, it doesn't
-    /// matter how often the signal goes above the first one:
+    /// A noisy signal can cross a limit many times. In this case, let the ruler end at a lower limit than where it starts. It
+    /// then begins once at 83 and goes on until the value is below 79:
     ///
     /// ```
     /// use wavesnap::{Edge, Plot};
     ///
     /// let plot = Plot::all().ruler("too hot", Edge::above("temp", 83.0), Edge::below("temp", 79.0));
     /// ```
+    ///
+    /// `limit` can't have more decimal places than the signal.
     #[must_use]
     pub fn above(path: &str, limit: impl fmt::Display) -> Self {
         Self::new(path, Condition::Above(limit.to_string()))
     }
 
-    /// An int or real signal becoming less than `limit`, see [`above`](Self::above).
+    /// A number becomes less than `limit`, see [`above`](Self::above).
     #[must_use]
     pub fn below(path: &str, limit: impl fmt::Display) -> Self {
         Self::new(path, Condition::Below(limit.to_string()))

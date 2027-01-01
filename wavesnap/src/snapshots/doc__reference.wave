@@ -1,0 +1,121 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 1s
+---
+signal setpoint real prec=0 unit=rpm
+signal speed real prec=0 unit=rpm
+
+@0
+  setpoint=0
+  speed=0
+@5
+  setpoint=1500
+  speed=300
+@6
+  speed=540
+@7
+  speed=732
+@8
+  speed=886
+@9
+  speed=1008
+@10
+  speed=1107
+@11
+  speed=1185
+@12
+  speed=1248
+@13
+  speed=1299
+@14
+  speed=1339
+@15
+  speed=1371
+@16
+  speed=1397
+@17
+  speed=1418
+@18
+  speed=1434
+@19
+  speed=1447
+@20
+  speed=1458
+@21
+  speed=1466
+@22
+  speed=1473
+@23
+  speed=1478
+@24
+  speed=1483
+@25
+  speed=1486
+@26
+  speed=1489
+@27
+  speed=1491
+@28
+  speed=1493
+@29
+  speed=1494
+@30
+  speed=1495
+@31
+  speed=1496
+@32
+  speed=1497
+@33
+  speed=1498
+@35
+  setpoint=900
+  speed=1379
+@36
+  speed=1283
+@37
+  speed=1206
+@38
+  speed=1145
+@39
+  speed=1096
+@40
+  speed=1057
+@41
+  speed=1025
+@42
+  speed=1000
+@43
+  speed=980
+@44
+  speed=964
+@45
+  speed=951
+@46
+  speed=941
+@47
+  speed=933
+@48
+  speed=926
+@49
+  speed=921
+@50
+  speed=917
+@51
+  speed=913
+@52
+  speed=911
+@53
+  speed=909
+@54
+  speed=907
+@55
+  speed=906
+@56
+  speed=904
+@58
+  speed=903
+@59
+  speed=902
+end @60

@@ -12,57 +12,52 @@ use crate::signal::{Kind, SignalId};
 use crate::time::Tick;
 use crate::view::{Interpolation, Look, Radix, Scale, one_line};
 
-/// A way to show a recording, such as [`Plot`](crate::Plot) and [`Table`](crate::Table), or one of
-/// your own.
+/// How a recording is shown. [`Plot`](crate::Plot), [`Table`](crate::Table) and [`Sequence`](crate::Sequence) are
+/// representations, and you can write your own if none of them fits.
 ///
-/// It answers two questions: where does a new [`Section`] start, and what does it show? It only names
-/// what to show. wavesnap reads the values and writes them, marks what changed, and names what isn't
-/// shown. So a representation can be confusing, but it can't show a wrong value, and it can't hide
-/// that a signal differs.
+/// You answer two questions: where does a new row start, and what does it show? This table has a row for each step, and shows
+/// the level as a bar:
+///
+#[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__representation.md"))]
 ///
 /// ```
-/// use wavesnap::{Cut, Recorder, Recording, Representation, Row, Section, Timebase, View};
-/// use wavesnap::render::{TermOptions, terminal};
+/// use wavesnap::{
+///     Cut, Recorder, Recording, Representation, Row, Section, Timebase, View, assert_snapshot,
+/// };
 ///
-/// /// One row per step, with the levels as bars.
 /// #[derive(Debug)]
-/// struct Tank;
+/// struct Steps;
 ///
-/// impl Representation for Tank {
+/// impl Representation for Steps {
 ///     fn sections(&self, recording: &Recording) -> Vec<Cut> {
 ///         recording.cuts_at_changes(["step"])
 ///     }
 ///
 ///     fn draw(&self, _: &Section, row: &mut Row) {
-///         row.start();
 ///         row.value("step");
-///         row.bar("level", 0.0, 10.0);
+///         row.duration();
+///         row.bar("level", 0.0, 100.0);
 ///     }
 /// }
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// let step = rec.enumeration("step", ["Idle", "Fill", "Drain"]);
 /// let level = rec.int::<u8>("level");
-/// for (t, (s, l)) in [("Idle", 0), ("Fill", 3), ("Fill", 7), ("Drain", 7)].into_iter().enumerate() {
-///     rec.tick(t as u64);
-///     rec.set(step, s);
-///     rec.set(level, l);
+/// for t in 0..30 {
+///     rec.tick(t);
+///     rec.set(step, if t < 5 { "Idle" } else if t < 20 { "Fill" } else { "Drain" });
+///     rec.set(level, if t < 5 { 0 } else if t < 20 { 5 * (t as u8 - 4) } else { 75 - 3 * (t as u8 - 19) });
 /// }
-/// let text = terminal(&rec.finish(), &View::of(Tank), &TermOptions::default());
-/// assert_eq!(text.lines().collect::<Vec<_>>(), [
-///     "@ [tick]  step   level",
-///     "0         Idle   ░░░░░░░░░░ 0",
-///     "1         Fill   ███████░░░ … 7",
-///     "3         Drain  ███████░░░ 7",
-///     "4         ■",
-///     "shown in part: level",
-/// ]);
+/// assert_snapshot("representation", &rec.finish(), &View::of(Steps));
 /// ```
 ///
-/// The accepted recording is drawn with today's representation as well. It may lack signals that the
-/// test records by now, so don't rely on them when looking at the data.
+/// You only name the signals. wavesnap reads and writes their values, marks the differences, and says what isn't shown. So
+/// your representation can't show a wrong value, and it can't hide a difference.
 ///
-/// This interface may still change before 1.0.
+/// When a test fails, wavesnap also draws the accepted recording with your representation. It may be older and lack some of
+/// the signals, so don't rely on them if you look at the data yourself.
+///
+/// This trait may still change before version 1.0.
 pub trait Representation: fmt::Debug + Send + Sync {
     /// Whether it is text or a drawing. Always the same for a representation, as it decides the type of
     /// the file next to the snapshot.

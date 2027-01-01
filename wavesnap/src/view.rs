@@ -12,7 +12,7 @@ use crate::representation::{
 use crate::review::Replay;
 use crate::signal::{Kind, SignalDecl};
 
-/// How integers are shown. Set with [`View::radix`].
+/// How whole numbers are written, see [`View::radix`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum Radix {
@@ -25,7 +25,7 @@ pub enum Radix {
     Bin,
 }
 
-/// The y-axis of an int or real plot. Set with [`Plot::scale`].
+/// How the values of a number are spread over the y-axis, see [`Plot::scale`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum Scale {
@@ -37,7 +37,7 @@ pub enum Scale {
     SymLog,
 }
 
-/// How the plot of an int or real signal connects its values. Set with [`Plot::interpolation`].
+/// How the values of a number are connected, see [`Plot::interpolation`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum Interpolation {
@@ -49,39 +49,32 @@ pub enum Interpolation {
     Linear,
 }
 
-/// How a recording is shown to a reviewer: a [`Representation`], such as [`Plot`], with a title and a
-/// legend.
+/// How a recording is shown: as curves, as a table or as a sequence diagram, and with which title.
 ///
-/// A view belongs to the picture, not to the data. It is never compared, so **a changed view can't
-/// make a test fail**. What it leaves out is named below the picture, and a signal that differs
-/// is always shown.
+/// You pass a view to [`assert_snapshot`](crate::assert_snapshot). It only changes the picture and is never compared, so
+/// **you can change a view without making a test fail**. It can't hide anything either: what it leaves out is listed below
+/// the picture, and if such a signal changes, it is drawn anyway.
 ///
-/// `View::default()` plots all signals.
+/// `View::default()` draws all signals as curves. This view picks one of three signals and explains it:
+///
+#[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__view.svg"))]
 ///
 /// ```
-/// use wavesnap::render::{TermOptions, terminal};
-/// use wavesnap::{Plot, Recorder, Timebase, View};
+/// use wavesnap::{Plot, Recorder, Timebase, View, assert_snapshot};
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
-/// let (on, count) = (rec.bool("on"), rec.int::<u8>("count"));
-/// for t in 0..6 {
+/// let (button, lamp, count) = (rec.bool("button"), rec.bool("lamp"), rec.int::<u8>("count"));
+/// for t in 0..20 {
 ///     rec.tick(t);
-///     rec.set(on, t >= 3);
-///     rec.set(count, t as u8);
+///     rec.set(button, t == 5 || t == 15);
+///     rec.set(lamp, (5..15).contains(&t));
+///     rec.set(count, (t / 4) as u8);
 /// }
-/// let view = View::of(Plot::of(["on"]))
-///     .title("The lamp turns on after three ticks")
-///     .legend("on", "the lamp at the door");
-/// let text = terminal(&rec.finish(), &view, &TermOptions::default().width(40));
-/// assert_eq!(text.lines().collect::<Vec<_>>(), [
-///     "The lamp turns on after three ticks",
-///     "on   1 ┤            ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒",
-///     "     0 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃",
-///     "       └┬───┬───┬───┬───┬───┬───",
-///     "tick    0   1   2   3   4   5",
-///     "not shown: count",
-///     "on: the lamp at the door",
-/// ]);
+///
+/// let view = View::of(Plot::of(["button", "lamp"]))
+///     .title("Each press of the button switches the lamp")
+///     .legend("lamp", "the one above the door");
+/// assert_snapshot("view", &rec.finish(), &view);
 /// ```
 #[derive(Debug, Clone)]
 pub struct View {
@@ -102,7 +95,8 @@ impl Default for View {
 }
 
 impl View {
-    /// A view without title and legend.
+    /// Shows a recording as `representation` says: a [`Plot`], a [`Table`](crate::Table), a
+    /// [`Sequence`](crate::Sequence), or one of your own.
     #[must_use]
     pub fn of(representation: impl Representation + 'static) -> Self {
         Self {
@@ -115,10 +109,11 @@ impl View {
         }
     }
 
-    /// What the recording shows, in one line above the picture.
+    /// Writes a title above the picture. Say what the reader should see, such as "The heater keeps the water between 60
+    /// and 65 °C".
     ///
     /// # Panics
-    /// If `text` contains a line break or other control character.
+    /// If `text` contains a line break or another control character.
     #[must_use]
     #[track_caller]
     pub fn title(mut self, text: &str) -> Self {
@@ -126,11 +121,13 @@ impl View {
         self
     }
 
-    /// Explains `term`, e.g. a signal or one of its values, below the picture. Can be used several
-    /// times. wavesnap doesn't check what it says.
+    /// Explains `term` in a line below the picture, such as a signal or one of its values. You can use it several times.
+    /// wavesnap doesn't check whether the explanation is true.
+    ///
+    /// If you want to explain what happens at a certain time, use a [marker](Plot::marker).
     ///
     /// # Panics
-    /// If `term` or `text` contains a line break or other control character.
+    /// If `term` or `text` contains a line break or another control character.
     #[must_use]
     #[track_caller]
     pub fn legend(mut self, term: &str, text: &str) -> Self {
@@ -139,34 +136,33 @@ impl View {
         self
     }
 
-    /// Shows `short` instead of `name` in the picture, and explains it above: of a signal, a participant,
-    /// a message, or a field of messages (`position`, or only that of one message: `open.position`). For
-    /// long names that come up often.
+    /// Writes `short` instead of a long name, and explains it above the picture:
     ///
-    /// The explanation is made by wavesnap, with the full name and the unit. The snapshot file always has
-    /// the full names, and so has the list of differences.
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__abbreviate.md"))]
     ///
     /// ```
-    /// use wavesnap::render::{TermOptions, terminal};
-    /// use wavesnap::{Recorder, Table, Timebase, View};
+    /// use wavesnap::{Recorder, Table, Timebase, View, assert_snapshot};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let speed = rec.int::<u16>("conveyor.infeed.actual_speed");
     /// rec.unit(speed, "rpm");
-    /// rec.set(speed, 1450);
+    /// for (t, value) in [0, 700, 1450].into_iter().enumerate() {
+    ///     rec.tick(t as u64);
+    ///     rec.set(speed, value);
+    /// }
+    ///
     /// let view = View::of(Table::of(["conveyor.infeed.actual_speed"]))
     ///     .abbreviate("conveyor.infeed.actual_speed", "n_act");
-    /// let text = terminal(&rec.finish(), &view, &TermOptions::default());
-    /// assert_eq!(text.lines().collect::<Vec<_>>(), [
-    ///     "n_act  conveyor.infeed.actual_speed [rpm]",
-    ///     "@ [tick]  for [tick]  n_act",
-    ///     "0         1           1450",
-    ///     "1         ■",
-    /// ]);
+    /// assert_snapshot("abbreviate", &rec.finish(), &view);
     /// ```
     ///
-    /// Two names with the same abbreviation, or one that is also the name of something else, panic when
-    /// the view is used in a test. So does a name that doesn't exist.
+    /// This works for the names of signals, participants, messages, and fields of messages. For a field, give its name
+    /// (`position`), or also the message (`open.position`) if it is only meant for that one.
+    ///
+    /// The snapshot file and the list of differences always have the full names.
+    ///
+    /// The test panics if the name doesn't exist, if two names have the same abbreviation, or if the abbreviation is already
+    /// the name of something else.
     ///
     /// # Panics
     /// If `short` is empty or contains whitespace or control characters.
@@ -183,13 +179,26 @@ impl View {
         self
     }
 
-    /// Shows an int signal or a field of messages in this radix. A field is given like in
-    /// [`abbreviate`](Self::abbreviate).
+    /// Writes a whole number in hexadecimal or binary, for example a status word. It works for signals and for fields of
+    /// messages, which are named as in [`abbreviate`](Self::abbreviate).
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__radix.md"))]
     ///
     /// ```
-    /// use wavesnap::{Radix, View};
+    /// use wavesnap::{Radix, Recorder, Table, Timebase, View, assert_snapshot};
     ///
-    /// let view = View::default().radix("plc.status_word", Radix::Hex);
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// let (status, inputs) = (rec.int::<u16>("status"), rec.int::<u8>("inputs"));
+    /// for (t, (s, i)) in [(0x0250, 0b0000), (0x0231, 0b0100), (0x0237, 0b0101)].into_iter().enumerate() {
+    ///     rec.tick(t as u64);
+    ///     rec.set(status, s);
+    ///     rec.set(inputs, i);
+    /// }
+    ///
+    /// let view = View::of(Table::of(["status", "inputs"]))
+    ///     .radix("status", Radix::Hex)
+    ///     .radix("inputs", Radix::Bin);
+    /// assert_snapshot("radix", &rec.finish(), &view);
     /// ```
     #[must_use]
     pub fn radix(mut self, signal: &str, radix: Radix) -> Self {
@@ -298,21 +307,42 @@ pub(crate) struct Look {
     pub(crate) interpolation: Interpolation,
 }
 
-/// Signals as curves over time, for courses and the timing between signals. An enum or a text is a strip with a box
-/// for each state instead, as names have no order.
+/// Draws signals as curves over time.
+///
+/// Numbers and bools are lines. Enums and texts are boxes with their names. This plot shows most of what you can add:
+///
+#[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__plot.svg"))]
 ///
 /// ```
-/// use wavesnap::{Edge, Plot, Scale};
+/// use std::time::Duration;
+/// use wavesnap::{Edge, Plot, Recorder, Timebase, View, assert_snapshot};
 ///
-/// let plot = Plot::of(["tank.level", "pump"])          // a signal, and all signals of a group
-///     .scale("tank.level", Scale::SymLog)
-///     .reference("tank.limit", "tank.level")
-///     .marker("start", Edge::rise("pump.on"))
-///     .ruler("run-up", Edge::rise("pump.on"), Edge::becomes("pump.state", "Run"));
+/// let mut rec = Recorder::new(Timebase::cycles(Duration::from_secs(1)));
+/// let state = rec.enumeration("tank.state", ["Filling", "Full", "Draining"]);
+/// let level = rec.real("tank.level", 1);
+/// let setpoint = rec.real("tank.setpoint", 1);
+/// let pump = rec.bool("pump");
+/// for name in [level, setpoint] {
+///     rec.unit(name, "%");
+/// }
+/// rec.set(setpoint, 80.0);
+/// let mut now = 20.0;
+/// for t in 0..60 {
+///     rec.tick(t);
+///     now += if t < 30 { 2.0 } else if t < 45 { 0.0 } else { -3.0 };
+///     rec.set(level, now);
+///     rec.set(pump, t < 30);
+///     rec.set(state, if t < 30 { "Filling" } else if t < 45 { "Full" } else { "Draining" });
+/// }
+///
+/// let plot = Plot::of(["tank.state", "tank.level", "pump"])
+///     .reference("tank.setpoint", "tank.level")
+///     .ruler("full", Edge::becomes("tank.state", "Full"), Edge::becomes("tank.state", "Draining"))
+///     .marker("the pump stops at the setpoint", Edge::fall("pump"));
+/// assert_snapshot("plot", &rec.finish(), &View::of(plot));
 /// ```
 ///
-/// Naming a signal that isn't recorded, or an option that doesn't fit it, panics when the plot is
-/// used in a test.
+/// The test panics if the plot names a signal that isn't recorded, or has an option that doesn't fit its signal.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Plot {
     /// Signals and groups, in order; `None`: all signals.
@@ -325,13 +355,16 @@ pub struct Plot {
 }
 
 impl Plot {
-    /// All signals, in the order in which they were declared. The same as `Plot::default()`.
+    /// Draws all signals, in the order in which the test declares them. This is the same as `Plot::default()`.
     #[must_use]
     pub fn all() -> Self {
         Self::default()
     }
 
-    /// These signals, in this order. The name of a group stands for all its signals.
+    /// Draws only these signals, in this order. The name of a group stands for all signals in it: `"tank"` for `tank.level`
+    /// and `tank.state`.
+    ///
+    /// The others are still recorded and compared. They are listed below the picture.
     #[must_use]
     pub fn of<S: AsRef<str>>(signals: impl IntoIterator<Item = S>) -> Self {
         Self {
@@ -340,35 +373,96 @@ impl Plot {
         }
     }
 
-    /// The y-axis of an int or real signal, e.g. [`Scale::SymLog`] for values spanning several
-    /// orders of magnitude.
+    /// Sets the y-axis of a number. With [`Scale::SymLog`], you can see small and very large values in the same plot, such as
+    /// the brightness from night to noon:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__scale.svg"))]
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use wavesnap::{Plot, Recorder, Scale, Timebase, View, assert_snapshot};
+    ///
+    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_secs(600)));
+    /// let (linear, log) = (rec.int::<u32>("linear"), rec.int::<u32>("logarithmic"));
+    /// for (t, lux) in [0, 1, 3, 10, 40, 200, 900, 4000, 12_000, 30_000, 60_000, 80_000].into_iter().enumerate() {
+    ///     rec.tick(t as u64);
+    ///     rec.set(linear, lux);
+    ///     rec.set(log, lux);
+    /// }
+    ///
+    /// let plot = Plot::all().scale("logarithmic", Scale::SymLog);
+    /// assert_snapshot("scale", &rec.finish(), &View::of(plot));
+    /// ```
     #[must_use]
     pub fn scale(mut self, signal: &str, scale: Scale) -> Self {
         self.scale.insert(signal.into(), scale);
         self
     }
 
-    /// How the values of an int or real signal are connected, e.g. [`Interpolation::Linear`] for
-    /// samples of a continuous signal.
+    /// Sets how the values of a number are connected. By default, a value stays the same until the next one, because that is
+    /// what a program does that calculates it once per cycle. For something that changes steadily, such as a temperature,
+    /// [`Interpolation::Linear`] draws a straight line from one cycle to the next:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__interpolation.svg"))]
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use wavesnap::{Interpolation, Plot, Recorder, Timebase, View, assert_snapshot};
+    ///
+    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_secs(10)));
+    /// let (step, linear) = (rec.real("step", 1), rec.real("linear", 1));
+    /// for (t, temperature) in [20.0, 21.5, 24.0, 25.5, 26.0, 24.5, 22.0].into_iter().enumerate() {
+    ///     rec.tick(t as u64);
+    ///     rec.set(step, temperature);
+    ///     rec.set(linear, temperature);
+    /// }
+    ///
+    /// let plot = Plot::all().interpolation("linear", Interpolation::Linear);
+    /// assert_snapshot("interpolation", &rec.finish(), &View::of(plot));
+    /// ```
     #[must_use]
     pub fn interpolation(mut self, signal: &str, interpolation: Interpolation) -> Self {
         self.interpolation.insert(signal.into(), interpolation);
         self
     }
 
-    /// Draws the signal `reference` as a thin line in the plot of `target`, with its name at the end, instead of in a
-    /// plot of its own. So you can compare a measured value with its setpoint or a limit. Both are ints or reals.
+    /// Draws the signal `reference` as a thin line in the plot of `target`, so that you can compare the two. Use it for a
+    /// setpoint or a limit. Both signals have to be numbers.
     ///
-    /// A reference is compared like any other signal. If it differs, the plot shows the accepted and the new one.
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__reference.svg"))]
     ///
-    /// It can be drawn in several plots, such as the same limit for all zones of an oven:
+    /// ```
+    /// use std::time::Duration;
+    /// use wavesnap::{Plot, Recorder, Timebase, View, assert_snapshot};
+    ///
+    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_secs(1)));
+    /// let (speed, setpoint) = (rec.real("speed", 0), rec.real("setpoint", 0));
+    /// for signal in [speed, setpoint] {
+    ///     rec.unit(signal, "rpm");
+    /// }
+    /// let mut now = 0.0;
+    /// for t in 0..60 {
+    ///     let wanted = if t < 5 { 0.0 } else if t < 35 { 1500.0 } else { 900.0 };
+    ///     now += (wanted - now) / 5.0;
+    ///     rec.tick(t);
+    ///     rec.set(speed, now);
+    ///     rec.set(setpoint, wanted);
+    /// }
+    ///
+    /// let plot = Plot::of(["speed"]).reference("setpoint", "speed");
+    /// assert_snapshot("reference", &rec.finish(), &View::of(plot));
+    /// ```
+    ///
+    /// A reference is compared like any other signal. If the setpoint changes, the plot shows the accepted and the new one.
+    ///
+    /// You can draw the same reference in several plots:
     ///
     /// ```
     /// use wavesnap::Plot;
     ///
-    /// let plot = Plot::of(["zone_1", "zone_2"])
-    ///     .reference("limit", "zone_1")
-    ///     .reference("limit", "zone_2");
+    /// let plot = Plot::of(["motor_1.speed", "motor_2.speed"])
+    ///     .reference("max_speed", "motor_1.speed")
+    ///     .reference("max_speed", "motor_2.speed");
     /// ```
     #[must_use]
     pub fn reference(mut self, reference: &str, target: &str) -> Self {
@@ -376,11 +470,32 @@ impl Plot {
         self
     }
 
-    /// Marks every occurrence of `at`, below the plot of its signal. The label can be a whole sentence: like the
-    /// rest of the view, it isn't compared.
+    /// Marks each time that `at` happens, and says what it means. The marker is tied to the event, so it moves with it when
+    /// the recording changes.
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__marker.svg"))]
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use wavesnap::{Edge, Plot, Recorder, Timebase, View, assert_snapshot};
+    ///
+    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(100)));
+    /// let (door, motor) = (rec.bool("door_closed"), rec.bool("motor"));
+    /// for t in 0..30 {
+    ///     rec.tick(t);
+    ///     rec.set(door, t < 18);
+    ///     rec.set(motor, (4..18).contains(&t));
+    /// }
+    ///
+    /// let plot = Plot::all().marker("somebody opens the door", Edge::fall("door_closed"));
+    /// assert_snapshot("marker", &rec.finish(), &View::of(plot));
+    /// ```
+    ///
+    /// A short label is on the left, like the name of a signal. A longer one is below the mark. You can reword it at any time,
+    /// because labels aren't compared.
     ///
     /// # Panics
-    /// If `label` contains a line break or other control character.
+    /// If `label` contains a line break or another control character.
     #[must_use]
     #[track_caller]
     pub fn marker(mut self, label: &str, at: Edge) -> Self {
@@ -391,52 +506,41 @@ impl Plot {
         self
     }
 
-    /// Measures from each occurrence of `from` to the next occurrence of `to`, unless `from` occurs
-    /// again first. The length is in time if the period of a tick is known. It is taken from the recording, so it
-    /// is as reliable as the curves.
+    /// Measures the time from `from` to the next `to`, each time that it happens:
     ///
-    /// Each bracket has its time in it, or below it if it is too short. If both are edges of one signal, the ruler
-    /// stands below its plot and explains what the signal does meanwhile. A ruler between two signals stands above all
-    /// plots.
-    ///
-    /// The label is on the left, like the name of a signal. It can also be a whole sentence, which is below the brackets.
-    /// Like the rest of the view, it isn't compared.
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__ruler.svg"))]
     ///
     /// ```
-    /// use wavesnap::render::{TermOptions, terminal};
-    /// use wavesnap::{Edge, Plot, Recorder, Timebase, View};
+    /// use std::time::Duration;
+    /// use wavesnap::{Edge, Plot, Recorder, Timebase, View, assert_snapshot};
     ///
-    /// let mut rec = Recorder::new(Timebase::ticks());
-    /// let temp = rec.int::<u8>("temp");
-    /// for t in 0..40 {
+    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(100)));
+    /// let (button, motor, temperature) =
+    ///     (rec.bool("button"), rec.bool("motor"), rec.int::<u8>("temperature"));
+    /// for t in 0..80 {
     ///     rec.tick(t);
-    ///     rec.set(temp, if t < 20 { 50 + 2 * t as u8 } else { 130 - 2 * t as u8 });
+    ///     rec.set(button, (5..8).contains(&t));
+    ///     rec.set(motor, (9..50).contains(&t));
+    ///     rec.set(temperature, if t < 50 { 40 + t as u8 } else { 140 - t as u8 });
     /// }
     ///
     /// let plot = Plot::all()
-    ///     .ruler("too hot", Edge::above("temp", 70), Edge::below("temp", 70))
-    ///     .ruler("below 60 again", Edge::below("temp", 60), Edge::above("temp", 60));
-    /// let text = terminal(&rec.finish(), &View::of(plot), &TermOptions::default().width(64));
-    /// assert_eq!(text.lines().collect::<Vec<_>>(), [
-    ///     "temp           90 ┤                ⣀⡤⠖⠒⠋⠓⠒⠦⣄⡀",
-    ///     "               80 ┤          ⣀●⡤⠖⠋⠉⠁        ⠉⠉⠓⠦⣄⣀●",
-    ///     "               60 ┤     ⣀●⠤⠖⠋⠁┊                   ⠉⠓⠦⠤⣄⡀",
-    ///     "               50 ┤⣀⡤⠖⠒⠋⠁┊    ┊                   ┊    ●⠓⠒⠦",
-    ///     "too hot                  ┊    ├──── 20 ticks ─────┤    ┊",
-    ///     "below 60 again     ←─────┤                             ├──→",
-    ///     "                      │                at least 4 ticks │",
-    ///     "                      │ at least 6 ticks",
-    ///     "                  └┬────┬────┬────┬────┬────┬────┬────┬────",
-    ///     "tick               0    5    10   15   20   25   30   35",
-    /// ]);
+    ///     .ruler("response", Edge::rise("button"), Edge::rise("motor"))
+    ///     .ruler("too hot", Edge::above("temperature", 75), Edge::below("temperature", 75));
+    /// assert_snapshot("ruler", &rec.finish(), &View::of(plot));
     /// ```
     ///
-    /// What is so when the recording begins or ends is open there: `at least 6 ticks`. That is only known for
-    /// edges of one signal at the beginning, and also for two signals at the end, where the second one is
-    /// missing.
+    /// The time comes from the recording, so it is always right. If the recording doesn't say how long a tick is, the ruler
+    /// counts ticks. A ruler between two signals is above all plots, and one for a single signal is below its plot.
+    ///
+    /// If the recording ends before `to` happens, the ruler is open at the end and says `at least 400 ms`. In the same way, it
+    /// is open at the beginning if something was already going on when the recording started. If `from` happens again before
+    /// `to`, the ruler starts there.
+    ///
+    /// As with a [marker](Self::marker), the label can be a whole sentence, and it isn't compared.
     ///
     /// # Panics
-    /// If `label` contains a line break or other control character.
+    /// If `label` contains a line break or another control character.
     #[must_use]
     #[track_caller]
     pub fn ruler(mut self, label: &str, from: Edge, to: Edge) -> Self {

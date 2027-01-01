@@ -8,54 +8,51 @@ use crate::representation::{Output, Representation, Row, Section};
 use crate::time::Tick;
 use crate::view::one_line;
 
-/// A sequence diagram, for communication and handshakes: an arrow per message between its sender and
-/// receiver, from top to bottom.
+/// Draws messages as a sequence diagram: who sends what to whom, and when. Use it for protocols, handshakes and
+/// everything else where two or more sides talk to each other. You record the messages with
+/// [`Recorder::message`](crate::Recorder::message).
 ///
-/// The arrows have equal distances, whatever the time between them. Next to them stands when a message
-/// was sent (`@`), and how long after the one before (`Δ`). In a picture of differences, only the latter is compared:
-/// if one message is late, so are all that follow. The lines of the participants end where the recording does.
-///
-/// Fields stand above the arrow, in as many lines as they need. In the terminal, they are on the arrow if there
-/// is room, and dotted lines mean that much time passes. [Log](crate::Recorder::log) entries stand between the
-/// messages, across all participants.
-///
-/// # Very many messages
-///
-/// If there are more than 100 and some of them are cyclic, such as the telegrams of a fieldbus, the diagram is an
-/// overview over time instead:
-///
-/// - For each cyclic message, a curve shows how long ago the last one was (`Δ`). It has a peak where one is
-///   missing. A message is cyclic if three of four come after about the same time.
-/// - The fields that change are curves as well. Messages without a cycle are marks.
-/// - Below are sequence diagrams (`A`, `B`, …) of what is unusual, with those who are concerned: the first gap
-///   and the longest one, where a gap is more than one and a half times the usual cycle. In a picture of
-///   differences, they are where something differs, and always at the first difference.
-///
-/// See the example of a [watchdog](crate::examples::watchdog).
+#[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__sequence.svg"))]
 ///
 /// ```
-/// use wavesnap::render::{TermOptions, terminal};
-/// use wavesnap::{Recorder, Sequence, Timebase, View};
+/// use std::time::Duration;
+/// use wavesnap::{Recorder, Sequence, Timebase, View, assert_snapshot};
 ///
-/// let mut rec = Recorder::new(Timebase::cycles(std::time::Duration::from_millis(10)));
+/// let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
 /// rec.tick(30);
 /// rec.message_with("plc", "valve", "open", &80_u8, |s, position| {
 ///     s.field("position", *position).unit("%");
 /// });
+/// rec.tick(32);
+/// rec.message("valve", "plc", "moving");
 /// rec.tick(90);
 /// rec.message("valve", "plc", "opened");
+/// rec.tick(100);
 ///
 /// let view = View::of(Sequence::of(["plc", "valve"]));
-/// let text = terminal(&rec.finish(), &view, &TermOptions::default().width(50));
-/// assert_eq!(text.lines().collect::<Vec<_>>(), [
-///     "@ [ms]  Δ [ms]   plc                      valve",
-///     "300     300       │── open  position 80 % ─►│",
-///     "900     600       │◄─────── opened ─────────│",
-///     "910     10        ┴                         ┴",
-/// ]);
+/// assert_snapshot("sequence", &rec.finish(), &view);
 /// ```
 ///
-/// Naming a participant that has no messages panics when the diagram is used in a test.
+/// `@` is when a message was sent, and `Δ` is how long that was after the one before. The arrows always have the same
+/// distance, even if much time passes between them. [Log entries](crate::Recorder::log) stand between the messages.
+///
+/// If one message is late, all messages after it are late too. So that you only see the cause, wavesnap compares `Δ` and not
+/// `@` when it marks the differences.
+///
+/// # Very many messages
+///
+/// A fieldbus sends the same telegrams again and again, and an arrow for each of them would fill many pages. If there are
+/// more than 100 messages and some of them are cyclic, wavesnap draws an overview instead:
+///
+/// - For each cyclic message, a curve shows how long ago the last one was. If one is missing, the curve has a peak.
+///   A message counts as cyclic if three out of four come after about the same time.
+/// - Fields that change are curves as well. Messages that aren't cyclic are marks.
+/// - Below, there are normal sequence diagrams of the interesting places: the first and the longest gap, or the places
+///   where the recordings differ. A gap is more than one and a half times as long as usual.
+///
+/// The [watchdog](crate::examples::watchdog) is an example of this.
+///
+/// The test panics if you name a participant that never sends or receives a message.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Sequence {
     /// In order; `None`: all.
@@ -80,14 +77,14 @@ struct Explanation {
 }
 
 impl Sequence {
-    /// All participants, in the order of their first message.
+    /// Shows all participants, in the order in which they first appear.
     #[must_use]
     pub fn all() -> Self {
         Self::default()
     }
 
-    /// The messages between these participants, from left to right. How many others there are is said
-    /// below.
+    /// Shows only the messages between these participants, and puts them in this order from left to right. Below the diagram
+    /// stands how many other messages there are.
     #[must_use]
     pub fn of<S: AsRef<str>>(participants: impl IntoIterator<Item = S>) -> Self {
         Self {
@@ -101,34 +98,31 @@ impl Sequence {
         }
     }
 
-    /// Explains a value, below each message whose `field` has it. A field is named after its message:
-    /// `al_status.code`. The text belongs to the view, so changing it doesn't fail a test.
+    /// Writes what a value means below each message that has it, for example an error code. The field is named after its
+    /// message, such as `refused.reason`.
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__explain.svg"))]
     ///
     /// ```
-    /// use wavesnap::render::{TermOptions, terminal};
-    /// use wavesnap::{Recorder, Sequence, Timebase, View};
+    /// use wavesnap::{Recorder, Sequence, Timebase, View, assert_snapshot};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// rec.message("plc", "drive", "start");
+    /// rec.tick(2);
     /// rec.message_with("drive", "plc", "refused", &7_u8, |s, reason| {
     ///     s.field("reason", *reason);
     /// });
     ///
     /// let sequence = Sequence::all().explain("refused.reason", 7, "The guard door is open");
-    /// let text = terminal(&rec.finish(), &View::of(sequence), &TermOptions::default());
-    /// assert_eq!(text.lines().collect::<Vec<_>>(), [
-    ///     "@ [tick]  Δ [tick]   plc                           drive",
-    ///     "0         0           │─────────── start ───────────►│",
-    ///     "0         0           │◄──── refused  reason 7 ──────│",
-    ///     "                      │   ↳ The guard door is open   │",
-    ///     "1         1           ┴                              ┴",
-    /// ]);
+    /// assert_snapshot("explain", &rec.finish(), &View::of(sequence));
     /// ```
     ///
-    /// If no message has the field, the test panics; if none has the value, there is no text.
+    /// The text isn't compared, so you can reword it at any time.
+    ///
+    /// The test panics if no message has such a field. If no message has this value, nothing happens.
     ///
     /// # Panics
-    /// If `text` contains a line break or other control character.
+    /// If `text` contains a line break or another control character.
     #[must_use]
     #[track_caller]
     pub fn explain(mut self, field: &str, value: impl fmt::Display, text: &str) -> Self {
@@ -140,37 +134,34 @@ impl Sequence {
         self
     }
 
-    /// Measures from each message with the name `from` to the next one with the name `to`, unless `from` is sent
-    /// again first. A bracket next to them has the time between them, however many others there are in between, such
-    /// as that of a response. It is taken from the recording, like all times.
+    /// Measures the time from each message `from` to the next message `to`, such as from a request to its answer. Other messages
+    /// can be in between.
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__response.svg"))]
     ///
     /// ```
-    /// use wavesnap::render::{TermOptions, terminal};
-    /// use wavesnap::{Recorder, Sequence, Timebase, View};
+    /// use std::time::Duration;
+    /// use wavesnap::{Recorder, Sequence, Timebase, View, assert_snapshot};
     ///
-    /// let mut rec = Recorder::new(Timebase::cycles(std::time::Duration::from_millis(10)));
+    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
     /// rec.message("plc", "safety", "request");
     /// rec.tick(2);
     /// rec.message("plc", "drive", "set_speed");
     /// rec.tick(13);
     /// rec.message("safety", "plc", "granted");
     ///
-    /// let sequence = Sequence::all().ruler("enable", "request", "granted");
-    /// let text = terminal(&rec.finish(), &View::of(sequence), &TermOptions::default().width(80));
-    /// assert_eq!(text.lines().collect::<Vec<_>>(), [
-    ///     "@ [ms]  Δ [ms]   plc         safety       drive",
-    ///     "0       0         │── request ─►│           │    ┄┐",
-    ///     "20      20        │─────── set_speed ──────►│     │ enable  130 ms",
-    ///     "130     110       │◄─ granted ──│           │    ┄┘",
-    ///     "140     10        ┴             ┴           ┴",
-    /// ]);
+    /// let sequence = Sequence::all().ruler("response", "request", "granted");
+    /// assert_snapshot("response", &rec.finish(), &View::of(sequence));
     /// ```
     ///
-    /// If the recording ends before `to` is sent, the bracket is open and has the time until then: `at least 20 ms`. In
-    /// an overview of [very many messages](Self#very-many-messages), a ruler is only in a diagram that has both.
+    /// If the recording ends before `to` is sent, the bracket stays open and says `at least 20 ms`. If `from` is sent again
+    /// before `to`, the time starts there.
+    ///
+    /// In an overview of [very many messages](Self#very-many-messages), you only see the ruler if both messages are in one of the
+    /// diagrams.
     ///
     /// # Panics
-    /// If `label` contains a line break or other control character.
+    /// If `label` contains a line break or another control character.
     #[must_use]
     #[track_caller]
     pub fn ruler(mut self, label: &str, from: &str, to: &str) -> Self {
