@@ -95,9 +95,9 @@ use crate::view::View;
 /// | `plant__tank.agree.new` | the same for `cargo wavesnap` |
 ///
 /// # Panics
-/// - If the recordings don't agree.
+/// - If the recordings don't agree, or if the first one is empty.
 /// - If both have a tolerance of the same signal or of the time, but not the same one.
-/// - If the two names are the same, or if one is empty or contains control characters.
+/// - If the two names are the same, or if one is empty, longer than 40 characters, or contains control characters.
 /// - For the reasons listed at [`check_snapshot`](crate::check_snapshot).
 #[track_caller]
 pub fn assert_agree(
@@ -132,6 +132,9 @@ pub fn draw_pair(
     render::document_diff(pair.expected, &pair.actual, &pair.diff, &pair.view)
 }
 
+/// It is next to the plots, so it can't be a sentence.
+const MAX_NAME: usize = 40;
+
 /// Two recordings that should agree, ready to be compared.
 struct Pair<'a> {
     name: &'a str,
@@ -155,10 +158,21 @@ impl<'a> Pair<'a> {
         for side in names {
             let is_valid = !side.trim().is_empty() && !side.contains(char::is_control);
             assert!(is_valid, "wavesnap: a recording can't be called {side:?}");
+            assert!(
+                side.chars().count() <= MAX_NAME,
+                "wavesnap: the name {side:?} is too long, it can have {MAX_NAME} characters"
+            );
         }
         assert!(
             first != second,
             "wavesnap: both recordings of `{name}` are called `{first}`"
+        );
+        let is_empty = (expected.ids()).all(|id| expected.trace(id).changes().is_empty())
+            && expected.messages().is_empty()
+            && expected.log().is_empty();
+        assert!(
+            !is_empty,
+            "wavesnap: `{first}` of `{name}` is empty, so there is nothing to compare"
         );
         if let Err(e) = view.check(expected) {
             panic!("wavesnap: the view of `{name}` doesn't fit: {e}");
@@ -565,6 +579,28 @@ mod tests {
         assert!(report.contains("more: only in measured\n"), "{report}");
         assert!(report.contains("field m.y: only in measured\n"), "{report}");
         assert!(report.contains("measured 0 ticks  started\n"), "{report}");
+    }
+
+    /// For example, because the file with the measurement is empty.
+    #[test]
+    #[should_panic(expected = "`a` of `startup` is empty, so there is nothing to compare")]
+    fn nothing_to_compare() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.bool("on");
+        let w = rec.finish();
+        let _ = Pair::new("startup", ("a", &w), ("b", &w), &View::default());
+    }
+
+    #[test]
+    #[should_panic(expected = "is too long, it can have 40 characters")]
+    fn a_name_is_short() {
+        let w = tank(3, 0.0, None);
+        let _ = Pair::new(
+            "startup",
+            (&"a".repeat(41), &w),
+            ("b", &w),
+            &View::default(),
+        );
     }
 
     #[test]

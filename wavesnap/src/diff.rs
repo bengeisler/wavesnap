@@ -36,7 +36,8 @@ use crate::value::{UNDEFINED, Value};
 ///
 /// - Numbers that are within their tolerance. The tolerance of `actual` counts, because it comes from the test.
 /// - Values, messages and log entries that are within the [tolerance of the time](crate::Recorder::time_tolerance), or
-///   [along the axis](crate::Recorder::over). This also applies to the end.
+///   [along the axis](crate::Recorder::over). This also applies to the end. Each value needs a counterpart in the other
+///   recording, so that nothing is missing either.
 /// - The order of the signals, states that never occur, and the tolerances themselves.
 /// - Everything that belongs to the [`View`](crate::View).
 ///
@@ -83,6 +84,7 @@ pub fn diff(expected: &Recording, actual: &Recording) -> Diff {
     let (expected, actual) = align_points(expected, actual);
     let (expected, actual) = (&*expected, &*actual);
     let reach = Reach::new(expected, actual);
+    let back = Reach::back(expected, actual);
     let is_near = |a: Tick, b: Tick| a == b || reach.as_ref().is_some_and(|r| r.is_near(a, b));
     let old_ids = ids_by_path(expected);
     let new_ids = ids_by_path(actual);
@@ -115,9 +117,13 @@ pub fn diff(expected: &Recording, actual: &Recording) -> Diff {
                 let (kind, unit) = declaration(od, nd);
                 let traces = (expected.trace(old_id), actual.trace(new_id));
                 // The tolerance of the position itself has decided already which points belong together.
-                let reach = reach.as_ref().filter(|_| actual.over() != Some(new_id));
-                let reach = reach.map(|reach| (reach, old_id));
-                let spans = spans(traces.0, od, traces.1, nd, &nd.tolerance, reach, limit);
+                let both = reach.as_ref().zip(back.as_ref());
+                let near = both.filter(|_| actual.over() != Some(new_id));
+                let near = near.map(|(reach, back)| Near {
+                    expected: (reach, old_id),
+                    actual: (back, new_id),
+                });
+                let spans = spans(traces.0, od, traces.1, nd, &nd.tolerance, near, limit);
                 if kind.is_some() || unit.is_some() || !spans.is_empty() {
                     signals.push(SignalDiff {
                         path: nd.path.clone(),
@@ -605,7 +611,7 @@ fn spans(
     actual: &Trace,
     nd: &SignalDecl,
     tolerance: &Tolerance,
-    reach: Option<(&Reach, SignalId)>,
+    near: Option<Near>,
     limit: Tick,
 ) -> Vec<Range<Tick>> {
     let (old_changes, new_changes) = (expected.changes(), actual.changes());
@@ -613,6 +619,7 @@ fn spans(
     let mut allowed = Deviation::default();
     let (mut old_value, mut new_value) = (&UNDEFINED, &UNDEFINED);
     let mut out: Vec<Range<Tick>> = Vec::new();
+    let mut stretch = Stretch::default();
     let mut t = Tick(0);
     while t < limit {
         while let Some((_, v)) = old_changes.get(oi).filter(|(tick, _)| *tick <= t) {
@@ -630,53 +637,134 @@ fn spans(
         let changes = [old_changes.get(oi), new_changes.get(ni)];
         let next = (changes.into_iter().flatten().map(|(tick, _)| *tick))
             .chain(tolerance.changes().get(ti).map(|(tick, _)| *tick))
-            .chain(reach.and_then(|(reach, id)| reach.next_change(id, t)))
+            .chain(near.and_then(|near| near.next_change(t)))
             .min()
             .map_or(limit, |n| n.min(limit));
-        let is_same = same_value(old_value, od, new_value, nd, allowed)
-            || reach.is_some_and(|(reach, id)| {
-                is_within_reach(reach, id, od, (t, new_value), nd, allowed)
-            });
-        if !is_same {
-            match out.last_mut() {
-                Some(span) if span.end == t => span.end = next,
-                _ => out.push(t..next),
-            }
+        if same_value(old_value, od, new_value, nd, allowed) {
+            out.append(&mut stretch.end());
+        } else {
+            let (old, new) = (((t, old_value), od), ((t, new_value), nd));
+            let is_expected = near.is_some_and(|near| near.is_expected(old, new, allowed));
+            let is_there = near.is_some_and(|near| near.is_there(old, new, allowed));
+            stretch.add(t..next, is_expected, is_there);
         }
         t = next;
     }
+    out.append(&mut stretch.end());
     out
 }
 
-/// Whether the accepted signal `id` has such a value within the tolerance of the position or time.
-pub(crate) fn is_within_reach(
+/// The tolerance of the time or of the position, for one signal.
+#[derive(Clone, Copy)]
+pub(crate) struct Near<'a> {
+    /// Finds the values of the expected recording near a tick.
+    pub(crate) expected: (&'a Reach<'a>, SignalId),
+    /// Finds those of the actual one.
+    pub(crate) actual: (&'a Reach<'a>, SignalId),
+}
+
+impl Near<'_> {
+    fn next_change(&self, tick: Tick) -> Option<Tick> {
+        let all = [self.expected, self.actual];
+        all.into_iter()
+            .filter_map(|(reach, id)| reach.next_change(id, tick))
+            .min()
+    }
+
+    /// Whether both values, each with its tick, have a counterpart in the other recording.
+    pub(crate) fn allows(&self, old: At, new: At, tolerance: Deviation) -> bool {
+        self.is_expected(old, new, tolerance) && self.is_there(old, new, tolerance)
+    }
+
+    /// Whether the expected recording has the new value near its tick.
+    fn is_expected(&self, (_, od): At, ((tick, new), nd): At, tolerance: Deviation) -> bool {
+        let (reach, id) = self.expected;
+        match (extent(reach, id, tick, [od, nd]), real(new, [nd, od])) {
+            (Some([low, high]), Some(x)) => {
+                let around = |x: i128| tolerance.around_scaled(x, one(nd, od));
+                low - around(low) <= x && x <= high + around(high)
+            }
+            _ => reach.any(id, tick, |old| same_value(old, od, new, nd, tolerance)),
+        }
+    }
+
+    /// Whether the actual recording has the expected value near its tick. If it is only there for a short time, such as a peak,
+    /// the new values all fit without it.
+    fn is_there(&self, ((tick, old), od): At, (_, nd): At, tolerance: Deviation) -> bool {
+        let (reach, id) = self.actual;
+        match (extent(reach, id, tick, [nd, od]), real(old, [od, nd])) {
+            (Some([low, high]), Some(x)) => {
+                let around = tolerance.around_scaled(x, one(nd, od));
+                low - around <= x && x <= high + around
+            }
+            _ => reach.any(id, tick, |new| same_value(old, od, new, nd, tolerance)),
+        }
+    }
+}
+
+/// A value with its tick, and its signal.
+type At<'a> = ((Tick, &'a Value), &'a SignalDecl);
+
+/// Ticks one after the other in which both values aren't the same.
+#[derive(Default)]
+struct Stretch {
+    /// New values that aren't expected.
+    wrong: Vec<Range<Tick>>,
+    /// Expected values that are missing.
+    missing: Vec<Range<Tick>>,
+}
+
+impl Stretch {
+    fn add(&mut self, ticks: Range<Tick>, is_expected: bool, is_there: bool) {
+        for (list, is_fine) in [
+            (&mut self.wrong, is_expected),
+            (&mut self.missing, is_there),
+        ] {
+            match list.last_mut() {
+                _ if is_fine => {}
+                Some(last) if last.end == ticks.start => last.end = ticks.end,
+                _ => list.push(ticks.clone()),
+            }
+        }
+    }
+
+    /// Where it fails. If something is too late, both are the same difference, so one is enough.
+    fn end(&mut self) -> Vec<Range<Tick>> {
+        let Self { wrong, missing } = std::mem::take(self);
+        if wrong.is_empty() { missing } else { wrong }
+    }
+}
+
+/// How many units of the finer one of two reals are one of `decl`.
+fn one(decl: &SignalDecl, other: &SignalDecl) -> i128 {
+    let digits = |decl: &SignalDecl| decl.kind.decimals().unwrap_or(0);
+    10_i128.pow(u32::from(digits(other).saturating_sub(digits(decl))))
+}
+
+/// A real in units of the finer one of both.
+fn real(value: &Value, [decl, other]: [&SignalDecl; 2]) -> Option<i128> {
+    match value {
+        Value::Real(units) => Some(i128::from(*units) * one(decl, other)),
+        _ => None,
+    }
+}
+
+/// From where to where a real goes near `tick`, in units of the finer one of both. `None` if it isn't one that changes steadily,
+/// so that only its own values count.
+fn extent(
     reach: &Reach,
     id: SignalId,
-    od: &SignalDecl,
-    (tick, value): (Tick, &Value),
-    nd: &SignalDecl,
-    tolerance: Deviation,
-) -> bool {
-    let (Value::Real(x), Kind::Real { prec: pa }, Kind::Real { prec: pb }) =
-        (value, &od.kind, &nd.kind)
-    else {
-        return reach.any(id, tick, |expected| {
-            same_value(expected, od, value, nd, tolerance)
-        });
-    };
-    if !reach.is_steady(id) {
-        return reach.any(id, tick, |expected| {
-            same_value(expected, od, value, nd, tolerance)
-        });
+    tick: Tick,
+    [decl, other]: [&SignalDecl; 2],
+) -> Option<[i128; 2]> {
+    let are_real = [decl, other]
+        .iter()
+        .all(|decl| matches!(decl.kind, Kind::Real { .. }));
+    if !are_real || !reach.is_steady(id) {
+        return None;
     }
-    let p = *pa.max(pb);
-    let scale = |units: i128, from: u8| units * 10_i128.pow(u32::from(p - from));
-    let (x, one) = (scale((*x).into(), *pb), scale(1, *pb));
-    let around = |expected: i128| tolerance.around_scaled(expected, one);
-    (reach.extent(id, tick)).is_some_and(|[low, high]| {
-        let (low, high) = (scale(low, *pa), scale(high, *pa));
-        low - around(low) <= x && x <= high + around(high)
-    })
+    let ends = reach.extent(id, tick)?;
+    Some(ends.map(|units| units * one(decl, other)))
 }
 
 /// Value equality as described on [`diff`], with a tolerance in units of `nd`.
@@ -987,6 +1075,17 @@ pub(crate) mod tests {
             arbitrary::recording_with_one_event_changed(),
             (arbitrary::recording(), arbitrary::recording()),
         ]
+    }
+
+    /// The same with these tolerances of the time and of all numbers.
+    pub(crate) fn with_tolerance(w: &Recording, ticks: u64, deviation: Deviation) -> Recording {
+        w.with_tolerances(ticks, |decl| {
+            let mut tolerance = Tolerance::default();
+            if decl.kind.decimals().is_some() {
+                tolerance.set_from(Tick(0), deviation);
+            }
+            tolerance
+        })
     }
 
     /// A recording of 10 ticks with `entries` logged.
@@ -1350,6 +1449,50 @@ pub(crate) mod tests {
         fn empty_iff_file_unchanged((a, b) in pair()) {
             let (a, b) = (without_tolerance(&a), without_tolerance(&b));
             prop_assert_eq!(diff(&a, &b).is_empty(), data(&a) == data(&b));
+        }
+    }
+
+    /// The signals with values that differ.
+    fn with_spans(d: &Diff) -> Vec<&str> {
+        let mut paths: Vec<&str> = (d.signals.iter())
+            .filter(|s| matches!(&s.change, Change::Changed { spans, .. } if !spans.is_empty()))
+            .map(|s| s.path.as_str())
+            .collect();
+        paths.sort_unstable();
+        paths
+    }
+
+    proptest! {
+        #[test]
+        fn the_same_is_fine_with_any_tolerance(w in arbitrary::recording(), ticks in 0_u64..6, units in 0_i64..50, hundredths in 0_u16..=10_000) {
+            let d = diff(&w, &with_tolerance(&w, ticks, Deviation { units, hundredths }));
+            prop_assert!(d.is_empty(), "{:?}", d);
+        }
+
+        #[test]
+        fn with_more_tolerance_nothing_more_fails(
+            (a, b) in pair(),
+            (ticks, more_ticks) in (0_u64..6, 0_u64..4),
+            (units, more_units) in (0_i64..50, 0_i64..50),
+            (hundredths, more) in (0_u16..5000, 0_u16..5000),
+        ) {
+            let strict = diff(&a, &with_tolerance(&b, ticks, Deviation { units, hundredths }));
+            let deviation = Deviation { units: units + more_units, hundredths: hundredths + more };
+            let loose = diff(&a, &with_tolerance(&b, ticks + more_ticks, deviation));
+            let before = with_spans(&strict);
+            prop_assert!(with_spans(&loose).iter().all(|path| before.contains(path)));
+            prop_assert!(loose.end.is_none() || strict.end.is_some());
+        }
+
+        /// So nothing is hidden on one of the two sides, such as a peak that is missing.
+        #[test]
+        fn both_directions_are_the_same((a, b) in pair(), ticks in 0_u64..6, units in 0_i64..50) {
+            let has_same_kind = |d: &SignalDecl| b.lookup(d.path.as_str()).is_none_or(|id| b.decl(id).kind == d.kind);
+            prop_assume!(a.signals().iter().all(has_same_kind));
+            let to = |w| with_tolerance(w, ticks, Deviation::of_units(units));
+            let (one, other) = (diff(&a, &to(&b)), diff(&b, &to(&a)));
+            prop_assert_eq!(with_spans(&one), with_spans(&other));
+            prop_assert_eq!(one.messages.is_empty(), other.messages.is_empty());
         }
     }
 }

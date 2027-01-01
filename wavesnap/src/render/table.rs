@@ -19,7 +19,7 @@ use super::svg::{DARK, LIGHT, NAMED_DARK, NAMED_LIGHT};
 use super::x_axis::XAxis;
 use super::{Drawing, TermOptions};
 use crate::align::{Pair, align};
-use crate::diff::{Diff, LogDiff, MessageDiff, field_tolerance, is_within_reach, same_value};
+use crate::diff::{Diff, LogDiff, MessageDiff, Near, field_tolerance, same_value};
 use crate::recording::Recording;
 use crate::recording::over::Reach;
 use crate::representation::{Block, Output};
@@ -652,8 +652,9 @@ impl<'a> Side<'a> {
             };
         };
         let tick = if at_end { last(ticks) } else { ticks.start };
-        let partial =
-            (self.w.trace(id).changes().iter()).any(|(t, _)| *t > ticks.start && *t < ticks.end);
+        let changes = self.w.trace(id).changes();
+        let next = changes.partition_point(|(t, _)| *t <= ticks.start);
+        let partial = changes.get(next).is_some_and(|(t, _)| *t < ticks.end);
         let value = value_text(
             self.w.decl(id),
             self.view.radix_of(signal),
@@ -1691,6 +1692,7 @@ struct Compare<'a> {
     new: &'a Recording,
     /// If something may be earlier or later, or at another position.
     reach: Option<Reach<'a>>,
+    back: Option<Reach<'a>>,
     /// By how much, as text.
     reaches: Option<String>,
 }
@@ -1714,6 +1716,7 @@ impl<'a> Compare<'a> {
             old: a.w,
             new: b.w,
             reaches: reach.as_ref().map(|_| text()),
+            back: Reach::back(a.w, b.w),
             reach,
         }
     }
@@ -1789,13 +1792,17 @@ impl<'a> Compare<'a> {
                 // With a tolerance, further values may be noise.
                 let more = old_more == new_more || !nd.tolerance.is_zero();
                 let tolerance = nd.tolerance.at(*to);
-                let is_near = |reach: &Reach| {
-                    *to < self.new.end()
-                        && is_within_reach(reach, *old_id, od, (*to, b), nd, tolerance)
+                let near = self.reach.as_ref().zip(self.back.as_ref());
+                let is_near = |(reach, back)| {
+                    let near = Near {
+                        expected: (reach, *old_id),
+                        actual: (back, *new_id),
+                    };
+                    let are_there = *from < self.old.end() && *to < self.new.end();
+                    are_there && near.allows(((*from, a), od), ((*to, b), nd), tolerance)
                 };
                 more && same_type(od, nd)
-                    && (same_value(a, od, b, nd, tolerance)
-                        || self.reach.as_ref().is_some_and(is_near))
+                    && (same_value(a, od, b, nd, tolerance) || near.is_some_and(is_near))
             }
             (Data::After(old), Data::After(new)) | (Data::Duration(old), Data::Duration(new)) => {
                 x.text == y.text || self.same_time(old, new)

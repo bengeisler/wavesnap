@@ -516,6 +516,35 @@ impl<'a> Reach<'a> {
         Some(Self { old, new, along })
     }
 
+    /// The other way round: what of `new` is within reach of a tick of `old`. An expected peak that the new recording doesn't
+    /// have is only found like this.
+    pub(crate) fn back(old: &'a Recording, new: &'a Recording) -> Option<Self> {
+        let (from, to) = (new, old);
+        if let Some(ticks @ 1..) = old.over.is_none().then_some(new.time_tolerance) {
+            let along = Along::Time(ticks);
+            return Some(Self {
+                old: from,
+                new: to,
+                along,
+            });
+        }
+        let (id, own, decl) = common(old, new)?;
+        if decl.tolerance.is_zero() {
+            return None;
+        }
+        let prec = decimals(old.decl(id)).max(decimals(decl));
+        let along = Along::Signal {
+            points: points(new, own, prec),
+            tolerance: &decl.tolerance,
+            scale: 10_i128.pow(u32::from(prec - decimals(decl))),
+        };
+        Some(Self {
+            old: from,
+            new: to,
+            along,
+        })
+    }
+
     /// The ticks at which something else of the signal `id` may be within reach.
     pub(crate) fn ticks(&self, id: SignalId) -> Vec<Tick> {
         match &self.along {
@@ -645,8 +674,8 @@ impl<'a> Reach<'a> {
         }
     }
 
-    /// The lowest and highest accepted value of a real signal within reach of `tick`. Between two points, values change
-    /// steadily.
+    /// The lowest and highest accepted value of a number within reach of `tick`. Between two points, those with decimals change
+    /// steadily. Whole numbers can jump, so not every value between both has to be allowed.
     pub(crate) fn extent(&self, id: SignalId, tick: Tick) -> Option<[i128; 2]> {
         let Window { ticks, edges } = self.window(tick)?;
         let trace = self.old.trace(id);
@@ -654,7 +683,12 @@ impl<'a> Reach<'a> {
             Value::Real(units) => Some(i128::from(*units)),
             _ => None,
         };
-        let mut values: Vec<i128> = self.values(id, &ticks).filter_map(real).collect();
+        let mut ends: Option<[i128; 2]> = None;
+        let mut add = |x: i128| {
+            let [low, high] = ends.unwrap_or([x; 2]);
+            ends = Some([low.min(x), high.max(x)]);
+        };
+        (self.values(id, &ticks).filter_map(units)).for_each(&mut add);
         for (edge, from) in (edges.into_iter()).zip([ticks.start, Tick(ticks.end.0 - 1)]) {
             let Some((to, part, whole)) = edge else {
                 continue;
@@ -663,13 +697,15 @@ impl<'a> Reach<'a> {
                 // Of very large numbers, the whole way.
                 match (b - a).checked_mul(part) {
                     Some(way) => {
-                        values.extend([a + way.div_euclid(whole), a - (-way).div_euclid(whole)]);
+                        [a + way.div_euclid(whole), a - (-way).div_euclid(whole)]
+                            .into_iter()
+                            .for_each(&mut add);
                     }
-                    None => values.extend([a, b]),
+                    None => [a, b].into_iter().for_each(&mut add),
                 }
             }
         }
-        Some([*values.iter().min()?, *values.iter().max()?])
+        ends
     }
 
     fn values<'b>(&'b self, id: SignalId, ticks: &Range<Tick>) -> impl Iterator<Item = &'b Value> {
@@ -1571,12 +1607,28 @@ mod tests {
 
     #[test]
     fn a_tolerance_of_the_time() {
+        // It goes up to `to` and stays there.
+        let record = |late: u32, tolerance: u32, to: u32| {
+            let mut rec = Recorder::new(Timebase::cycles(MS));
+            rec.time_tolerance(MS * tolerance);
+            let y = rec.real("y", 1);
+            for time in 0..=40_u32 {
+                rec.at(MS * time);
+                rec.set(y, f64::from(time.saturating_sub(late).min(to)));
+            }
+            rec.finish()
+        };
         let differs = |late: u32, tolerance: u32| {
-            let d = diff(&ramp(0..=40, 1, 0, 0), &ramp(0..=40, 1, late, tolerance));
+            let d = diff(&record(0, 0, 30), &record(late, tolerance, 30));
+            let back = diff(&record(late, 0, 30), &record(0, tolerance, 30));
+            assert_eq!(d.is_empty(), back.is_empty(), "too late or too early");
             !d.is_empty()
         };
         assert!(!differs(0, 0) && differs(1, 0));
         assert!(!differs(3, 3) && differs(3, 2));
+        // If it still goes on at the end, nobody knows whether the last values would have come.
+        let d = diff(&record(0, 0, 99), &record(3, 3, 99));
+        assert!(!d.is_empty());
         let w = ramp(0..=4, 1, 0, 2);
         let text = Snapshot::new(w.clone()).to_string();
         assert!(text.ends_with("end @5\n\ntolerance time 2\n"), "{text}");
@@ -1745,6 +1797,38 @@ mod tests {
 
     /// Found by a random recording: the value before a change is out of reach as soon as the change is as long ago as the
     /// tolerance.
+    /// All new values fit somewhere, but one that is expected never comes.
+    #[test]
+    fn what_is_missing_for_a_short_time() {
+        let record = |peak: Option<f64>, tolerance: u32| {
+            let mut rec = Recorder::new(Timebase::cycles(MS));
+            rec.time_tolerance(MS * tolerance);
+            let (on, y) = (rec.bool("on"), rec.real("y", 1));
+            for t in 0..20 {
+                rec.tick(t);
+                let now = peak.filter(|_| (8..10).contains(&t));
+                rec.set(on, now.is_some());
+                rec.set(y, now.unwrap_or(1.0));
+            }
+            rec.finish()
+        };
+        let fails = |old: &Recording, new: &Recording| -> Vec<Vec<Range<Tick>>> {
+            let signals = diff(old, new).signals.into_iter();
+            signals
+                .map(|signal| match signal.change {
+                    Change::Changed { spans, .. } => spans,
+                    _ => panic!("it is in both"),
+                })
+                .collect()
+        };
+        let place = vec![Tick(8)..Tick(10)];
+        for tolerance in 0..5 {
+            let (with, without) = (record(Some(9.0), tolerance), record(None, tolerance));
+            assert_eq!(fails(&with, &without), [place.clone(), place.clone()]);
+            assert_eq!(fails(&without, &with), [place.clone(), place.clone()]);
+        }
+    }
+
     #[test]
     fn when_a_value_is_out_of_reach() {
         let record = |values: &[u8]| {
@@ -1952,6 +2036,18 @@ mod tests {
         ]
     }
 
+    /// Where it fails: at new values that are `wrong`. Or in a stretch in which none is, where an expected value is `missing`.
+    fn failing(same: &[bool], wrong: &[bool], missing: &[bool]) -> Vec<bool> {
+        let mut out = Vec::new();
+        for stretch in same.chunk_by(|a, b| a == b) {
+            let ticks = out.len()..out.len() + stretch.len();
+            let is_wrong = wrong[ticks.clone()].contains(&true);
+            let fails = if is_wrong { wrong } else { missing };
+            out.extend(fails[ticks].iter().map(|fails| *fails && !stretch[0]));
+        }
+        out
+    }
+
     proptest! {
         /// Nothing gets lost, whatever is moved.
         #[test]
@@ -2063,6 +2159,7 @@ mod tests {
                 s.path.as_str() == path && spans.iter().any(|s| s.contains(&Tick(t as u64)))
             });
             let reach = reach as usize;
+            let (mut same, mut wrong, mut missing) = (Vec::new(), Vec::new(), Vec::new());
             for t in 0..ys.len().min(others.len()) {
                 let near = &ys[t.saturating_sub(reach)..(t + reach + 1).min(ys.len())];
                 let (low, high) = (near.iter().map(|p| p.0).min().unwrap(), near.iter().map(|p| p.0).max().unwrap());
@@ -2073,8 +2170,25 @@ mod tests {
                 } else {
                     near.iter().any(|(value, _)| (value - y).abs() <= tolerance)
                 };
-                prop_assert_eq!(differs("y", t), !fits, "y at {}", t);
-                prop_assert_eq!(differs("step", t), !near.iter().any(|p| p.1 == step), "step at {}", t);
+                wrong.push([!fits, !near.iter().any(|p| p.1 == step)]);
+                // The other way round.
+                let near = &others[t.saturating_sub(reach)..(t + reach + 1).min(others.len())];
+                let (low, high) = (near.iter().map(|p| p.0).min().unwrap(), near.iter().map(|p| p.0).max().unwrap());
+                let (old, old_step) = ys[t];
+                let is_there = if is_measured {
+                    low - tolerance <= old && old <= high + tolerance
+                } else {
+                    near.iter().any(|(value, _)| (value - old).abs() <= tolerance)
+                };
+                missing.push([!is_there, !near.iter().any(|p| p.1 == old_step)]);
+                same.push([(old - y).abs() <= tolerance, old_step == step]);
+            }
+            for (i, path) in ["y", "step"].into_iter().enumerate() {
+                let of = |list: &[[bool; 2]]| list.iter().map(|p| p[i]).collect::<Vec<_>>();
+                let fails = failing(&of(&same), &of(&wrong), &of(&missing));
+                for (t, fails) in fails.into_iter().enumerate() {
+                    prop_assert_eq!(differs(path, t), fails, "{} at {}", path, t);
+                }
             }
             prop_assert_eq!(d.end.is_some(), ys.len().abs_diff(others.len()) > reach);
         }
@@ -2098,22 +2212,34 @@ mod tests {
                 let Change::Changed { spans, .. } = &s.change else { return false };
                 s.path.as_str() == path && spans.iter().any(|s| s.contains(&Tick(t as u64)))
             });
-            for (t, (x, y, step)) in new.iter().enumerate() {
+            // Whether none of the values of `others` near `x` is like these.
+            let is_missing = |(x, y, step): (i64, i64, u8), others: &Points| {
                 let (from, to) = ((x - reach).max(0), (x + reach).min(28));
                 // In quarters of the last decimal, all positions have whole values.
                 let on_line: Vec<i64> = (from..=to)
                     .map(|x| {
                         let i = usize::try_from(x / 4).unwrap();
-                        let (a, b) = (old[i].1, old.get(i + 1).map_or(old[i].1, |p| p.1));
+                        let (a, b) = (others[i].1, others.get(i + 1).map_or(others[i].1, |p| p.1));
                         4 * a + (b - a) * (x % 4)
                     })
                     .collect();
                 // An edge that isn't a whole number is rounded to the next one.
                 let low = on_line.iter().min().unwrap().div_euclid(4) - tolerance;
                 let high = -(-on_line.iter().max().unwrap()).div_euclid(4) + tolerance;
-                prop_assert_eq!(differs("y", t), *y < low || *y > high, "y at {}", x);
-                let states = old.iter().filter(|(at, ..)| (from..=to).contains(at));
-                prop_assert_eq!(differs("step", t), !states.clone().any(|p| p.2 == *step), "step at {}", x);
+                let mut states = others.iter().filter(|(at, ..)| (from..=to).contains(at));
+                [y < low || y > high, !states.any(|p| p.2 == step)]
+            };
+            let both = || old.iter().zip(&new);
+            let same: Vec<[bool; 2]> =
+                both().map(|(a, b)| [(a.1 - b.1).abs() <= tolerance, a.2 == b.2]).collect();
+            let wrong: Vec<[bool; 2]> = both().map(|(_, b)| is_missing(*b, &old)).collect();
+            let missing: Vec<[bool; 2]> = both().map(|(a, _)| is_missing(*a, &new)).collect();
+            for (i, path) in ["y", "step"].into_iter().enumerate() {
+                let of = |list: &[[bool; 2]]| list.iter().map(|p| p[i]).collect::<Vec<_>>();
+                let fails = failing(&of(&same), &of(&wrong), &of(&missing));
+                for (t, fails) in fails.into_iter().enumerate() {
+                    prop_assert_eq!(differs(path, t), fails, "{} at {}", path, t);
+                }
             }
         }
     }

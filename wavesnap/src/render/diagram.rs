@@ -709,7 +709,12 @@ impl Places {
 pub(super) fn svg(grid: &Grid) -> String {
     let places = Places::new(grid, 0, SVG_CHARS);
     let legend = Columns::new(&grid.short, SVG_CHARS);
-    let width_chars = places.width().max(legend.width).max(60);
+    // `0 accepted   1 new   0 1 fails`
+    let key: usize = (grid.sides.names().iter())
+        .map(|name| name.chars().count() + 5)
+        .sum();
+    let key = if grid.is_diff { key + 12 } else { 0 };
+    let width_chars = places.width().max(legend.width).max(key).max(60);
     let width = 2.0 * MARGIN + width_chars as f64 * CHAR;
 
     let mut body = String::new();

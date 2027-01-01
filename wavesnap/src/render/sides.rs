@@ -229,6 +229,46 @@ mod tests {
         assert!(svg.contains(">measured</text>") && svg.contains("<rect class=\"differs"));
     }
 
+    /// The legend needs more lines then, as nothing is cut off.
+    #[test]
+    fn long_names() {
+        let (old, new) = (motor(100, 0), motor(140, 5));
+        let names = ["a".repeat(40), "b".repeat(40)];
+        for view in [
+            View::default(),
+            View::of(Steps),
+            View::of(SequenceDiagram::all()),
+        ] {
+            let view = view.comparing([&names[0], &names[1]], Vec::new());
+            let svg = document_diff(&old, &new, &diff(&old, &new), &view).text;
+            let Some((_, rest)) = svg.split_once("width=\"") else {
+                continue;
+            };
+            let Ok(width) = rest.split_once('"').unwrap().0.parse::<f64>() else {
+                continue;
+            };
+            for text in svg.split("<text ").skip(1) {
+                let (tag, content) = text.split_once('>').unwrap();
+                let x = tag.split_once("x=\"").unwrap().1.split_once('"').unwrap().0;
+                let (x, content) = (
+                    x.parse::<f64>().unwrap(),
+                    content.split_once('<').unwrap().0,
+                );
+                let length = f64::from(u32::try_from(content.chars().count()).unwrap()) * 7.2;
+                let end = if tag.contains("\"end\"") {
+                    x
+                } else {
+                    x + length
+                };
+                assert_fits(end, width, content);
+            }
+        }
+    }
+
+    fn assert_fits(end: f64, width: f64, text: &str) {
+        assert!(end <= width, "`{text}` ends at {end} of {width}");
+    }
+
     #[test]
     fn the_terminal_says_which_is_which() {
         let (old, new) = (motor(100, 0), motor(140, 1));

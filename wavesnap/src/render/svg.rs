@@ -408,7 +408,7 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
     y = write_title(&mut body, picture.title.as_deref(), y, width);
     y = legend_svg(&mut body, &abbreviations, y);
     if mark.is_none() {
-        y = write_legend(&mut body, [plot_x, y], &tracks, picture);
+        y = write_legend(&mut body, [plot_x, y], width, &tracks, picture);
     }
     let frame = Frame {
         columns: &columns,
@@ -1513,18 +1513,14 @@ pub(super) fn time_axis(
 }
 
 /// What the colors mean, above a diff. Only the areas that are drawn are explained. Returns the y below it.
-fn write_legend(body: &mut String, [x, y]: [f64; 2], tracks: &[Plots], picture: &Picture) -> f64 {
+fn write_legend(
+    body: &mut String,
+    [start, y]: [f64; 2],
+    width: f64,
+    tracks: &[Plots],
+    picture: &Picture,
+) -> f64 {
     let sides = &picture.sides;
-    let base = y + FONT * 0.8;
-    let mid = n(y + FONT * 0.45);
-    let mut x = x;
-    let mut entry = |sample: String, meaning: &str| {
-        body.push_str(&sample.replace("{x}", &n(x)).replace("{to}", &n(x + 20.0)));
-        text(body, x + 26.0, base, "muted", meaning);
-        #[allow(clippy::cast_precision_loss, reason = "short words")]
-        let width = (meaning.chars().count() + 1) as f64 * CHAR;
-        x += 26.0 + width + 12.0;
-    };
     let [old, new] = sides.names();
     let (same, tolerance) = if sides.are_named() {
         ("both agree", "tolerance")
@@ -1538,23 +1534,35 @@ fn write_legend(body: &mut String, [x, y]: [f64; 2], tracks: &[Plots], picture: 
     } else {
         vec![("gone-line", old), ("fresh-line", new), ("new", same)]
     };
-    for (class, meaning) in lines {
-        entry(
-            format!(r#"<path class="{class}" d="M{{x}} {mid}H{{to}}"/>"#),
-            meaning,
-        );
-    }
-    for class in areas {
+    let lines = lines.into_iter().map(|entry| (entry, true));
+    let areas = areas.into_iter().map(|class| {
         let meaning = match class {
             "differs" => sides.fails(),
-            "tolerance" => tolerance,
-            other => other,
+            _ => tolerance,
         };
-        let (y, height) = (n(y), n(FONT));
-        entry(
-            format!(r#"<rect class="{class}" x="{{x}}" y="{y}" width="20" height="{height}"/>"#),
-            meaning,
-        );
+        ((class, meaning), false)
+    });
+    let (mut x, mut y) = (start, y);
+    for ((class, meaning), is_line) in lines.chain(areas) {
+        #[allow(clippy::cast_precision_loss, reason = "short words")]
+        let end = x + 26.0 + meaning.chars().count() as f64 * CHAR;
+        if end > width - MARGIN && x > start {
+            (x, y) = (start, y + FONT + PAD);
+        }
+        let _ = if is_line {
+            let (mid, to) = (n(y + FONT * 0.45), n(x + 20.0));
+            write!(body, r#"<path class="{class}" d="M{} {mid}H{to}"/>"#, n(x))
+        } else {
+            let (x, y, height) = (n(x), n(y), n(FONT));
+            write!(
+                body,
+                r#"<rect class="{class}" x="{x}" y="{y}" width="20" height="{height}"/>"#
+            )
+        };
+        text(body, x + 26.0, y + FONT * 0.8, "muted", meaning);
+        #[allow(clippy::cast_precision_loss, reason = "short words")]
+        let width = (meaning.chars().count() + 1) as f64 * CHAR;
+        x += 26.0 + width + 12.0;
     }
     y + FONT + PAD
 }

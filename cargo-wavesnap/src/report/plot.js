@@ -227,6 +227,11 @@ class Recording {
     return this.axis ? this.stretch(from, to) : `Δ ${((to - from) * this.tick).toFixed(this.digits)}`;
   }
 
+  /** As few ticks as can be shown. In very long recordings, the browser can't tell single ticks apart. */
+  get fewest() {
+    return Math.max(8, this.full * 2 ** -40);
+  }
+
   /** The whole recording, and what of it is too small to see in a plot of `width` pixels. */
   parts(width) {
     const all = [0, this.full];
@@ -239,7 +244,7 @@ class Recording {
       joined(track.fails.length ? track.fails : track.diff, least).filter(([from, to]) => to - from < least),
     );
     const around = joined(narrow, least).map(([from, to]) => {
-      const room = Math.max(4, (to - from) * 0.6);
+      const room = Math.max(this.fewest / 2, (to - from) * 0.6);
       return [Math.floor(from - room), Math.ceil(to + room)];
     });
     const flat = signals.map((track) => this.hardlyApart(track)).filter(Boolean);
@@ -293,7 +298,7 @@ class Recording {
     }
     const [tick, distance] = most;
     if (!distance) return null;
-    let room = 4;
+    let room = this.fewest / 2;
     const isClear = (room) => {
       const [low, high] = extent([old, now], tick - room, tick + room);
       return high - low <= distance * 10;
@@ -1125,7 +1130,7 @@ class Plot {
 
   zoom(from, to) {
     const [first, end] = this.all;
-    const width = Math.max(Math.min(8, end - first), Math.min(end - first, to - from));
+    const width = Math.max(Math.min(this.recording.fewest, end - first), Math.min(end - first, to - from));
     this.from = Math.max(first, Math.min(end - width, (from + to - width) / 2));
     this.to = this.from + width;
     this.draw();

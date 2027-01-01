@@ -128,8 +128,14 @@ fn between(old: Side, new: Side) -> Option<Recording> {
 mod tests {
     use std::time::Duration;
 
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::diff::tests::{pair, with_tolerance};
+    use crate::recording::over::align;
     use crate::render::{TermOptions, document_diff, interactive, terminal_diff};
-    use crate::{Interpolation, Plot, Recorder, Recording, Timebase, View, diff};
+    use crate::signal::Deviation;
+    use crate::{Interpolation, Plot, Recorder, Timebase, diff};
 
     /// A level that rises from 10 to 30 at tick `start`, with `more` added.
     fn step(start: u64, more: f64) -> Recording {
@@ -223,5 +229,29 @@ mod tests {
             plot.contains(">-200</text>") && plot.contains(">0</text>"),
             "{plot}"
         );
+    }
+
+    proptest! {
+        /// A curve outside of its band always fails. The other way round, a test can also fail because a short peak is missing.
+        #[test]
+        fn outside_of_the_band_fails((old, new) in pair(), ticks in 0_u64..4, units in 0_i64..30, hundredths in 0_u16..3000) {
+            let new = with_tolerance(&new, ticks, Deviation { units, hundredths });
+            let d = diff(&old, &new);
+            let (old, new) = align(&old, &new);
+            for decl in new.signals() {
+                let path = decl.path.as_str();
+                let view = View::of(Plot::of([path]).difference(path));
+                let differences = Differences::of(&old, &new, &view);
+                for (_, curve, Difference { low, high, fails }) in differences.tracks(&d) {
+                    for tick in (0..curve.w.end().0.min(40)).map(Tick) {
+                        let at = |side: Side| side.units_at(tick, side.decl().kind.decimals()?);
+                        if let (Some(x), Some(low), Some(high)) = (at(curve), at(low), at(high)) {
+                            let is_outside = x < low || x > high;
+                            prop_assert!(!is_outside || fails.iter().any(|f| f.contains(&tick)), "{path} at {tick}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -155,6 +155,9 @@ it. We first wanted the test to fail with a message in this case, but a picture 
 often exactly what matters. Two measurements are never that exact, so a test can allow a tolerance of the time. It works like
 the one of a position.
 
+**With such a tolerance, both directions are checked.** Each new value needs an accepted one near it. That alone isn't enough: if
+a short peak is missing, all new values still fit to those next to it. So each accepted value also needs a new one near it.
+
 **Uneven time stamps become even ones.** wavesnap works out the values after each period, in the same way as for the points of
 a press. So a measurement is a recording like any other, and nothing else has to know about time stamps. They are only used as
 distances to the first one. So the date isn't in the file, and two clocks don't have to agree.

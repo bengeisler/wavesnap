@@ -92,10 +92,23 @@ pub fn write(view: &View, old: Option<&Recording>, new: &Recording) -> String {
     for (name, short) in &view.abbreviations {
         out.line(&["abbreviate", name, short]);
     }
+    // As the test shows them: in the order of the new recording, or if both have names, in that of the first one. What only the
+    // other one has comes last.
+    let (leading, other) = match old {
+        Some(old) if view.names.is_some() => (old, Some(new)),
+        _ => (new, old),
+    };
+    let order = |of: fn(&Recording) -> &[SignalDecl]| {
+        let is_leading = move |decl: &&SignalDecl| of(leading).iter().any(|d| d.path == decl.path);
+        let others = other.into_iter().flat_map(of);
+        of(leading)
+            .iter()
+            .chain(others.filter(move |decl| !is_leading(decl)))
+    };
     for (path, radix) in view.field_radixes(new) {
         out.line(&["radix", path, radix_name(radix)]);
     }
-    for decl in new.signals() {
+    for decl in order(Recording::signals) {
         let path = decl.path.as_str();
         let mut fields = vec!["signal", path, radix_name(view.radix_of(path))];
         if let Kind::Enum { variants } = &decl.kind {
@@ -110,7 +123,7 @@ pub fn write(view: &View, old: Option<&Recording>, new: &Recording) -> String {
     for decl in steady {
         out.line(&["steady", decl.path.as_str()]);
     }
-    for decl in new.fields() {
+    for decl in order(Recording::fields) {
         let mut fields = vec!["field", decl.path.as_str()];
         if let Kind::Enum { variants } = &decl.kind {
             fields.extend(variants.iter().map(|v| &**v));
@@ -685,6 +698,22 @@ mod tests {
                 terminal_diff(&theirs_old, &theirs, &their_diff, &review.view, &opts),
                 terminal_diff(&old, &new, &d, &view, &opts)
             );
+        }
+    }
+
+    proptest! {
+        /// What `cargo wavesnap` shows of two recordings is what the test shows.
+        #[test]
+        fn a_pair_looks_the_same((a, b) in pair(), (_, view) in arbitrary::recording_and_view()) {
+            let (common, gone) = b.common_with(&a);
+            let b = common.arranged(a.signals(), a.fields());
+            let view = view.comparing(["a|b <i>&\"'", "`*_ä→"], gone);
+            let read = read_pair(&write_pair(&view, &a, &b, "a\tb.rs:1")).unwrap();
+            prop_assert_eq!(read.source, "a\tb.rs:1");
+            let show = |a: &Recording, b: &Recording, view: &View| {
+                terminal_diff(a, b, &diff(a, b), view, &TermOptions::default().context(true))
+            };
+            prop_assert_eq!(show(&read.expected, &read.actual, &read.view), show(&a, &b, &view));
         }
     }
 }

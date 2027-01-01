@@ -11,7 +11,7 @@ use crate::recording::{LogEntry, Message, Recording};
 use crate::render::value_text;
 use crate::signal::{Kind, SignalId};
 use crate::time::Tick;
-use crate::view::{Interpolation, Look, Radix, Scale, one_line, valid_range};
+use crate::view::{Interpolation, Look, Radix, Scale, check_range, one_line, valid_range};
 
 /// How a recording is shown. [`Plot`](crate::Plot), [`Table`](crate::Table) and [`SequenceDiagram`](crate::SequenceDiagram) are
 /// representations, and you can write your own if none of them fits.
@@ -653,6 +653,9 @@ pub(crate) fn check(
                 }
                 if curve.look.scale != Scale::default() {
                     number(recording, "scale", &curve.signal)?;
+                }
+                if let Some(range) = curve.look.range {
+                    check_range(recording, &curve.signal, range)?;
                 }
                 if curve.has_difference {
                     number(recording, "difference", &curve.signal)?;

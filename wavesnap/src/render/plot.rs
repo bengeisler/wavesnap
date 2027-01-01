@@ -340,25 +340,28 @@ fn band_ticks(old: Side, new: Side, reach: Option<&Reach>) -> Vec<Tick> {
     ticks
 }
 
-/// All that the tolerance of a changed signal allows, each with a side that can write it.
+/// The lowest and the highest number that the tolerance of a changed signal allows anywhere, each with a side that can write it.
 fn allowed_values<'a>(old: Side<'a>, new: Side<'a>) -> Vec<(Side<'a>, Value)> {
-    if !has_band(old, new) {
-        return Vec::new();
-    }
-    let mut limits = Vec::new();
     let reach = Reach::new(old.w, new.w);
-    for tick in band_ticks(old, new, reach.as_ref()) {
-        let numbers = allowed(old, new, reach.as_ref(), tick);
-        for number in numbers.into_iter().flatten() {
-            let is_old = old.decl().kind.decimals() == Some(number.prec);
-            let value = match new.decl().kind {
-                Kind::Real { .. } => i64::try_from(number.units).ok().map(Value::Real),
-                _ => Some(Value::Int(number.units)),
-            };
-            limits.extend(value.map(|value| (if is_old { old } else { new }, value)));
-        }
-    }
-    limits
+    let all = (band_ticks(old, new, reach.as_ref()).into_iter())
+        .filter_map(|tick| allowed(old, new, reach.as_ref(), tick));
+    let ends = all.reduce(|[low, high], [below, above]| {
+        let is_lower = below.compare(low) == Ordering::Less;
+        let is_higher = above.compare(high) == Ordering::Greater;
+        [
+            if is_lower { below } else { low },
+            if is_higher { above } else { high },
+        ]
+    });
+    let value = |number: Number| {
+        let is_old = old.decl().kind.decimals() == Some(number.prec);
+        let value = match new.decl().kind {
+            Kind::Real { .. } => Value::Real(i64::try_from(number.units).ok()?),
+            _ => Value::Int(number.units),
+        };
+        Some((if is_old { old } else { new }, value))
+    };
+    ends.into_iter().flatten().filter_map(value).collect()
 }
 
 /// How a one-sided track appears.

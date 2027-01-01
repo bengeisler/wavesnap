@@ -1304,6 +1304,15 @@ impl Recorder {
     /// are never that exact. A value is then fine if it fits the accepted curve somewhere within this time. This also applies
     /// to messages, log entries and the end of the recording.
     ///
+    /// The other way round, each accepted value has to be there in the new recording within this time. So a short peak can't get
+    /// lost.
+    ///
+    /// Keep the tolerance as small as possible, and choose a quiet moment for the end:
+    ///
+    /// - Two things that are closer to each other than this may also happen in the other order.
+    /// - If something is still changing when the recording ends, nobody knows whether the last values are late or missing. Then
+    ///   the test fails.
+    ///
     /// A recording [`over`](Self::over) a signal has no time. Give the signal a tolerance instead.
     ///
     /// When the recording is finished, the test panics if the tolerance isn't a multiple of the period.

@@ -42,6 +42,8 @@ pub(super) struct CloseUp<'a> {
     markers: Vec<&'a Marker>,
     /// Whether it is as wide as the image, for the names of many states.
     is_wide: bool,
+    /// See [`left_of`].
+    left: usize,
 }
 
 /// The recordings during the close-up.
@@ -133,11 +135,18 @@ impl<'a> CloseUp<'a> {
         };
         hidden.retain(|(track, span)| !wide.iter().any(|other| is_in(track, span, other)));
         let clear = hidden.into_iter().filter_map(|(track, span)| {
-            Some((track, best(track, &span, frame.width, full)?, span))
+            let left = left_of(track);
+            Some((
+                track,
+                left,
+                best((track, left), &span, frame.width, full)?,
+                span,
+            ))
         });
         let mut all: Vec<Self> = clear
             .take(MOST)
-            .map(|(track, part, span)| CloseUp {
+            .map(|(track, left, part, span)| CloseUp {
+                left,
                 markers: Vec::new(),
                 track,
                 letter: ' ',
@@ -174,6 +183,7 @@ impl<'a> CloseUp<'a> {
     ) -> Option<Vec<Self>> {
         // The image is at least that wide.
         let width = columns.len() as f64 * column_width + 2.0 * MARGIN;
+        let left = left_of(track);
         let mut all = Vec::new();
         for crowd in crowds {
             let from = start_of(columns.get(crowd.start)?).0;
@@ -189,7 +199,7 @@ impl<'a> CloseUp<'a> {
                         MOST_COLUMNS,
                     );
                     let columns = axis.columns();
-                    let frame = frame_of(track, &columns, width);
+                    let frame = frame_of(left, &columns, width);
                     let of_part = part.track(track);
                     let (specs, crowds) = plots_on(&of_part, &columns, frame.column_width, true);
                     let is_clear = crowds.is_empty() && axis.shown() == part.ticks;
@@ -199,6 +209,7 @@ impl<'a> CloseUp<'a> {
                 parts.map(is_clear).collect::<Option<Vec<Part>>>()
             })?;
             all.extend(parts.into_iter().map(|part| CloseUp {
+                left,
                 track,
                 letter: ' ',
                 span: part.ticks.clone(),
@@ -274,7 +285,7 @@ impl<'a> CloseUp<'a> {
         let most = if self.is_wide { MOST_COLUMNS } else { COLUMNS };
         let axis = Axis::range(self.full.clone(), self.part.ticks.clone(), COLUMNS, most);
         let columns = axis.columns();
-        let frame = frame_of(self.track, &columns, width);
+        let frame = frame_of(self.left, &columns, width);
         let (specs, _) = plots_on(&track, &columns, frame.column_width, false);
         let mut y = y + 10.0;
         let mut markers = Markers::new();
@@ -291,9 +302,8 @@ impl<'a> CloseUp<'a> {
     }
 }
 
-/// Where the plots of a close-up go.
-#[allow(clippy::cast_precision_loss, reason = "a few hundred columns")]
-fn frame_of<'a>(track: &Track, columns: &'a [Column], width: f64) -> Frame<'a> {
+/// How many characters there are to the left of the plots of a close-up.
+fn left_of(track: &Track) -> usize {
     let chars = |s: &str| s.chars().count();
     // Whether states are strips depends on how wide the plot is. So there is room for both.
     let specs = plots(track);
@@ -305,7 +315,12 @@ fn frame_of<'a>(track: &Track, columns: &'a [Column], width: f64) -> Frame<'a> {
         .map(chars)
         .max();
     // The unit of time also stands on the left.
-    let left = ticks.max().unwrap_or(0).max(5) + captions.map_or(0, |c| c + 1);
+    ticks.max().unwrap_or(0).max(5) + captions.map_or(0, |c| c + 1)
+}
+
+/// Where the plots of a close-up go.
+#[allow(clippy::cast_precision_loss, reason = "a few hundred columns")]
+fn frame_of(left: usize, columns: &[Column], width: f64) -> Frame<'_> {
     let plot_x = MARGIN + (left + 2) as f64 * CHAR;
     Frame {
         columns,
@@ -321,7 +336,12 @@ fn half(width: f64) -> f64 {
 }
 
 /// The longest part in which the start of `span` can be seen clearly, with some time before it.
-fn best(track: &Track, span: &Range<Tick>, width: f64, full: &Range<Tick>) -> Option<Part> {
+fn best(
+    (track, left): (&Track, usize),
+    span: &Range<Tick>,
+    width: f64,
+    full: &Range<Tick>,
+) -> Option<Part> {
     let length = span.end.0 - span.start.0;
     let around = |before: u64, after: u64| {
         let start = span.start.0.saturating_sub(before).max(full.start.0);
@@ -334,7 +354,7 @@ fn best(track: &Track, span: &Range<Tick>, width: f64, full: &Range<Tick>) -> Op
         let part = Part::new(track, ticks);
         let axis = Axis::range(full.clone(), part.ticks.clone(), COLUMNS, COLUMNS);
         let columns = axis.columns();
-        let frame = frame_of(track, &columns, half(width));
+        let frame = frame_of(left, &columns, half(width));
         let track = part.track(track);
         let (specs, _) = plots_on(&track, &columns, frame.column_width, false);
         // Others in it needn't be clear.
@@ -559,7 +579,12 @@ mod tests {
             let id = SignalId::from_index(0);
             let side = |w| Side { w, id, look };
             let track = Track::between("p", side(&old), side(&new), &spans);
-            let part = best(&track, &spans[0], 1000.0, &(Tick(0)..Tick(3000)));
+            let part = best(
+                (&track, left_of(&track)),
+                &spans[0],
+                1000.0,
+                &(Tick(0)..Tick(3000)),
+            );
             part.map(|part| (part.ticks.start.0, part.ticks.end.0))
         };
         // All of a short one, with half of its length around it, but at least 4 ticks.
@@ -680,7 +705,7 @@ mod tests {
         let spans = [Tick(0)..Tick(1)];
         let left = |old, new| {
             let track = Track::between("p", old, new, &spans);
-            ((frame_of(&track, &[], 500.0).plot_x - MARGIN) / CHAR).round()
+            ((frame_of(left_of(&track), &[], 500.0).plot_x - MARGIN) / CHAR).round()
         };
         assert!((left(side(&old), side(&old)) - 7.0).abs() < 0.1);
         assert!(

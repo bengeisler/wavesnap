@@ -11,6 +11,7 @@ use crate::representation::{
 };
 use crate::review::Replay;
 use crate::signal::{Kind, SignalDecl};
+use crate::value::quantize;
 
 /// How whole numbers are written, see [`View::radix`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -714,8 +715,8 @@ impl Representation for Plot {
         for path in self.scale.keys() {
             number(recording, "scale", path)?;
         }
-        for path in self.range.keys() {
-            number(recording, "range", path)?;
+        for (path, range) in &self.range {
+            check_range(recording, path, *range)?;
         }
         for path in &self.differences {
             number(recording, "difference", path)?;
@@ -739,6 +740,25 @@ pub(crate) fn valid_range(low: f64, high: f64) -> [f64; 2] {
         "wavesnap: a range goes from a smaller to a larger number, got {low} to {high}"
     );
     [low, high]
+}
+
+/// Checks that the y-axis of this number can have such a range.
+pub(crate) fn check_range(
+    recording: &Recording,
+    path: &str,
+    range @ [low, high]: [f64; 2],
+) -> Result<(), String> {
+    number(recording, "range", path)?;
+    let decimals = kind(recording, path)?.decimals().unwrap_or(0);
+    match range.map(|end| quantize(end, decimals)) {
+        [Ok(low), Ok(high)] if low < high => Ok(()),
+        [Ok(_), Ok(_)] => Err(format!(
+            "the range from {low} to {high} is too small for `{path}`, which has {decimals} decimal places"
+        )),
+        _ => Err(format!(
+            "the range from {low:e} to {high:e} is too large for `{path}`"
+        )),
+    }
 }
 
 /// Checks that each name is a signal or a group.
@@ -780,6 +800,23 @@ mod tests {
 
     fn selected(plot: &Plot) -> Vec<String> {
         plot.paths(&recording())
+    }
+
+    #[test]
+    fn a_range_fits_the_signal() {
+        let check = |low, high| {
+            let view = View::of(Plot::all().range("pump.level", low, high));
+            view.check(&recording())
+        };
+        assert_eq!(check(0.0, 9.0), Ok(()));
+        assert_eq!(
+            check(0.0, 1e300).unwrap_err(),
+            "the range from 0e0 to 1e300 is too large for `pump.level`"
+        );
+        assert_eq!(
+            check(0.0, 0.1).unwrap_err(),
+            "the range from 0 to 0.1 is too small for `pump.level`, which has 0 decimal places"
+        );
     }
 
     #[test]
