@@ -338,10 +338,8 @@ mod tests {
         }
         let view = View::of(crate::Table::of(["step"]));
         let text = document(&rec.finish(), &view).text;
-        assert!(text.contains("@ \\[mm\\] | for \\[mm\\]"), "{text}");
-        assert!(
-            text.contains("| 0 | 4 | a |") && text.contains("| 4 | 16 | b |"),
-            "{text}"
-        );
+        for part in ["@ [mm]", "for [mm]", "4", "16"] {
+            assert!(text.contains(&format!(">{part}</text>")), "{part}: {text}");
+        }
     }
 }

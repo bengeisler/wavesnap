@@ -159,8 +159,8 @@ The view draws the limits as references, and marks where the curves fall below t
 ```rust
 fn bode_plot() -> View {
     let plot = Plot::of(["gain", "phase"])
-        .reference("gain_limit", "gain")
-        .reference("phase_limit", "phase")
+        .reference("gain", "gain_limit")
+        .reference("phase", "phase_limit")
         .marker("gain falls below 0 dB", Edge::below("gain", 0.0))
         .marker("phase falls below -180°", Edge::below("phase", -180.0));
     View::of(plot)

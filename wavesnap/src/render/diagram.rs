@@ -700,6 +700,43 @@ const MOMENT_CSS: &str = "\
 /// Style of the band in place of rows that are left out. Most images have none.
 const FOLD_CSS: &str = ".wavesnap .fold{fill:var(--ws-muted);fill-opacity:.1}";
 
+/// Style of bars. Most images have none.
+const BAR_CSS: &str = ".wavesnap .track{fill:var(--ws-grid)}.wavesnap .bar{fill:var(--ws-same)}";
+
+/// The text of a cell. If it starts with a bar, that one is drawn.
+pub(super) fn value(body: &mut String, x: f64, y: f64, class: &str, content: &str) {
+    let Some((full, rest)) = super::table::bar_of(content) else {
+        text(body, x, y, class, content);
+        return;
+    };
+    let own = class.split(' ').next().filter(|class| !class.is_empty());
+    for (class, count) in [("track", super::table::BAR), (own.unwrap_or("bar"), full)] {
+        if count > 0 {
+            #[allow(clippy::cast_precision_loss, reason = "a few characters")]
+            let width = count as f64 * CHAR;
+            let _ = write!(
+                body,
+                r#"<rect class="{class}" x="{}" y="{}" width="{}" height="8"/>"#,
+                n(x),
+                n(y - 8.0),
+                n(width),
+            );
+        }
+    }
+    #[allow(clippy::cast_precision_loss, reason = "a few characters")]
+    let after = x + (super::table::BAR + 1) as f64 * CHAR;
+    text(body, after, y, class, rest);
+}
+
+/// The style of bars, if an image has any.
+pub(super) fn bar_style(body: &str) -> &'static str {
+    if body.contains(r#"<rect class="track""#) {
+        BAR_CSS
+    } else {
+        ""
+    }
+}
+
 /// Where the columns and the participants of a diagram are.
 struct Places {
     /// Where each column of cells starts, in characters.
@@ -796,6 +833,7 @@ pub(super) fn svg(grid: &Grid) -> String {
     if !places.folds.is_empty() {
         styles.push_str(FOLD_CSS);
     }
+    styles.push_str(bar_style(&body));
     page(
         [width, y + MARGIN],
         &body,
@@ -905,7 +943,13 @@ pub(super) fn pieces(grid: &Grid) -> Pieces {
         }
     }
     Pieces {
-        shell: page([width, 0.0], &body, &styles(true), None, &grid.sides),
+        shell: page(
+            [width, 0.0],
+            &body,
+            &(styles(true) + BAR_CSS),
+            None,
+            &grid.sides,
+        ),
         width,
         top: 28.0,
         rulers: grid.spans.iter().map(ruler).collect(),
@@ -1387,8 +1431,8 @@ pub(super) fn pair(
         Pair::Agrees => ["blue"; 2],
         Pair::Fails | Pair::Differs => ["gone struck", "fresh strong"],
     };
-    text(body, x, y, old_class, old);
-    text(body, new_x, y, new_class, new);
+    value(body, x, y, old_class, old);
+    value(body, new_x, y, new_class, new);
     if let Some(tolerance) = tolerance {
         text(body, after(new_x, new), y, "muted", tolerance);
     }
@@ -1598,7 +1642,7 @@ fn row(
             }
             Shown::Same(cell) => {
                 let class = if cell.is_start() { "muted" } else { "" };
-                text(body, x, base + 4.0, all.unwrap_or(class), &cell.text);
+                value(body, x, base + 4.0, all.unwrap_or(class), &cell.text);
             }
             Shown::Differs {
                 old,

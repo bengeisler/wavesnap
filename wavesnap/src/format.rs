@@ -38,7 +38,7 @@
 //! # Sections
 //!
 //! 1. **Header** between `---` lines: `key: value`, flat, no nesting. Keys in this order, optional
-//!    ones omitted: `version`, `source`, `expression`, `time-unit`, `period`, `zero`, `over`, `every`, then extra keys
+//!    ones omitted: `version`, `source`, `time-unit`, `period`, `zero`, `over`, `every`, then extra keys
 //!    ([`Header::insert_extra`]) in insertion order. The timebase belongs to the [`Recording`] and
 //!    is compared, and so do `zero`, the tick of the [trigger](crate::Recorder::trigger), and `over`: the signal over which the test has
 //!    [recorded](crate::Recorder::over), if it isn't the time. `every` is the distance of its points. The rest is
@@ -166,10 +166,9 @@ use crate::recording::Recording;
 pub const FORMAT_VERSION: u32 = 1;
 
 /// Header keys with a fixed meaning; extra keys must not use them.
-const RESERVED_KEYS: [&str; 8] = [
+const RESERVED_KEYS: [&str; 7] = [
     "version",
     "source",
-    "expression",
     "time-unit",
     "period",
     "zero",
@@ -292,8 +291,6 @@ impl FromStr for Snapshot {
 pub struct Header {
     /// The line of the test: `path/to/test.rs:line`.
     pub source: Option<String>,
-    /// What the test passes to `assert_snapshot`.
-    pub expression: Option<String>,
     extra: Vec<(String, String)>,
 }
 
@@ -317,8 +314,8 @@ impl Header {
     /// ```
     ///
     /// # Errors
-    /// If `key` is not `[a-z0-9]` followed by `[a-z0-9-]*`, or is a reserved key (`version`,
-    /// `source`, `expression`, `time-unit`, `period`).
+    /// If `key` is not `[a-z0-9]` followed by `[a-z0-9-]*`, or if it is one of the [keys with a meaning](self#sections),
+    /// such as `version` or `over`.
     pub fn insert_extra(&mut self, key: &str, value: &str) -> Result<(), HeaderKeyError> {
         let valid = key.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
             && key

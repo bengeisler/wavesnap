@@ -161,7 +161,7 @@
 //! assert_snapshot("boiler_table", &recording, &view);
 //! ```
 //!
-#![cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__boiler_table.md"))]
+#![cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__boiler_table.svg"))]
 //!
 //! # More examples
 //!

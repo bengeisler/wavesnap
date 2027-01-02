@@ -4,8 +4,6 @@ target/
 *.snap.new
 *.wave.new
 *.svg.new
-*.md.new
 *.diff.svg
-*.diff.html
 *.review
 *.agree.new

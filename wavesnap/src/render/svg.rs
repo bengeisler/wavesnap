@@ -2690,7 +2690,7 @@ mod tests {
                 ("p", 96.0)
             ])
         );
-        let view = View::of(Plot::of(["level", "limit"]).reference("limit", "level"));
+        let view = View::of(Plot::of(["level", "limit"]).reference("level", "limit"));
         assert_eq!(
             heights(&Picture::of_recording(&w, &view)),
             named(&[("level", 192.0)])
@@ -2939,7 +2939,12 @@ mod tests {
         // The legend has such an area as well.
         let is_marked = widths.skip(1).any(|width| width >= MIN_VISIBLE - 0.1);
         let is_apart = has_states || distance(svg) >= MIN_VISIBLE - 0.2;
-        (is_marked && is_apart && (is_named(path) || is_named(short)))
+        // One that stays at the same place is a ring.
+        let classes = ["path gone-line", "path fresh-line"];
+        let is_on_path = classes
+            .iter()
+            .any(|class| svg.contains(&format!("class=\"{class}")));
+        ((is_marked && is_apart || is_on_path) && (is_named(path) || is_named(short)))
             || texts
                 .iter()
                 .any(|t| t.starts_with(&escape(&format!("{path}: differs "))))
@@ -2983,19 +2988,25 @@ mod tests {
             }
             let new = arbitrary::replace_value(&old, id, at, pick.get(&values).clone());
             let d = compute_diff(&old, &new);
-            let svg = crate::render::document_diff(&old, &new, &d, &view).text;
+            let pictures: Vec<String> = (view.pictures())
+                .map(|(_, view)| crate::render::document_diff(&old, &new, &d, &view).text)
+                .collect();
             let has_states = matches!(old.decl(id).kind, crate::data::Kind::Enum { .. } | crate::data::Kind::Text);
             for signal in &d.signals {
                 let path = signal.path.as_str();
-                prop_assert!(shows(&svg, path, "s", has_states), "{path} {}: {svg}", distance(&svg));
+                let is_shown = pictures.iter().any(|svg| shows(svg, path, "s", has_states));
+                prop_assert!(is_shown, "{path}: {}", pictures.concat());
             }
         }
 
         /// Any recording and diff renders to a well-formed, finite SVG.
         #[test]
         fn renders_anything((a, view) in arbitrary::recording_and_view(), b in arbitrary::recording()) {
-            assert_well_formed(&recording(&a, &view));
-            assert_well_formed(&diff(&a, &b, &compute_diff(&a, &b), &view));
+            let d = compute_diff(&a, &b);
+            for (_, view) in view.pictures() {
+                assert_well_formed(&crate::render::document(&a, &view).text);
+                assert_well_formed(&crate::render::document_diff(&a, &b, &d, &view).text);
+            }
         }
     }
 }

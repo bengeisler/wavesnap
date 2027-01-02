@@ -1319,8 +1319,10 @@ mod tests {
     use super::*;
     use crate::diff::{Change, Note};
     use crate::format::Snapshot;
-    use crate::render::{TermOptions, document_diff, interactive, terminal_diff};
-    use crate::{Recorder, Table, View, diff};
+    use crate::render::{
+        TermOptions, document, document_diff, interactive, terminal, terminal_diff,
+    };
+    use crate::{Edge, Plot, Recorder, Table, View, XyPlot, diff};
 
     /// Points with a position and values: a real with one decimal, and a number that is no number on a line.
     type Points = Vec<(i64, i64, u8)>;
@@ -2026,6 +2028,31 @@ mod tests {
         })
     }
 
+    /// The accepted position can't have the values of the new one, which are needed where it lacks a point.
+    #[test]
+    fn a_position_with_another_type() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.over("x");
+        let x = rec.int::<u8>("x");
+        for t in 0..3_u8 {
+            rec.tick(t.into());
+            rec.set(x, 100 * t);
+        }
+        let old = rec.finish();
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.over("x");
+        let x = rec.int::<u16>("x");
+        for t in 0..3_u16 {
+            rec.tick(t.into());
+            rec.set(x, 150 * t);
+        }
+        let new = rec.finish();
+        let d = diff(&old, &new);
+        let text = terminal_diff(&old, &new, &d, &View::default(), &TermOptions::default());
+        assert!(text.contains("x: kind int u8 → int u16"), "{text}");
+        assert!(text.contains("300"), "{text}");
+    }
+
     /// Some points are missing, or have other values.
     fn walks() -> impl Strategy<Value = (Points, Points)> {
         let other = prop::collection::vec((0..8_u8, -30..30_i64), 14);
@@ -2103,6 +2130,43 @@ mod tests {
                     let signs = ["differs", "point", "end", " → ", "\n- ", "\n+ ", "━"];
                     prop_assert!(signs.iter().any(|sign| text.contains(sign)), "{}", text);
                     prop_assert!(!picture.is_empty());
+                }
+            }
+        }
+
+        /// With every kind of picture, also several of them, and with tolerances in both directions.
+        #[test]
+        fn can_be_drawn_in_any_way(
+            (old, new) in walks(),
+            (reach, tolerance) in (0..6_i64, 0..6_i64),
+            kinds in prop::collection::vec(0..5_u8, 1..4),
+        ) {
+            let (old, new) = (recording(&old, reach, tolerance), recording(&new, reach, tolerance));
+            let d = diff(&old, &new);
+            let (high, step) = (Edge::above("y", 2), Edge::change("step"));
+            let plot = Plot::all().reference("y", "x").difference("y");
+            let (from, to) = (high.clone(), step.clone());
+            let paths = XyPlot::of("x", "y").marker("m", high.clone());
+            let all = [
+                View::of(plot.marker("m", high.clone()).ruler("r", from.clone(), to.clone())),
+                View::of(paths.ruler("r", from.clone(), to.clone())),
+                View::of(XyPlot::of("y", "x").ruler("r", to.clone(), from.clone())),
+                View::of(Table::of(["step", "y"]).marker("m", high).ruler("r", from, to)),
+                View::of(Plot::of(["step"]).xy("x", "y").xy("step", "x")),
+            ];
+            let mut view = all[usize::from(kinds[0])].clone();
+            for (i, kind) in kinds.iter().enumerate().skip(1) {
+                view = view.also_first_of(&format!("p{i}"), &all[usize::from(*kind)]);
+            }
+            prop_assert!(!terminal(&new, &view, &TermOptions::default()).is_empty());
+            let text = terminal_diff(&old, &new, &d, &view, &TermOptions::default());
+            if !d.is_empty() {
+                let signs = ["differs", "point", "end", " → ", "\n- ", "\n+ ", "━", "not in this picture", " accepted "];
+                prop_assert!(signs.iter().any(|sign| text.contains(sign)), "{}", text);
+            }
+            for (_, view) in view.pictures() {
+                for text in [document(&new, &view).text, document_diff(&old, &new, &d, &view).text, interactive(Some(&old), &new, &view)] {
+                    prop_assert!(!text.contains("NaN") && !text.contains("inf"), "{}", text);
                 }
             }
         }

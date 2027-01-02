@@ -182,9 +182,8 @@ where does a new row start, and what does the row show?
 A representation only names the signals and messages. wavesnap reads the values and writes them, marks what has changed, and
 lists what isn't shown. So a bad representation can be confusing, but it can't be wrong.
 
-**It is either a table or a drawing**, and never changes between the two, because the type of the file depends on it. A table
-is a Markdown file: GitHub shows it well, and you can read its changes. Its differences are an image like all others, because
-Markdown has no colors.
+**It is either a table or a drawing.** Both are images. So a table looks the same when it is accepted and when it differs, and a
+state can be one tall cell.
 
 **A view can have several pictures**, such as a table of the states and a sequence diagram of the messages. They show the same
 recording, so it is stored once, and one review accepts all of them. Each picture is drawn on its own. Only the list of the
@@ -363,6 +362,8 @@ different.
   tick, only the last value counts. So a step that is over within one cycle is missing.
 - **A step that directly follows itself** looks like one long step, because only changes are stored.
 - **Within a tick**, wavesnap doesn't know whether a signal changed before or after a message.
+- **With a tolerance of the time, each signal is compared on its own.** If two signals change in the other order, but both
+  within the tolerance, the test passes. If the order matters, record it, for example as a step.
 - **Titles and explanations can be wrong**, because nobody checks them.
 - **People overlook things.** wavesnap can only make the important part small and easy to see.
 
@@ -374,6 +375,9 @@ different.
   hard to follow.
 - **A fixed set of views that are described in the file.** `cargo wavesnap` could draw them without the test, but nobody could
   add one.
+- **Markdown for accepted tables.** GitHub shows it as text that one can search, and on a phone one can scroll. But its differences
+  were an image, as Markdown has no colors. So the same table looked different in the two places where one compares it. And
+  brackets and small curves can only be made of characters. What has changed as text is in the recording anyway.
 - **Comparing only what the picture shows.** Then a different picture would change what the test checks.
 - **Failing if only the picture has changed.** A better title is no reason to stop a build.
 - **Writing messages as text.** `start speed=50` and `start speed=60` would be two different messages, and the speed couldn't

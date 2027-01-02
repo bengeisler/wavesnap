@@ -6,7 +6,7 @@
 //! | | A recording | The differences between two |
 //! |---|---|---|
 //! | as text for the terminal | [`terminal`] | [`terminal_diff`] |
-//! | as a file: an SVG image, Markdown or HTML | [`document`] | [`document_diff`] |
+//! | as an SVG image, for a file | [`document`] | [`document_diff`] |
 //!
 //! The rest of this page explains how to read what they draw.
 //!
@@ -88,8 +88,6 @@
 //! - A row that is gone has a `-` in front, and a new one has a `+`.
 //! - If one step takes longer, all later rows start later. That isn't marked, because it isn't the cause.
 //! - The terminal shows at most 100 rows, and of differences only the rows near them. It says how many it leaves out.
-//!
-//! As a file, a table is Markdown, and its differences are an image, because Markdown has no colors.
 //!
 //! # Sequence diagrams
 //!
@@ -437,7 +435,7 @@ pub fn terminal_diff(
 }
 
 /// The same as [`terminal`] or [`terminal_diff`], but in parts. This is for programs that scroll through the plots or have a
-/// cursor, such as `cargo wavesnap review`.
+/// cursor, such as `cargo wavesnap review`. If a view has [several pictures](View::also), it is the first one.
 ///
 /// ```
 /// use wavesnap::render::{TermOptions, draw};
@@ -591,7 +589,7 @@ pub fn draw_diff(
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Document {
-    /// What the name of the file should end with: `svg` or `md`.
+    /// What the name of the file should end with: `svg`.
     pub extension: &'static str,
     /// What should be in the file.
     pub text: String,
@@ -603,8 +601,9 @@ impl Document {
     }
 }
 
-/// Draws a recording for a file: an SVG image of curves and sequence diagrams, or Markdown of a table. These are the files
-/// next to an accepted recording.
+/// Draws a recording as an SVG image, such as the one next to an accepted recording.
+///
+/// If the view has [several pictures](View::also), this is the first one. For the others, use [`View::pictures`].
 ///
 /// ```
 /// use wavesnap::render::document;
@@ -622,16 +621,8 @@ impl Document {
 /// assert!(image.text.contains(">pump.on</text>"));
 ///
 /// let table = document(&recording, &View::of(Table::of(["pump.on"])));
-/// assert_eq!(table.extension, "md");
-/// assert_eq!(table.text, "\
-/// <!-- written by wavesnap -->
-///
-/// | @ \\[tick\\] | for \\[tick\\] | pump.on |
-/// |---:|---:|---|
-/// | 0 | 3 | 0 |
-/// | 3 | 1 | 1 |
-/// | 4 | ■ |  |
-/// ");
+/// assert_eq!(table.extension, "svg");
+/// assert!(table.text.contains(">for [tick]</text>"));
 /// ```
 #[must_use]
 pub fn document(recording: &Recording, view: &View) -> Document {
@@ -639,18 +630,17 @@ pub fn document(recording: &Recording, view: &View) -> Document {
         return traffic.image();
     }
     match Kind::of(view, &[recording]) {
-        Kind::Text => Document::new("md", Grid::of_recording(recording, view).markdown()),
+        Kind::Text => Document::new("svg", Grid::of_recording(recording, view).table_svg()),
         Kind::Diagram => Document::new("svg", Grid::of_recording(recording, view).svg()),
         Kind::Curves => Document::new("svg", svg::recording(recording, view)),
     }
 }
 
-/// Whether this file starts like those of [`document`]. A Markdown file next to a snapshot may be
-/// someone's notes. For `cargo wavesnap`.
+/// Whether this file starts like those of [`document`]. An image next to a snapshot may be from someone else. For `cargo wavesnap`.
 #[doc(hidden)]
 #[must_use]
 pub fn is_document(text: &str) -> bool {
-    text.starts_with(table::MARKDOWN_START) || text.starts_with(svg::SVG_START)
+    text.starts_with(svg::SVG_START)
 }
 
 /// Whether an image of [`document`] shows another recording. `false` if it doesn't say so.
@@ -658,8 +648,10 @@ pub(crate) fn shows_another(image: &str, recording: &Recording) -> bool {
     svg::mark_of(image).is_some_and(|mark| mark != crate::review::mark(recording))
 }
 
-/// Draws the differences between two recordings for a file. This is always an SVG image, also for a table. `diff` has to be the
+/// Draws the differences between two recordings as an SVG image. `diff` has to be the
 /// result of [`diff(expected, actual)`](crate::diff()).
+///
+/// As with [`document`], it is the first picture of a view.
 ///
 /// ```
 /// use wavesnap::render::document_diff;
@@ -709,23 +701,6 @@ pub fn document_diff(
     }
 }
 
-/// The picture of two recordings that agree. A table is Markdown then, as it needs no colors.
-pub(crate) fn document_agreeing(
-    expected: &Recording,
-    actual: &Recording,
-    diff: &Diff,
-    view: &View,
-) -> Document {
-    match Kind::of(view, &[expected, actual]) {
-        Kind::Text => {
-            let diff = &pictures::own(expected, actual, diff, view);
-            let grid = Grid::of_diff(expected.original(), actual.original(), diff, view);
-            Document::new("md", grid.markdown())
-        }
-        _ => document_diff(expected, actual, diff, view),
-    }
-}
-
 /// The data for the web page of `cargo wavesnap report`, as JSON. Don't use it for anything else, because it can change with
 /// every version.
 ///
@@ -739,6 +714,7 @@ pub(crate) fn document_agreeing(
 /// let json = interactive(None, &rec.finish(), &View::default());
 /// assert!(json.contains(r#""name":"pump.on""#));
 /// ```
+#[doc(hidden)]
 #[must_use]
 pub fn interactive(expected: Option<&Recording>, actual: &Recording, view: &View) -> String {
     match expected {

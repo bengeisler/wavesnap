@@ -1,10 +1,10 @@
-//! The differences of a table as an image. It looks like the table on the page of `cargo wavesnap report`.
+//! A table as an image, and the differences between two. It looks like the table on the page of `cargo wavesnap report`.
 
 use std::fmt::Write as _;
 
 use super::{Grid, Line, LogLine, Mark, Shown};
 use crate::render::beside;
-use crate::render::diagram::{self, Pair, colors, legend_svg, pair, wash};
+use crate::render::diagram::{self, Pair, bar_style, colors, legend_svg, pair, value, wash};
 use crate::render::names::Columns;
 use crate::render::svg::{CHAR, FONT, MARGIN, n, page, text, wrap, wrapped};
 use crate::render::way::Way;
@@ -104,8 +104,9 @@ pub(super) fn draw(grid: &Grid) -> String {
     for note in &grid.notes {
         y = wrapped(&mut body, MARGIN, y, width, 4.0, note);
     }
-    let styles = diagram::styles(false) + CSS;
-    page([width, y + MARGIN], &body, &styles, None, &grid.sides)
+    let styles = diagram::styles(false) + CSS + bar_style(&body);
+    let mark = grid.mark.as_deref();
+    page([width, y + MARGIN], &body, &styles, mark, &grid.sides)
 }
 
 /// The headings, all rows that are shown, and what is next to them. Returns the y below them.
@@ -205,7 +206,7 @@ fn cell(
                 Mark::Same if cell.is_start() && !line.is_end => "muted",
                 _ => own,
             };
-            text(body, x, base, class, &cell.text);
+            value(body, x, base, class, &cell.text);
         }
         Shown::Differs {
             old,

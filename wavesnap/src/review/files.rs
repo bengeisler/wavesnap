@@ -1,4 +1,4 @@
-//! What the pictures next to a recording are called. `startup.wave` has `startup.svg` or `startup.md`, and if its view has
+//! What the pictures next to a recording are called. `startup.wave` has `startup.svg`, and if its view has
 //! [several](crate::View::also), such as `telegrams`, also `startup.telegrams.svg`.
 
 use std::ffi::OsStr;
@@ -21,11 +21,11 @@ pub enum Pictures {
 }
 
 impl Pictures {
-    fn endings(self) -> &'static [&'static str] {
+    fn ending(self) -> &'static str {
         match self {
-            Self::Accepted => &["svg", "md"],
-            Self::Pending => &["svg.new", "md.new"],
-            Self::Differences => &["diff.svg"],
+            Self::Accepted => "svg",
+            Self::Pending => "svg.new",
+            Self::Differences => "diff.svg",
         }
     }
 }
@@ -78,17 +78,15 @@ pub fn pictures_of(
         else {
             continue;
         };
-        for ending in which.endings() {
-            let name = match rest.strip_suffix(ending) {
-                Some("") => None,
-                Some(name) => match name.strip_suffix('.').filter(|name| is_picture_name(name)) {
-                    Some(name) => Some(name.to_owned()),
-                    None => continue,
-                },
+        let name = match rest.strip_suffix(which.ending()) {
+            Some("") => None,
+            Some(name) => match name.strip_suffix('.').filter(|name| is_picture_name(name)) {
+                Some(name) => Some(name.to_owned()),
                 None => continue,
-            };
-            found.push((name, recording.with_file_name(&*file)));
-        }
+            },
+            None => continue,
+        };
+        found.push((name, recording.with_file_name(&*file)));
     }
     found.sort();
     Ok(found)
@@ -150,10 +148,10 @@ mod tests {
             "a__x.telegrams.svg.new",
             "a__x.telegrams.diff.svg",
             "a__x.diff.svg",
-            "a__x.md.new",
+            "a__x.svg.new",
             "a__x.agree",
             "a__x.agree.svg",
-            "a__x.agree.b.md",
+            "a__x.agree.b.svg",
             "a__x.agree.diff.svg",
             "a__x.agree.b.diff.svg",
             "a__x.not ours.svg",
@@ -180,7 +178,7 @@ mod tests {
         );
         assert_eq!(
             found("a__x.wave", Pictures::Pending),
-            all(&[("", "a__x.md.new"), (telegrams, "a__x.telegrams.svg.new")])
+            all(&[("", "a__x.svg.new"), (telegrams, "a__x.telegrams.svg.new")])
         );
         assert_eq!(
             found("a__x.wave", Pictures::Differences),
@@ -191,7 +189,7 @@ mod tests {
         );
         assert_eq!(
             found("a__x.agree", Pictures::Accepted),
-            all(&[("", "a__x.agree.svg"), ("b", "a__x.agree.b.md")])
+            all(&[("", "a__x.agree.svg"), ("b", "a__x.agree.b.svg")])
         );
         assert_eq!(
             found("a__x.agree", Pictures::Differences),

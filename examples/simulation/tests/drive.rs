@@ -52,7 +52,7 @@ fn record(rows: &[Row]) -> Recording {
 
 fn view() -> View {
     let plot = Plot::of(["state", "speed", "torque"])
-        .reference("setpoint", "speed")
+        .reference("speed", "setpoint")
         .difference("torque");
     View::of(plot)
 }

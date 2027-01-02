@@ -43,14 +43,25 @@ pub(crate) fn comparison(comparison: &Comparison) -> String {
 /// The page with all pending snapshots.
 pub(crate) fn report(pending: &[Pending]) -> String {
     let entries = pending.iter().map(|p| {
+        let path = quoted(&p.shown);
         let commands =
-            ["accept", "reject"].map(|name| (name, format!("cargo wavesnap {name} {}", p.shown)));
+            ["accept", "reject"].map(|name| (name, format!("cargo wavesnap {name} {path}")));
         // Two recordings that don't agree can only be looked at.
         let commands = if p.is_pair() { &[][..] } else { &commands };
         (p.shown.clone(), entry(p, commands))
     });
     let title = format!("{} pending", pending.len());
     page(&title, ["accepted", "pending"], entries.collect(), "")
+}
+
+/// A path as one argument for a shell, as the command is there to be copied. A pull request decides what its folders are called.
+fn quoted(path: &str) -> String {
+    let is_plain = |c: char| c.is_alphanumeric() || "/._-".contains(c);
+    if path.chars().all(is_plain) && !path.starts_with('-') {
+        path.to_owned()
+    } else {
+        format!("'{}'", path.replace('\'', r"'\''"))
+    }
 }
 
 /// `entries`: the path of each snapshot, by which they are sorted, and its data.
@@ -310,6 +321,14 @@ mod tests {
         let (json, _) = rest.split_once("</script>").unwrap();
         assert!(!json.contains('<'), "nothing can end the script");
         serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn a_path_is_one_argument() {
+        assert_eq!(quoted("tests/snapshots/a.wave"), "tests/snapshots/a.wave");
+        assert_eq!(quoted("my crate/a.wave"), "'my crate/a.wave'");
+        assert_eq!(quoted("$(x)/it's.wave"), r"'$(x)/it'\''s.wave'");
+        assert_eq!(quoted("--root/a.wave"), "'--root/a.wave'");
     }
 
     #[test]

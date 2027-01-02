@@ -149,8 +149,7 @@ fn extract(root: &Path, commit: &str, dir: &Path) -> Result<(), String> {
 fn is_snapshot(file: &Path) -> bool {
     let extension = file.extension().and_then(OsStr::to_str);
     let dir = file.parent().and_then(Path::file_name);
-    matches!(extension, Some("wave" | "agree" | "svg" | "md"))
-        && dir == Some(OsStr::new("snapshots"))
+    matches!(extension, Some("wave" | "agree" | "svg")) && dir == Some(OsStr::new("snapshots"))
 }
 
 /// Returns whether all tests passed. What they write goes to stderr, as stdout is for the result.
@@ -314,7 +313,7 @@ mod tests {
     fn only_snapshots_of_tests() {
         let is = |file: &str| is_snapshot(Path::new(file));
         assert!(is("tests/snapshots/a.wave") && is("tests/snapshots/a.svg"));
-        assert!(is("snapshots/a.md"));
+        assert!(!is("snapshots/a.md"));
         assert!(!is("tests/a.wave") && !is("tests/snapshots/a.snap") && !is("README.md"));
     }
 }

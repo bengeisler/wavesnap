@@ -8,7 +8,7 @@ use super::diagram::{Canvas, Pair, pair};
 use super::plot::TimeLabels;
 use super::sides::Sides;
 use super::svg::{CHAR, FONT, MARGIN, n, text};
-use super::table::{Mark, html_text, markdown_text};
+use super::table::{Mark, html_text};
 use crate::annotation::{Annotation, AnnotationKind, Edge, Stretch, measure, occurrences, resolve};
 use crate::recording::Recording;
 use crate::time::Tick;
@@ -433,39 +433,6 @@ impl Beside {
             None => text(body, x, base, class, &self.time),
         }
     }
-
-    fn markdown(&self, sides: &Sides) -> String {
-        let label = markdown_text(&self.label);
-        let time = markdown_text(&self.time);
-        let text = match &self.old {
-            Some(old) if sides.are_named() => format!("{label} {} / {time}", markdown_text(old)),
-            Some(old) => format!("{label} ~~{}~~ **{time}**", markdown_text(old)),
-            None => format!("{label} {time}"),
-        };
-        let text = text.trim_end();
-        match self.mark {
-            Mark::Same => text.to_owned(),
-            Mark::Gone => format!("~~{text}~~"),
-            Mark::New => format!("**{text}**"),
-        }
-    }
-}
-
-/// More cells for the rows of a Markdown table: for each row, one for each level.
-pub(super) fn markdown(all: &[Beside], rows: usize, sides: &Sides) -> Vec<Vec<String>> {
-    let mut cells = vec![vec![String::new(); levels(all)]; rows];
-    for beside in all {
-        let [first, last] = beside.rows;
-        for (row, cells) in cells.iter_mut().enumerate().take(last + 1).skip(first) {
-            let sign = beside.sign(row, false);
-            cells[beside.level] = if row == first {
-                format!("{sign} {}", beside.markdown(sides))
-            } else {
-                sign.to_owned()
-            };
-        }
-    }
-    cells
 }
 
 /// Between the table and a bracket, how wide that one is, and from there to its text.
@@ -661,15 +628,15 @@ mod tests {
         );
         let ascii = terminal(&w, &view, &opts.ascii(true));
         assert!(ascii.contains("leave    +\n") && ascii.contains("move     < at zero\n"));
-        let markdown = document(&w, &view).text;
-        assert!(
-            markdown.contains("| step |  |\n|---:|---:|---|---|\n"),
-            "{markdown}"
-        );
-        assert!(
-            markdown.contains("| 20 | 50 | find | ┐ homing 80 ms |\n| 70 | 30 | leave | ┘ |\n")
-        );
-        assert!(markdown.contains("| 100 | 60 | move | ◂ at zero |\n"));
+        let image = document(&w, &view).text;
+        for part in [
+            ">homing<",
+            ">80 ms<",
+            ">at zero<",
+            r#"<path class="moment""#,
+        ] {
+            assert!(image.contains(part), "{part}: {image}");
+        }
     }
 
     #[test]

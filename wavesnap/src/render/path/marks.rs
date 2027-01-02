@@ -162,11 +162,10 @@ impl Path<'_> {
         let course = &self.main;
         let points = if is_old { &course.old } else { &course.new };
         let from = course.ticks.partition_point(|t| *t <= ticks.start).max(1) - 1;
-        let to = course
-            .ticks
-            .partition_point(|t| *t <= ticks.end)
-            .max(from + 1);
-        let points: Vec<Point> = points[from..to].iter().flatten().copied().collect();
+        let to = course.ticks.partition_point(|t| *t <= ticks.end);
+        // There are none if its signals never have a value.
+        let points = points.get(from..to.max(from + 1)).unwrap_or_default();
+        let points: Vec<Point> = points.iter().flatten().copied().collect();
         let kept = super::simplified(&points, Detail::IMAGE.thin).into_iter();
         kept.map(|i| points[i]).collect()
     }

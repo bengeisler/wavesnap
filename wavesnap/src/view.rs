@@ -149,10 +149,10 @@ impl View {
     /// | File | |
     /// |---|---|
     /// | `doc__also.wave` | the recording |
-    /// | `doc__also.md` | the table |
+    /// | `doc__also.svg` | the table |
     /// | `doc__also.messages.svg` | the sequence diagram |
     ///
-    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__also.md"))]
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__also.svg"))]
     ///
     #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__also.messages.svg"))]
     ///
@@ -191,7 +191,7 @@ impl View {
     /// let files: Vec<_> = (view.pictures())
     ///     .map(|(name, picture)| (name, document(&recording, &picture).extension))
     ///     .collect();
-    /// assert_eq!(files, [(None, "svg"), (Some("steps"), "md")]);
+    /// assert_eq!(files, [(None, "svg"), (Some("steps"), "svg")]);
     /// ```
     pub fn pictures(&self) -> impl Iterator<Item = (Option<&str>, View)> {
         let all = match self.picked {
@@ -216,6 +216,14 @@ impl View {
     pub(crate) fn with_others(&self) -> (Vec<Self>, usize) {
         let all = (0..self.pictures.len()).map(|i| self.picking(i));
         (all.collect(), self.current())
+    }
+
+    /// Adds the first picture of another view.
+    #[cfg(test)]
+    pub(crate) fn also_first_of(mut self, name: &str, other: &Self) -> Self {
+        let picture = Arc::clone(&other.pictures[0].1);
+        self.pictures.push((name.into(), picture));
+        self
     }
 
     /// The position of the picture that is drawn.
@@ -272,7 +280,7 @@ impl View {
 
     /// Writes `short` instead of a long name, and explains it above the picture:
     ///
-    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__abbreviate.md"))]
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__abbreviate.svg"))]
     ///
     /// ```
     /// use wavesnap::{Recorder, Table, Timebase, View, assert_snapshot};
@@ -318,7 +326,7 @@ impl View {
     ///
     /// An unsigned number has all of its digits, and a binary one has groups of four. So you can compare the bits of two rows.
     ///
-    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__radix.md"))]
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__radix.svg"))]
     ///
     /// ```
     /// use wavesnap::{Radix, Recorder, Table, Timebase, View, assert_snapshot};
@@ -536,7 +544,7 @@ impl Look {
 ///
 /// let [full, draining] = ["Full", "Draining"].map(|name| Edge::becomes("tank.state", name));
 /// let plot = Plot::of(["tank.state", "tank.level", "pump"])
-///     .reference("tank.setpoint", "tank.level")
+///     .reference("tank.level", "tank.setpoint")
 ///     .ruler("full", full, draining)
 ///     .marker("the pump stops at the setpoint", Edge::fall("pump"));
 /// assert_snapshot("plot", &rec.finish(), &View::of(plot));
@@ -671,8 +679,8 @@ impl Plot {
         self
     }
 
-    /// Draws the signal `reference` as a thin line in the plot of `target`, so that you can compare the two. Use it for a
-    /// setpoint or a limit. Both signals have to be numbers.
+    /// Draws another signal as a thin line in the plot of `signal`, so that you can compare the two. Use it for a setpoint or a
+    /// limit. Both signals have to be numbers.
     ///
     #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__reference.svg"))]
     ///
@@ -694,7 +702,7 @@ impl Plot {
     ///     rec.set(setpoint, wanted);
     /// }
     ///
-    /// let plot = Plot::of(["speed"]).reference("setpoint", "speed");
+    /// let plot = Plot::of(["speed"]).reference("speed", "setpoint");
     /// assert_snapshot("reference", &rec.finish(), &View::of(plot));
     /// ```
     ///
@@ -706,12 +714,12 @@ impl Plot {
     /// use wavesnap::Plot;
     ///
     /// let plot = Plot::of(["motor_1.speed", "motor_2.speed"])
-    ///     .reference("max_speed", "motor_1.speed")
-    ///     .reference("max_speed", "motor_2.speed");
+    ///     .reference("motor_1.speed", "max_speed")
+    ///     .reference("motor_2.speed", "max_speed");
     /// ```
     #[must_use]
-    pub fn reference(mut self, reference: &str, target: &str) -> Self {
-        self.references.insert((reference.into(), target.into()));
+    pub fn reference(mut self, signal: &str, reference: &str) -> Self {
+        self.references.insert((reference.into(), signal.into()));
         self
     }
 
@@ -846,7 +854,7 @@ impl Plot {
     ///     rec.set(step, name);
     /// }
     ///
-    /// let plot = Plot::of(["step", "torque"]).reference("limit", "torque").xy("speed", "torque");
+    /// let plot = Plot::of(["step", "torque"]).reference("torque", "limit").xy("speed", "torque");
     /// assert_snapshot("plot_xy", &rec.finish(), &View::of(plot));
     /// ```
     ///
@@ -855,6 +863,34 @@ impl Plot {
     pub fn xy(mut self, x: &str, y: &str) -> Self {
         self.paths.push((x.into(), y.into()));
         self
+    }
+
+    /// Checks that each option is for a signal that it shows. Otherwise, nothing would happen, and nobody would know why.
+    fn check_shown(&self, recording: &Recording) -> Result<(), String> {
+        let shown = self.paths(recording);
+        let on_paths = self.paths.iter().flat_map(|(x, y)| [&**x, &**y]);
+        let shown: HashSet<&str> = shown.iter().map(String::as_str).chain(on_paths).collect();
+        let options = (self.scale.keys().map(|signal| ("scale", signal)))
+            .chain(self.range.keys().map(|signal| ("range", signal)))
+            .chain(
+                self.interpolation
+                    .keys()
+                    .map(|signal| ("interpolation", signal)),
+            )
+            .chain(self.differences.iter().map(|signal| ("difference", signal)))
+            .chain(
+                self.references
+                    .iter()
+                    .map(|(_, signal)| ("reference", signal)),
+            );
+        for (what, signal) in options {
+            if !shown.contains(&**signal) {
+                return Err(format!(
+                    "`{signal}` isn't in this plot, so it can't have a {what}"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The paths of the signals it shows, in its order, each once.
@@ -939,8 +975,11 @@ impl Representation for Plot {
         for (reference, target) in &self.references {
             number(recording, "reference", reference)?;
             number(recording, "reference", target)?;
+            if reference == target {
+                return Err(format!("`{target}` can't be a reference for itself"));
+            }
         }
-        Ok(())
+        self.check_shown(recording)
     }
 }
 
@@ -1032,6 +1071,30 @@ mod tests {
     }
 
     #[test]
+    fn options_are_for_signals_in_the_plot() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        for path in ["speed", "setpoint", "torque"] {
+            rec.int::<u8>(path);
+        }
+        let recording = rec.finish();
+        let check = |plot: Plot| View::of(plot).check(&recording);
+        let speed = || Plot::of(["speed"]);
+        assert_eq!(check(speed().reference("speed", "setpoint")), Ok(()));
+        // The other way round, one would see nothing of it.
+        assert_eq!(
+            check(speed().reference("setpoint", "speed")).unwrap_err(),
+            "`setpoint` isn't in this plot, so it can't have a reference"
+        );
+        assert_eq!(
+            check(speed().reference("speed", "speed")).unwrap_err(),
+            "`speed` can't be a reference for itself"
+        );
+        assert!(check(speed().range("torque", 0.0, 9.0)).is_err());
+        let path = speed().xy("speed", "torque");
+        assert_eq!(check(path.range("torque", 0.0, 9.0)), Ok(()));
+    }
+
+    #[test]
     fn plots_select_signals_and_groups_in_their_order() {
         assert_eq!(
             selected(&Plot::all()),
@@ -1059,10 +1122,10 @@ mod tests {
             let curves = Curves::of(representation::lay_out(&plot, &rec.finish()));
             curves.look("limit").is_linear()
         };
-        assert!(linear(Plot::of(["level"]).reference("limit", "level")));
-        assert!(linear(Plot::all().reference("limit", "level")));
+        assert!(linear(Plot::of(["level"]).reference("level", "limit")));
+        assert!(linear(Plot::all().reference("level", "limit")));
         assert!(!linear(
-            Plot::of([] as [&str; 0]).reference("limit", "level")
+            Plot::of([] as [&str; 0]).reference("level", "limit")
         ));
         assert!(!linear(Plot::of(["level"])));
     }
@@ -1266,7 +1329,7 @@ mod tests {
             "there is no signal `nope`"
         );
         assert_eq!(
-            error(View::of(plot().reference("pump.level", "pump.on"))),
+            error(View::of(plot().reference("pump.on", "pump.level"))),
             "reference needs an int or real signal, `pump.on` is bool"
         );
         assert_eq!(
@@ -1282,7 +1345,7 @@ mod tests {
             "`r`: `high` is not a value of `pump.level`, which is int"
         );
         let fits = plot()
-            .reference("pump.level", "pump.level")
+            .range("pump.level", 0.0, 9.0)
             .marker("m", Edge::becomes("state", "never seen"));
         assert_eq!(View::of(fits).check(&recording()), Ok(()));
     }

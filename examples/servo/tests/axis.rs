@@ -30,10 +30,6 @@ fn readme() {
     let (_, excerpt) = README.split_once("```text\nsignal").unwrap();
     let (excerpt, _) = excerpt.split_once("```").unwrap();
     assert!(snapshot.contains(excerpt), "{excerpt}");
-    let (_, table) = include_str!("snapshots/axis__sequence.md")
-        .split_once("| @")
-        .unwrap();
-    assert!(README.contains(table.trim_end()), "{table}");
 }
 
 fn switch_on(setup: Setup) -> Recording {
@@ -109,7 +105,7 @@ fn setpoint() {
             s.field("position", axis.drive.position).prec(1).unit("mm");
         })
     };
-    let view = View::of(Plot::of(["position"]).reference("setpoint", "position"));
+    let view = View::of(Plot::of(["position"]).reference("position", "setpoint"));
     let accepted = run(Setup::default());
     assert_snapshot("setpoint", &accepted, &view);
 

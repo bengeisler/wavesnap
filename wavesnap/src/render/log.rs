@@ -341,12 +341,9 @@ mod tests {
         let view = View::of(Table::of(["step"]));
         let opts = TermOptions::default();
         let (old, new) = (bottles(false, 0), bottles(true, 0));
-        let markdown = document(&old, &view).text;
-        assert!(
-            markdown.contains("| 300 | 100 | check | bottle 1 filled |"),
-            "{markdown}"
-        );
-        assert!(!markdown.contains("\n340 ms"), "only once: {markdown}");
+        let image = document(&old, &view).text;
+        assert!(image.contains(">bottle 1 filled</text>"), "{image}");
+        assert!(!image.contains(">340 ms"), "only once: {image}");
         let d = diff(&old, &new);
         assert_eq!(
             lines(&terminal_diff(&old, &new, &d, &view, &opts)),

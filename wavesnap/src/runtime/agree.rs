@@ -93,7 +93,7 @@ use crate::view::View;
 /// | File in `tests/snapshots` | |
 /// |---|---|
 /// | `plant__tank.agree` | the signals and their tolerances, so that a pull request shows if they change |
-/// | `plant__tank.agree.svg` or `.md` | the picture from the last time when they agreed |
+/// | `plant__tank.agree.svg` | the picture from the last time when they agreed |
 /// | `plant__tank.agree.diff.svg` | the picture if the test fails |
 /// | `plant__tank.agree.new` | the same for `cargo wavesnap` |
 ///
@@ -228,7 +228,7 @@ impl<'a> Pair<'a> {
             if mode != UpdateMode::No {
                 self.write_rule(&files.rule, source);
                 write_accepted_pictures(&files.rule, &self.view, |view| {
-                    render::document_agreeing(self.expected, &self.actual, &self.diff, view)
+                    render::document_diff(self.expected, &self.actual, &self.diff, view)
                 });
             }
             return None;
@@ -394,8 +394,11 @@ impl AgreeFiles {
 
     /// Removes everything that only exists while the test fails.
     fn remove_pending(&self) {
-        remove(&pending_of(&self.rule));
-        remove_pictures(&self.rule, &[Pictures::Differences]);
+        let pending = pending_of(&self.rule);
+        if pending.exists() {
+            remove_pictures(&self.rule, &[Pictures::Differences]);
+        }
+        remove(&pending);
     }
 }
 
@@ -579,7 +582,7 @@ mod tests {
         let agreeing = pair(&less, &more);
         assert!(agreeing.diff.is_empty());
         let picture =
-            render::document_agreeing(&less, &agreeing.actual, &agreeing.diff, &agreeing.view);
+            render::document_diff(&less, &agreeing.actual, &agreeing.diff, &agreeing.view);
         let line = "not compared: more, field m.y, log entries (only in simulated)";
         assert!(picture.text.contains(line), "{}", picture.text);
 

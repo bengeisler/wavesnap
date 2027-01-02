@@ -1,4 +1,4 @@
-//! Drawing representations made of rows: cells, as Markdown, HTML and for the terminal, and messages as
+//! Drawing representations made of rows: cells, as images, HTML and for the terminal, and messages as
 //! arrows, see [`diagram`](super::diagram). See the [render docs](super).
 
 mod svg;
@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use super::beside::{self, Allowed, Beside, Found};
 use super::diagram::{self, Arrow, Item, Layout, Tone, brackets};
+use super::markers::not_found;
 use super::names::{Columns, Names};
 use super::plot::{TimeLabels, last_lines, left_out, one_line, same_type, value_text};
 use super::sides::Sides;
@@ -31,7 +32,7 @@ use crate::value::Value;
 use crate::view::{Radix, View};
 
 /// Cells of a bar.
-const BAR: usize = 10;
+pub(super) const BAR: usize = 10;
 /// The terminal shows at most this many rows.
 const MAX_ROWS: usize = 100;
 
@@ -555,7 +556,7 @@ impl<'a> Side<'a> {
         let labels: Vec<&str> = labels
             .chain(beside::without(&self.annotations, found))
             .collect();
-        (!labels.is_empty()).then(|| format!("not found: {}", labels.join(", ")))
+        not_found(&labels)
     }
 
     /// Whether every row is a message or a log entry. There can be cells next to it.
@@ -962,6 +963,15 @@ fn bar(fraction: Option<f64>) -> String {
         .filter(|f| f.is_finite())
         .map_or(0, |f| (f.clamp(0.0, 1.0) * BAR as f64).round() as usize);
     "█".repeat(full) + &"░".repeat(BAR - full)
+}
+
+/// How much of the [`bar`] is full that a text starts with, if it does, and what comes after it.
+pub(super) fn bar_of(text: &str) -> Option<(usize, &str)> {
+    let without_full = text.trim_start_matches('█');
+    let rest = without_full.trim_start_matches('░');
+    let count = |from: &str, to: &str| from.chars().count() - to.chars().count();
+    let is_bar = count(text, rest) == BAR && rest.starts_with(' ');
+    is_bar.then(|| (count(text, without_full), &rest[1..]))
 }
 
 /// What a cell of the picture shows.
@@ -1516,7 +1526,7 @@ impl Grid {
             elsewhere: Vec::new(),
             has_messages_elsewhere: false,
             has_log_elsewhere: false,
-            mark: (view.output() == Output::Drawing).then(|| mark(w)),
+            mark: Some(mark(w)),
             sides: Sides::of(view),
         }
         .on_the_left()
@@ -1713,100 +1723,7 @@ impl Grid {
         diagram::svg(self)
     }
 
-    /// A Markdown table.
-    pub(super) fn markdown(&self) -> String {
-        let mut out = format!("{MARKDOWN_START}\n");
-        if let Some(title) = &self.title {
-            let _ = writeln!(out, "\n**{}**", markdown_text(title));
-        }
-        let short = |(short, meaning): &(String, String)| {
-            format!("{} = {}", markdown_text(short), markdown_text(meaning))
-        };
-        if !self.short.is_empty() {
-            let entries: Vec<String> = self.short.iter().map(short).collect();
-            let _ = writeln!(out, "\n{}", entries.join(", "));
-        }
-        if let Some(key) = self.sides.key(false).filter(|_| self.is_diff) {
-            let _ = writeln!(out, "\n{}", markdown_text(&key));
-        }
-        if !self.headings.is_empty() {
-            out.push('\n');
-            let row = |out: &mut String, cells: &[String]| {
-                let _ = writeln!(out, "| {} |", cells.join(" | "));
-            };
-            let headings = self.headings.iter().map(|h| markdown_text(&h.text));
-            let levels = beside::levels(&self.beside);
-            let more = std::iter::repeat_n(String::new(), levels);
-            row(&mut out, &headings.chain(more).collect::<Vec<_>>());
-            let lines = self
-                .headings
-                .iter()
-                .map(|h| if h.is_right { "---:|" } else { "---|" });
-            let lines = lines.chain(std::iter::repeat_n("---|", levels));
-            let _ = writeln!(out, "|{}", lines.collect::<String>());
-            let beside = beside::markdown(&self.beside, self.lines.len(), &self.sides);
-            for (i, line) in self.lines.iter().enumerate() {
-                let cells = self.columns().map(|(c, heading)| {
-                    if self.is_repeated(i, (c, heading)) {
-                        return String::new();
-                    }
-                    let parts = line.cells[c + 1 - heading.columns..=c].iter();
-                    let parts = parts.map(|cell| self.markdown_cell(cell));
-                    let parts: Vec<String> = parts.filter(|part| !part.is_empty()).collect();
-                    parts.join(" ")
-                });
-                let more = beside[i].iter().cloned();
-                row(&mut out, &cells.chain(more).collect::<Vec<_>>());
-            }
-        }
-        for note in &self.notes {
-            let _ = writeln!(out, "\n{}", markdown_text(note));
-        }
-        out
-    }
-
-    fn markdown_cell(&self, cell: &Shown) -> String {
-        match cell {
-            Shown::Nothing => String::new(),
-            Shown::Same(cell) => {
-                // In a cell, no list and no heading can start.
-                let text = markdown_text(&cell.text);
-                let is_number = text.starts_with("\\-");
-                text[usize::from(is_number)..].to_owned()
-            }
-            Shown::Log(lines) => {
-                let line = |line: &LogLine| {
-                    let text = markdown_text(&line.text);
-                    match (line.mark, &line.moved) {
-                        (Mark::Gone, _) => format!("~~{text}~~"),
-                        (Mark::New, _) => format!("**{text}**"),
-                        (_, Some([old, new])) => format!("after ~~{old}~~ **{new}**: {text}"),
-                        _ => text,
-                    }
-                };
-                lines.iter().map(line).collect::<Vec<_>>().join("<br>")
-            }
-            Shown::Way { new, old, .. } => {
-                (new.as_ref().or(old.as_ref())).map_or_else(String::new, |way| way.text(false))
-            }
-            Shown::Differs {
-                old,
-                new,
-                tolerance,
-                fails,
-            } => {
-                let tolerance = after(tolerance.as_deref(), *fails, false);
-                let (old, new) = (markdown_text(old), markdown_text(new));
-                if self.sides.are_named() {
-                    format!("{old} / {new}{tolerance}")
-                } else {
-                    format!("~~{old}~~ **{new}**{tolerance}")
-                }
-            }
-        }
-    }
-
-    /// The differences of a table as an image.
+    /// An image of a table.
     pub(super) fn table_svg(&self) -> String {
         svg::draw(self)
     }
@@ -1898,11 +1815,11 @@ impl Grid {
         out.push('>');
         let _ = match (cell, mark) {
             (Shown::Nothing, _) => Ok(()),
-            (Shown::Same(cell), Mark::Same) => write!(out, "{}", html_text(&cell.text)),
+            (Shown::Same(cell), Mark::Same) => write!(out, "{}", html_value(&cell.text)),
             (Shown::Same(cell), Mark::Gone) => {
-                write!(out, "<del>{}</del>", html_text(&cell.text))
+                write!(out, "<del>{}</del>", html_value(&cell.text))
             }
-            (Shown::Same(cell), Mark::New) => write!(out, "<ins>{}</ins>", html_text(&cell.text)),
+            (Shown::Same(cell), Mark::New) => write!(out, "<ins>{}</ins>", html_value(&cell.text)),
             (Shown::Log(lines), _) => {
                 for line in lines {
                     out.push_str(&self.html_log_line(line));
@@ -1936,7 +1853,7 @@ impl Grid {
                 let tolerance = (tolerance.as_ref()).map_or_else(String::new, |t| {
                     format!(" <span class=\"muted\">{t}</span>")
                 });
-                let (old, new) = (html_text(old), html_text(new));
+                let (old, new) = (html_value(old), html_value(new));
                 let text = format!("<del>{old}</del> <ins>{new}</ins>{tolerance}");
                 if *fails {
                     write!(out, "<span class=\"fails\">{text}</span>")
@@ -2372,9 +2289,6 @@ fn heading_text(heading: &str, opts: &TermOptions) -> String {
     }
 }
 
-/// The first line of a Markdown file, by which wavesnap knows that it wrote it.
-pub(super) const MARKDOWN_START: &str = "<!-- written by wavesnap -->";
-
 /// Compares the cells of matched rows.
 struct Compare<'a> {
     old: &'a Recording,
@@ -2679,33 +2593,21 @@ fn equal_fields(x: &SideRow, y: &SideRow) -> usize {
     x.fields.iter().filter(|field| same(field)).count()
 }
 
-/// Text that Markdown shows as it is, on one line.
-pub(super) fn markdown_text(text: &str) -> String {
-    let chars: Vec<char> = one_line(text).chars().collect();
-    let mut out = String::new();
-    for (i, &c) in chars.iter().enumerate() {
-        let word = |i: Option<usize>| {
-            i.and_then(|i| chars.get(i))
-                .is_some_and(|c| c.is_alphanumeric() || *c == '_')
-        };
-        let special = match c {
-            '\\' | '`' | '*' | '~' | '|' | '<' | '>' | '&' | '[' | ']' | '$' => true,
-            // Within a word, as in `raw_level`, it has no meaning.
-            '_' => !(word(i.checked_sub(1)) && word(Some(i + 1))),
-            // Would make a list or a heading at the start of a line.
-            '#' | '+' | '-' | '=' => i == 0,
-            _ => false,
-        };
-        if special {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}
-
 pub(super) fn html_text(text: &str) -> String {
     super::svg::escape(&one_line(text))
+}
+
+/// The text of a cell. If it starts with a bar, that one is drawn.
+fn html_value(text: &str) -> String {
+    let Some((full, rest)) = bar_of(text) else {
+        return html_text(text);
+    };
+    format!(
+        "<svg class=\"bar\" viewBox=\"0 0 {BAR} 1\" preserveAspectRatio=\"none\">\
+         <rect class=\"track\" width=\"{BAR}\" height=\"1\"/>\
+         <rect width=\"{full}\" height=\"1\"/></svg> {}",
+        html_text(rest)
+    )
 }
 
 #[cfg(test)]
@@ -2962,11 +2864,11 @@ mod tests {
     }
 
     #[test]
-    fn a_recording_as_markdown() {
-        let view = view().explain("heater", "only on *below* the limit | see `docs`");
+    fn a_recording_as_an_image() {
+        let view = view().explain("heater", "only on <below> the limit");
         insta::assert_snapshot!(
-            "tank.md",
-            Grid::of_recording(&tank(8, false), &view).markdown()
+            "tank.svg",
+            Grid::of_recording(&tank(8, false), &view).table_svg()
         );
     }
 
@@ -3313,7 +3215,6 @@ mod tests {
             svg.contains(">fails</text>") && svg.contains(">(±0.05)</text>"),
             "{svg}"
         );
-        assert!(failing.markdown().contains("~~2.00~~ **2.06** (±0.05) ✗ |"));
         // Without a tolerance, nothing else could be meant.
         let html = rows_of(&grid(2.0, false));
         assert!(html.contains("<span class=\"fails\"><del>1</del> <ins>0</ins></span>"));
@@ -3363,11 +3264,6 @@ mod tests {
         let html = rows_of(&grid(&new, &view));
         let cell = "<del>2.00</del> <ins>2.04</ins> <span class=\"muted\">(±0.05)</span>";
         assert!(html.contains(cell), "{html}");
-        let markdown = grid(&new, &view).markdown();
-        assert!(
-            markdown.contains("| ~~2.00~~ **2.04** (±0.05) |"),
-            "{markdown}"
-        );
         let color = TermOptions::default().color(true);
         let text = grid(&new, &view).terminal(&color).plots.join("\n");
         let cell = "\x1b[31m2.00\x1b[0m → \x1b[32m2.04\x1b[0m (±0.05)  \x1b[31m1";
@@ -3414,6 +3310,12 @@ mod tests {
     }
 
     #[test]
+    fn html_is_escaped() {
+        assert_eq!(html_text("<b>\n&"), "&lt;b&gt; &amp;");
+        assert!(html_value("███░░░░░░░ <").ends_with("</svg> &lt;"));
+    }
+
+    #[test]
     fn bars() {
         #[derive(Debug)]
         struct Shifted;
@@ -3438,6 +3340,14 @@ mod tests {
         );
         let grid = Grid::of_recording(&count(&[14], 0), &View::of(Shifted));
         assert_eq!(terminal(&grid), ["n", "████░░░░░░ 14"], "from low to high");
+        assert_eq!(bar_of("████░░░░░░ 14"), Some((4, "14")));
+        for text in ["14", "█", "████░░░░░░", "███████████ 14", "░█████████ 14"]
+        {
+            assert_eq!(bar_of(text), None, "{text}");
+        }
+        let svg = grid.table_svg();
+        assert!(svg.contains(">14</text>") && !svg.contains('█'), "{svg}");
+        assert_eq!(svg.matches(r#"<rect class="bar""#).count(), 1, "{svg}");
         let real = Kind::Real { prec: 2 };
         assert_eq!(way::number(&real, &Value::Real(150)), Some(1.5));
     }
@@ -3531,9 +3441,9 @@ mod tests {
                 "      40           ■",
             ]
         );
-        let markdown = alone.markdown();
-        assert!(markdown.contains("|---:|---:|---|---|---:|"), "{markdown}");
-        assert!(markdown.contains("| 20 | 10 | wait | 1 | 8.0 |\n| 30 | 10 | stop |  |  |\n"));
+        let svg = alone.table_svg();
+        assert_eq!(svg.matches(">1</text>").count(), 1, "{svg}");
+        assert_eq!(svg.matches(r#"<path class="new""#).count(), 1, "{svg}");
 
         let grid = grid(&old, &new, &view);
         let rows = grid.html_rows();
@@ -3662,23 +3572,6 @@ mod tests {
         let svg = grid(&record(&[], 0), &record(&[10], 0), &view).table_svg();
         assert!(svg.contains(">⋯ 8 unchanged rows</text>"), "{svg}");
         assert_eq!(svg.matches("class=\"fold\"").count(), 2, "{svg}");
-    }
-
-    #[test]
-    fn text_is_escaped() {
-        let md = [
-            ("raw_level", "raw_level"),
-            ("_a_", "\\_a\\_"),
-            ("a|b*c", "a\\|b\\*c"),
-            ("# 1", "\\# 1"),
-            ("-1", "\\-1"),
-            ("a-b", "a-b"),
-            ("two\nlines", "two lines"),
-        ];
-        for (text, escaped) in md {
-            assert_eq!(markdown_text(text), escaped);
-        }
-        assert_eq!(html_text("<b>\n&"), "&lt;b&gt; &amp;");
     }
 
     /// Sections anywhere, keys and blocks at random.
@@ -3822,15 +3715,10 @@ mod tests {
             }
         }
 
-        /// All outputs can be written: Markdown rows have as many cells as the heading, and HTML tags
-        /// are closed.
+        /// All outputs can be written, and HTML tags are closed.
         #[test]
         fn renders_anything((old, new) in pair(), view in random(), color in any::<bool>()) {
             let grid = grid(&old, &new, &view);
-            let markdown = grid.markdown();
-            let bars = |line: &str| line.replace("\\\\", "").replace("\\|", "").matches('|').count();
-            let rows: Vec<&str> = markdown.lines().filter(|l| l.starts_with('|')).collect();
-            prop_assert!(rows.iter().all(|r| bars(r) == bars(rows[0])), "{markdown}");
             for fold in grid.folds() {
                 prop_assert!(fold.len() >= LEAST_FOLDED);
                 let lines = &grid.lines[fold];
@@ -3843,7 +3731,7 @@ mod tests {
             }
             let _ = grid.terminal(&TermOptions::default().color(color)).to_string();
             // Every text of a cell is there, and inside of the image.
-            let svg = grid.table_svg();
+            for svg in [&grid, &Grid::of_recording(&new, &view)].map(Grid::table_svg) {
             prop_assert!(!svg.contains("NaN"), "{svg}");
             let (_, width) = svg.split_once("width=\"").unwrap();
             let width: f64 = width.split('"').next().unwrap().parse().unwrap();
@@ -3857,6 +3745,7 @@ mod tests {
                 let count = text.chars().count().saturating_sub(4 * count);
                 let count = f64::from(u32::try_from(count).unwrap());
                 prop_assert!(x >= 0.0 && x + count * 7.2 <= width + 1.0, "{text} at {x} of {width}");
+            }
             }
         }
     }

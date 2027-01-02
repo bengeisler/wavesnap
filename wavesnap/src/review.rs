@@ -116,15 +116,27 @@ pub fn write(view: &View, old: Option<&Recording>, new: &Recording) -> String {
             .iter()
             .chain(others.filter(move |decl| !is_leading(decl)))
     };
+    // All names of its states: the other recording can have more, or be the only one with states.
+    let states = |decl: &SignalDecl, of: fn(&Recording) -> &[SignalDecl]| {
+        let mut names: Vec<Box<str>> = Vec::new();
+        let all = [Some(leading), other].into_iter().flatten().flat_map(of);
+        for decl in all.filter(|other| other.path == decl.path) {
+            if let Kind::Enum { variants } = &decl.kind {
+                let more = variants.iter().filter(|name| !names.contains(name));
+                let more: Vec<Box<str>> = more.cloned().collect();
+                names.extend(more);
+            }
+        }
+        names
+    };
     for (path, radix) in view.field_radixes(new) {
         out.line(&["radix", path, radix_name(radix)]);
     }
     for decl in order(Recording::signals) {
         let path = decl.path.as_str();
         let mut fields = vec!["signal", path, radix_name(view.radix_of(path))];
-        if let Kind::Enum { variants } = &decl.kind {
-            fields.extend(variants.iter().map(|v| &**v));
-        }
+        let names = states(decl, Recording::signals);
+        fields.extend(names.iter().map(|name| &**name));
         out.line(&fields);
     }
     let steady = new
@@ -136,9 +148,8 @@ pub fn write(view: &View, old: Option<&Recording>, new: &Recording) -> String {
     }
     for decl in order(Recording::fields) {
         let mut fields = vec!["field", decl.path.as_str()];
-        if let Kind::Enum { variants } = &decl.kind {
-            fields.extend(variants.iter().map(|v| &**v));
-        }
+        let names = states(decl, Recording::fields);
+        fields.extend(names.iter().map(|name| &**name));
         out.line(&fields);
     }
     for (name, view) in view.pictures() {
@@ -727,6 +738,48 @@ mod tests {
         assert!(!reads("wavesnap review 1\nstart\n"), "not in a section");
     }
 
+    /// Only one of them has states, or they have others. The tool shows all of them in the same order.
+    #[test]
+    fn a_pair_keeps_all_states() {
+        let record = |names: &[&str]| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let state = rec.enumeration("state", names);
+            rec.set(state, names[1]);
+            rec.finish()
+        };
+        let mut rec = Recorder::new(Timebase::ticks());
+        let _ = rec.int::<u8>("state");
+        let number = rec.finish();
+        let new = record(&["Off", "On", "Fault"]);
+        for (old, expected) in [
+            (number, vec!["Off", "On", "Fault"]),
+            (record(&["Idle", "On"]), vec!["Idle", "On", "Off", "Fault"]),
+        ] {
+            let new = new.arranged(old.signals(), &[]);
+            let view = View::default().comparing(["a", "b"], Vec::new());
+            let pair = read_pair(&write_pair(&view, &old, &new, "a.rs:1")).unwrap();
+            let Kind::Enum { variants } = &pair.actual.signals()[0].kind else {
+                panic!("{:?}", pair.actual);
+            };
+            let names: Vec<&str> = variants.iter().map(|name| &**name).collect();
+            assert_eq!(names, expected);
+        }
+    }
+
+    /// The same with a tolerance of the time, with a trigger, or over its first signal if that is a number.
+    fn measured(w: Recording, how: u8) -> Recording {
+        match how {
+            0 => w.with_tolerances(2, |decl| decl.tolerance.clone()),
+            1 if w.end() > Tick(1) => w.with_zero(Tick(1)),
+            2 | 3 => {
+                let first = w.signals().first().map(|decl| decl.path.clone());
+                let points = first.and_then(|path| w.clone().with_points_of(path).ok());
+                points.unwrap_or(w)
+            }
+            _ => w,
+        }
+    }
+
     proptest! {
         /// The tool shows exactly what the test shows, as a picture and in the terminal.
         #[test]
@@ -735,7 +788,9 @@ mod tests {
             (old, _) in pair(),
             table in any::<bool>(),
             several in any::<bool>(),
+            how in 0..6_u8,
         ) {
+            let [old, new] = [old, new].map(|w| measured(w, how));
             let view = if table {
                 let table = Table::of(["sig0", "grp"])
                     .ruler("r", Edge::change("sig0"), Edge::change("sig2"))
@@ -757,8 +812,8 @@ mod tests {
             let (theirs_old, theirs) = (review.old.unwrap(), review.new);
             prop_assert_eq!(document(&theirs, &review.view), document(&new, &view));
             let their_diff = diff(&theirs_old, &theirs);
-            let (pictures, their_pictures) = (view.pictures(), review.view.pictures());
-            prop_assert_eq!(pictures.count(), if several { 3 } else { 1 });
+            prop_assert_eq!(view.pictures().count(), review.view.pictures().count());
+            let their_pictures = review.view.pictures();
             for ((name, view), (their_name, theirs_view)) in view.pictures().zip(their_pictures) {
                 prop_assert_eq!(name, their_name);
                 prop_assert_eq!(

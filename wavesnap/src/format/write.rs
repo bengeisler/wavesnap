@@ -21,14 +21,8 @@ pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::
 
     out.write_str("---\n")?;
     writeln!(out, "version: {FORMAT_VERSION}")?;
-    let optional = [
-        ("source", header.source.as_deref()),
-        ("expression", header.expression.as_deref()),
-    ];
-    for (key, value) in optional {
-        if let Some(value) = value {
-            write_kv(out, key, value)?;
-        }
+    if let Some(source) = &header.source {
+        write_kv(out, "source", source)?;
     }
     write_axis(out, w)?;
     for (key, value) in header.extra() {
@@ -371,10 +365,9 @@ mod tests {
     fn header_order_and_quoting() {
         let mut header = Header {
             source: Some("tests/a b.rs:1".into()),
-            expression: Some("multi\nline".into()),
             ..Header::default()
         };
-        header.insert_extra("zeta", "1").unwrap();
+        header.insert_extra("zeta", "multi\nline").unwrap();
         header.insert_extra("alpha", "").unwrap();
         let rec = Recorder::new(Timebase::ticks());
         let snapshot = Snapshot {
@@ -382,16 +375,15 @@ mod tests {
             recording: rec.finish(),
         };
         let text = snapshot.to_string();
-        let head: Vec<_> = text.lines().take(7).collect();
+        let head: Vec<_> = text.lines().take(6).collect();
         assert_eq!(
             head,
             [
                 "---",
                 "version: 1",
                 r#"source: "tests/a b.rs:1""#,
-                r#"expression: "multi\nline""#,
                 "time-unit: tick",
-                "zeta: 1",
+                r#"zeta: "multi\nline""#,
                 r#"alpha: """#,
             ]
         );
