@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::ops::Range;
 
+use super::arrows::Arrow;
 use super::beside;
 use super::diagram;
 use super::difference::Differences;
@@ -17,6 +18,7 @@ use super::markers::{Marker, Tone};
 use super::path::Path;
 use super::plot::{Band, Category, Picture, Side, Track, YAxis};
 use super::spans::Place;
+use super::states::Level;
 use super::summary::{ELSEWHERE, Visible, not_in_picture};
 use super::table::{Grid, Mark};
 use super::traffic::{Extras, Traffic};
@@ -53,7 +55,10 @@ pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -
             let (old, new) = align(old, new);
             let differences = Differences::of(&old, &new, view);
             let picture = Picture::of_diff(&old, &new, diff, view, true);
-            let hidden = elsewhere(picture.elsewhere(), [!diff.messages.is_empty(), false]);
+            let arrows = picture.arrows.iter().filter(|a| a.difference.is_some());
+            let has_others = (0..diff.messages.len())
+                .any(|i| !arrows.clone().any(|arrow| arrow.difference == Some(i)));
+            let hidden = elsewhere(picture.elsewhere(), [has_others, false]);
             curves(&picture.with_differences(&differences, diff), view, hidden)
         }
         kind => {
@@ -350,6 +355,7 @@ fn curves(picture: &Picture, view: &View, elsewhere: Option<String>) -> String {
     let signals: Vec<&str> = signals.map(|t| t.path.as_str()).collect();
     let visible = Visible {
         signals: signals.into_iter().chain(picture.told(0.0)).collect(),
+        messages: picture.arrows.iter().filter_map(|a| a.difference).collect(),
         ..Visible::default()
     };
     let (tick, digits) = labels.of_a_tick();
@@ -396,6 +402,10 @@ fn curves(picture: &Picture, view: &View, elsewhere: Option<String>) -> String {
         "markers",
         list(picture.markers.iter().map(|m| marker(m, &picture.tracks))),
     )
+    .with(
+        "arrows",
+        list(picture.arrows.iter().map(|a| arrow(a, picture))),
+    )
     .with("lanes", optional(picture.extras.as_ref().map(lanes)))
     .with(
         "parts",
@@ -434,6 +444,23 @@ fn path(path: &Path, picture: &Picture) -> String {
         .with("series", list(path.along().into_iter().map(series)))
         .with("isRound", path.is_round.to_string())
         .end()
+}
+
+/// A message between two rows: when, from which one to which one, its name, and whose it is.
+fn arrow(arrow: &Arrow, picture: &Picture) -> String {
+    let row = |path: &str| picture.row_of(path).map(|i| i.to_string());
+    let sign = match arrow.tone {
+        Tone::Same => " ",
+        Tone::Gone => "-",
+        Tone::Fresh => "+",
+    };
+    list([
+        arrow.tick.0.to_string(),
+        optional(arrow.from.as_deref().and_then(row)),
+        optional(row(&arrow.to)),
+        string(&arrow.name),
+        string(sign),
+    ])
 }
 
 /// The values along the x-axis, and sets of ticks that can label it.
@@ -504,10 +531,21 @@ fn track(track: &Track) -> String {
                     .map(|(a, s)| axis(a, s)),
             ),
         )
-        .with("fails", ranges(spans));
+        .with("fails", ranges(spans))
+        .with(
+            "heights",
+            list(track.levels.iter().map(|state| string(state))),
+        );
     let last = axes.len() - 1;
     for (i, (name, side)) in sides.iter().enumerate() {
-        out = out.with(name, curve(*side, &axes[i.min(last)], i.min(last)));
+        let mut json = curve(*side, &axes[i.min(last)], i.min(last));
+        if !track.levels.is_empty() {
+            let changes = side.w.trace(side.id).changes().iter();
+            let levels = changes.map(|(_, value)| Level::of(*side, value, &track.levels));
+            let levels = levels.map(|level| optional(level.map(|level| level.index.to_string())));
+            json = json.with("heights", list(levels));
+        }
+        out = out.with(name, json.end());
     }
     if let Some(allowed) = track.band().filter(|_| axes.len() == 1) {
         out = out.with("band", band(&allowed, &axes[0]));
@@ -525,8 +563,8 @@ fn reference(track: &Track, target: &Track, axis: &YAxis) -> String {
     if let Some((old, new, spans)) = track.changed {
         out = out
             .with("fails", ranges(spans))
-            .with("old", curve(old, axis, 0))
-            .with("new", curve(new, axis, 0));
+            .with("old", curve(old, axis, 0).end())
+            .with("new", curve(new, axis, 0).end());
         if let Some(allowed) = track.band() {
             out = out.with("band", band(&allowed, axis));
         }
@@ -534,7 +572,7 @@ fn reference(track: &Track, target: &Track, axis: &YAxis) -> String {
     }
     out = out.with("fails", ranges(&[]));
     for (side, role) in &track.sides {
-        out = out.with(name_of(*role), curve(*side, axis, 0));
+        out = out.with(name_of(*role), curve(*side, axis, 0).end());
     }
     out.end()
 }
@@ -604,7 +642,7 @@ fn plain_digits(side: Side) -> Option<u8> {
 }
 
 /// The changes of a signal: ticks, positions, and texts unless the page can write them.
-fn curve(side: Side, axis: &YAxis, index: usize) -> String {
+fn curve(side: Side, axis: &YAxis, index: usize) -> Object {
     let changes = side.w.trace(side.id).changes();
     let at = |value: &Value| axis.position(side.decl(), value);
     let mut out = Object::new()
@@ -628,7 +666,7 @@ fn curve(side: Side, axis: &YAxis, index: usize) -> String {
             list(names.map(|n| optional(n.map(|n| string(&n))))),
         );
     }
-    out.end()
+    out
 }
 
 /// What the tolerance allows around the accepted curve: from each of the ticks on, the lowest and highest position.

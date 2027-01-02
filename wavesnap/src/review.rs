@@ -342,7 +342,10 @@ impl Lines {
                         ""
                     },
                 ];
-                fields.extend(curve.references.iter().map(|g| &**g));
+                let count = curve.levels.len().to_string();
+                fields.push(&count);
+                let names = curve.levels.iter().chain(&curve.references);
+                fields.extend(names.map(|name| &**name));
                 self.line(&fields);
             }
             Block::Xy(path) => {
@@ -523,7 +526,8 @@ fn block(fields: &[&str]) -> Option<Block> {
             low,
             high,
             difference,
-            ref references @ ..,
+            count,
+            ref names @ ..,
         ] => Block::Curve(CurveBlock {
             signal: signal.into(),
             look: Look {
@@ -546,7 +550,12 @@ fn block(fields: &[&str]) -> Option<Block> {
                 is_word: false,
             },
             has_difference: difference == "difference",
-            references: references.iter().map(|&g| g.into()).collect(),
+            levels: (names.get(..count.parse().ok()?)?.iter())
+                .map(|&state| state.into())
+                .collect(),
+            references: (names[count.parse().ok()?..].iter())
+                .map(|&name| name.into())
+                .collect(),
         }),
         ["xy", range_x, range_y, window_x, window_y, ref lines @ ..] if !lines.is_empty() => {
             let [window_x, window_y] = [window_x, window_y].map(|ends| range_of(ends).ok());

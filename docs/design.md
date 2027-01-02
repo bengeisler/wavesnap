@@ -203,11 +203,22 @@ show what it lacks.
 The terminal, the images and the web page all show the same. They get it from one place, called `Picture`, which
 says what there is to draw. `term` and `svg` draw it, and `interactive` hands it to the web page as data. `layout` decides
 about the time axis, `markers` about rulers, `traffic` about very many messages, and `table` and `diagram` about everything with
-rows. `beside` is about the rulers and markers next to a table, and `path` about XY plots.
+rows. `beside` is about the rulers and markers next to a table, and `path` about XY plots. `arrows` finds the places for messages in a plot.
 
 **States are boxes with their names.** A curve would suggest that one state is higher than another. A name is never
 cut off without saying so: if there isn't enough room, it is next to its box. If there are too many short states, they are
 drawn a second time below, but larger.
+
+**Some states do have an order**, such as those of a task, which waits, is ready or runs. With `Plot::levels`, they have a height
+instead of a name, so one sees at once which task preempts which other one. We didn't use light and full colors for
+this, because a light area already says where the test fails.
+
+**An arrow in a plot is a message that the test has recorded.** wavesnap never guesses that one thing is the cause of another one. If
+a task preempts another one, there is no arrow: one sees it, as both change at the same time. But one can't see who a task waits for, so
+the test sends a message when the other one is done.
+
+**The legend only has what has no name in the picture, and it looks the same there.** So the heights of states are
+in it, but boxes with names aren't.
 
 **A register is a state as well.** `0x0080` in a controlword isn't more than `0x000f`, only different. Who shows a number in
 hexadecimal or binary wants to see its bits, so it is a box. Only if something says that it is a quantity, such as a tolerance, it

@@ -1,9 +1,9 @@
 //! Signals with [states](crate::render::states) in the terminal: a row per strip, with shaded boxes.
 
-use super::{BLANK, Cell, Frame, Paint};
+use super::{BLANK, Cell, Frame, Glyphs, Paint};
 use crate::render::layout::Column;
 use crate::render::plot::{Side, YAxis};
-use crate::render::states::{Hung, State, hang, states};
+use crate::render::states::{Hung, Level, State, hang, states};
 
 /// Between a name and the line of the next one.
 const APART: usize = 1;
@@ -30,13 +30,14 @@ impl Band {
     pub(super) fn new(
         frame: &Frame,
         axis: &YAxis,
+        levels: &[Box<str>],
         sides: &[(Side, Paint)],
         apart: &dyn Fn(&Column) -> bool,
     ) -> Self {
         let strips = (sides.iter().enumerate())
             .map(|(i, (side, own))| {
                 let other = (sides.len() == 2).then(|| sides[1 - i].0);
-                let states = states(*side, other, axis, &frame.columns, apart);
+                let states = states(*side, other, axis, levels, &frame.columns, apart);
                 Strip::new(frame, states, *own, i + 1 < sides.len())
             })
             .collect();
@@ -52,6 +53,23 @@ impl Band {
         self.strips.iter().all(|strip| {
             let starts = strip.boxes.iter().map(|(from, ..)| *from);
             strip.hung.crowds.is_empty() && starts.is_sorted_by(|a, b| a < b)
+        })
+    }
+
+    pub(super) fn states(&self) -> impl Iterator<Item = &State> {
+        self.strips.iter().flat_map(|strip| &strip.states)
+    }
+
+    /// Whether there are cells without a state.
+    pub(super) fn has_gaps(&self, frame: &Frame) -> bool {
+        self.strips.iter().any(|strip| {
+            let has = |cell| {
+                strip
+                    .boxes
+                    .iter()
+                    .any(|(from, to, _)| (*from..*to).contains(&cell))
+            };
+            !(0..frame.cells).all(has)
         })
     }
 
@@ -87,7 +105,8 @@ impl Strip {
             .map(|state| {
                 let from = frame.cell_of(state.columns.start);
                 let to = frame.cell_of(state.columns.end).max(from + 1);
-                (from, to, state.name.chars().count() < to - from)
+                let fits = state.level.is_some() || state.name.chars().count() < to - from;
+                (from, to, fits)
             })
             .collect();
         // What is the same is named once, below.
@@ -129,7 +148,27 @@ impl Strip {
     fn row(&self, frame: &Frame, apart: &[bool]) -> Vec<Cell> {
         let [border, fill] = frame.glyphs.state;
         let mut cells = vec![BLANK; frame.cells];
+        if self.states.iter().any(|state| state.level.is_some()) {
+            // The lowest state is empty as well.
+            cells.fill(Cell {
+                ch: frame.glyphs.no_value,
+                paint: Paint::Dim,
+            });
+        }
         for (i, (state, &(from, to, fits))) in self.states.iter().zip(&self.boxes).enumerate() {
+            if let Some(level) = state.level {
+                let same = if self.own == Paint::Plain {
+                    Paint::Plain
+                } else {
+                    Paint::Dim
+                };
+                let ch = height(level, frame.glyphs);
+                for (cell, at) in cells[from..to].iter_mut().zip(from..) {
+                    let paint = self.paint(apart[at], same);
+                    *cell = Cell { ch, paint };
+                }
+                continue;
+            }
             for (cell, at) in cells[from..to].iter_mut().zip(from..) {
                 *cell = Cell {
                     ch: fill,
@@ -163,6 +202,15 @@ impl Strip {
                     *cell = Cell { ch, paint };
                 }
             }
+            // The lowest level has no border of its own, and nothing else would show where the box ends.
+            let next = self.states.get(i + 1).and_then(|state| state.level);
+            let is_open = !is_last && next.is_some_and(|level| level.index == 0);
+            if is_open && to - from > 1 && [' ', fill].contains(&cells[to - 1].ch) {
+                cells[to - 1] = Cell {
+                    ch: border,
+                    paint: self.paint(apart[to - 1], Paint::Dim),
+                };
+            }
         }
         cells
     }
@@ -191,9 +239,19 @@ impl Strip {
     }
 }
 
+/// What a state with this height is filled with.
+pub(super) fn height(level: Level, glyphs: &Glyphs) -> char {
+    let heights = glyphs.heights;
+    match (level.index, level.count - 1) {
+        (0, _) => ' ',
+        (i, most) if i == most => heights[7],
+        (i, most) => heights[7 * (i - 1) / (most - 1)],
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::render::states::tests::{machine, record};
+    use crate::render::states::tests::{levels, machine, record};
     use crate::render::{TermOptions, terminal, terminal_diff};
     use crate::{View, diff};
 
@@ -245,6 +303,47 @@ mod tests {
         assert_eq!(
             terminal(&w, &View::default(), &opts).lines().next(),
             Some("state  |...... Idle .......|       |....... Run .......")
+        );
+    }
+
+    #[test]
+    fn heights() {
+        let task = |ready: u64| {
+            let end = 20 - ready;
+            record(&[
+                ("?", 4),
+                ("waits", 4),
+                ("ready", ready),
+                ("runs", end),
+                ("fault", 9),
+                ("waits", 5),
+            ])
+        };
+        let options = TermOptions::default().width(54);
+        let text = |ascii| terminal(&task(5), &levels(), &options.clone().ascii(ascii));
+        assert_eq!(
+            plots(&text(false)),
+            [
+                "█ runs  ▁ ready    waits  · no value",
+                "state  ····    ▁▁▁▁▁███████████████│ fault │",
+            ]
+        );
+        assert!(
+            text(true).starts_with("# runs  _ ready    waits  . no value\n"),
+            "{}",
+            text(true)
+        );
+        let (old, new) = (task(5), task(8));
+        let text = terminal_diff(&old, &new, &diff(&old, &new), &levels(), &options);
+        assert_eq!(
+            plots(&text),
+            [
+                "█ runs  ▁ ready    waits  · no value",
+                "state accepted  ····    ▁▁▁▁▁████████│░░░│",
+                "      new       ····    ▁▁▁▁▁▁▁▁█████│░░░│",
+                "                                       │ fault",
+                "                             ━━━",
+            ]
         );
     }
 }

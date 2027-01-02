@@ -463,6 +463,7 @@ impl Row {
             look: Look::default(),
             has_difference: false,
             references: Vec::new(),
+            levels: Vec::new(),
         }));
         match self.blocks.last_mut() {
             Some(Block::Curve(block)) => Curve { block },
@@ -472,6 +473,9 @@ impl Row {
 
     /// An arrow for the message at this position in [`Recording::messages`]. You get the position from
     /// [`Section::messages`].
+    ///
+    /// Next to curves, the arrow goes from one of them to another: those of the signals with the names of the sender and the
+    /// receiver. So there has to be a curve for the receiver. Without one for the sender, the arrow is short.
     pub fn arrow(&mut self, message: usize) {
         self.blocks.push(Block::Arrow(message));
     }
@@ -684,6 +688,16 @@ impl Curve<'_> {
         self
     }
 
+    /// Draws states as heights, from the lowest to the highest one, as in [`Plot::levels`](crate::Plot::levels).
+    ///
+    /// # Panics
+    /// If there are fewer than 2 or more than 5 states, or one of them twice.
+    #[track_caller]
+    pub fn levels<S: AsRef<str>>(self, states: impl IntoIterator<Item = S>) -> Self {
+        self.block.levels = valid_levels(states);
+        self
+    }
+
     /// Draws another signal in the same plot to compare it with, as in [`Plot::reference`](crate::Plot::reference).
     pub fn reference(self, signal: &str) -> Self {
         self.block.references.push(signal.into());
@@ -773,6 +787,8 @@ pub(crate) struct CurveBlock {
     /// Whether the difference between two recordings is drawn as well.
     pub(crate) has_difference: bool,
     pub(crate) references: Vec<Box<str>>,
+    /// Its states from the lowest to the highest one, if they are drawn as heights.
+    pub(crate) levels: Vec<Box<str>>,
 }
 
 /// What one signal over another looks like in an [`XyPlot`](crate::XyPlot).
@@ -866,6 +882,12 @@ pub(crate) fn check(
     let output = representation.output();
     let rows = lay_out(representation, recording);
     let has_curves = (rows.iter().flat_map(|row| &row.blocks)).any(Block::is_curve);
+    let curves: HashSet<&str> = (rows.iter().flat_map(|row| &row.blocks))
+        .filter_map(|block| match block {
+            Block::Curve(curve) => Some(&*curve.signal),
+            _ => None,
+        })
+        .collect();
     for block in rows.iter().flat_map(|row| &row.blocks) {
         let (name, place) = block.describe();
         // Markers and rulers fit everything.
@@ -875,7 +897,8 @@ pub(crate) fn check(
                 "a {name} needs `Output::Drawing`, this representation is a text"
             ));
         }
-        if output == Output::Drawing && has_curves && block.is_diagram() {
+        let is_arrow = matches!(block, Block::Arrow(_));
+        if output == Output::Drawing && has_curves && block.is_diagram() && !is_arrow {
             return Err(format!("a {name} can't be combined with curves"));
         }
         match block {
@@ -885,7 +908,12 @@ pub(crate) fn check(
             | Block::Note { .. }
             | Block::LogEntries
             | Block::Participants(_) => {}
-            Block::Arrow(i) | Block::Explanation(i, _) if *i < recording.messages().len() => {}
+            Block::Arrow(i) | Block::Explanation(i, _) if *i < recording.messages().len() => {
+                let Message { to, name, .. } = &recording.messages()[*i];
+                if has_curves && !curves.contains(&**to) {
+                    return Err(format!("the message `{name}` needs a curve of `{to}`"));
+                }
+            }
             Block::Arrow(i) | Block::Explanation(i, _) => {
                 return Err(format!("there is no message {i}"));
             }
@@ -917,6 +945,7 @@ pub(crate) fn check(
                 if curve.has_difference {
                     number(recording, "difference", &curve.signal)?;
                 }
+                check_levels(recording, &curve.signal, &curve.levels)?;
                 if curve.look.interpolation.is_some() {
                     number(recording, "interpolation", &curve.signal)?;
                 }
@@ -939,6 +968,43 @@ pub(crate) fn check(
         }
     }
     Ok(())
+}
+
+/// States that can be told apart by their heights.
+#[track_caller]
+pub(crate) fn valid_levels<S: AsRef<str>>(states: impl IntoIterator<Item = S>) -> Vec<Box<str>> {
+    let states: Vec<Box<str>> = states.into_iter().map(|s| s.as_ref().into()).collect();
+    let is_valid = (2..=5).contains(&states.len());
+    assert!(
+        is_valid,
+        "wavesnap: levels need 2 to 5 states, got {}",
+        states.len()
+    );
+    for (i, state) in states.iter().enumerate() {
+        assert!(
+            !states[..i].contains(state),
+            "wavesnap: `{state}` can't have two levels"
+        );
+    }
+    states
+}
+
+/// Checks that a signal can have these states.
+fn check_levels(recording: &Recording, path: &str, levels: &[Box<str>]) -> Result<(), String> {
+    if levels.is_empty() {
+        return Ok(());
+    }
+    match kind(recording, path)? {
+        Kind::Text => Ok(()),
+        Kind::Enum { variants } => match levels.iter().find(|state| !variants.contains(state)) {
+            Some(state) => Err(format!("`{path}` has no state `{state}`")),
+            None => Ok(()),
+        },
+        other => Err(format!(
+            "levels need an enum or text signal, `{path}` is {}",
+            other.keyword()
+        )),
+    }
 }
 
 /// Checks the ends of both axes.
@@ -986,6 +1052,10 @@ pub(crate) struct Curves {
     references: BTreeSet<(Box<str>, Box<str>)>,
     /// Those with a curve of their difference.
     pub(crate) differences: BTreeSet<Box<str>>,
+    /// The states that are drawn as heights.
+    levels: BTreeMap<Box<str>, Vec<Box<str>>>,
+    /// The positions of messages between curves.
+    pub(crate) arrows: Vec<usize>,
     pub(crate) annotations: Vec<Annotation>,
     /// Above all curves.
     pub(crate) paths: Vec<XyBlock>,
@@ -1005,9 +1075,11 @@ impl Curves {
                     }
                     if !curves.looks.contains_key(&curve.signal) {
                         curves.signals.push(curve.signal.clone());
+                        curves.levels.insert(curve.signal.clone(), curve.levels);
                         curves.looks.insert(curve.signal, curve.look);
                     }
                 }
+                Block::Arrow(i) => curves.arrows.push(i),
                 Block::Xy(path) if !curves.paths.contains(&path) => curves.paths.push(path),
                 Block::Annotation(a) if !curves.annotations.contains(&a) => {
                     curves.annotations.push(a);
@@ -1050,6 +1122,11 @@ impl Curves {
 
     pub(crate) fn look(&self, path: &str) -> Look {
         self.looks.get(path).copied().unwrap_or_default()
+    }
+
+    /// The states of a signal from the lowest to the highest one, if they are drawn as heights.
+    pub(crate) fn levels(&self, path: &str) -> &[Box<str>] {
+        self.levels.get(path).map_or(&[], Vec::as_slice)
     }
 
     /// The signals in whose plots the signal at `path` is drawn, if it is a reference.

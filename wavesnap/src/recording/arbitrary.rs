@@ -276,7 +276,8 @@ fn field_decls() -> Vec<SignalDecl> {
 /// A log entry or a message with some of its fields.
 fn entry() -> impl Strategy<Value = Entry> {
     let text = prop::sample::select(vec!["x", "raised alarms.a: \"quoted\" = 1", "a -> b: c"]);
-    let participant = || prop::sample::select(vec!["plc", "valve", "line.valve"]);
+    let participant =
+        || prop::sample::select(vec!["plc", "line.valve", "sig0", "grp.sig1", "sig2"]);
     let message = (
         participant(),
         participant(),
@@ -390,7 +391,7 @@ pub(crate) fn recording_with_one_event_changed() -> impl Strategy<Value = (Recor
 
 /// A recording with a view of it: any selection of signals, all options, some of which don't fit.
 pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
-    let looks = vec((any::<Index>(), 0..8u8, any::<Index>()), 0..6);
+    let looks = vec((any::<Index>(), 0..9u8, any::<Index>()), 0..6);
     let others = vec((any::<Index>(), 0..4u8, any::<Index>()), 0..3);
     let edges = vec(
         (
@@ -430,6 +431,7 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
                         5 => plot.range(signal, -3.0, 200.0),
                         6 => plot.difference(signal),
                         7 => plot.xy(signal, path(other)),
+                        8 => plot.levels(signal, ["Idle", "x", "Run"]),
                         _ => {
                             radix =
                                 Some((signal, if option == 3 { Radix::Hex } else { Radix::Bin }));
