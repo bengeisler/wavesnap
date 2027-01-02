@@ -2144,7 +2144,7 @@ mod tests {
             let (old, new) = (recording(&old, reach, tolerance), recording(&new, reach, tolerance));
             let d = diff(&old, &new);
             let (high, step) = (Edge::above("y", 2), Edge::change("step"));
-            let plot = Plot::all().reference("x", "y").difference("y");
+            let plot = Plot::all().reference("y", "x").difference("y");
             let (from, to) = (high.clone(), step.clone());
             let paths = XyPlot::of("x", "y").marker("m", high.clone());
             let all = [

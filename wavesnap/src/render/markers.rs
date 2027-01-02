@@ -322,7 +322,7 @@ mod tests {
         assert_eq!(track(Plot::all(), "on", "on").as_deref(), Some("on"));
         assert_eq!(track(Plot::all(), "on", "out"), None);
         // A reference is in the plot of its target.
-        let with_reference = || Plot::of(["level"]).reference("limit", "level");
+        let with_reference = || Plot::of(["level"]).reference("level", "limit");
         assert_eq!(
             track(with_reference(), "limit", "limit").as_deref(),
             Some("level")

@@ -26,7 +26,7 @@ fn tank(level: i32, setpoint: i32) -> Recording {
 }
 
 fn view() -> View {
-    View::of(Plot::of(["level"]).reference("setpoint", "level"))
+    View::of(Plot::of(["level"]).reference("level", "setpoint"))
 }
 
 fn image(old: &Recording, new: &Recording, view: &View) -> String {
@@ -79,7 +79,7 @@ fn names_go_below_if_there_is_no_room() {
         5,
     );
     let plot = names.iter().fold(Plot::of(["level"]), |plot, name| {
-        plot.reference(name, "level")
+        plot.reference("level", name)
     });
     let text = terminal(&w, &View::of(plot), &TermOptions::default().width(60));
     assert!(
@@ -148,8 +148,8 @@ fn a_reference_in_several_plots() {
         )
     };
     let plot = Plot::of(["zone_1", "zone_2"])
-        .reference("limit", "zone_1")
-        .reference("limit", "zone_2");
+        .reference("zone_1", "limit")
+        .reference("zone_2", "limit");
     let view = View::of(plot);
     assert_eq!(
         classes(&document(&run(50, 0), &view).text, "limit"),
@@ -183,7 +183,7 @@ fn names_do_not_cover_each_other() {
     let plot = ["a", "b", "c"]
         .iter()
         .fold(Plot::of(["level"]), |plot, name| {
-            plot.reference(name, "level")
+            plot.reference("level", name)
         });
     let svg = document(&w, &View::of(plot)).text;
     let ys: Vec<f64> = ["a", "b", "c"]

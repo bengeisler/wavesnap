@@ -32,7 +32,7 @@ fn one_turn(mut machine: Machine) -> Recording {
 }
 
 fn with_cam() -> View {
-    let plot = Plot::of(["slave"]).reference("cam", "slave");
+    let plot = Plot::of(["slave"]).reference("slave", "cam");
     View::of(plot)
 }
 

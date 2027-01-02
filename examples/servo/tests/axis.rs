@@ -109,7 +109,7 @@ fn setpoint() {
             s.field("position", axis.drive.position).prec(1).unit("mm");
         })
     };
-    let view = View::of(Plot::of(["position"]).reference("setpoint", "position"));
+    let view = View::of(Plot::of(["position"]).reference("position", "setpoint"));
     let accepted = run(Setup::default());
     assert_snapshot("setpoint", &accepted, &view);
 

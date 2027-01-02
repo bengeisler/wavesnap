@@ -205,7 +205,7 @@ A reference is a signal that you compare another one with, such as a setpoint or
 same plot:
 
 ```rust
-let view = View::of(Plot::of(["position"]).reference("setpoint", "position"));
+let view = View::of(Plot::of(["position"]).reference("position", "setpoint"));
 ```
 
 Here the setpoint hasn't changed, so it is gray. The axis used to follow it (red), but now it is blocked and stays behind

@@ -2524,7 +2524,7 @@ mod tests {
             ]
         );
         // A reference is shown in the plot of its target.
-        let reference = View::of(Plot::of(["n"]).reference("limit", "n"));
+        let reference = View::of(Plot::of(["n"]).reference("n", "limit"));
         let mut rec = Recorder::new(Timebase::ticks());
         rec.int::<u8>("n");
         rec.int::<u8>("limit");
@@ -2596,7 +2596,7 @@ mod tests {
         rec.set(limit, 5);
         (
             rec.finish(),
-            View::of(Plot::all().reference("limit", target)),
+            View::of(Plot::all().reference(target, "limit")),
         )
     }
 
@@ -2627,7 +2627,7 @@ mod tests {
             rec.set(value, v);
         }
         let w = rec.finish();
-        let view = View::of(Plot::all().reference("limit", "value"));
+        let view = View::of(Plot::all().reference("value", "limit"));
         let picture = Picture::of_recording(&w, &view);
         let axis = &picture.tracks[0].axes(false)[0];
         let labels: Vec<String> = axis
@@ -2675,7 +2675,7 @@ mod tests {
                     rec.int::<u8>(path);
                 }
             }
-            let view = View::of(Plot::all().reference("limit", "target"));
+            let view = View::of(Plot::all().reference("target", "limit"));
             Picture::of_recording(&rec.finish(), &view).tracks.len()
         };
         assert_eq!(tracks(false, false), 1);
@@ -2945,8 +2945,8 @@ mod tests {
         for plot in [
             Plot::all().range("word", 0.0, 300.0),
             Plot::all().scale("word", Scale::SymLog),
-            Plot::all().reference("other", "word"),
             Plot::all().reference("word", "other"),
+            Plot::all().reference("other", "word"),
             Plot::all().difference("word"),
             Plot::all().interpolation("word", Interpolation::Step),
         ] {
@@ -3084,7 +3084,7 @@ mod tests {
                 rec.set(reference, u32::try_from(t).unwrap() + 1);
             }
             let w = rec.finish();
-            let view = View::of(Plot::all().reference("reference", "value"));
+            let view = View::of(Plot::all().reference("value", "reference"));
             Picture::of_recording(&w, &view).tracks[0].axes(false)[0].references
         };
         assert_eq!(labels(5), 4, "the largest is the end of the axis");

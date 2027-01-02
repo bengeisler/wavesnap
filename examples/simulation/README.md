@@ -140,7 +140,7 @@ Now the simulation doesn't know about the friction. The test fails where the bac
 
 ```rust
 let plot = Plot::of(["state", "speed", "torque"])
-    .reference("setpoint", "speed")
+    .reference("speed", "setpoint")
     .difference("torque");
 ```
 

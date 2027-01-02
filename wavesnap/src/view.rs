@@ -544,7 +544,7 @@ impl Look {
 ///
 /// let [full, draining] = ["Full", "Draining"].map(|name| Edge::becomes("tank.state", name));
 /// let plot = Plot::of(["tank.state", "tank.level", "pump"])
-///     .reference("tank.setpoint", "tank.level")
+///     .reference("tank.level", "tank.setpoint")
 ///     .ruler("full", full, draining)
 ///     .marker("the pump stops at the setpoint", Edge::fall("pump"));
 /// assert_snapshot("plot", &rec.finish(), &View::of(plot));
@@ -679,8 +679,8 @@ impl Plot {
         self
     }
 
-    /// Draws the signal `reference` as a thin line in the plot of `target`, so that you can compare the two. Use it for a
-    /// setpoint or a limit. Both signals have to be numbers.
+    /// Draws another signal as a thin line in the plot of `signal`, so that you can compare the two. Use it for a setpoint or a
+    /// limit. Both signals have to be numbers.
     ///
     #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__reference.svg"))]
     ///
@@ -702,7 +702,7 @@ impl Plot {
     ///     rec.set(setpoint, wanted);
     /// }
     ///
-    /// let plot = Plot::of(["speed"]).reference("setpoint", "speed");
+    /// let plot = Plot::of(["speed"]).reference("speed", "setpoint");
     /// assert_snapshot("reference", &rec.finish(), &View::of(plot));
     /// ```
     ///
@@ -714,12 +714,12 @@ impl Plot {
     /// use wavesnap::Plot;
     ///
     /// let plot = Plot::of(["motor_1.speed", "motor_2.speed"])
-    ///     .reference("max_speed", "motor_1.speed")
-    ///     .reference("max_speed", "motor_2.speed");
+    ///     .reference("motor_1.speed", "max_speed")
+    ///     .reference("motor_2.speed", "max_speed");
     /// ```
     #[must_use]
-    pub fn reference(mut self, reference: &str, target: &str) -> Self {
-        self.references.insert((reference.into(), target.into()));
+    pub fn reference(mut self, signal: &str, reference: &str) -> Self {
+        self.references.insert((reference.into(), signal.into()));
         self
     }
 
@@ -854,7 +854,7 @@ impl Plot {
     ///     rec.set(step, name);
     /// }
     ///
-    /// let plot = Plot::of(["step", "torque"]).reference("limit", "torque").xy("speed", "torque");
+    /// let plot = Plot::of(["step", "torque"]).reference("torque", "limit").xy("speed", "torque");
     /// assert_snapshot("plot_xy", &rec.finish(), &View::of(plot));
     /// ```
     ///
@@ -1079,10 +1079,10 @@ mod tests {
         let recording = rec.finish();
         let check = |plot: Plot| View::of(plot).check(&recording);
         let speed = || Plot::of(["speed"]);
-        assert_eq!(check(speed().reference("setpoint", "speed")), Ok(()));
+        assert_eq!(check(speed().reference("speed", "setpoint")), Ok(()));
         // The other way round, one would see nothing of it.
         assert_eq!(
-            check(speed().reference("speed", "setpoint")).unwrap_err(),
+            check(speed().reference("setpoint", "speed")).unwrap_err(),
             "`setpoint` isn't in this plot, so it can't have a reference"
         );
         assert_eq!(
@@ -1122,10 +1122,10 @@ mod tests {
             let curves = Curves::of(representation::lay_out(&plot, &rec.finish()));
             curves.look("limit").is_linear()
         };
-        assert!(linear(Plot::of(["level"]).reference("limit", "level")));
-        assert!(linear(Plot::all().reference("limit", "level")));
+        assert!(linear(Plot::of(["level"]).reference("level", "limit")));
+        assert!(linear(Plot::all().reference("level", "limit")));
         assert!(!linear(
-            Plot::of([] as [&str; 0]).reference("limit", "level")
+            Plot::of([] as [&str; 0]).reference("level", "limit")
         ));
         assert!(!linear(Plot::of(["level"])));
     }
@@ -1329,7 +1329,7 @@ mod tests {
             "there is no signal `nope`"
         );
         assert_eq!(
-            error(View::of(plot().reference("pump.level", "pump.on"))),
+            error(View::of(plot().reference("pump.on", "pump.level"))),
             "reference needs an int or real signal, `pump.on` is bool"
         );
         assert_eq!(

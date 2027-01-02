@@ -2690,7 +2690,7 @@ mod tests {
                 ("p", 96.0)
             ])
         );
-        let view = View::of(Plot::of(["level", "limit"]).reference("limit", "level"));
+        let view = View::of(Plot::of(["level", "limit"]).reference("level", "limit"));
         assert_eq!(
             heights(&Picture::of_recording(&w, &view)),
             named(&[("level", 192.0)])

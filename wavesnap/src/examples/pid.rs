@@ -83,8 +83,8 @@
 //! }
 //!
 //! let plot = Plot::of(["without", "with"])
-//!     .reference("without.setpoint", "without.temp")
-//!     .reference("with.setpoint", "with.temp")
+//!     .reference("without.temp", "without.setpoint")
+//!     .reference("with.temp", "with.setpoint")
 //!     .ruler(
 //!         "The integral is too large: the temperature overshoots",
 //!         Edge::above("without.temp", 81.0),
