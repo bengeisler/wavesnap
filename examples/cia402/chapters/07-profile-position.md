@@ -2,7 +2,7 @@
 
 **CiA 402:** In Profile Position mode (`0x6060 = 1`), the drive plans its own trapezoidal ramp to `0x607A` (Target position). Writing `0x607A` alone does not start a move: the PLC and drive must run a handshake on Controlword bit 4 (`New set-point`) and Statusword bit 12 (`Set-point acknowledge`).
 
-**wavesnap:** A custom `Output::Table` `Representation` uses `section.int(...)` to decode register bits into `row.note`, shows velocity as a `row.bar`, and pairs the table with motion curves in one snapshot via `View::also`.
+**wavesnap:** A custom `Output::Table` `Representation` uses `section.int(...)` to decode register bits into `row.note`, shows velocity as a `row.bar`, and pairs the table with motion curves (with `Plot::bits` decoding the handshake bits below each register) in one snapshot via `View::also`.
 
 ## Concept
 
@@ -71,11 +71,13 @@ impl Representation for PpHandshakeTable {
 }
 ```
 
-`View::of(PpHandshakeTable).also("curves", curves)` attaches a motion `Plot` to the exact same recording:
+`View::of(PpHandshakeTable).also("curves", curves)` attaches a motion `Plot` to the exact same recording, using `Plot::bits` to show bits 4, 5, 10 and 12 directly below the hex words:
 
 ```rust
 fn pp_view() -> View {
     let curves = Plot::of(["controlword", "statusword", "velocity", "position"])
+        .bits("controlword", [(4, "new_setpoint"), (5, "change_imm")])
+        .bits("statusword", [(10, "target_reached"), (12, "setpoint_ack")])
         .reference("position", "demand_position")
         .interpolation("velocity", Interpolation::Linear)
         .interpolation("position", Interpolation::Linear)

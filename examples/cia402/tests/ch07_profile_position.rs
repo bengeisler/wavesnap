@@ -136,6 +136,8 @@ impl Representation for PpHandshakeTable {
 
 fn pp_view() -> View {
     let curves = Plot::of(["controlword", "statusword", "velocity", "position"])
+        .bits("controlword", [(4, "new_setpoint"), (5, "change_imm")])
+        .bits("statusword", [(10, "target_reached"), (12, "setpoint_ack")])
         .reference("position", "demand_position")
         .interpolation("velocity", Interpolation::Linear)
         .interpolation("position", Interpolation::Linear)

@@ -88,6 +88,8 @@ fn fault_view() -> View {
         "torque",
         "following_error",
     ])
+    .bits("controlword", [(7, "fault_reset")])
+    .bits("statusword", [(2, "op_enabled"), (3, "fault")])
     .interpolation("following_error", Interpolation::Linear)
     .marker("bit 7 rises: Fault Reset", Edge::bit_rise("controlword", 7))
     .ruler(
