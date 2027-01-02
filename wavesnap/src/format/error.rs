@@ -232,6 +232,8 @@ pub(crate) enum ErrorKind {
         expected: String,
     },
     UnchangedValue(String),
+    /// A message that doesn't arrive after this tick, in which it is sent.
+    ArrivalNotLater(Tick),
     TrailingContent,
     MissingFinalNewline,
     /// Valid content, but not spelled the way the writer spells it. `expected` is the writer's
@@ -280,6 +282,8 @@ impl ErrorKind {
                 BuildError::Tolerance { .. }
                 | BuildError::UnknownSignal(_)
                 | BuildError::NotEnum(_)
+                | BuildError::Arrived { .. }
+                | BuildError::UnknownMessage
                 | BuildError::TickBackwards { .. } => "unreachable",
             },
             ErrorKind::ChangeBeforeTick => "change-before-tick",
@@ -290,6 +294,7 @@ impl ErrorKind {
             ErrorKind::OutOfOrder { .. } => "out-of-order",
             ErrorKind::InvalidValue { .. } => "invalid-value",
             ErrorKind::UnchangedValue(_) => "unchanged-value",
+            ErrorKind::ArrivalNotLater(_) => "arrival-not-later",
             ErrorKind::TrailingContent => "trailing-content",
             ErrorKind::MissingFinalNewline => "missing-final-newline",
             ErrorKind::NotCanonical { .. } => "not-canonical",
@@ -298,7 +303,7 @@ impl ErrorKind {
 
     /// Every reachable tag. Keep in sync with [`Self::tag`].
     #[cfg(test)]
-    pub(crate) const TAGS: [&'static str; 34] = [
+    pub(crate) const TAGS: [&'static str; 35] = [
         "expected",
         "unexpected-eof",
         "unterminated-quote",
@@ -327,6 +332,7 @@ impl ErrorKind {
         "tick-not-increasing",
         "unknown-signal",
         "duplicate-change",
+        "arrival-not-later",
         "out-of-order",
         "invalid-value",
         "unchanged-value",
@@ -418,6 +424,10 @@ impl fmt::Display for ErrorKind {
             ErrorKind::UnchangedValue(path) => write!(
                 f,
                 "`{path}` already has this value; files store changes only"
+            ),
+            ErrorKind::ArrivalNotLater(sent) => write!(
+                f,
+                "a message sent at {sent} has to arrive later; if it arrives at once, no tick is written"
             ),
             ErrorKind::TrailingContent => f.write_str("unexpected content after `end`"),
             ErrorKind::MissingFinalNewline => f.write_str("missing newline at end of file"),

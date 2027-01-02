@@ -342,6 +342,7 @@ impl Lines {
                     } else {
                         ""
                     },
+                    curve.shares_with.as_deref().unwrap_or_default(),
                 ];
                 let count = curve.levels.len().to_string();
                 fields.push(&count);
@@ -362,7 +363,8 @@ impl Lines {
                 let ends = ranges.iter().chain(&window).map(String::as_str);
                 let lines = path.lines.iter();
                 let lines = lines.flat_map(|line| [form_name(line.form), &*line.x, &*line.y]);
-                let fields: Vec<&str> = ["xy"].into_iter().chain(ends).chain(lines).collect();
+                let name = if path.is_polar { "polar" } else { "xy" };
+                let fields: Vec<&str> = [name].into_iter().chain(ends).chain(lines).collect();
                 self.line(&fields);
             }
             Block::Annotation(Annotation { label, kind }) => {
@@ -497,6 +499,25 @@ fn row(ticks: Range<Tick>, key: &str) -> Laid {
     }
 }
 
+/// The fields after the name of the block.
+fn xy(fields: &[&str], is_polar: bool) -> Option<XyBlock> {
+    let [range_x, range_y, window_x, window_y, lines @ ..] = fields else {
+        return None;
+    };
+    let [window_x, window_y] = [window_x, window_y].map(|ends| range_of(ends).ok());
+    let (lines, []) = lines.as_chunks::<3>() else {
+        return None;
+    };
+    let line = |&[form, x, y]: &[&str; 3]| Some(Line::new(x, y, form_of(form)?));
+    let lines: Vec<Line> = lines.iter().map(line).collect::<Option<_>>()?;
+    (!lines.is_empty()).then_some(XyBlock {
+        ranges: [range_of(range_x).ok()?, range_of(range_y).ok()?],
+        window: window_x?.zip(window_y?).map(|(x, y)| [x, y]),
+        lines,
+        is_polar,
+    })
+}
+
 fn block(fields: &[&str]) -> Option<Block> {
     Some(match *fields {
         ["start"] => Block::Start,
@@ -536,6 +557,7 @@ fn block(fields: &[&str]) -> Option<Block> {
             low,
             high,
             difference,
+            shares_with,
             count,
             ref names @ ..,
         ] => Block::Curve(CurveBlock {
@@ -570,19 +592,9 @@ fn block(fields: &[&str]) -> Option<Block> {
                 .collect(),
             // Each has a line of its own.
             bits: Vec::new(),
+            shares_with: (!shares_with.is_empty()).then(|| shares_with.into()),
         }),
-        ["xy", range_x, range_y, window_x, window_y, ref lines @ ..] if !lines.is_empty() => {
-            let [window_x, window_y] = [window_x, window_y].map(|ends| range_of(ends).ok());
-            let (lines, []) = lines.as_chunks::<3>() else {
-                return None;
-            };
-            let line = |&[form, x, y]: &[&str; 3]| Some(Line::new(x, y, form_of(form)?));
-            Block::Xy(XyBlock {
-                ranges: [range_of(range_x).ok()?, range_of(range_y).ok()?],
-                window: window_x?.zip(window_y?).map(|(x, y)| [x, y]),
-                lines: lines.iter().map(line).collect::<Option<_>>()?,
-            })
-        }
+        [kind @ ("xy" | "polar"), ref rest @ ..] => Block::Xy(xy(rest, kind == "polar")?),
         ["marker", label, on, path, value] => Block::Annotation(Annotation {
             label: label.into(),
             kind: AnnotationKind::Marker(Edge::from_fields([on, path, value])?),

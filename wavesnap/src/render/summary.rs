@@ -6,8 +6,8 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use super::plot::{
-    TimeLabels, kind_text, log_line, message_text, one_line, quoted, same_type, timebase_text,
-    value_text,
+    TimeLabels, arrival_text, kind_text, log_line, message_text, one_line, quoted, same_type,
+    timebase_text, value_text,
 };
 use super::sides::Sides;
 use super::table::Mark;
@@ -193,8 +193,9 @@ fn message(
     labels: &TimeLabels,
     sides: &Sides,
 ) -> String {
-    let line =
-        |w: &Recording, i: usize| log_line(labels, w.messages()[i].tick, &message_text(w, i));
+    let line = |w: &Recording, i: usize| {
+        log_line(labels, w.messages()[i].tick, &message_text(labels, w, i))
+    };
     match diff {
         MessageDiff::Missing(i) => format!("message {}{}", sides.before(Mark::Gone), line(old, *i)),
         MessageDiff::Extra(j) => format!("message {}{}", sides.before(Mark::New), line(new, *j)),
@@ -217,6 +218,18 @@ fn message(
                     write!(text, " ({} at {was})", sides.name(true))
                 } else {
                     write!(text, " (was at {was})")
+                };
+            }
+            if before.time_on_way() != now.time_on_way() {
+                text += &arrival_text(labels, now);
+                let was = match before.arrived {
+                    Some(tick) => format!("at {}", labels.point(tick)),
+                    None => "never".to_owned(),
+                };
+                let _ = if sides.are_named() {
+                    write!(text, " ({} {was})", sides.name(true))
+                } else {
+                    write!(text, " (was {was})")
                 };
             }
             let value = |w: &Recording, index: usize, name: &str| {
@@ -621,6 +634,42 @@ mod tests {
         assert_eq!(many.len(), 21);
         assert_eq!(many[20], "and 5 more messages that differ");
         assert_eq!(lines(&old, &record(500, 90, true, 20)).len(), 20);
+    }
+
+    #[test]
+    fn messages_say_when_they_arrive() {
+        let record = |arrives: Option<u64>, name: &str| {
+            let mut rec = Recorder::new(Timebase::cycles(std::time::Duration::from_millis(10)));
+            let sent = rec.send("plc", "valve", name);
+            if let Some(tick) = arrives {
+                rec.tick(tick);
+                rec.arrive(sent);
+            }
+            rec.tick(9);
+            rec.finish()
+        };
+        let (soon, late, never) = (Some(2), Some(5), None);
+        let changed = |a, b| lines(&record(a, "open"), &record(b, "open"));
+        let open = "plc -> valve: open at 0 ms";
+        assert_eq!(
+            changed(soon, late),
+            [format!("{open}, arrives at 50 ms (was at 20 ms)")]
+        );
+        assert_eq!(
+            changed(soon, never),
+            [format!("{open}, never arrives (was at 20 ms)")]
+        );
+        assert_eq!(
+            changed(never, late),
+            [format!("{open}, arrives at 50 ms (was never)")]
+        );
+        assert_eq!(
+            lines(&record(soon, "open"), &record(never, "close")),
+            [
+                "message - 0 ms  plc -> valve: open, arrives at 20 ms",
+                "message + 0 ms  plc -> valve: close, never arrives",
+            ]
+        );
     }
 
     /// A field that is only in one recording has a line, unless the arrows show it.

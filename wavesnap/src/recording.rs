@@ -40,7 +40,7 @@ use crate::value::{UNDEFINED, Value};
 ///   (every signal implicitly starts [`Value::Undefined`] at tick 0)
 /// - every value fits its signal's kind; only ints and reals have a tolerance, whose changes are before
 ///   `end`
-/// - messages and log entries are in order, all before `end`
+/// - messages and log entries are in order, all before `end`; no message arrives before it is sent
 ///
 /// `==` compares everything, including tolerances and the order of signals and enum labels. For what
 /// a snapshot test compares, see [`diff()`](crate::diff()).
@@ -95,8 +95,11 @@ pub struct Recording {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Message {
-    /// When.
+    /// When it was sent.
     pub tick: Tick,
+    /// When it arrived. Most messages arrive in the tick in which they are sent. `None`: it got lost, or was still on its
+    /// way when the recording ended.
+    pub arrived: Option<Tick>,
     /// Who sent it.
     pub from: Box<str>,
     /// Who receives it.
@@ -105,6 +108,13 @@ pub struct Message {
     pub name: Box<str>,
     /// How many log entries come before it, as both keep one common order.
     pub(crate) log_before: usize,
+}
+
+impl Message {
+    /// How many ticks it took to arrive. `None` if it never did.
+    pub(crate) fn time_on_way(&self) -> Option<u64> {
+        self.arrived.map(|tick| tick.0 - self.tick.0)
+    }
 }
 
 /// A message or a log entry, in the order in which they happened.
@@ -335,6 +345,7 @@ impl Recording {
         let messages = (self.messages[first..last].iter())
             .map(|message| Message {
                 tick: place(message.tick),
+                arrived: (message.arrived.filter(|tick| *tick < ticks.end)).map(place),
                 log_before: message.log_before.saturating_sub(gone),
                 ..message.clone()
             })
@@ -413,7 +424,8 @@ impl Recording {
     }
 
     /// The messages in the order in which they were recorded with [`Recorder::message`](crate::Recorder::message) or
-    /// [`message_with`](crate::Recorder::message_with). There can be several at the same tick.
+    /// [`message_with`](crate::Recorder::message_with), or sent with [`send`](crate::Recorder::send). There
+    /// can be several at the same tick.
     ///
     /// ```
     /// use wavesnap::data::Value;
@@ -826,6 +838,11 @@ impl Recording {
             if m.tick < prev_tick || m.tick >= self.end {
                 return what("out of order or not before end");
             }
+            if m.arrived
+                .is_some_and(|tick| tick < m.tick || tick >= self.end)
+            {
+                return what("arrives before it is sent, or not before end");
+            }
             let ordered = (self.log.get(..m.log_before)).is_some_and(|before| {
                 m.log_before >= prev_log
                     && before.iter().all(|e| e.tick <= m.tick)
@@ -909,10 +926,16 @@ mod tests {
                 w.log.clear();
                 w.messages.iter_mut().for_each(|m| m.log_before = 0);
                 w.messages[0].tick = Tick(2);
+                w.messages[0].arrived = None;
             },
             "out of order",
         );
         wrong(|w| w.messages[1].tick = Tick(3), "not before end");
+        wrong(
+            |w| w.messages[1].arrived = Some(Tick(0)),
+            "before it is sent",
+        );
+        wrong(|w| w.messages[0].arrived = Some(Tick(3)), "not before end");
         // Between log entries that are earlier and later.
         wrong(
             |w| w.messages[0].log_before = 2,

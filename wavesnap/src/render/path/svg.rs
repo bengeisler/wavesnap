@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 use super::geometry::{distance, is_inside};
 use super::marks::{Mark, Part};
-use super::{Detail, Dot, Path, Point};
+use super::{Detail, Dot, Path, Point, polar};
 use crate::render::diagram::COLORS;
 use crate::render::log::{Entry, number as circle};
 use crate::render::markers::Tone;
@@ -24,15 +24,24 @@ pub(in crate::render) struct Around<'m> {
     pub(in crate::render) has_rows: bool,
 }
 
+/// From a polar plot to the name of the angle.
+const TO_NAME: f64 = 8.0;
+
 impl Path<'_> {
     /// How wide it is as an image, without the margin on the right.
     #[allow(clippy::cast_precision_loss, reason = "a few characters")]
     pub(in crate::render) fn width(&self) -> f64 {
         let [x, _] = self.names();
+        if self.turn.is_some() {
+            return self.left() + self.size[0] + TO_NAME + chars(x) + 4.0;
+        }
         (self.left() + self.size[0] + 16.0).max(MARGIN + chars(x))
     }
 
     fn left(&self) -> f64 {
+        if self.turn.is_some() {
+            return MARGIN + polar::AROUND[0];
+        }
         let labels = self.axes[1].ticks.iter();
         let widest = labels.map(|(_, label)| chars(label)).fold(0.0, f64::max);
         MARGIN + widest + 8.0
@@ -52,9 +61,15 @@ impl Path<'_> {
         page([width, bottom + 6.0], &body, &styles, None, sides)
     }
 
+    /// What is above the plot.
+    fn above(&self) -> f64 {
+        let labels = self.turn.map_or(0.0, |_| polar::AROUND[1]);
+        FONT + 16.0 + labels
+    }
+
     /// Where the plot is in this image, and its size.
     pub(in crate::render) fn place(&self) -> [f64; 4] {
-        [self.left(), FONT + 16.0, self.size[0], self.size[1]]
+        [self.left(), self.above(), self.size[0], self.size[1]]
     }
 
     /// Draws it at `y` in an image of this `width`, and returns the y below it.
@@ -67,10 +82,13 @@ impl Path<'_> {
     ) -> f64 {
         let [width, height] = self.size;
         let [x_name, y_name] = self.names();
-        let (left, top) = (self.left(), y + FONT + 16.0);
+        let (left, top) = (self.left(), y + self.above());
         text(body, MARGIN, y + FONT, "", y_name);
         body.push_str(r#"<g class="scale">"#);
-        self.grid(body, [left, top]);
+        match self.turn {
+            Some(turn) => self.polar_grid(body, [left, top], turn),
+            None => self.grid(body, [left, top]),
+        }
         let _ = write!(
             body,
             r#"</g><g class="plot" transform="translate({} {})">"#,
@@ -99,13 +117,19 @@ impl Path<'_> {
         self.draw_dots(body, &dots, detail);
         let rest = self.texts(body, around, detail);
         body.push_str("</g>");
-        let below = top + height + FONT + 6.0;
-        let x = (left + width - chars(x_name)).max(MARGIN);
-        text(body, x, below + FONT + 4.0, "", x_name);
+        let below = if self.turn.is_some() {
+            // Below the label on the right.
+            let x = left + width + TO_NAME;
+            text(body, x, top + height / 2.0 + 22.0, "", x_name);
+            top + height + polar::AROUND[1] + 8.0
+        } else {
+            let below = top + height + FONT + 6.0;
+            let x = (left + width - chars(x_name)).max(MARGIN);
+            text(body, x, below + FONT + 4.0, "", x_name);
+            below + FONT + 16.0
+        };
         let rest = self.outside().into_iter().chain(rest);
-        rest.fold(below + FONT + 16.0, |y, line| {
-            wrapped(body, MARGIN, y, whole, 4.0, &line)
-        })
+        rest.fold(below, |y, line| wrapped(body, MARGIN, y, whole, 4.0, &line))
     }
 
     fn draw_lines(&self, body: &mut String, detail: Detail) {
@@ -292,13 +316,23 @@ impl Path<'_> {
         for (name, places, is_line) in self.named(None) {
             room.write(body, &places, name, is_line, detail);
         }
-        let start = self.start();
+        let starts = self.starts();
         for place in around.marks.iter().flat_map(|mark| &mark.places) {
             room.dots.push(place.1);
         }
-        if let Some(start) = start {
-            room.write(body, &[start], "start", true, detail);
-            detail.at(body, start, r#"<circle class="start" r="3.5"/>"#);
+        // One name is enough if they are close to each other.
+        let is_far = |ends: &[(Tone, Point)]| distance(ends[0].1, ends[1].1) >= 24.0;
+        let from = usize::from(!starts.windows(2).all(is_far));
+        for (_, start) in &starts[from..] {
+            room.write(body, &[*start], "start", true, detail);
+        }
+        for (tone, start) in starts {
+            let class = with_tone("start", tone);
+            detail.at(
+                body,
+                start,
+                &format!(r#"<circle class="{class}" r="3.5"/>"#),
+            );
         }
         let mut rest = Vec::new();
         for mark in around.marks {
@@ -365,6 +399,10 @@ impl Room {
         for dot in &path.dots {
             let (x, y) = dot.place;
             dots.extend([(x - 4.0, y), (x, y), (x + 4.0, y)]);
+        }
+        if path.turn.is_some() {
+            let labels = path.ring_labels().into_iter();
+            dots.extend(labels.map(|((x, y), _)| (x, y + 2.0)));
         }
         Self {
             dots,
@@ -524,7 +562,8 @@ pub(in crate::render) const CSS: &str = "\
 .wavesnap .move{fill:none;stroke:var(--ws-muted);stroke-width:1}\
 .wavesnap .path{stroke-width:1.5;stroke-linejoin:round}.wavesnap path.path.gone-line{stroke-dasharray:4 3}.wavesnap .path.reference,.wavesnap .reference{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-opacity:.7}\
 .wavesnap .path.gone,.wavesnap .path.fresh{fill:none}.wavesnap .zero{stroke-opacity:.5}\
-.wavesnap path.way{fill:var(--ws-data)}.wavesnap path.way.fresh{fill:var(--ws-fresh)}.wavesnap .start{fill:var(--ws-fg)}\
+.wavesnap path.way{fill:var(--ws-data)}.wavesnap path.way.fresh{fill:var(--ws-fresh)}.wavesnap .start{fill:var(--ws-fg);stroke:none}\
+.wavesnap .start.gone{fill:var(--ws-gone)}.wavesnap .start.fresh{fill:var(--ws-fresh)}\
 .wavesnap .stretch{fill:none;stroke:var(--ws-fg);stroke-width:9;stroke-opacity:.2;stroke-linejoin:round}\
 .wavesnap .stretch.gone{fill:none;stroke:var(--ws-gone);stroke-opacity:.3}.wavesnap .stretch.fresh{fill:none;stroke:var(--ws-fresh);stroke-opacity:.3}\
 .wavesnap .ring{fill:var(--ws-bg);stroke:var(--ws-fg);stroke-width:2}.wavesnap .ring.gone{fill:var(--ws-bg);stroke:var(--ws-gone)}\

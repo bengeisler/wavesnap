@@ -69,6 +69,12 @@ impl Register {
     /// The rows below that of the register. Without `context`, only of the bits that differ.
     fn tracks<'a>(&'a self, register: &Track, context: bool) -> Vec<Track<'a>> {
         let role = register.sides.first().map(|(_, role)| *role);
+        // The register itself is there for context.
+        let context = context || register.changed.is_some() && register.apart().is_empty();
+        let ends = self
+            .sides
+            .each_ref()
+            .map(|w| w.as_ref().map(Recording::end));
         let rows = self.bits.iter().enumerate().filter_map(|(i, bit)| {
             let side = |w: &'a Recording| Side {
                 w,
@@ -80,7 +86,11 @@ impl Register {
                 (Some(Role::Removed), Some(old), _) => (vec![(old, Role::Removed)], None),
                 (Some(role), _, Some(new)) => (vec![(new, role)], None),
                 // Both curves, as they have names.
-                (None, Some(old), Some(new)) if bit.differs || register.names.are_named() => {
+                (None, Some(old), Some(new))
+                    if bit.differs
+                        || register.names.are_named()
+                        || context && ends[0] != ends[1] =>
+                {
                     (Vec::new(), Some((old, new, &bit.fails[..])))
                 }
                 (None, Some(_), Some(new)) if context => (vec![(new, Role::Same)], None),
@@ -88,6 +98,7 @@ impl Register {
             };
             let names = register.names.clone();
             let mut track = Track::new(bit.path.clone(), bit.name.clone(), names);
+            track.rest = register.rest.clone().filter(|_| changed.is_some());
             (track.sides, track.changed) = (sides, changed);
             Some(track)
         });

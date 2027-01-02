@@ -194,11 +194,13 @@ fn colors(picture: &Picture, tracks: &[Plots]) -> Vec<Entry> {
     let sides = &picture.sides;
     let specs = || tracks.iter().flat_map(|(_, specs)| specs);
     let has_curves = specs().any(|spec| spec.band.is_none()) || !picture.paths.is_empty();
+    // Of heights in one strip, the areas have the colors.
+    let has_areas = specs().any(|spec| matches!(&spec.band, Some(band) if band.is_one()));
     // Each of two strips has its name and its color.
-    let has_names = specs().any(|spec| matches!(&spec.band, Some(band) if band.strips.len() == 2));
+    let has_names = specs().any(|spec| matches!(&spec.band, Some(band) if band.count() == 2));
     let fails = specs().any(|spec| {
         let mut all = iter::once(spec).chain(&spec.references);
-        all.any(|spec| !spec.fails.is_empty() || spec.is_alone())
+        all.any(|spec| !spec.fails.is_empty() || spec.rest.is_some() || spec.is_alone())
     }) || picture.log.iter().any(LogEntry::differs)
         || picture.paths.iter().any(Path::has_failures);
     let [old, new] = sides.names();
@@ -210,9 +212,12 @@ fn colors(picture: &Picture, tracks: &[Plots]) -> Vec<Entry> {
     let mut entries = Vec::new();
     if sides.are_named() && !fails {
         entries.push((Sign::Line("new"), format!("{old} and {new} agree")));
-    } else if has_curves || !has_names {
+    } else if has_curves || !has_names && !has_areas {
         let lines = [("gone-line", old), ("fresh-line", new), ("new", same)];
         entries.extend(lines.map(|(class, text)| (Sign::Line(class), text.to_owned())));
+    } else if has_areas {
+        let areas = [("level gone", old), ("level fresh", new), ("level", same)];
+        entries.extend(areas.map(|(class, text)| (Sign::Area(class), text.to_owned())));
     }
     if fails {
         let sign = if has_curves || !has_names || sides.are_named() {

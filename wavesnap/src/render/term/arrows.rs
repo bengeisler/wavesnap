@@ -28,7 +28,9 @@ impl<'a> Arrows<'a> {
             next_to: 2.0,
             char: 1.0,
             ends: [0.0, frame.cells as f64],
+            edges: [0.0, frame.cells.saturating_sub(1) as f64],
             is_short_below: true,
+            has_corners: true,
         };
         let common = common_name(&picture.arrows);
         let (placed, hidden) = place(
@@ -63,20 +65,36 @@ impl<'a> Arrows<'a> {
     /// The line above a row, or below the last one.
     pub(super) fn line(&self, frame: &Frame, gap: usize) -> Option<Line> {
         let [up, down, through] = frame.glyphs.events;
+        let [along, from_above, from_below, lost] = frame.glyphs.corners;
         let mut line = Line::empty();
-        for placed in &self.placed {
-            if !placed.gaps(&self.room).contains(&gap) {
-                continue;
-            }
+        let mut here: Vec<&Placed> = (self.placed.iter())
+            .filter(|placed| placed.gaps(&self.room).contains(&gap))
+            .collect();
+        // Of two that start together, one sees both ends.
+        here.sort_by(|a, b| b.end.total_cmp(&a.end));
+        for placed in here {
             line.cells.resize(frame.cells, BLANK);
             let paint = paint(placed.arrow.tone);
             let is_head = placed.last_gap(&self.room) == gap;
+            let is_down = placed.from.is_some_and(|from| from < placed.to);
             let ch = match placed.from {
                 _ if !is_head => through,
-                Some(from) if from < placed.to => down,
+                _ if placed.is_lost => lost,
+                _ if is_down => down,
                 _ => up,
             };
-            line.cells[cell(placed.x)] = Cell { ch, paint };
+            let (start, end) = (cell(placed.x), cell(placed.end));
+            if is_head && start < end {
+                line.cells[start + 1..end].fill(Cell { ch: along, paint });
+                let ch = if is_down { from_above } else { from_below };
+                line.cells[start] = Cell { ch, paint };
+                line.cells[end] = Cell {
+                    ch: if is_down { down } else { up },
+                    paint,
+                };
+            } else {
+                line.cells[start] = Cell { ch, paint };
+            }
             let Some((start, name)) = placed.name.as_ref().filter(|_| is_head) else {
                 continue;
             };
@@ -93,7 +111,8 @@ impl<'a> Arrows<'a> {
     pub(super) fn go_through(&self, frame: &Frame, row: usize, lines: &mut [Line]) {
         for placed in &self.placed {
             let Some(from) = placed.from else { continue };
-            if row <= from.min(placed.to) || row >= from.max(placed.to) {
+            let is_through = from.min(placed.to) < row && row < from.max(placed.to);
+            if !is_through || placed.is_lost {
                 continue;
             }
             for line in &mut *lines {

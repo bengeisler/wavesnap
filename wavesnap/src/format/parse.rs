@@ -18,8 +18,8 @@ use std::time::Duration;
 use super::error::{ErrorKind, ParseError};
 use super::lex::{LineError, Span, Token};
 use super::line::{
-    BodyLine, Item, SignalLine, ToleranceLine, body_line, header_line, signal_line, time_tolerance,
-    tolerance_line,
+    Arrival, BodyLine, Item, SignalLine, ToleranceLine, body_line, header_line, signal_line,
+    time_tolerance, tolerance_line,
 };
 use super::{FORMAT_VERSION, Header, Snapshot};
 use crate::recording::builder::{BuildError, RecordingBuilder, SetOutcome};
@@ -550,6 +550,7 @@ fn body<'a>(
             BodyLine::Message {
                 from,
                 to,
+                arrival,
                 name,
                 span,
                 fields: values,
@@ -557,9 +558,21 @@ fn body<'a>(
                 let Some(current) = open.as_mut() else {
                     return Err(line.error(line.whole(), ErrorKind::ChangeBeforeTick));
                 };
-                builder
-                    .message(from, to, name)
+                let index = (builder.message(from, to, name))
                     .map_err(|e| line.error(span, ErrorKind::Build(e)))?;
+                let arrived = match arrival {
+                    Arrival::AtOnce => Some(current.tick),
+                    Arrival::At(t, _) if Tick(t) > current.tick => Some(Tick(t)),
+                    Arrival::At(_, span) => {
+                        let kind = ErrorKind::ArrivalNotLater(current.tick);
+                        return Err(line.error(span, kind));
+                    }
+                    Arrival::Never => None,
+                };
+                if let Some(tick) = arrived {
+                    let arrive = builder.arrive(index, tick);
+                    arrive.expect("each message is there once");
+                }
                 current.events = true;
                 message_fields(fields, Tick(messages), name, &values).map_err(|e| line.err(e))?;
                 messages += 1;

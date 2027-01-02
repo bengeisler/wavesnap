@@ -23,6 +23,7 @@ use super::path::Path;
 use super::pictures::{self, Hidden};
 use super::sides::Sides;
 use super::summary::{Visible, not_in_picture, summary, within_tolerance};
+use super::together::{add_peers, share_axes};
 use super::traffic::Extras;
 use super::x_axis::XAxis;
 use crate::annotation::Annotation;
@@ -30,7 +31,7 @@ use crate::diff::{Change, Diff, MessageDiff, deviates, deviations};
 use crate::format::escape::write_escaped;
 use crate::format::write::{format_duration, write_message};
 use crate::recording::over::{Reach, align};
-use crate::recording::{Reader, Recording};
+use crate::recording::{Message, Reader, Recording};
 use crate::representation::{Block, Curves, Laid, Output, lay_out};
 use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::{Tick, Timebase, merged};
@@ -85,7 +86,7 @@ impl Category {
 pub(super) struct Shown<'v> {
     title: Option<&'v str>,
     view: &'v View,
-    curves: Curves,
+    pub(super) curves: Curves,
     /// What changes steadily between two values.
     steady: HashSet<&'v str>,
     /// The numbers that are registers.
@@ -94,9 +95,19 @@ pub(super) struct Shown<'v> {
     sides: Sides,
     /// The positions of messages between curves, in the accepted recording and in the new one.
     arrows: [Vec<usize>; 2],
+    /// Where only one of two recordings goes on, if the test fails because of that.
+    rest: Option<Range<Tick>>,
 }
 
 impl<'v> Shown<'v> {
+    /// For drawing the difference of two recordings.
+    fn of_diff(view: &'v View, old: &'v Recording, new: &'v Recording, diff: &Diff) -> Self {
+        Self {
+            rest: diff.end.map(|(old, new)| old.min(new)..old.max(new)),
+            ..Self::new(view, new, Some(old))
+        }
+    }
+
     /// For drawing `w`, and `old` in a diff. A representation without curves is shown as [`Plot::all`].
     pub(super) fn new(view: &'v View, w: &'v Recording, old: Option<&'v Recording>) -> Self {
         let rows = match view.output() {
@@ -126,6 +137,7 @@ impl<'v> Shown<'v> {
         });
         Self {
             title: view.title.as_deref(),
+            rest: None,
             arrows: [of_old, curves.arrows.clone()],
             view,
             curves,
@@ -461,6 +473,17 @@ pub(super) enum Role {
     Same,
 }
 
+/// How a signal is drawn in the plot of another one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kin {
+    /// As a thin line to compare with.
+    Reference,
+    /// Like the signal itself: both share the axis.
+    Peer,
+    /// The same, but it only shows what the others do, as several of them differ.
+    Behind,
+}
+
 /// One signal.
 #[derive(Clone)]
 pub(super) struct Track<'a> {
@@ -475,6 +498,16 @@ pub(super) struct Track<'a> {
     /// Signals to compare this one with, such as a setpoint, drawn as thin lines in its plot (int and real tracks
     /// only). Each can differ by itself.
     pub(super) references: Vec<Track<'a>>,
+    /// What it is if it is one of the `references`.
+    pub(super) kin: Kin,
+    /// If it is behind another one: its curve in the accepted recording. `sides` has the one in the new recording.
+    pub(super) before: Option<Side<'a>>,
+    /// How many of its peers come before it.
+    pub(super) place: usize,
+    /// What stands at the axis if it isn't the signal itself, as it shares it with others.
+    pub(super) title: Option<String>,
+    /// The axis has room for these as well, so that it is the same in the plots of all that share it.
+    pub(super) on_axis: Rc<[Track<'a>]>,
     /// A second line below the label.
     pub(super) sub: Option<String>,
     /// What a time between messages usually is, with its label.
@@ -487,6 +520,8 @@ pub(super) struct Track<'a> {
     pub(super) difference: Option<Difference<'a>>,
     /// Its states from the lowest to the highest one, if they are drawn as heights.
     pub(super) levels: Vec<Box<str>>,
+    /// Where only one of the recordings goes on, if the test fails because of that.
+    pub(super) rest: Option<Range<Tick>>,
     /// Those of its [`band`](Self::band). Both the axis and the drawing need them.
     allowed: OnceCell<Option<Steps>>,
 }
@@ -500,12 +535,18 @@ impl<'a> Track<'a> {
             sides: Vec::new(),
             changed: None,
             references: Vec::new(),
+            kin: Kin::Reference,
+            before: None,
+            place: 0,
+            title: None,
+            on_axis: Rc::from([]),
             sub: None,
             usual: None,
             is_low: false,
             names,
             difference: None,
             levels: Vec::new(),
+            rest: None,
             allowed: OnceCell::new(),
         }
     }
@@ -558,6 +599,7 @@ impl<'a> Track<'a> {
         Track {
             levels: view.levels(decl.path.as_str()),
             changed: Some((old, new, spans)),
+            rest: view.rest.clone(),
             ..Self::new(
                 decl.path.to_string(),
                 view.names.signal(decl),
@@ -566,10 +608,19 @@ impl<'a> Track<'a> {
         }
     }
 
+    /// A signal that is the same in both recordings, as long as both go on. What only one of them has after that is a
+    /// difference.
+    pub(super) fn same(old: &'a Recording, new: Side<'a>, view: &Shown) -> Self {
+        match Side::find(old, new.decl().path.as_str(), view) {
+            Some(old) if old.w.end() != new.w.end() => Self::changed(old, new, &[], view),
+            _ => Self::of(new, Role::Same, view),
+        }
+    }
+
     /// A signal of two recordings with names, which agree within the tolerance. Curves show both, but states are one strip.
-    fn agreeing(old: Side<'a>, new: Side<'a>, view: &Shown) -> Self {
+    pub(super) fn agreeing(old: Side<'a>, new: Side<'a>, view: &Shown) -> Self {
         if new.category().has_states() {
-            Self::of(new, Role::Same, view)
+            Self::same(old.w, new, view)
         } else {
             Self::changed(old, new, &[], view)
         }
@@ -618,9 +669,10 @@ impl<'a> Track<'a> {
         self.names.are_named() && self.changed.is_some_and(|(_, _, spans)| spans.is_empty())
     }
 
-    /// The track and its references.
+    /// The track and its references. Without those that are only behind it, as they have a track themselves, or are the same.
     pub(super) fn signals(&self) -> impl Iterator<Item = &Track<'a>> {
-        iter::once(self).chain(&self.references)
+        let references = self.references.iter();
+        iter::once(self).chain(references.filter(|track| track.kin != Kin::Behind))
     }
 
     /// What stands at the end of the line of a reference for `target`: the unit only if it isn't the same.
@@ -631,8 +683,37 @@ impl<'a> Track<'a> {
         }
     }
 
+    /// What stands next to the plot.
+    pub(super) fn heading(&self) -> &str {
+        self.title.as_ref().unwrap_or(&self.label)
+    }
+
+    /// Whether other signals share its axis.
+    pub(super) fn has_peers(&self) -> bool {
+        self.references
+            .iter()
+            .any(|track| track.kin != Kin::Reference)
+    }
+
+    /// What stands at the end of its own curve, if it isn't alone on its axis.
+    pub(super) fn own_name(&self) -> Option<&str> {
+        self.has_peers().then(|| self.name_for(self))
+    }
+
+    /// Whether the signal at `path` has its curve in this plot.
+    pub(super) fn is_row_of(&self, path: &str) -> bool {
+        let mut peers = self
+            .references
+            .iter()
+            .filter(|track| track.kin == Kin::Peer);
+        self.difference.is_none() && (self.path == path || peers.any(|track| track.path == path))
+    }
+
     /// The signal in the accepted or in the new recording, if it is there.
     pub(super) fn side(&self, is_old: bool) -> Option<Side<'a>> {
+        if is_old && self.kin == Kin::Behind {
+            return self.before;
+        }
         if let Some((old, new, _)) = self.changed {
             return Some(if is_old { old } else { new });
         }
@@ -643,6 +724,28 @@ impl<'a> Track<'a> {
             Role::Added => !is_old,
         };
         is_there.then_some(*side)
+    }
+
+    /// If one of its references differs, both recordings are drawn, each with its own reference.
+    pub(super) fn show_both(&mut self, old: Option<&'a Recording>, view: &Shown) {
+        if !self.references.iter().all(Track::is_same)
+            && let [(new, Role::Same)] = self.sides[..]
+            && let Some(old) = old.and_then(|old| Side::find(old, &self.path, view))
+        {
+            self.sides.clear();
+            self.changed = Some((old, new, &[]));
+        }
+    }
+
+    /// Whether the signal itself is different, and not only longer or shorter.
+    pub(super) fn differs(&self) -> bool {
+        match self.changed {
+            Some((old, new, spans)) => {
+                let end = old.w.end().min(new.w.end());
+                !spans.is_empty() || self.apart().iter().any(|span| span.start < end)
+            }
+            None => !self.is_same(),
+        }
     }
 
     /// Whether the signal is the same in both recordings, or there is only one.
@@ -687,8 +790,11 @@ impl<'a> Track<'a> {
     /// The label, and what is below or next to it.
     pub(super) fn label_lines(&self) -> Vec<String> {
         match &self.sub {
-            Some(sub) if self.is_low => vec![format!("{} {sub}", self.label)],
-            sub => [&self.label].into_iter().chain(sub).cloned().collect(),
+            Some(sub) if self.is_low => vec![format!("{} {sub}", self.heading())],
+            sub => [self.heading().to_owned()]
+                .into_iter()
+                .chain(sub.clone())
+                .collect(),
         }
     }
 
@@ -714,6 +820,7 @@ impl<'a> Track<'a> {
         all: &[&Self],
         range: Option<[f64; 2]>,
         window: Option<[f64; 2]>,
+        has_zero: bool,
     ) -> Option<YAxis> {
         // The last one decides.
         let mut sides: Vec<Side> = all.iter().rev().flat_map(|t| t.all_sides()).collect();
@@ -725,7 +832,13 @@ impl<'a> Track<'a> {
             return None;
         }
         let Some(window) = window else {
-            return Some(YAxis::with_limits(&sides, &[], true, MAX_TEXT_LABEL));
+            let zero = has_zero.then(|| (last, last.zero()));
+            return Some(YAxis::with_limits(
+                &sides,
+                zero.as_slice(),
+                true,
+                MAX_TEXT_LABEL,
+            ));
         };
         let ends = window.map(|end| value_near(last, end).map(|(_, value)| (last, value)));
         let ends: Vec<(Side, Value)> = ends.into_iter().flatten().collect();
@@ -737,20 +850,33 @@ impl<'a> Track<'a> {
     fn axes_for(&self, for_image: bool, longest: usize) -> Vec<YAxis> {
         // References share the axis of number plots, so they fit in; they come first, because the
         // last side decides the scale.
-        let references: Vec<Side<'a>> =
-            (self.references.iter().flat_map(Track::all_sides)).collect();
+        let of_references = || self.references.iter().chain(self.on_axis.iter());
+        let references: Vec<Side<'a>> = of_references().flat_map(Track::all_sides).collect();
+        let compared = self
+            .references
+            .iter()
+            .filter(|track| track.kin == Kin::Reference);
+        let compared: Vec<Side<'a>> = compared.flat_map(Track::all_sides).collect();
         let with_references = |sides: &[Side<'a>], mut limits: Vec<(Side<'a>, Value)>| -> YAxis {
             let numeric = sides.iter().all(|s| s.category() == Category::Number);
             let references = if numeric { &references[..] } else { &[] };
             if numeric && for_image {
                 let bands = self.references.iter().filter_map(Track::band);
                 limits.extend(bands.flat_map(|band| band.limits(&[])));
+                for track in self.on_axis.iter() {
+                    limits.extend(
+                        track
+                            .band()
+                            .iter()
+                            .flat_map(|band| band.limits(&track.apart())),
+                    );
+                }
             }
             let stems = sides.iter().filter(|side| side.has_stems());
             limits.extend(stems.map(|side| (*side, side.zero())));
             let all = [references, sides].concat();
             let mut axis = YAxis::with_limits(&all, &limits, for_image, longest);
-            axis.label_references(references);
+            axis.label_references(if numeric { &compared } else { &[] });
             if self.usual.is_some() {
                 axis.shorten_labels();
             }
@@ -790,7 +916,7 @@ impl<'a> Track<'a> {
     }
 
     /// Whether the track's plots are numbers, so references can be drawn in them.
-    fn is_numeric(&self) -> bool {
+    pub(super) fn is_numeric(&self) -> bool {
         self.all_sides()
             .iter()
             .all(|s| s.category() == Category::Number)
@@ -830,16 +956,14 @@ fn attach_references<'a>(
     let known: HashSet<String> = (references.iter().chain(&tracks))
         .map(|t| t.path.clone())
         .collect();
-    let role = if old.is_some() {
-        Role::Same
-    } else {
-        Role::Only
-    };
     let others = new.ids().map(|id| Side::new(new, id, view)).filter(|side| {
         let path = side.decl().path.as_str();
         side.category() == Category::Number && is_reference(path) && !known.contains(path)
     });
-    references.extend(others.map(|side| Track::of(side, role, view)));
+    references.extend(others.map(|side| match old {
+        Some(old) => Track::same(old, side, view),
+        None => Track::of(side, Role::Only, view),
+    }));
     // Those that only the accepted recording has come last.
     references.sort_by_key(|t| new.lookup(&t.path).map_or(usize::MAX, SignalId::index));
     for track in tracks.iter_mut().filter(|t| t.is_numeric()) {
@@ -847,14 +971,7 @@ fn attach_references<'a>(
             .filter(|reference| is_reference_for(&reference.path, &track.path, view))
             .cloned()
             .collect();
-        // Then both recordings are drawn, each with its own reference.
-        if !track.references.iter().all(Track::is_same)
-            && let [(new, Role::Same)] = track.sides[..]
-            && let Some(old) = old.and_then(|old| Side::find(old, &track.path, view))
-        {
-            track.sides.clear();
-            track.changed = Some((old, new, &[]));
-        }
+        track.show_both(old, view);
     }
     tracks
 }
@@ -1024,7 +1141,7 @@ impl<'a> Picture<'a> {
             .iter()
             .map(|id| Track::of(Side::new(w, *id, view), Role::Only, view))
             .collect();
-        let tracks = attach_references(None, w, view, tracks);
+        let tracks = share_axes(None, view, attach_references(None, w, view, tracks));
         let paths = paths_of(None, w, view, &[]);
         let axis = XAxis::of(None, w, |decl| view.heading(decl)).map(Rc::new);
         let labels = TimeLabels::new(w.timebase(), w.end())
@@ -1097,7 +1214,7 @@ impl<'a> Picture<'a> {
         view: &View,
         context: bool,
     ) -> Self {
-        let view = &Shown::new(view, new, Some(old));
+        let view = &Shown::of_diff(view, old, new, diff);
         let (mut tracks, spans) = differing(old, new, diff, view);
         let shown = view.curves.select(new);
         let mut within = Vec::new();
@@ -1167,7 +1284,9 @@ impl<'a> Picture<'a> {
         if shown.len() < new.signals().len() {
             sort_like(&mut tracks, new, &shown);
         }
+        add_peers(&mut tracks, (old, new), view);
         let tracks = attach_references(Some(old), new, view, tracks);
+        let tracks = share_axes(Some(old), view, tracks);
         let axis = XAxis::of(Some(old), new, |decl| view.heading(decl)).map(Rc::new);
         let labels = TimeLabels::new(new.timebase(), old.end().max(new.end()))
             .with_zero(new.zero())
@@ -1205,9 +1324,15 @@ impl<'a> Picture<'a> {
     /// With the curves of differences, each below its signal if that one is shown.
     pub(super) fn with_differences(mut self, differences: &'a Differences, diff: &'a Diff) -> Self {
         for (path, curve, difference) in differences.tracks(diff) {
-            if let Some(i) = self.tracks.iter().position(|track| track.path == path) {
-                let track = Track::difference_of(&self.tracks[i], curve, difference);
-                self.tracks.insert(i + 1, track);
+            if let Some(i) = self.tracks.iter().position(|track| track.is_row_of(path)) {
+                let row = &self.tracks[i];
+                let peer = row.references.iter().find(|track| track.path == path);
+                let target = peer.filter(|_| row.path != path).unwrap_or(row);
+                let track = Track::difference_of(target, curve, difference);
+                // Several signals can share an axis.
+                let after = self.tracks[i + 1..].iter();
+                let count = after.take_while(|track| track.difference.is_some()).count();
+                self.tracks.insert(i + 1 + count, track);
             }
         }
         self
@@ -1215,7 +1340,7 @@ impl<'a> Picture<'a> {
 
     /// The position of a signal's track. Its difference has one of its own.
     pub(super) fn row_of(&self, path: &str) -> Option<usize> {
-        (self.tracks.iter()).position(|track| track.path == path && track.difference.is_none())
+        (self.tracks.iter()).position(|track| track.is_row_of(path))
     }
 
     /// The signals that differ, but aren't in the picture.
@@ -1300,7 +1425,7 @@ impl<'a> Picture<'a> {
             .flat_map(|s| [s.start, s.end])
             .chain(self.log.iter().flat_map(|e| [e.old, e.new]).flatten())
             .chain(self.markers.iter().flat_map(Marker::ticks))
-            .chain(self.arrows.iter().map(|arrow| arrow.tick))
+            .chain(self.arrows.iter().flat_map(Arrow::ticks))
             .chain((self.axis.iter()).flat_map(|axis| axis.values.iter().map(|(tick, _)| *tick)))
             .collect();
         others.sort_unstable();
@@ -1309,12 +1434,13 @@ impl<'a> Picture<'a> {
     }
 }
 
-/// Those of the arrows that end at a row.
+/// Those of the arrows that end at a row. One inside a row, or from a signal without one, comes from outside.
 fn between(mut arrows: Vec<Arrow>, tracks: &[Track]) -> Vec<Arrow> {
-    let rows: HashSet<&str> = tracks.iter().map(|track| &*track.path).collect();
-    arrows.retain(|arrow| rows.contains(&*arrow.to));
+    let row_of = |path: &str| tracks.iter().position(|track| track.is_row_of(path));
+    arrows.retain(|arrow| row_of(&arrow.to).is_some());
     for arrow in &mut arrows {
-        arrow.from = arrow.from.take().filter(|from| rows.contains(&**from));
+        let is_line = |from: &String| row_of(from).is_some_and(|i| Some(i) != row_of(&arrow.to));
+        arrow.from = arrow.from.take().filter(is_line);
     }
     arrows
 }
@@ -1329,12 +1455,11 @@ fn paths_of<'a>(
     let track_of = |path: &str| {
         let known = known.iter().find(|track| track.path == path).cloned();
         known.or_else(|| {
-            let role = if old.is_some() {
-                Role::Same
-            } else {
-                Role::Only
-            };
-            Some(Track::of(Side::find(new, path, view)?, role, view))
+            let side = Side::find(new, path, view)?;
+            Some(match old {
+                Some(old) => Track::same(old, side, view),
+                None => Track::of(side, Role::Only, view),
+            })
         })
     };
     let paths = view.curves.paths.iter();
@@ -1455,7 +1580,7 @@ fn in_order<'a>(
         if let Some(track) = differing.remove(&path) {
             out.push(track);
         } else if shown.contains(&id) {
-            out.push(Track::of(Side::new(new, id, view), Role::Same, view));
+            out.push(Track::same(old, Side::new(new, id, view), view));
         }
         out.extend(removed_after.remove(&Some(path)).unwrap_or_default());
     }
@@ -2365,11 +2490,29 @@ pub(super) fn kind_text(kind: &Kind) -> String {
     }
 }
 
-/// `plc -> valve: open position=80`, as in the snapshot file.
-pub(super) fn message_text(w: &Recording, index: usize) -> String {
+/// `plc -> valve: open position=80`, as in the snapshot file, and when it arrives: `, arrives at 30 ms`.
+pub(super) fn message_text(labels: &TimeLabels, w: &Recording, index: usize) -> String {
+    let message = &w.messages()[index];
+    let at_once = Message {
+        arrived: Some(message.tick),
+        ..message.clone()
+    };
     let mut out = String::new();
-    write_message(&mut out, w, index, &w.messages()[index]).expect("writing to a String");
-    one_line(&out)
+    write_message(&mut out, w, index, &at_once).expect("writing to a String");
+    let arrival = if message.time_on_way() == Some(0) {
+        String::new()
+    } else {
+        arrival_text(labels, message)
+    };
+    one_line(&out) + &arrival
+}
+
+/// `, arrives at 30 ms`.
+pub(super) fn arrival_text(labels: &TimeLabels, message: &Message) -> String {
+    match message.arrived {
+        Some(tick) => format!(", arrives at {}", labels.point(tick)),
+        None => ", never arrives".to_owned(),
+    }
 }
 
 /// A log entry with its time: `27.6 s  raised …`, or `138 cycles  raised …` without a period.

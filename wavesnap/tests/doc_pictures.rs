@@ -324,3 +324,82 @@ fn stems() {
     let view = View::of(Plot::all().interpolation("current", Interpolation::Stem));
     draw("stems", &run(accepted), &run(new), &view);
 }
+
+/// A message takes longer, and another one doesn't get lost anymore.
+#[test]
+fn send() {
+    let run = |target_at: u64, is_lost: bool| {
+        let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
+        let (mut target, mut actual, mut heartbeat) = (None, None, None);
+        for t in 0..13 {
+            rec.tick(t);
+            match t {
+                0 => target = Some(rec.send("plc", "drive", "target")),
+                2 => actual = Some(rec.send("drive", "plc", "actual")),
+                8 => heartbeat = Some(rec.send("plc", "drive", "heartbeat")),
+                _ => {}
+            }
+            let arrives = [
+                (target_at, &mut target),
+                (3, &mut actual),
+                (if is_lost { u64::MAX } else { 9 }, &mut heartbeat),
+            ];
+            for (at, message) in arrives {
+                if let Some(message) = message.take_if(|_| at == t) {
+                    rec.arrive(message);
+                }
+            }
+        }
+        rec.finish()
+    };
+    let view = View::of(SequenceDiagram::all());
+    draw("send", &run(4, true), &run(6, false), &view);
+}
+
+/// A chuck with three jaws presses a shaft out of shape.
+#[test]
+fn polar() {
+    let run = |pressed: f64| {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.over("angle");
+        let (angle, runout) = (rec.real("angle", 0), rec.real("runout", 2));
+        rec.unit(angle, "deg");
+        rec.unit(runout, "um");
+        rec.tolerance(runout, 0.5);
+        for t in 0..=180_u32 {
+            let now = f64::from(2 * t);
+            rec.tick(t.into());
+            rec.set(angle, now);
+            let off = 1.5 * (now - 35.0).to_radians().cos();
+            let pressed = pressed * (3.0 * now).to_radians().cos();
+            rec.set(runout, 6.0 + off + pressed);
+        }
+        rec.finish()
+    };
+    let view = View::of(XyPlot::polar("angle", "runout"));
+    draw("polar", &run(0.0), &run(1.2), &view);
+}
+
+/// A motor is blocked, so the currents of all phases get higher.
+#[test]
+fn together() {
+    let run = |is_blocked: bool| {
+        let mut rec = Recorder::new(Timebase::cycles(Duration::from_micros(125)));
+        let phases = ["i.u", "i.v", "i.w"].map(|name| rec.real(name, 1));
+        for phase in phases {
+            rec.unit(phase, "A");
+            rec.tolerance(phase, 1.0);
+        }
+        for t in 0..=320_u32 {
+            rec.tick(t.into());
+            let height = if is_blocked && t >= 160 { 15.0 } else { 10.0 };
+            for (phase, shift) in phases.into_iter().zip([0.0, 1.0, 2.0]) {
+                let angle = TAU * (f64::from(t) / 160.0 - shift / 3.0);
+                rec.set(phase, height * angle.sin());
+            }
+        }
+        rec.finish()
+    };
+    let view = View::of(Plot::all().together(["i"]));
+    draw("together", &run(false), &run(true), &view);
+}

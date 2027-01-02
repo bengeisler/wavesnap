@@ -428,6 +428,7 @@ impl<'a> Placed<'a> {
         });
         let messages = w.messages.iter().map(|message| Message {
             tick: self.place(message.tick),
+            arrived: message.arrived.map(|tick| self.place(tick)),
             ..message.clone()
         });
         let recording = Recording {
@@ -1119,7 +1120,12 @@ fn resampled(
             match event {
                 Event::Log(entry) => b.log(&entry.text).map_err(text)?,
                 Event::Message(_, m) => {
-                    b.message(&m.from, &m.to, &m.name).map_err(text)?;
+                    let index = b.message(&m.from, &m.to, &m.name).map_err(text)?;
+                    if let Some(arrived) = m.arrived {
+                        let after = passed.partition_point(|point| point.tick <= arrived);
+                        let arrived = Tick((after as u64).saturating_sub(1).max(n as u64));
+                        b.arrive(index, arrived).map_err(text)?;
+                    }
                 }
             }
         }

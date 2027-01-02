@@ -62,10 +62,11 @@ pub(super) enum BodyLine<'a> {
     },
     /// `  * <text>`: a log entry, the rest of the line.
     Log(&'a str, Span),
-    /// `  <from> -> <to>: <name> <field>=<value> …`
+    /// `  <from> -> <to> @<tick>: <name> <field>=<value> …`
     Message {
         from: &'a str,
         to: &'a str,
+        arrival: Arrival,
         name: &'a str,
         /// From the first participant to the name.
         span: Span,
@@ -73,6 +74,17 @@ pub(super) enum BodyLine<'a> {
     },
     /// `end @<tick>`
     End(u64, Span),
+}
+
+/// When a message arrives.
+#[derive(Debug)]
+pub(super) enum Arrival {
+    /// In the tick in which it is sent: nothing is written.
+    AtOnce,
+    /// ` @<tick>`
+    At(u64, Span),
+    /// ` @never`
+    Never,
 }
 
 /// Characters of a header key; [`Header::insert_extra`](super::Header::insert_extra) checks the
@@ -250,6 +262,14 @@ fn message<'a>(mut c: Cursor<'a>, from: &'a str, start: usize) -> Result<BodyLin
     // The colon after it isn't part of the name.
     let is_name = |c: char| is_bare(c) && c != ':';
     let (to, _) = c.take_while(is_name);
+    let arrival = if c.eat(" @never") {
+        Arrival::Never
+    } else if c.eat(" @") {
+        let (tick, span) = c.number("a tick number or `never` after `@`")?;
+        Arrival::At(tick, span.start - 1..span.end)
+    } else {
+        Arrival::AtOnce
+    };
     c.expect(": ", "a receiver and `: `")?;
     let (name, span) = c.take_while(is_name);
     if name.is_empty() {
@@ -268,6 +288,7 @@ fn message<'a>(mut c: Cursor<'a>, from: &'a str, start: usize) -> Result<BodyLin
     Ok(BodyLine::Message {
         from,
         to,
+        arrival,
         name,
         span: start..span.end,
         fields,

@@ -1,9 +1,9 @@
 //! Signals with states, i.e. enums and texts, as a strip: a box for each state, as long as the state, with its
 //! name in it. Unlike a number, a state is neither higher nor lower than another one.
 //!
-//! In a diff, there are two strips, the accepted one above the new one. A state too short for its name has it
-//! outside, at a line to the box: [`hang`]. If there is no room there either, the renderers draw a curve instead,
-//! or a close-up.
+//! In a diff, there are two strips, the accepted one above the new one. In the image and on the page, they are one if all
+//! states have a [`Level`]. A state too short for its name has it outside, at a line to the box: [`hang`]. If there is no
+//! room there either, the renderers draw a curve instead, or a close-up.
 
 use std::ops::Range;
 
