@@ -8,19 +8,20 @@ const bitBox = {
   box: null,
   key: "",
 
-  /** `names`: `[bit, name]` in order. `old` and `now`: the number as decimal text, or nothing if it isn't there. */
-  show(node, names, old, now) {
+  /** `parts`: what its bits mean, see `bitRows`. `old` and `now`: the number as decimal text, or nothing if it isn't there. */
+  show(node, parts, old, now) {
     const key = `${old} ${now}`;
     if (node === this.node && key === this.key) return;
     this.hide();
     const [first, second] = [old ?? now, now ?? old];
     if (first === undefined || first === null) return;
-    const rows = bitRows(names, BigInt(first), BigInt(second));
+    const [rows, width] = bitRows(parts, BigInt(first), BigInt(second));
     this.box = document.createElement("div");
     this.box.className = "bits";
     this.box.innerHTML = rows.join("");
     const lines = rows.length > MOST_BITS ? Math.ceil(rows.length / 2) : rows.length;
     this.box.style.setProperty("--lines", lines);
+    this.box.style.setProperty("--width", `${width}ch`);
     // In the section, it has the colors of the recordings.
     (node.closest("section") ?? document.body).append(this.box);
     Object.assign(this, { node, key });
@@ -41,28 +42,47 @@ const bitBox = {
   },
 };
 
-/** All bits with a name, and others only if they are 1 in one of the numbers. */
-function bitRows(names, old, now) {
-  const known = new Map(names);
+/**
+ * The parts of a register: its states `[name, [[mask, value, state]], digits]`, then `[bit, name]` and `[first, last, name]`. Bits
+ * that are in none of them only if they are 1 or differ. Also how wide the column with the bits is.
+ */
+function bitRows(parts, old, now) {
   const rows = [];
-  const isOne = (number, bit) => Number((number >> BigInt(bit)) & 1n);
-  const highest = Math.max((old | now).toString(2).length - 1, ...known.keys());
-  for (let bit = 0; bit <= highest; bit++) {
-    const [before, after] = [isOne(old, bit), isOne(now, bit)];
-    if (!known.has(bit) && !before && !after) continue;
-    const name = known.has(bit) ? escaped(known.get(bit)) : "<i>no name</i>";
+  let width = 0;
+  const add = (bits, name, before, after, isOn) => {
+    width = Math.max(width, `${bits}`.length);
     const differs = before !== after;
-    // What stands out: the bits that differ, or if the number is the same, those that are 1.
-    const isStrong = old === now ? after : differs;
+    // What stands out: what differs, or if the number is the same, what is on.
+    const isStrong = old === now ? isOn : differs;
     const value = differs ? `<del>${before}</del> <ins>${after}</ins>` : after;
-    rows.push(`<div class="${isStrong ? "" : "muted"}"><span>${bit}</span><span>${name}</span><span>${value}</span></div>`);
+    rows.push(`<div class="${isStrong ? "" : "muted"}"><span>${bits}</span><span>${name}</span><span>${value}</span></div>`);
+  };
+  // What a state tells in both numbers needs no name.
+  let told = 0n;
+  for (const [name, states, digits] of parts.filter((part) => Array.isArray(part[1]))) {
+    const [before, after] = [old, now].map((number) => states.find(([mask, value]) => (number & BigInt(mask)) === BigInt(value)));
+    const text = (state, number) => escaped(state?.[2] ?? `0x${number.toString(16).padStart(digits, "0")}`);
+    add("", escaped(name), text(before, old), text(after, now), true);
+    if (before && after) told |= BigInt(before[0]) & BigInt(after[0]);
   }
-  return rows;
+  const others = parts.filter((part) => !Array.isArray(part[1]));
+  const fields = others.map((part) => (part.length === 3 ? part : [part[0], ...part]));
+  const valueOf = (number, first, last) => (number >> BigInt(first)) & ((1n << BigInt(last - first + 1)) - 1n);
+  const isNamed = (bit) => fields.some(([first, last]) => first <= bit && bit <= last);
+  for (let bit = 0; bit < (old | now).toString(2).length; bit++) {
+    if (valueOf(old | now, bit, bit) && !valueOf(told, bit, bit) && !isNamed(bit)) fields.push([bit, bit, null]);
+  }
+  for (const [first, last, name] of fields.sort((a, b) => a[0] - b[0] || a[1] - b[1])) {
+    const [before, after] = [old, now].map((number) => valueOf(number, first, last));
+    const bits = first === last ? first : `${first}–${last}`;
+    add(bits, name === null ? "<i>no name</i>" : escaped(name), before, after, after > 0n);
+  }
+  return [rows, width];
 }
 
 /** Shows the bits of the numbers in a diagram or a table. */
 function listenForBits(holder, registers) {
-  if (!registers?.length) return;
+  if (!Object.keys(registers ?? {}).length) return;
   holder.addEventListener("pointermove", ({ target }) => {
     const node = target.closest("[data-bits]");
     // Split and the slider hide numbers, but they are still there.

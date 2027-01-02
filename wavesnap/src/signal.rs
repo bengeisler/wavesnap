@@ -6,6 +6,7 @@ use std::fmt;
 use std::ops::Range;
 use std::str::FromStr;
 
+use crate::register::Register;
 use crate::time::Tick;
 use crate::view::Radix;
 
@@ -57,6 +58,11 @@ impl SignalPath {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The path of a part, whose name has to be valid.
+    pub(crate) fn child(&self, name: &str) -> Self {
+        Self(format!("{self}.{name}").into())
     }
 
     /// The parts between the dots, from left to right.
@@ -447,6 +453,8 @@ pub struct SignalDecl {
     /// Whether it changes steadily between two values, or jumps, if this is known. It isn't in the file: like the tolerance,
     /// it comes from the test.
     pub(crate) steady: Option<bool>,
+    /// What its bits mean, if the test says it. It isn't in the file either.
+    pub(crate) register: Option<Register>,
 }
 
 impl SignalDecl {
@@ -459,6 +467,7 @@ impl SignalDecl {
             unit: None,
             tolerance: Tolerance::default(),
             steady: None,
+            register: None,
         }
     }
 
@@ -500,6 +509,14 @@ impl SignalDecl {
             return format!("{value:?}");
         }
         crate::render::value_text(self, Radix::Dec, value)
+    }
+
+    /// The bits of a register stand out in hexadecimal.
+    pub(crate) fn usual_radix(&self) -> Radix {
+        match self.register {
+            Some(_) => Radix::Hex,
+            None => Radix::Dec,
+        }
     }
 }
 

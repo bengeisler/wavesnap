@@ -4,11 +4,13 @@
 //! [extra](Change::Extra) is only in the actual one.
 
 use std::collections::{HashMap, VecDeque};
+use std::iter;
 use std::ops::Range;
 
 use crate::align::{Pair, align, align_many};
 use crate::recording::over::{Reach, align as align_points};
 use crate::recording::{LogEntry, Message, Recording, Trace};
+use crate::register::bits;
 use crate::signal::{Deviation, Kind, SignalDecl, SignalId, SignalPath, Tolerance};
 use crate::time::{Tick, Timebase};
 use crate::value::{UNDEFINED, Value};
@@ -84,57 +86,8 @@ pub fn diff(expected: &Recording, actual: &Recording) -> Diff {
     let (expected, actual) = align_points(expected, actual);
     let (expected, actual) = (&*expected, &*actual);
     let reach = Reach::new(expected, actual);
-    let back = Reach::back(expected, actual);
+    let signals = signals(expected, actual, reach.as_ref());
     let is_near = |a: Tick, b: Tick| a == b || reach.as_ref().is_some_and(|r| r.is_near(a, b));
-    let old_ids = ids_by_path(expected);
-    let new_ids = ids_by_path(actual);
-    let limit = expected.end().min(actual.end());
-
-    // Missing signals keep their position: each goes right after the last preceding expected
-    // signal that still exists (slot = that signal's actual index + 1; slot 0 = before all).
-    let mut removed: Vec<Vec<SignalDiff>> = vec![Vec::new(); actual.signals().len() + 1];
-    let mut slot = 0;
-    for decl in expected.signals() {
-        match new_ids.get(decl.path.as_str()) {
-            Some(id) => slot = id.index() + 1,
-            None => removed[slot].push(SignalDiff {
-                path: decl.path.clone(),
-                change: Change::Missing,
-            }),
-        }
-    }
-
-    let mut signals = std::mem::take(&mut removed[0]);
-    for new_id in actual.ids() {
-        let nd = actual.decl(new_id);
-        match old_ids.get(nd.path.as_str()) {
-            None => signals.push(SignalDiff {
-                path: nd.path.clone(),
-                change: Change::Extra,
-            }),
-            Some(&old_id) => {
-                let od = expected.decl(old_id);
-                let (kind, unit) = declaration(od, nd);
-                let traces = (expected.trace(old_id), actual.trace(new_id));
-                // The tolerance of the position itself has decided already which points belong together.
-                let both = reach.as_ref().zip(back.as_ref());
-                let near = both.filter(|_| actual.over() != Some(new_id));
-                let near = near.map(|(reach, back)| Near {
-                    expected: (reach, old_id),
-                    actual: (back, new_id),
-                });
-                let spans = spans(traces.0, od, traces.1, nd, &nd.tolerance, near, limit);
-                if kind.is_some() || unit.is_some() || !spans.is_empty() {
-                    signals.push(SignalDiff {
-                        path: nd.path.clone(),
-                        change: Change::Changed { kind, unit, spans },
-                    });
-                }
-            }
-        }
-        signals.append(&mut removed[new_id.index() + 1]);
-    }
-
     let mut notes = notes_of(expected, actual);
     let log: Vec<LogDiff> = (log_pairs(expected, actual).into_iter())
         .filter_map(|pair| match pair {
@@ -171,6 +124,166 @@ pub fn diff(expected: &Recording, actual: &Recording) -> Diff {
         }),
         log,
         notes,
+    }
+}
+
+/// How the signals differ, in their order.
+fn signals(expected: &Recording, actual: &Recording, reach: Option<&Reach>) -> Vec<SignalDiff> {
+    let back = Reach::back(expected, actual);
+    let compared = Compared {
+        reaches: reach.zip(back.as_ref()),
+    };
+    let old_ids = ids_by_path(expected);
+    let new_ids = ids_by_path(actual);
+
+    // Missing signals keep their position: each goes right after the last preceding expected
+    // signal that still exists (slot = that signal's actual index + 1; slot 0 = before all).
+    let mut removed: Vec<Vec<SignalDiff>> = vec![Vec::new(); actual.signals().len() + 1];
+    let mut slot = 0;
+    for decl in expected.signals() {
+        match new_ids.get(decl.path.as_str()) {
+            Some(id) => slot = id.index() + 1,
+            None => removed[slot].push(SignalDiff {
+                path: decl.path.clone(),
+                change: Change::Missing,
+            }),
+        }
+    }
+
+    let mut signals = std::mem::take(&mut removed[0]);
+    for new_id in actual.ids() {
+        let nd = actual.decl(new_id);
+        match old_ids.get(nd.path.as_str()) {
+            None => signals.push(SignalDiff {
+                path: nd.path.clone(),
+                change: Change::Extra,
+            }),
+            Some(&old_id) => {
+                signals.extend(compared.of((expected, old_id), (actual, new_id)));
+            }
+        }
+        signals.append(&mut removed[new_id.index() + 1]);
+    }
+    signals
+}
+
+/// How parts of registers differ, by their paths. The test only compares the whole numbers, so they aren't in a [`Diff`] until a
+/// picture shows them.
+pub(crate) fn of_parts<'a>(
+    expected: &Recording,
+    actual: &Recording,
+    paths: impl IntoIterator<Item = &'a str>,
+) -> Vec<SignalDiff> {
+    let (expected, actual) = align_points(expected, actual);
+    let (reach, back) = (
+        Reach::new(&expected, &actual),
+        Reach::back(&expected, &actual),
+    );
+    let compared = Compared {
+        reaches: reach.as_ref().zip(back.as_ref()),
+    };
+    let diff = |path: &str| match (expected.lookup(path), actual.lookup(path)) {
+        (Some(old), Some(new)) => compared.of((&expected, old), (&actual, new)),
+        (Some(old), None) => Some(SignalDiff {
+            path: expected.decl(old).path.clone(),
+            change: Change::Missing,
+        }),
+        (None, Some(new)) => Some(SignalDiff {
+            path: actual.decl(new).path.clone(),
+            change: Change::Extra,
+        }),
+        (None, None) => None,
+    };
+    paths.into_iter().filter_map(diff).collect()
+}
+
+/// Whether some parts of a register tell all about how it differs, in `spans`: each bit that differs belongs to one of them in both
+/// recordings, and wherever the test fails, one of them does.
+pub(crate) fn are_all_in_parts(
+    (expected, old): (&Recording, SignalId),
+    (actual, new): (&Recording, SignalId),
+    spans: &[Range<Tick>],
+    parts: &[&SignalDiff],
+) -> bool {
+    let (expected, actual) = align_points(expected, actual);
+    let (od, nd) = (expected.decl(old), actual.decl(new));
+    let Some(register) = nd.register.as_ref().filter(|_| od.kind == nd.kind) else {
+        return false;
+    };
+    let is_shown = |name: &str| {
+        let path = nd.path.child(name);
+        parts.iter().any(|part| part.path == path)
+    };
+    let mut failing: Vec<&Range<Tick>> = (parts.iter())
+        .filter_map(|part| match &part.change {
+            Change::Changed { spans, .. } => Some(spans),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    failing.sort_by_key(|span| span.start);
+    let fails_all_along = |span: &Range<Tick>| {
+        let first = failing.partition_point(|other| other.end <= span.start);
+        let mut reached = span.start;
+        for other in &failing[first..] {
+            if other.start > reached || reached >= span.end {
+                break;
+            }
+            reached = reached.max(other.end);
+        }
+        reached >= span.end
+    };
+    let all = bits(&nd.kind, &Value::Int(-1)).unwrap_or(u128::MAX);
+    let known = |value: &Value| {
+        let number = bits(&nd.kind, value);
+        number.map(|number| (number, register.known(number, is_shown) & all))
+    };
+    let (old, new) = (expected.trace(old), actual.trace(new));
+    let tells = |tick: Tick| match (known(old.value_at(tick)), known(new.value_at(tick))) {
+        (Some((a, of_a)), Some((b, of_b))) => (a ^ b) & !(of_a & of_b) == 0,
+        // All that there is.
+        (Some((_, known)), None) | (None, Some((_, known))) => known == all,
+        (None, None) => true,
+    };
+    let ticks = |trace: &'_ Trace, span: &Range<Tick>| -> Vec<Tick> {
+        let changes = trace.changes();
+        let first = changes.partition_point(|(tick, _)| *tick <= span.start);
+        let inside = changes[first..].iter().map(|(tick, _)| *tick);
+        inside.take_while(|tick| *tick < span.end).collect()
+    };
+    spans.iter().all(|span| {
+        let changes = [old, new].into_iter().flat_map(|trace| ticks(trace, span));
+        fails_all_along(span) && iter::once(span.start).chain(changes).all(tells)
+    })
+}
+
+/// Two recordings, with what is near a tick if there is a tolerance.
+struct Compared<'a> {
+    reaches: Option<(&'a Reach<'a>, &'a Reach<'a>)>,
+}
+
+impl Compared<'_> {
+    /// How a signal that both have differs, if it does.
+    fn of(
+        &self,
+        (expected, old_id): (&Recording, SignalId),
+        (actual, new_id): (&Recording, SignalId),
+    ) -> Option<SignalDiff> {
+        let (od, nd) = (expected.decl(old_id), actual.decl(new_id));
+        let (kind, unit) = declaration(od, nd);
+        let traces = (expected.trace(old_id), actual.trace(new_id));
+        // The tolerance of the position itself has decided already which points belong together.
+        let near = self.reaches.filter(|_| actual.over() != Some(new_id));
+        let near = near.map(|(reach, back)| Near {
+            expected: (reach, old_id),
+            actual: (back, new_id),
+        });
+        let limit = expected.end().min(actual.end());
+        let spans = spans(traces.0, od, traces.1, nd, &nd.tolerance, near, limit);
+        (kind.is_some() || unit.is_some() || !spans.is_empty()).then(|| SignalDiff {
+            path: nd.path.clone(),
+            change: Change::Changed { kind, unit, spans },
+        })
     }
 }
 

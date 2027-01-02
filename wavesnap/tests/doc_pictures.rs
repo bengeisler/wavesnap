@@ -8,8 +8,8 @@ use std::{env, fs};
 use wavesnap::render::document_pair;
 use wavesnap::render::{Document, document_diff};
 use wavesnap::{
-    Edge, Interpolation, Plot, Radix, Recorder, Recording, SequenceDiagram, Symbol, Timebase, View,
-    XyPlot, diff, sample,
+    Edge, Interpolation, Plot, Recorder, Recording, Register, SequenceDiagram, Symbol, Timebase,
+    View, XyPlot, diff, sample,
 };
 
 fn draw(name: &str, accepted: &Recording, new: &Recording, view: &View) {
@@ -273,23 +273,31 @@ fn levels() {
     draw("levels", &run(with, 14), &run(without, 29), &view);
 }
 
-/// The statusword of `Plot::bits`, if the drive needs longer until it can operate.
+/// The statusword of `Register`, if the drive needs longer until it can operate.
 #[test]
 fn register() {
+    let states = [
+        (0x4F, 0x40, "Switch on disabled"),
+        (0x6F, 0x21, "Ready to switch on"),
+        (0x6F, 0x23, "Switched on"),
+        (0x6F, 0x27, "Operation enabled"),
+        (0x4F, 0x08, "Fault"),
+    ];
+    let register = Register::new().bit(3, "fault").states("state", states);
     let run = |operation: u64| {
         let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
-        let statusword = rec.int::<u16>("statusword");
-        let values = [(0, 0x0210), (20, 0x0231), (30, 0x0233), (operation, 0x0237)];
-        for (t, value) in values.into_iter().chain([(90, 0x0218)]) {
+        let word = rec.int::<u16>("statusword");
+        rec.bits(word, &register);
+        let values = [(0, 0x0250), (20, 0x0231), (40, 0x0233), (operation, 0x0237)];
+        for (t, value) in values.into_iter().chain([(95, 0x0218)]) {
             rec.tick(t);
-            rec.set(statusword, value);
+            rec.set(word, value);
         }
-        rec.tick(110);
+        rec.tick(120);
         rec.finish()
     };
-    let plot = Plot::all().bits("statusword", [(0, "ready"), (2, "operation"), (3, "fault")]);
-    let view = View::of(plot).radix("statusword", Radix::Hex);
-    draw("register", &run(50), &run(62), &view);
+    let plot = Plot::of(["statusword.state", "statusword.fault"]);
+    draw("register", &run(60), &run(72), &View::of(plot));
 }
 
 /// The harmonics of `Plot::interpolation`, if the 5th one rises and the 7th one falls.

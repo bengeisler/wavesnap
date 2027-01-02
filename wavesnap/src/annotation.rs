@@ -59,11 +59,6 @@ enum Condition {
     Below(String),
     Defined,
     Undefined,
-    /// These bits become this value, which has no others.
-    Bits {
-        mask: u64,
-        value: u64,
-    },
 }
 
 impl Edge {
@@ -161,73 +156,6 @@ impl Edge {
         Self::new(path, Condition::Undefined)
     }
 
-    /// A bit of a whole number turns on, for example the one in a controlword that resets a fault. Bit 0 is the lowest.
-    ///
-    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__bits.svg"))]
-    ///
-    /// ```
-    /// use wavesnap::{Edge, Plot, Radix, Recorder, Timebase, View, assert_snapshot};
-    ///
-    /// let mut rec = Recorder::new(Timebase::ticks());
-    /// let (control, status) = (rec.int::<u16>("controlword"), rec.int::<u16>("statusword"));
-    /// let words = [(0x0000, 0x0218), (0x0080, 0x0218), (0x0080, 0x0250), (0x0006, 0x0250), (0x0006, 0x0231)];
-    /// for (i, (c, s)) in (0..).zip(words) {
-    ///     rec.tick(i * 8);
-    ///     rec.set(control, c);
-    ///     rec.set(status, s);
-    /// }
-    /// rec.tick(40);
-    ///
-    /// // `Ready to switch on` is 01 0001 in the bits 0 to 3, 5 and 6, whatever the others are.
-    /// let ready = Edge::bits_become("statusword", 0x006F, 0x0021);
-    /// let plot = Plot::all()
-    ///     .marker("reset", Edge::bit_rise("controlword", 7))
-    ///     .ruler("until ready", Edge::bit_rise("controlword", 7), ready);
-    /// let view = View::of(plot).radix("controlword", Radix::Hex).radix("statusword", Radix::Hex);
-    /// assert_snapshot("bits", &rec.finish(), &view);
-    /// ```
-    ///
-    /// # Panics
-    /// If `bit` is greater than 63. If the signal has fewer bits, the test panics as well.
-    #[must_use]
-    #[track_caller]
-    pub fn bit_rise(path: &str, bit: u32) -> Self {
-        let mask = bit_mask(bit);
-        Self::new(path, Condition::Bits { mask, value: mask })
-    }
-
-    /// A bit of a whole number turns off, see [`bit_rise`](Self::bit_rise).
-    ///
-    /// # Panics
-    /// If `bit` is greater than 63. If the signal has fewer bits, the test panics as well.
-    #[must_use]
-    #[track_caller]
-    pub fn bit_fall(path: &str, bit: u32) -> Self {
-        let mask = bit_mask(bit);
-        Self::new(path, Condition::Bits { mask, value: 0 })
-    }
-
-    /// The bits in `mask` become `value`, and all others don't matter: `number & mask == value`. See the example of
-    /// [`bit_rise`](Self::bit_rise).
-    ///
-    /// It only counts if they weren't like this before. So nothing happens if other bits change.
-    ///
-    /// # Panics
-    /// If `mask` is 0, or if `value` has bits that aren't in `mask`, because then it could never happen.
-    #[must_use]
-    #[track_caller]
-    pub fn bits_become(path: &str, mask: u64, value: u64) -> Self {
-        assert!(
-            mask != 0,
-            "wavesnap: the mask for `{path}` is 0, so there are no bits"
-        );
-        assert!(
-            value & !mask == 0,
-            "wavesnap: {value:#x} has bits that aren't in the mask {mask:#x} for `{path}`"
-        );
-        Self::new(path, Condition::Bits { mask, value })
-    }
-
     pub(crate) fn path(&self) -> &str {
         &self.path
     }
@@ -243,7 +171,6 @@ impl Edge {
             Condition::Below(limit) => ("below", limit.clone()),
             Condition::Defined => ("defined", String::new()),
             Condition::Undefined => ("undefined", String::new()),
-            Condition::Bits { mask, value } => ("bits", format!("{mask} {value}")),
         };
         [on.to_owned(), self.path.clone(), value]
     }
@@ -258,11 +185,6 @@ impl Edge {
             "below" => Self::below(path, value),
             "defined" => Self::defined(path),
             "undefined" => Self::undefined(path),
-            "bits" => {
-                let (mask, value) = value.split_once(' ')?;
-                let (mask, value) = (mask.parse().ok()?, value.parse().ok()?);
-                Self::new(path, Condition::Bits { mask, value })
-            }
             _ => return None,
         })
     }
@@ -286,16 +208,8 @@ impl fmt::Display for Edge {
             Condition::Below(limit) => write!(f, "{}<{limit}", self.path),
             Condition::Defined => write!(f, "{}:defined", self.path),
             Condition::Undefined => write!(f, "{}:undefined", self.path),
-            Condition::Bits { mask, value } => write!(f, "{}&{mask:#x}={value:#x}", self.path),
         }
     }
-}
-
-#[track_caller]
-pub(crate) fn bit_mask(bit: u32) -> u64 {
-    1_u64
-        .checked_shl(bit)
-        .unwrap_or_else(|| panic!("wavesnap: there is no bit {bit}, the highest one is 63"))
 }
 
 /// An [`Edge`] looked up in a recording.
@@ -315,10 +229,6 @@ enum On {
     Becomes(Value),
     Above(i128),
     Below(i128),
-    Bits {
-        mask: i128,
-        value: i128,
-    },
     /// The signal never has this value.
     Never,
 }
@@ -424,6 +334,10 @@ pub(crate) fn resolve(w: &Recording, edge: &Edge) -> Result<Trigger, String> {
             Ok(()) => Ok(Some(value)),
             Err(e) => Err(format!("signal `{}`: {e}", edge.path)),
         },
+        // All states of a register are known.
+        None if w.register_of(id).is_some() => {
+            Err(format!("`{}` has no state `{text}`", edge.path))
+        }
         None if matches!(kind, Kind::Enum { .. }) => Ok(None),
         None => Err(format!(
             "`{text}` is not a value of `{}`, which is {}",
@@ -449,26 +363,6 @@ pub(crate) fn resolve(w: &Recording, edge: &Edge) -> Result<Trigger, String> {
             // Labels are known only once they have occurred.
             None => On::Never,
         },
-        Condition::Bits { mask, value } => {
-            let Kind::Int { bits, .. } = kind else {
-                return Err(format!(
-                    "only an int signal has bits, `{}` is {}",
-                    edge.path,
-                    kind.keyword()
-                ));
-            };
-            let highest = 63 - mask.leading_zeros().min(63);
-            if highest >= u32::from(*bits) {
-                return Err(format!(
-                    "`{}` has {bits} bits, so there is no bit {highest}",
-                    edge.path
-                ));
-            }
-            On::Bits {
-                mask: (*mask).into(),
-                value: (*value).into(),
-            }
-        }
         Condition::Above(text) | Condition::Below(text) => {
             let limit = value(kind, text)?.as_ref().and_then(number);
             match (limit, &edge.on) {
@@ -492,14 +386,46 @@ pub(crate) fn messages_with(w: &Recording, edge: &Edge) -> Result<Vec<usize>, St
     let field = edge.path();
     let none = || format!("there is no field `{field}` in a message");
     let fields = w.fields_recording().ok_or_else(none)?;
-    fields.lookup(field).ok_or_else(none)?;
+    let id = fields.lookup(field).ok_or_else(none)?;
     let wanted = resolve(fields, edge)?;
-    let has_it = |i: &usize| {
-        let of_message = w.message_fields(*i);
-        (of_message.iter())
-            .any(|(decl, value)| decl.path.as_str() == field && wanted.is_met_by(value))
+    let values = values_of(w, fields, id).filter(|(_, value)| wanted.is_met_by(value));
+    Ok(values.map(|(i, _)| i).collect())
+}
+
+/// The state that this field has in each message with it, by the positions of the messages.
+pub(crate) fn states_of<'a>(
+    w: &'a Recording,
+    field: &str,
+) -> Result<Vec<(usize, &'a str)>, String> {
+    let fields = w.fields_recording();
+    let id = fields.and_then(|fields| fields.lookup(field));
+    let (Some(fields), Some(id)) = (fields, id) else {
+        return Err(format!("there is no field `{field}` in a message"));
     };
-    Ok((0..w.messages().len()).filter(has_it).collect())
+    let decl = fields.decl(id);
+    let Kind::Enum { variants } = &decl.kind else {
+        let kind = decl.kind.keyword();
+        return Err(format!(
+            "only an enum has states to explain, `{field}` is {kind}"
+        ));
+    };
+    let states = values_of(w, fields, id).filter_map(|(i, value)| match value {
+        Value::Enum(state) => Some((i, &*variants[*state as usize])),
+        _ => None,
+    });
+    Ok(states.collect())
+}
+
+/// The values of a field or of its part, with the positions of their messages.
+fn values_of<'a>(
+    w: &'a Recording,
+    fields: &'a Recording,
+    id: SignalId,
+) -> impl Iterator<Item = (usize, &'a Value)> {
+    let of = fields.decl(id).path.segments().next();
+    let messages = w.messages().iter().enumerate();
+    let messages = messages.filter(move |(_, message)| of == Some(&*message.name));
+    messages.map(move |(i, _)| (i, fields.value_at(id, Tick(i as u64))))
 }
 
 /// An int or real in units of its last decimal.
@@ -520,13 +446,6 @@ impl Trigger {
             On::Becomes(target) => value == target,
             On::Above(limit) => number(value).is_some_and(|x| x > *limit),
             On::Below(limit) => number(value).is_some_and(|x| x < *limit),
-            // A negative number has the same bits as in the register.
-            On::Bits {
-                mask,
-                value: wanted,
-            } => {
-                matches!(value, Value::Int(i) if i & mask == *wanted)
-            }
             On::Defined => !value.is_undefined(),
             On::Undefined => value.is_undefined(),
             On::Change | On::Never => false,
@@ -549,7 +468,7 @@ pub(crate) fn occurrences(w: &Recording, trigger: &Trigger) -> Vec<Tick> {
             };
             let is_edge = matches!(trigger.on, On::Defined | On::Undefined)
                 || !before.is_undefined() && !value.is_undefined();
-            // Every change is to another value, but not always to the other side of a limit, or to other bits.
+            // Every change is to another value, but not always to the other side of a limit.
             let is_new = matches!(trigger.on, On::Change) || !trigger.is_met_by(before);
             is_edge && is_new && (trigger.on == On::Change || trigger.is_met_by(value))
         })
@@ -764,56 +683,6 @@ mod tests {
             let fields = [&*fields[0], &*fields[1], &*fields[2]];
             assert_eq!(Edge::from_fields(fields), Some(edge));
         }
-    }
-
-    #[test]
-    fn bits_of_a_register() {
-        let mut rec = Recorder::new(Timebase::ticks());
-        let (word, signed) = (rec.int::<u16>("word"), rec.int::<i8>("signed"));
-        let on = rec.bool("on");
-        rec.set(on, true);
-        let words = [0x0231, 0x0233, 0x1233, 0x0237, 0x1237, 0x0218, 0x0237];
-        for (t, value) in (0..).zip(words) {
-            rec.tick(t);
-            rec.set(word, value);
-            rec.set(signed, if t < 3 { 1 } else { -2 });
-        }
-        let w = rec.finish();
-        let at = |edge: Edge| occurrences(&w, &resolve(&w, &edge).unwrap());
-        // Other bits don't matter: nothing happens at tick 4.
-        assert_eq!(at(Edge::bits_become("word", 0x6F, 0x27)), ticks(&[3, 6]));
-        assert_eq!(at(Edge::bit_rise("word", 12)), ticks(&[2, 4]));
-        assert_eq!(at(Edge::bit_fall("word", 12)), ticks(&[3, 5]));
-        assert_eq!(at(Edge::bit_fall("word", 0)), ticks(&[5]));
-        // -2 is 1111 1110.
-        assert_eq!(at(Edge::bit_rise("signed", 7)), ticks(&[3]));
-        assert_eq!(at(Edge::bit_fall("signed", 0)), ticks(&[3]));
-        let error = |edge: Edge| resolve(&w, &edge).unwrap_err();
-        assert_eq!(
-            error(Edge::bit_rise("word", 16)),
-            "`word` has 16 bits, so there is no bit 16"
-        );
-        assert_eq!(
-            error(Edge::bit_rise("on", 0)),
-            "only an int signal has bits, `on` is bool"
-        );
-        let edge = Edge::bits_become("word", 0x6F, 0x27);
-        assert_eq!(edge.to_string(), "word&0x6f=0x27");
-        let fields = edge.fields();
-        let fields = [&*fields[0], &*fields[1], &*fields[2]];
-        assert_eq!(Edge::from_fields(fields), Some(edge));
-    }
-
-    #[test]
-    #[should_panic(expected = "wavesnap: 0x8 has bits that aren't in the mask 0x6 for `word`")]
-    fn bits_outside_of_the_mask() {
-        let _ = Edge::bits_become("word", 0x6, 0x8);
-    }
-
-    #[test]
-    #[should_panic(expected = "wavesnap: there is no bit 64, the highest one is 63")]
-    fn no_such_bit() {
-        let _ = Edge::bit_rise("word", 64);
     }
 
     #[test]

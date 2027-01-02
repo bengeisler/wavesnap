@@ -14,6 +14,7 @@ use super::builder::{RecordingBuilder, SetOutcome};
 use super::{Event, Recording};
 use crate::annotation::Edge;
 use crate::format::{Header, Snapshot};
+use crate::register::Register;
 use crate::sequence::SequenceDiagram;
 use crate::signal::{Deviation, Kind, SignalDecl, SignalId, SignalPath, Tolerance};
 use crate::time::{Tick, Timebase};
@@ -240,9 +241,6 @@ fn edge(path: &str, kind: &Kind, pick: Index) -> Edge {
         Edge::below(path, 1),
         Edge::defined(path),
         Edge::undefined(path),
-        Edge::bit_rise(path, 0),
-        Edge::bit_fall(path, 7),
-        Edge::bits_become(path, 0x6, 0x4),
     ];
     if *kind == Kind::Bool {
         options.extend([Edge::rise(path), Edge::fall(path)]);
@@ -411,6 +409,24 @@ pub(crate) fn recording_with_one_event_changed() -> impl Strategy<Value = (Recor
     })
 }
 
+/// The signals and fields whose bits have names, if they are numbers without a tolerance.
+pub(crate) fn with_registers(w: &Recording) -> Recording {
+    let signal = Register::new().bit(0, "ready").field(1..=2, "mode").states(
+        "state",
+        [(0x85, 0x04, "On"), (0x85, 0x05, "a b"), (0x80, 0x80, "x")],
+    );
+    let names = |decls: &[SignalDecl], is_field: bool, register: &Register| {
+        let named = decls.iter().filter(|decl| register.check(decl).is_ok());
+        named
+            .map(|decl| (is_field, decl.path.to_string(), register.clone()))
+            .collect::<Vec<_>>()
+    };
+    let field = Register::new().states("state", [(1, 0, "even"), (3, 1, "one")]);
+    let mut all = names(w.signals(), false, &signal);
+    all.extend(names(w.fields(), true, &field));
+    w.clone().with_registers(&all)
+}
+
 /// An option of a plot, which doesn't always fit the signal.
 fn with_option(plot: Plot, signal: &str, kind: &Kind, option: u8, other: &str) -> Plot {
     match option {
@@ -424,11 +440,12 @@ fn with_option(plot: Plot, signal: &str, kind: &Kind, option: u8, other: &str) -
         8 => plot.levels(signal, ["Idle", "x", "Run"]),
         9 => plot.interpolation(signal, Interpolation::Stem),
         10 => plot.together([signal, other]),
-        _ => plot.bits(signal, [(0, "ready"), (2, "on")]),
+        _ => plot.marker("it changes", Edge::change(signal)),
     }
 }
 
 /// A recording with a view of it: any selection of signals, all options, some of which don't fit.
+#[allow(clippy::too_many_lines, reason = "one option after the other")]
 pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
     let looks = vec((any::<Index>(), 0..12u8, any::<Index>()), 0..6);
     let others = vec((any::<Index>(), 0..4u8, any::<Index>()), 0..3);
@@ -448,7 +465,14 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
     (
         recording(),
         prop::option::of(vec(
-            prop::sample::select(vec!["sig0", "grp", "sig2", "missing"]),
+            prop::sample::select(vec![
+                "sig0",
+                "sig0.state",
+                "grp",
+                "sig2",
+                "sig2.mode",
+                "missing",
+            ]),
             0..3,
         )),
         prop::option::of(prop::sample::select(vec!["what it shows", "x", ""])),
@@ -457,10 +481,12 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
         others,
     )
         .prop_map(|(w, signals, title, looks, edges, others)| {
+            let w = with_registers(&w);
+            let paths: Vec<String> = w.with_parts().map(|(_, path)| path.to_string()).collect();
             let mut plot = signals.map_or_else(Plot::all, Plot::of);
             let mut radix = None;
             if !w.signals().is_empty() {
-                let path = |i: Index| i.get(w.signals()).path.as_str();
+                let path = |i: Index| i.get(&paths).as_str();
                 for (signal, option, other) in looks {
                     let signal = path(signal);
                     if let 3 | 4 = option {
@@ -472,8 +498,8 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
                 }
                 for (label, form, [s1, e1, s2, e2]) in edges {
                     let edge = |s: Index, e| {
-                        let decl = s.get(w.signals());
-                        edge(decl.path.as_str(), &decl.kind, e)
+                        let path = path(s);
+                        edge(path, &w.decl(w.lookup(path).unwrap()).kind, e)
                     };
                     let (from, to) = (edge(s1, e1), edge(s2, e2));
                     plot = match form {
@@ -485,12 +511,23 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
             }
             // One in four shows the messages instead.
             let view = match (w.messages().len() + w.signals().len()) % 4 {
-                3 => View::of(SequenceDiagram::all()),
+                3 => {
+                    let has = |path: &&str| {
+                        w.fields_recording()
+                            .is_some_and(|f| f.lookup(path).is_some())
+                    };
+                    let states = ["ack.position.state"].into_iter().find(has);
+                    let sequence = SequenceDiagram::all();
+                    View::of(match states {
+                        Some(field) => sequence.explain_states(field),
+                        None => sequence,
+                    })
+                }
                 _ => View::of(plot),
             };
             let mut view = view.explain("sig0", "the first signal");
             if !w.signals().is_empty() {
-                let path = |i: Index| i.get(w.signals()).path.as_str();
+                let path = |i: Index| i.get(&paths).as_str();
                 for (i, (signal, kind, other)) in others.into_iter().enumerate() {
                     let name = format!("other{i}");
                     view = match kind {
@@ -511,14 +548,10 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
                 .iter()
                 .any(|d| d.path.as_str() == "open.position")
             {
-                view = view
-                    .radix("position", Radix::Hex)
-                    .name_bits("position", [(1, "open")]);
+                view = view.radix("position", Radix::Hex);
             }
             if let Some((signal, radix)) = radix {
-                view = view
-                    .radix(signal, radix)
-                    .name_bits(signal, [(0, "ready"), (3, "fault")]);
+                view = view.radix(signal, radix);
             }
             if let Some(title) = title {
                 view = view.title(title);

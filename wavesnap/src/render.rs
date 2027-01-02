@@ -100,7 +100,6 @@
 
 mod arrows;
 mod beside;
-mod bits;
 mod close_up;
 mod diagram;
 mod difference;
@@ -577,6 +576,7 @@ pub fn draw_diff(
         sides: Sides::of(view),
         ..opts.clone()
     };
+    let [expected, actual] = &expected.sharing_registers(actual);
     let diff = &pictures::own(expected, actual, diff, view);
     if let Some(traffic) = Traffic::of(Some((expected, diff)), actual, view) {
         return traffic.terminal(opts);
@@ -688,6 +688,7 @@ pub fn document_diff(
     diff: &Diff,
     view: &View,
 ) -> Document {
+    let [expected, actual] = &expected.sharing_registers(actual);
     let diff = &pictures::own(expected, actual, diff, view);
     if let Some(traffic) = Traffic::of(Some((expected, diff)), actual, view) {
         return traffic.image();
@@ -723,6 +724,7 @@ pub fn document_diff(
 pub fn interactive(expected: Option<&Recording>, actual: &Recording, view: &View) -> String {
     match expected {
         Some(expected) => {
+            let [expected, actual] = &expected.sharing_registers(actual);
             let diff = crate::diff(expected, actual);
             let own = pictures::own(expected, actual, &diff, view);
             interactive::diff(expected, actual, &own, view)

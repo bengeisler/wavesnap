@@ -32,6 +32,7 @@ use crate::format::escape::write_escaped;
 use crate::format::write::{format_duration, write_message};
 use crate::recording::over::{Reach, align};
 use crate::recording::{Message, Reader, Recording};
+use crate::register::{Register, bits};
 use crate::representation::{Block, Curves, Laid, Output, lay_out};
 use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::{Tick, Timebase, merged};
@@ -166,24 +167,6 @@ impl<'v> Shown<'v> {
         self.curves.differences.iter().map(|path| &**path)
     }
 
-    /// The registers with rows for some of their bits, and the names of those.
-    pub(super) fn bits(&self) -> impl Iterator<Item = (&str, &[(u32, Box<str>)])> {
-        self.curves.bits()
-    }
-
-    /// The names of the bits of a signal, in order: those of the view, and of the rows below it.
-    fn bit_names(&self, path: &str) -> Vec<(u32, Box<str>)> {
-        let of_view = self.view.register_of(path);
-        let of_view = of_view.and_then(|i| self.view.registers().nth(i));
-        let of_rows = self.bits().find(|(register, _)| *register == path);
-        let all = (of_view.into_iter()).chain(of_rows.map(|(_, names)| names));
-        let mut names: Vec<(u32, Box<str>)> = all.flatten().cloned().collect();
-        // Of two names, that of the view is the first one.
-        names.sort_by_key(|(bit, _)| *bit);
-        names.dedup_by_key(|(bit, _)| *bit);
-        names
-    }
-
     /// The states of a signal from the lowest to the highest one, if they are drawn as heights.
     fn levels(&self, path: &str) -> Vec<Box<str>> {
         self.curves.levels(path).to_vec()
@@ -204,7 +187,8 @@ impl<'v> Shown<'v> {
         self.curves.shows(path)
     }
 
-    fn look(&self, path: &str) -> Look {
+    fn look(&self, decl: &SignalDecl) -> Look {
+        let path = decl.path.as_str();
         let look = self.curves.look(path);
         let is_steady = self.steady.contains(path);
         let usual = if is_steady {
@@ -215,7 +199,7 @@ impl<'v> Shown<'v> {
         // A reference is a line next to them.
         let is_wanted = |_: &Interpolation| !look.has_stems() || !self.curves.is_reference(path);
         Look {
-            radix: self.view.radix_of(path),
+            radix: self.view.radix_of(decl),
             interpolation: look.interpolation.filter(is_wanted).or(Some(usual)),
             is_word: self.words.contains(path),
             has_levels: !self.curves.levels(path).is_empty(),
@@ -224,15 +208,16 @@ impl<'v> Shown<'v> {
     }
 }
 
-/// The whole numbers of a view that are registers, as it writes them in hexadecimal or binary, or names their bits. Not if
-/// something says that they are quantities.
+/// The whole numbers of a view that are registers, as their bits have names, or as it writes them in hexadecimal or binary. Not
+/// if something says that they are quantities.
 fn words<'v>(
     view: &View,
     curves: &Curves,
     recordings: &[Option<&'v Recording>; 2],
 ) -> HashSet<&'v str> {
     let recordings = || recordings.iter().flatten();
-    let is_word = |path: &str| {
+    let is_word = |decl: &SignalDecl| {
+        let path = decl.path.as_str();
         let look = curves.look(path);
         let has_look = look.scale != Scale::default()
             || look.range.is_some()
@@ -241,17 +226,15 @@ fn words<'v>(
         let sides = || recordings().filter_map(|w| Some((w, w.lookup(path)?)));
         let values = sides().flat_map(|(w, id)| w.trace(id).changes());
         let values: HashSet<&Value> = values.map(|(_, value)| value).take(100_000).collect();
-        let has_bits =
-            view.register_of(path).is_some() || curves.bits().any(|(register, _)| register == path);
-        (view.radix_of(path) != Radix::Dec || has_bits)
+        (view.radix_of(decl) != Radix::Dec || decl.register.is_some())
             && !has_look
             && sides().all(|(w, id)| w.decl(id).tolerance.is_zero())
             && values.len() <= MAX_WORDS
     };
     let all = recordings().flat_map(|w| w.signals());
     let ints = all.filter(|decl| matches!(decl.kind, Kind::Int { .. }));
-    ints.map(|decl| decl.path.as_str())
-        .filter(|path| is_word(path))
+    ints.filter(|decl| is_word(decl))
+        .map(|decl| decl.path.as_str())
         .collect()
 }
 
@@ -265,7 +248,7 @@ pub(super) struct Side<'a> {
 
 impl<'a> Side<'a> {
     pub(super) fn new(w: &'a Recording, id: SignalId, view: &Shown) -> Self {
-        let look = view.look(w.decl(id).path.as_str());
+        let look = view.look(w.decl(id));
         Side { w, id, look }
     }
 
@@ -539,8 +522,8 @@ pub(super) struct Track<'a> {
     pub(super) difference: Option<Difference<'a>>,
     /// Its states from the lowest to the highest one, if they are drawn as heights.
     pub(super) levels: Vec<Box<str>>,
-    /// The names of its bits, which the web page shows.
-    pub(super) bit_names: Vec<(u32, Box<str>)>,
+    /// What its bits mean, which the web page shows.
+    pub(super) register: Option<Register>,
     /// Where only one of the recordings goes on, if the test fails because of that.
     pub(super) rest: Option<Range<Tick>>,
     /// Those of its [`band`](Self::band). Both the axis and the drawing need them.
@@ -567,7 +550,7 @@ impl<'a> Track<'a> {
             names,
             difference: None,
             levels: Vec::new(),
-            bit_names: Vec::new(),
+            register: None,
             rest: None,
             allowed: OnceCell::new(),
         }
@@ -578,7 +561,7 @@ impl<'a> Track<'a> {
         let decl = side.decl();
         Track {
             levels: view.levels(decl.path.as_str()),
-            bit_names: view.bit_names(decl.path.as_str()),
+            register: decl.register.clone(),
             sides: vec![(side, role)],
             ..Self::new(
                 decl.path.to_string(),
@@ -610,7 +593,7 @@ impl<'a> Track<'a> {
     ) -> Track<'b> {
         Track {
             levels: self.levels.clone(),
-            bit_names: self.bit_names.clone(),
+            register: self.register.clone(),
             sides,
             changed,
             ..Track::new(self.path.clone(), self.label.clone(), self.names.clone())
@@ -622,7 +605,7 @@ impl<'a> Track<'a> {
         let decl = new.decl();
         Track {
             levels: view.levels(decl.path.as_str()),
-            bit_names: view.bit_names(decl.path.as_str()),
+            register: decl.register.clone(),
             changed: Some((old, new, spans)),
             rest: view.rest.clone(),
             ..Self::new(
@@ -981,10 +964,11 @@ fn attach_references<'a>(
     let known: HashSet<String> = (references.iter().chain(&tracks))
         .map(|t| t.path.clone())
         .collect();
-    let others = new.ids().map(|id| Side::new(new, id, view)).filter(|side| {
-        let path = side.decl().path.as_str();
-        side.category() == Category::Number && is_reference(path) && !known.contains(path)
-    });
+    let others = new
+        .with_parts()
+        .filter(|(_, path)| is_reference(path.as_str()) && !known.contains(path.as_str()));
+    let others = (others.map(|(id, _)| Side::new(new, id, view)))
+        .filter(|side| side.category() == Category::Number);
     references.extend(others.map(|side| match old {
         Some(old) => Track::same(old, side, view),
         None => Track::of(side, Role::Only, view),
@@ -1244,10 +1228,10 @@ impl<'a> Picture<'a> {
         let shown = view.curves.select(new);
         let mut within = Vec::new();
         let on_path = |path: &str| view.curves.is_on_path(path);
-        let references = new.ids().filter(|id| {
-            let path = new.decl(*id).path.as_str();
-            !shown.contains(id) && (view.shows(path) || on_path(path))
+        let references = new.with_parts().filter(|(id, path)| {
+            !shown.contains(id) && (view.shows(path.as_str()) || on_path(path.as_str()))
         });
+        let references = references.map(|(id, _)| id);
         let all: Vec<SignalId> = shown.iter().copied().chain(references).collect();
         // If the recordings have names, such signals are like the others: they agree.
         let are_named = view.sides.are_named();
@@ -1306,7 +1290,7 @@ impl<'a> Picture<'a> {
             tracks.extend(agreeing);
         }
         let mut tracks = in_order(old, new, view, &others, tracks);
-        if shown.len() < new.signals().len() {
+        if shown.len() < new.signals().len() || new.has_registers() {
             sort_like(&mut tracks, new, &shown);
         }
         add_peers(&mut tracks, (old, new), view);
@@ -1587,9 +1571,8 @@ fn in_order<'a>(
     for (path, track) in tracks {
         if track.sides.iter().any(|(_, role)| *role == Role::Removed) {
             let before = old
-                .signals()
-                .iter()
-                .map(|d| d.path.as_str())
+                .with_parts()
+                .map(|(_, other)| other.as_str())
                 .take_while(|p| *p != path)
                 .filter(|p| new.lookup(p).is_some())
                 .last()
@@ -1600,8 +1583,8 @@ fn in_order<'a>(
         }
     }
     let mut out: Vec<Track> = removed_after.remove(&None).unwrap_or_default();
-    for id in new.ids() {
-        let path = new.decl(id).path.to_string();
+    for (id, path) in new.with_parts() {
+        let path = path.to_string();
         if let Some(track) = differing.remove(&path) {
             out.push(track);
         } else if shown.contains(&id) {
@@ -1644,7 +1627,7 @@ pub(super) fn left_out(
             [(Tick(0), value)] if w.end() > Tick(0) => {
                 let unit = decl.unit.as_deref().map(quoted);
                 let unit = unit.map_or_else(String::new, |u| format!(" {u}"));
-                let value = value_text(decl, view.radix_of(path.as_str()), value);
+                let value = value_text(decl, view.radix_of(decl), value);
                 constant.push(format!("{path} = {value}{unit}"));
             }
             _ => hidden.push(path.to_string()),
@@ -1787,7 +1770,7 @@ impl YAxis {
         let last = sides.last().expect("at least one side");
         match last.category() {
             Category::Number => Self::numeric(sides, limits, *last, rounded),
-            Category::Bool | Category::Switch => Self::discrete(&["0", "1"], false),
+            Category::Bool | Category::Switch => Self::discrete(&["0", "1"], false, one_line),
             Category::Enum => {
                 let mut known = HashSet::new();
                 let names: Vec<&str> = sides
@@ -1801,7 +1784,7 @@ impl YAxis {
                     .map(|v| &**v)
                     .filter(|v| known.insert(*v))
                     .collect();
-                Self::discrete(&names, false)
+                Self::discrete(&names, false, one_line)
             }
             Category::Word => {
                 let values = sides.iter().flat_map(|side| {
@@ -1818,7 +1801,7 @@ impl YAxis {
                 let numbered = names.iter().any(|n| n.chars().count() > longest);
                 Self {
                     radix: last.look.radix,
-                    ..Self::discrete(&names, numbered)
+                    ..Self::discrete(&names, numbered, quoted)
                 }
             }
             Category::Text => {
@@ -1844,7 +1827,7 @@ impl YAxis {
                     .filter(|text| known.insert(*text))
                     .collect();
                 let numbered = names.iter().any(|n| n.chars().count() > longest);
-                Self::discrete(&names, numbered)
+                Self::discrete(&names, numbered, quoted)
             }
         }
     }
@@ -1947,12 +1930,12 @@ impl YAxis {
         }
     }
 
-    /// Bools, enums, texts: one level per name, `0..n` bottom to top.
-    fn discrete(names: &[&str], numbered: bool) -> Self {
+    /// Bools, enums, texts: one level per name, `0..n` bottom to top. `label`: how a name is written.
+    fn discrete(names: &[&str], numbered: bool, label: fn(&str) -> String) -> Self {
         let mut legend = Vec::new();
         if numbered {
             let entries = names.iter().enumerate().take(MAX_LEGEND);
-            legend.extend(entries.map(|(i, name)| format!("#{i} {}", quoted(name))));
+            legend.extend(entries.map(|(i, name)| format!("#{i} {}", label(name))));
             if names.len() > MAX_LEGEND {
                 legend.push(format!("and {} more texts", names.len() - MAX_LEGEND));
             }
@@ -1965,12 +1948,12 @@ impl YAxis {
             .enumerate()
             .step_by(every)
             .map(|(i, name)| {
-                let label = if numbered {
+                let text = if numbered {
                     format!("#{i}")
                 } else {
-                    quoted(name)
+                    label(name)
                 };
-                (position(i), label)
+                (position(i), text)
             })
             .collect();
         YAxis {
@@ -2073,6 +2056,9 @@ impl YAxis {
         let level = self.levels.as_ref()?.get(&key)?;
         Some(if self.numbered {
             format!("#{level}")
+        } else if let Kind::Enum { .. } = decl.kind {
+            // As in a table: a state needs no quotes.
+            one_line(&key)
         } else {
             quoted(&key)
         })
@@ -2466,7 +2452,7 @@ fn int_text(kind: &Kind, i: i128, radix: Radix) -> String {
     let number = i.unsigned_abs();
     match radix {
         Radix::Dec => i.to_string(),
-        Radix::Hex => format!("{sign}0x{number:0width$x}", width = bits / 4),
+        Radix::Hex => format!("{sign}0x{number:0width$x}", width = bits.div_ceil(4)),
         Radix::Bin => {
             let digits = format!("{number:0bits$b}");
             // `0b0000_0110`
@@ -2487,13 +2473,30 @@ fn int_text(kind: &Kind, i: i128, radix: Radix) -> String {
     }
 }
 
+/// A whole number with the same bits that is never negative.
+fn unsigned(kind: &Kind) -> Kind {
+    match *kind {
+        Kind::Int { bits, .. } => Kind::Int {
+            signed: false,
+            bits,
+        },
+        _ => kind.clone(),
+    }
+}
+
 /// A value as text: ints in `radix`, reals with their precision, text quoted like in
 /// snapshot files when needed.
 pub(crate) fn value_text(decl: &SignalDecl, radix: Radix, value: &Value) -> String {
     match value {
         Value::Undefined => "x".to_owned(),
         Value::Bool(b) => u8::from(*b).to_string(),
-        Value::Int(i) => int_text(&decl.kind, *i, radix),
+        Value::Int(i) => match bits(&decl.kind, value) {
+            // Also if it is negative.
+            Some(bits) if decl.register.is_some() && radix != Radix::Dec => {
+                int_text(&unsigned(&decl.kind), bits.cast_signed(), radix)
+            }
+            _ => int_text(&decl.kind, *i, radix),
+        },
         Value::Enum(index) => match &decl.kind {
             Kind::Enum { variants } => one_line(&variants[*index as usize]),
             _ => unreachable!("recording invariant: enum values only on enum signals"),

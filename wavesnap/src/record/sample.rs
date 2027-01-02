@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::{Recorder, one_line};
+use crate::register::Register;
 use crate::signal::{Kind, SignalDecl, SignalId, SignalPath};
 use crate::value::{Value, quantize};
 
@@ -98,6 +99,7 @@ pub struct Opts {
     tolerance: Option<f64>,
     percent: Option<f64>,
     hold: bool,
+    register: Option<Register>,
 }
 
 fn fail_at(location: &Location<'_>, msg: impl fmt::Display) -> ! {
@@ -358,6 +360,14 @@ impl<'r> Sampler<'r> {
             (self.rec.apply_tolerance_percent(id, percent))
                 .unwrap_or_else(|e| fail_at(location, e));
         }
+        if let Some(register) = &opts.register {
+            let id = self.state.slots[pos].id;
+            let known = self.rec.builder.decl(id).map(|decl| &decl.register);
+            if known != Ok(&opts.register) {
+                (self.rec.builder.set_register(id, register))
+                    .unwrap_or_else(|e| fail_at(location, e));
+            }
+        }
         if opts.hold {
             let id = self.state.slots[pos].id;
             if let Err(e) = self.rec.hold_id(id) {
@@ -505,6 +515,42 @@ impl<V: SampleValue> Field<'_, '_, V> {
             fail_at(Location::caller(), e);
         }
         self.opts.unit = Some(unit.into());
+        self
+    }
+
+    /// Says what the bits of a whole number mean, see [`Register`]. This also works for a field of a message:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("../snapshots/doc__states.svg"))]
+    ///
+    /// ```
+    /// use wavesnap::{Recorder, Register, SequenceDiagram, Timebase, View, assert_snapshot};
+    ///
+    /// let status = Register::new().bit(3, "fault").states("state", [
+    ///     (0x6F, 0x23, "Switched on"),
+    ///     (0x6F, 0x27, "Operation enabled"),
+    ///     (0x4F, 0x08, "Fault"),
+    /// ]);
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// for (i, word) in (0..).zip([0x0233_u16, 0x0237, 0x1237, 0x0218]) {
+    ///     rec.tick(i * 10);
+    ///     rec.message_with("drive", "plc", "pdo", &word, |s, word| {
+    ///         s.field("status", *word).bits(&status);
+    ///     });
+    /// }
+    ///
+    /// let sequence = SequenceDiagram::all().explain_states("pdo.status.state");
+    /// assert_snapshot("states", &rec.finish(), &View::of(sequence));
+    /// ```
+    ///
+    /// # Panics
+    /// If the value isn't a whole number, if it has fewer bits than the register, or if it has a tolerance.
+    #[allow(
+        clippy::return_self_not_must_use,
+        reason = "dropping the guard writes the value"
+    )]
+    pub fn bits(mut self, register: &Register) -> Self {
+        self.opts.register = Some(register.clone());
         self
     }
 

@@ -7,13 +7,13 @@ period: 1ms
 signal statusword int u16
 
 @0
-  statusword=528
+  statusword=592
 @20
   statusword=561
-@30
+@40
   statusword=563
-@50
+@60
   statusword=567
-@90
+@95
   statusword=536
-end @111
+end @121

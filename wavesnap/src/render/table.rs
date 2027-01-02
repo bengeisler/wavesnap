@@ -25,7 +25,7 @@ use crate::annotation::{Annotation, AnnotationKind};
 use crate::diff::{Diff, LogDiff, MessageDiff, Near, field_tolerance, same_value};
 use crate::recording::over::Reach;
 use crate::recording::{Message, Recording};
-use crate::representation::{Block, Laid, Output};
+use crate::representation::{Block, Laid, Output, selects};
 use crate::review::mark;
 use crate::signal::{Deviation, Kind, SignalDecl, SignalId};
 use crate::time::Tick;
@@ -238,9 +238,9 @@ impl Cell {
     }
 
     /// What the bits of its value are, if they have names.
-    fn register(&self) -> Option<NamedBits> {
-        match self.data {
-            Data::Value(_, _, _, register) => register,
+    fn register(&self) -> Option<&NamedBits> {
+        match &self.data {
+            Data::Value(_, _, _, register) => register.as_ref(),
             _ => None,
         }
     }
@@ -358,7 +358,8 @@ struct SideMessage<'a> {
     index: usize,
     /// Whether its arrival has a row of its own.
     takes_time: bool,
-    explanations: Vec<Box<str>>,
+    /// Each with the field that it is about.
+    explanations: Vec<(Box<str>, Box<str>)>,
     fields: Vec<(&'a SignalDecl, &'a Value)>,
 }
 
@@ -390,7 +391,7 @@ impl<'a> Side<'a> {
                     Block::Arrow(_) | Block::Log(_) => {}
                     // They have rows there.
                     Block::LogEntries if is_drawing => {}
-                    Block::Explanation(i, text) => explanations.push((i, text)),
+                    Block::Explanation(i, field, text) => explanations.push((i, (field, text))),
                     Block::Span(label, ends) => spans.push((label, ends)),
                     Block::Annotation(annotation) => {
                         if !annotations.contains(&annotation) {
@@ -968,9 +969,9 @@ impl<'a> Side<'a> {
             };
         };
         let (decl, value) = (self.w.decl(id), self.w.value_at(id, tick));
-        let register = NamedBits::of_signal(self.view, decl, value);
+        let register = NamedBits::of_signal(decl, value);
         Cell {
-            text: value_text(decl, self.view.radix_of(signal), value),
+            text: value_text(decl, self.view.radix_of(decl), value),
             data: Data::Value(id, tick, self.moves(id, ticks), register),
         }
     }
@@ -983,8 +984,9 @@ impl<'a> Side<'a> {
     /// The signals of which every value can be read from the rows: each row has one, it is the only
     /// one, and each row says how long it lasts.
     fn complete(&self, columns: &[Column]) -> HashSet<&'a str> {
-        let mut complete: HashSet<&str> =
-            (self.w.signals().iter()).map(|d| d.path.as_str()).collect();
+        let mut complete: HashSet<&str> = (self.w.with_parts())
+            .map(|(_, path)| path.as_str())
+            .collect();
         let rows = self.rows.iter().enumerate();
         for (i, row) in rows.filter(|(_, row)| !row.is_end && row.arrival.is_none()) {
             let cells = self.cells(i, columns);
@@ -1004,16 +1006,16 @@ impl<'a> Side<'a> {
     fn partial(&self, columns: &[Column]) -> Vec<String> {
         let only_end = |column: &&Column| matches!(column, Column::Last(_) | Column::Bar(_));
         let columns: Vec<Column> = columns.iter().filter(only_end).cloned().collect();
-        let partial: BTreeSet<usize> = (0..self.rows.len())
+        let partial: BTreeSet<SignalId> = (0..self.rows.len())
             .flat_map(|i| self.cells(i, &columns))
             .flatten()
             .filter_map(|c| match c.data {
-                Data::Value(id, _, true, _) => Some(id.index()),
+                Data::Value(id, _, true, _) => Some(id),
                 _ => None,
             })
             .collect();
         (partial.into_iter())
-            .map(|i| self.w.signals()[i].path.to_string())
+            .map(|id| self.w.decl(id).path.to_string())
             .collect()
     }
 }
@@ -1103,10 +1105,10 @@ pub(super) enum Shown {
 
 impl Shown {
     /// What the bits of its number are, if they have names.
-    pub(super) fn register(&self) -> Option<NamedBits> {
+    pub(super) fn register(&self) -> Option<&NamedBits> {
         match self {
             Shown::Same(cell) => cell.register(),
-            Shown::Differs { register, .. } => *register,
+            Shown::Differs { register, .. } => register.as_ref(),
             _ => None,
         }
     }
@@ -1333,7 +1335,7 @@ fn arrow(
                 text = format!("{text} {unit}");
             }
             parts.push((text, tone));
-            register = NamedBits::pair(register, NamedBits::of_field(side.view, decl, value));
+            register = NamedBits::pair(register, NamedBits::of_field(decl, value));
         }
         Item { parts, register }
     };
@@ -1346,7 +1348,7 @@ fn arrow(
             to: lane(&m.to)?,
             items,
             flights: Vec::new(),
-            explanations: message.explanations.clone(),
+            explanations: explained(&message.explanations, &message.explanations),
         });
     };
     let find = |fields: &[(&SignalDecl, &Value)], decl: &SignalDecl| {
@@ -1387,8 +1389,27 @@ fn arrow(
         to: lane(&m.to)?,
         items,
         flights: Vec::new(),
-        explanations: message.explanations.clone(),
+        explanations: explained(&before.explanations, &message.explanations),
     })
+}
+
+/// The texts below an arrow, each with its field. Where they aren't the same, an accepted one is next to the new one of this
+/// field.
+fn explained(old: &[(Box<str>, Box<str>)], new: &[(Box<str>, Box<str>)]) -> Vec<Item> {
+    let part = |(_, text): &(Box<str>, Box<str>), tone| (text.to_string(), tone);
+    let mut gone: Vec<_> = old.iter().filter(|text| !new.contains(text)).collect();
+    let mut items: Vec<Item> = (new.iter())
+        .map(|text| {
+            if old.contains(text) {
+                return Item::new(vec![part(text, Tone::Value)]);
+            }
+            let of_field = gone.iter().position(|old| old.0 == text.0);
+            let before = of_field.map(|i| part(gone.remove(i), Tone::Old));
+            Item::new(before.into_iter().chain([part(text, Tone::New)]).collect())
+        })
+        .collect();
+    items.extend((gone.into_iter()).map(|text| Item::new(vec![part(text, Tone::Old)])));
+    items
 }
 
 /// The end of the arrow of a message, in the row of its arrival.
@@ -1719,8 +1740,9 @@ fn concerns(annotation: &Annotation, diff: &Diff) -> bool {
         AnnotationKind::Marker(at) => [at, at],
         AnnotationKind::Ruler(from, to) => [from, to],
     };
+    // A part of a register differs if the register does.
     let mut differing = diff.signals.iter().map(|signal| signal.path.as_str());
-    differing.any(|path| edges.iter().any(|edge| edge.path() == path))
+    differing.any(|path| edges.iter().any(|edge| selects(path, edge.path())))
 }
 
 impl Grid {
@@ -2588,7 +2610,7 @@ impl<'a> Compare<'a> {
                 if let Some(percent) = deviation.percent_text() {
                     return format!("(±{percent})");
                 }
-                let radix = b.view.radix_of(decl.path.as_str());
+                let radix = b.view.radix_of(decl);
                 tolerance_text(decl, radix, deviation, &Value::Undefined)
             }
             None => format!("(±{})", b.length(b.w.time_tolerance())),
@@ -2660,7 +2682,7 @@ impl<'a> Compare<'a> {
             let b = self.new.value_at(*new_id, *to);
             differs |= !same_value(a, od, b, nd, Deviation::default());
             if !nd.tolerance.is_zero() && same_type(od, nd) {
-                let radix = view.radix_of(nd.path.as_str());
+                let radix = view.radix_of(nd);
                 tolerance = Some(tolerance_text(nd, radix, nd.tolerance.at(*to), a));
             }
         }
@@ -2678,7 +2700,10 @@ impl<'a> Compare<'a> {
                 new: text(y),
                 tolerance,
                 fails,
-                register: NamedBits::pair(x.and_then(Cell::register), y.and_then(Cell::register)),
+                register: NamedBits::pair(
+                    x.and_then(Cell::register).cloned(),
+                    y.and_then(Cell::register).cloned(),
+                ),
             };
         }
         match y {
@@ -2890,9 +2915,11 @@ mod tests {
     use proptest::prelude::*;
     use proptest::sample::Index;
 
+    use super::super::pictures;
     use super::super::summary::ELSEWHERE;
     use super::*;
     use crate::diff::tests::{pair, with_tolerance};
+    use crate::recording::arbitrary::with_registers;
     use crate::representation::{Cut, Representation, Row, Section};
     use crate::{Edge, Recorder, Table, Timebase, diff};
 
@@ -3885,7 +3912,15 @@ mod tests {
 
     fn random() -> impl Strategy<Value = View> {
         let table = prop::collection::vec(
-            prop::sample::select(vec!["sig0", "grp", "sig2", "missing"]),
+            prop::sample::select(vec![
+                "sig0",
+                "sig0.ready",
+                "sig0.state",
+                "grp",
+                "sig2",
+                "sig2.state",
+                "missing",
+            ]),
             0..4,
         );
         let cuts = prop::collection::vec((any::<Index>(), any::<bool>()), 0..6);
@@ -3903,8 +3938,11 @@ mod tests {
         /// a line below the table, or the table shows all of it and marks something.
         #[test]
         fn no_difference_is_hidden((old, new) in pair(), view in random()) {
+            let (old, new) = (with_registers(&old), with_registers(&new));
+            // What the parts of a register tell is checked there.
             let d = diff(&old, &new);
-            let grid = Grid::of_diff(&old, &new, &d, &view);
+            let d = &*pictures::own(&old, &new, &d, &view);
+            let grid = Grid::of_diff(&old, &new, d, &view);
             let marked = grid.lines.iter().any(Line::differs);
             for signal in &d.signals {
                 let start = format!("{}: ", signal.path);
@@ -3991,6 +4029,7 @@ mod tests {
         /// All outputs can be written, and HTML tags are closed.
         #[test]
         fn renders_anything((old, new) in pair(), view in random(), color in any::<bool>()) {
+            let (old, new) = (with_registers(&old), with_registers(&new));
             let grid = grid(&old, &new, &view);
             for fold in grid.folds() {
                 prop_assert!(fold.len() >= LEAST_FOLDED);

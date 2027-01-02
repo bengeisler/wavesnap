@@ -1077,10 +1077,12 @@ class Plot {
     const rows = hang(strip.names);
     const isPlaced = (i) => rows[i] !== undefined && strip.names[i].to <= right;
     strip.names.forEach((name, i) => Object.assign(name, { row: rows[i], left: name.from, end: name.to }));
-    const placed = strip.names.filter((_, i) => isPlaced(i));
+    let placed = strip.names.filter((_, i) => isPlaced(i));
     let others = strip.names.filter((_, i) => !isPlaced(i));
     if (others.length > MOST_SQUEEZED) others = [];
-    // Those that differ get their place first.
+    // Those that differ get their place first, also before others that had one. From right to left, the line of one doesn't
+    // cross the name of the next one.
+    if (others.some((name) => name.box.differs) && strip.names.length <= MOST_SQUEEZED) [placed, others] = [[], strip.names.toReversed()];
     others = [...others.filter((name) => name.box.differs), ...others.filter((name) => !name.box.differs)];
     for (const name of others) {
       const place = squeeze(name, placed, this.x(this.from), right);
@@ -1413,7 +1415,7 @@ class Plot {
         for (const [x, name] of sides) this.line(x, top, x, bottom, name);
       });
       const color = (box) => `${box.differs ? text : ""} ${side}`;
-      const bits = ({ start, end }) => (row.track.bitNames ? ` data-bits="${this.rows.indexOf(row)} ${start} ${end}"` : "");
+      const bits = ({ start, end }) => (row.track.register ? ` data-bits="${this.rows.indexOf(row)} ${start} ${end}"` : "");
       for (const box of boxes.filter((box) => box.fits && box.level === null)) this.text((box.from + box.to) / 2, top + 15, box.name, color(box), "middle", bits(box));
       for (const { box, from, left, row: line } of names) {
         const isAbove = i + 1 < strips.length;
@@ -2019,7 +2021,7 @@ class Plot {
     const tick = Math.max(start, Math.min(end - 1, Math.floor(this.cursor)));
     const bitsOf = (side) => (side && tick < side.end ? side.bits[side.index(tick)] : undefined);
     const [old, now] = track.both ? [undefined, track.both] : [track.old, track.new];
-    bitBox.show(node, track.bitNames, bitsOf(old) ?? undefined, bitsOf(now) ?? undefined);
+    bitBox.show(node, track.register, bitsOf(old) ?? undefined, bitsOf(now) ?? undefined);
   }
 
   /** The text of an entry that had no room for it. */

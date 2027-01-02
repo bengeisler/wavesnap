@@ -10,6 +10,8 @@
 mod files;
 mod less;
 
+use std::collections::HashSet;
+use std::iter;
 use std::ops::Range;
 
 pub(crate) use files::write_pictures;
@@ -21,6 +23,7 @@ use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::diff::diff;
 use crate::format::Snapshot;
 use crate::recording::Recording;
+use crate::register::{Register, State, What};
 use crate::representation::{Block, CurveBlock, Form, Laid, Line, Output, XyBlock};
 use crate::signal::{Kind, SignalDecl, SignalPath};
 use crate::time::Tick;
@@ -87,6 +90,9 @@ pub(crate) fn mark(recording: &Recording) -> String {
 /// The content of the file for a pending snapshot `new`, and the accepted one, if there is one.
 #[must_use]
 pub fn write(view: &View, old: Option<&Recording>, new: &Recording) -> String {
+    // As the pictures have them.
+    let both = old.map(|old| old.sharing_registers(new));
+    let (old, new) = (both.as_ref()).map_or((None, new), |[old, new]| (Some(&**old), &**new));
     let mut out = Lines(String::new());
     out.line(&[START]);
     if let Some(title) = &view.title {
@@ -130,19 +136,33 @@ pub fn write(view: &View, old: Option<&Recording>, new: &Recording) -> String {
         }
         names
     };
-    for (path, bits) in &view.bit_names {
-        let names = (bits.iter()).flat_map(|(bit, name)| [bit.to_string(), name.to_string()]);
-        let fields: Vec<String> = names.collect();
-        let fields = fields.iter().map(String::as_str);
-        let fields: Vec<&str> = ["register", path].into_iter().chain(fields).collect();
-        out.line(&fields);
+    let recordings = || [Some(leading), other].into_iter().flatten();
+    for (kind, of) in [
+        (
+            "signal",
+            Recording::signals as fn(&Recording) -> &[SignalDecl],
+        ),
+        ("field", Recording::fields),
+    ] {
+        let mut known: HashSet<&str> = HashSet::new();
+        for decl in recordings().flat_map(of) {
+            if let Some(register) = &decl.register
+                && known.insert(decl.path.as_str())
+            {
+                out.register(kind, decl.path.as_str(), register);
+            }
+        }
     }
     for (path, radix) in view.field_radixes(new) {
         out.line(&["radix", path, radix_name(radix)]);
     }
     for decl in order(Recording::signals) {
         let path = decl.path.as_str();
-        let mut fields = vec!["signal", path, radix_name(view.radix_of(path))];
+        let mut fields = vec![
+            "signal",
+            path,
+            view.chosen_radix(path).map_or("", radix_name),
+        ];
         let names = states(decl, Recording::signals);
         fields.extend(names.iter().map(|name| &**name));
         out.line(&fields);
@@ -297,6 +317,29 @@ impl Lines {
         }
     }
 
+    fn register(&mut self, kind: &str, path: &str, register: &Register) {
+        self.line(&["register", kind, path]);
+        for part in register.parts() {
+            let what = match &part.what {
+                What::Bit(bit) => vec!["bit".to_owned(), bit.to_string()],
+                What::Field(first, last) => {
+                    vec!["field".to_owned(), first.to_string(), last.to_string()]
+                }
+                What::States(states) => {
+                    let of_state = |state: &State| {
+                        let (mask, value) = (state.mask.to_string(), state.value.to_string());
+                        [mask, value, state.name.to_string()]
+                    };
+                    let states = states.iter().flat_map(of_state);
+                    iter::once("states".to_owned()).chain(states).collect()
+                }
+            };
+            let fields = ["part", &part.name].into_iter();
+            let fields: Vec<&str> = fields.chain(what.iter().map(String::as_str)).collect();
+            self.line(&fields);
+        }
+    }
+
     fn block(&mut self, block: &Block) {
         match block {
             Block::Start => self.line(&["start"]),
@@ -304,7 +347,9 @@ impl Lines {
             Block::Arrow(i) => self.line(&["arrow", &i.to_string()]),
             Block::Log(i) => self.line(&["log", &i.to_string()]),
             Block::LogEntries => self.line(&["log_entries"]),
-            Block::Explanation(i, text) => self.line(&["explain", &i.to_string(), text]),
+            Block::Explanation(i, field, text) => {
+                self.line(&["explain", &i.to_string(), field, text]);
+            }
             Block::Span(label, ends) => {
                 let (from, to) = ends.map_or((None, None), |(from, to)| (Some(from), to));
                 let [from, to] = [from, to].map(|i| i.map_or(String::new(), |i| i.to_string()));
@@ -356,9 +401,6 @@ impl Lines {
                 let names = curve.levels.iter().chain(&curve.references);
                 fields.extend(names.map(|name| &**name));
                 self.line(&fields);
-                for (bit, name) in &curve.bits {
-                    self.line(&["bit", &bit.to_string(), name]);
-                }
             }
             Block::Xy(path) => {
                 let ends = |range: Option<[f64; 2]>| {
@@ -428,6 +470,7 @@ pub fn read(text: &str, old: Option<&Recording>, new: &Recording) -> Option<Revi
     // Only their order counts, and that of their labels.
     let (mut signals, mut message_fields) = (Vec::new(), Vec::new());
     let mut steady: Vec<String> = Vec::new();
+    let mut registers: Vec<(bool, String, Register)> = Vec::new();
     let decl = |path: &str, labels: &[&str]| {
         let variants = labels.iter().map(|&l| l.into()).collect();
         let path = SignalPath::new(path).ok()?;
@@ -447,18 +490,19 @@ pub fn read(text: &str, old: Option<&Recording>, new: &Recording) -> Option<Revi
             ["abbreviate", name, short] => {
                 view.abbreviations.push((name.into(), short.into()));
             }
-            ["register", path, ref names @ ..] => {
-                let bit = |pair: &[&str]| match pair {
-                    [bit, name] => Some((bit.parse().ok()?, (*name).into())),
-                    _ => None,
-                };
-                let names = names.chunks(2).map(bit).collect::<Option<_>>()?;
-                view.bit_names.insert(path.into(), names);
+            ["register", kind @ ("signal" | "field"), path] => {
+                registers.push((kind == "field", path.to_owned(), Register::new()));
+            }
+            ["part", name, ref what @ ..] => {
+                let (_, _, register) = registers.last_mut()?;
+                register.add(name, part(what)?).ok()?;
             }
             ["radix", path, radix] => view = view.radix(path, radix_named(radix)?),
             ["signal", path, radix, ref labels @ ..] => {
-                let radix = radix_named(radix)?;
-                view = view.radix(path, radix);
+                // Otherwise, it follows from the signal.
+                if !radix.is_empty() {
+                    view = view.radix(path, radix_named(radix)?);
+                }
                 signals.push(decl(path, labels)?);
             }
             ["steady", path] => steady.push(path.to_owned()),
@@ -480,13 +524,7 @@ pub fn read(text: &str, old: Option<&Recording>, new: &Recording) -> Option<Revi
             }
             _ => {
                 let (_, rows) = pictures.last_mut()?.recordings.last_mut()?;
-                let blocks = &mut rows.last_mut()?.blocks;
-                match (&fields[..], blocks.last_mut()) {
-                    (["bit", bit, name], Some(Block::Curve(curve))) => {
-                        curve.bits.push((bit.parse().ok()?, (*name).into()));
-                    }
-                    _ => blocks.push(block(&fields)?),
-                }
+                rows.last_mut()?.blocks.push(block(&fields)?);
             }
         }
     }
@@ -500,10 +538,34 @@ pub fn read(text: &str, old: Option<&Recording>, new: &Recording) -> Option<Revi
         return None;
     }
     let steady: Vec<&str> = steady.iter().map(String::as_str).collect();
+    let complete = |w: &Recording| {
+        let w = w.arranged(&signals, &message_fields).with_steady(&steady);
+        w.with_registers(&registers)
+    };
     Some(Review {
         view: view.replaying(replay),
-        old: old.map(|w| w.arranged(&signals, &message_fields).with_steady(&steady)),
-        new: new.arranged(&signals, &message_fields).with_steady(&steady),
+        old: old.map(complete),
+        new: complete(new),
+    })
+}
+
+/// The fields after the name of a part.
+fn part(fields: &[&str]) -> Option<What> {
+    Some(match *fields {
+        ["bit", bit] => What::Bit(bit.parse().ok()?),
+        ["field", first, last] => What::Field(first.parse().ok()?, last.parse().ok()?),
+        ["states", ref states @ ..] => {
+            let state = |fields: &[&str]| match *fields {
+                [mask, value, name] => Some(State {
+                    mask: mask.parse().ok()?,
+                    value: value.parse().ok()?,
+                    name: name.into(),
+                }),
+                _ => None,
+            };
+            What::States(states.chunks(3).map(state).collect::<Option<_>>()?)
+        }
+        _ => return None,
     })
 }
 
@@ -549,7 +611,9 @@ fn block(fields: &[&str]) -> Option<Block> {
             };
             Block::Span(label.into(), Some((from.parse().ok()?, to)))
         }
-        ["explain", i, text] => Block::Explanation(i.parse().ok()?, text.into()),
+        ["explain", i, field, text] => {
+            Block::Explanation(i.parse().ok()?, field.into(), text.into())
+        }
         ["participants", ref names @ ..] => {
             Block::Participants(names.iter().map(|&n| n.into()).collect())
         }
@@ -606,8 +670,6 @@ fn block(fields: &[&str]) -> Option<Block> {
             references: (names[count.parse().ok()?..].iter())
                 .map(|&name| name.into())
                 .collect(),
-            // Each has a line of its own.
-            bits: Vec::new(),
             shares_with: (!shares_with.is_empty()).then(|| shares_with.into()),
         }),
         [kind @ ("xy" | "polar"), ref rest @ ..] => Block::Xy(xy(rest, kind == "polar")?),
@@ -755,7 +817,7 @@ mod tests {
                 "wavesnap review 1",
                 "title\tit's a title",
                 "legend\ta\tb",
-                "signal\tz\tdec\tRun\tIdle\ttab\\t\\n\\r\\\\",
+                "signal\tz\t\tRun\tIdle\ttab\\t\\n\\r\\\\",
                 "signal\ta\thex",
                 "picture\t",
                 "output\ttext",
@@ -815,14 +877,15 @@ mod tests {
     #[test]
     fn what_it_does_not_know_is_not_read() {
         let new = small(1);
-        let text = write(&View::of(Table::of(["a"])), None, &new);
+        let view = View::of(Table::of(["a"])).radix("a", Radix::Hex);
+        let text = write(&view, None, &new);
         let reads = |text: &str| read(text, None, &new).is_some();
         assert!(reads(&text));
         assert!(!reads(""));
         assert!(!reads(&text.replace("review 1", "review 2")));
         assert!(!reads(&text.replace("start\n", "begin\n")));
         assert!(!reads(&text.replace("output\ttext\n", "")));
-        assert!(!reads(&text.replace("dec", "oct")));
+        assert!(!reads(&text.replace("hex", "oct")));
         assert!(!reads(&format!("{text}curve\ta\tcubic\tstep\n")));
         assert!(!reads(&format!("{text}curve\ta\tlinear\tcubic\n")));
         assert!(!reads(&format!("{text}marker\tm\tfloats\ta\t\n")));
@@ -925,6 +988,7 @@ mod tests {
         /// What `cargo wavesnap` shows of two recordings is what the test shows.
         #[test]
         fn a_pair_looks_the_same((a, b) in pair(), (_, view) in arbitrary::recording_and_view()) {
+            let (a, b) = (arbitrary::with_registers(&a), arbitrary::with_registers(&b));
             let (common, gone) = b.common_with(&a);
             let b = common.arranged(a.signals(), a.fields());
             let view = view.comparing(["a|b <i>&\"'", "`*_ä→"], gone);

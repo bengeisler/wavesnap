@@ -5,13 +5,12 @@
 //! [`Picture`] as the image and the terminal, and only decides which part of the time it shows. Diagrams and tables
 //! are complete, without the title and the legend, as the page has these for all kinds.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::ops::Range;
 
 use super::arrows::Arrow;
 use super::beside;
-use super::bits::Bits;
 use super::diagram;
 use super::difference::Differences;
 use super::log::Entry;
@@ -30,7 +29,9 @@ use crate::SequenceDiagram;
 use crate::diff::Diff;
 use crate::recording::Recording;
 use crate::recording::over::align;
+use crate::register::{Part, Register, What, bits, hex_digits};
 use crate::signal::Kind as SignalKind;
+use crate::signal::SignalDecl;
 use crate::table::LogTable;
 use crate::time::Tick;
 use crate::value::Value;
@@ -38,18 +39,14 @@ use crate::view::{Plot, Radix, Scale, View};
 
 pub(super) fn recording(w: &Recording, view: &View) -> String {
     if let Some(traffic) = Traffic::of(None, w, view) {
-        return curves(&traffic.picture(true), view, None);
+        return curves((&traffic.picture(true), &registers(&[w])), view, None);
     }
     match Kind::of(view, &[w]) {
-        Kind::Curves => {
-            let bits = Bits::of(None, w, view);
-            curves(
-                &Picture::of_recording(w, view).with_bits(&bits, true),
-                view,
-                None,
-            )
+        Kind::Curves => curves((&Picture::of_recording(w, view), NONE), view, None),
+        kind => {
+            let all = Grid::of_recording(w, view);
+            grid((&all, &registers(&[w])), kind, view, None)
         }
-        kind => grid(&Grid::of_recording(w, view), kind, view, None),
     }
 }
 
@@ -57,7 +54,8 @@ pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -
     let elsewhere = |paths: Vec<&str>, others| elsewhere((old, new, diff), view, &paths, others);
     if let Some(traffic) = Traffic::of(Some((old, diff)), new, view) {
         let hidden = elsewhere(not_in_picture(new, diff, &HashSet::new()), [false; 2]);
-        return curves(&traffic.picture(true), view, hidden);
+        let registers = registers(&[old, new]);
+        return curves((&traffic.picture(true), &registers), view, hidden);
     }
     match Kind::of(view, &[old, new]) {
         Kind::Curves => {
@@ -68,9 +66,8 @@ pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -
             let has_others = (0..diff.messages.len())
                 .any(|i| !arrows.clone().any(|arrow| arrow.difference == Some(i)));
             let hidden = elsewhere(picture.elsewhere(), [has_others, false]);
-            let bits = Bits::of(Some((&old, diff)), &new, view);
-            let picture = (picture.with_differences(&differences, diff)).with_bits(&bits, true);
-            curves(&picture, view, hidden)
+            let picture = picture.with_differences(&differences, diff);
+            curves((&picture, NONE), view, hidden)
         }
         kind => {
             let all = Grid::of_diff(old.original(), new.original(), diff, view);
@@ -78,7 +75,7 @@ pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -
                 let paths = all.elsewhere.iter().map(String::as_str).collect();
                 elsewhere(paths, [all.has_messages_elsewhere, all.has_log_elsewhere])
             };
-            grid(&all, kind, view, hidden)
+            grid((&all, &registers(&[old, new])), kind, view, hidden)
         }
     }
 }
@@ -99,7 +96,7 @@ fn elsewhere(
         diff.signals
             .retain(|signal| paths.contains(&signal.path.as_str()));
         let picture = Picture::of_diff(&old, &new, &diff, &view, false);
-        curves(&picture, &view, None)
+        curves((&picture, NONE), &view, None)
     });
     let messages = has_messages.then(|| {
         // The log has its own place.
@@ -267,10 +264,15 @@ fn head(
         .with("elsewhere", optional(elsewhere))
 }
 
-fn grid(grid: &Grid, kind: Kind, view: &View, elsewhere: Option<String>) -> String {
+fn grid(
+    (grid, registers): (&Grid, &str),
+    kind: Kind,
+    view: &View,
+    elsewhere: Option<String>,
+) -> String {
     let (name, content) = match kind {
-        Kind::Text => ("table", table(grid, view)),
-        _ => ("diagram", diagram(grid, view)),
+        Kind::Text => ("table", table(grid, registers)),
+        _ => ("diagram", diagram(grid, registers)),
     };
     head(
         grid.title.as_deref(),
@@ -292,20 +294,55 @@ fn folds(grid: &Grid) -> String {
     }))
 }
 
-/// The names of the bits of each register: `[[0, "ready"], [3, "fault"]]`.
-fn registers(view: &View) -> String {
-    list(view.registers().map(bit_names))
+/// No [`registers`].
+const NONE: &str = "{}";
+
+/// What the bits of the signals and fields mean, by the keys that the numbers have.
+fn registers(recordings: &[&Recording]) -> String {
+    let mut all: BTreeMap<String, String> = BTreeMap::new();
+    for w in recordings {
+        let signals = w.signals().iter().map(|decl| (decl, false));
+        for (decl, is_field) in signals.chain(w.fields().iter().map(|decl| (decl, true))) {
+            if let Some(register) = &decl.register {
+                all.insert(registers::key(&decl.path, is_field), parts(decl, register));
+            }
+        }
+    }
+    let all = all.iter();
+    all.fold(Object::new(), |object, (key, parts)| {
+        object.with(key, parts)
+    })
+    .end()
 }
 
-fn bit_names(names: &[(u32, Box<str>)]) -> String {
-    list(
-        names
-            .iter()
-            .map(|(bit, name)| format!("[{bit},{}]", string(name))),
-    )
+/// The states come first, as they tell the most: `["state", [["111", "39", "Operation enabled"]], 4]`, with the mask and the value,
+/// and how many digits a number has if it fits none of them. Then `[3, "fault"]` or `[8, 9, "mode"]`, in the order of the bits.
+fn parts(decl: &SignalDecl, register: &Register) -> String {
+    let mut parts: Vec<&Part> = register.parts().iter().collect();
+    parts.sort_by_key(|part| match part.what {
+        What::States(_) => None,
+        What::Bit(bit) => Some(bit),
+        What::Field(first, _) => Some(first),
+    });
+    let digits = hex_digits(&decl.kind);
+    let json = parts.into_iter().map(|part| {
+        let name = string(&part.name);
+        match &part.what {
+            What::Bit(bit) => format!("[{bit},{name}]"),
+            What::Field(first, last) => format!("[{first},{last},{name}]"),
+            What::States(states) => {
+                let states = states.iter().map(|state| {
+                    let (mask, value, name) = (state.mask, state.value, string(&state.name));
+                    format!("[\"{mask}\",\"{value}\",{name}]")
+                });
+                format!("[{name},{},{digits}]", list(states))
+            }
+        }
+    });
+    list(json)
 }
 
-fn table(grid: &Grid, view: &View) -> String {
+fn table(grid: &Grid, registers: &str) -> String {
     let beside = grid.beside.iter().map(|beside| {
         let [first, last] = beside.rows;
         let html = string(&beside.html());
@@ -320,13 +357,13 @@ fn table(grid: &Grid, view: &View) -> String {
         .with("rows", list(grid.html_rows().iter().map(|row| string(row))))
         .with("folds", folds(grid))
         .with("levels", beside::levels(&grid.beside).to_string())
-        .with("registers", registers(view))
+        .with("registers", registers)
         .with("beside", list(beside))
         .end()
 }
 
 /// Each row starts at y = 0, and the page puts it where it belongs.
-fn diagram(grid: &Grid, view: &View) -> String {
+fn diagram(grid: &Grid, registers: &str) -> String {
     let pieces = diagram::pieces(grid);
     let rows = pieces.rows.iter().map(|row| {
         let (height, base) = (number(row.height), number(row.base));
@@ -373,12 +410,17 @@ fn diagram(grid: &Grid, view: &View) -> String {
         .with("rows", list(rows))
         .with("flights", list(flights))
         .with("rulers", list(rulers))
-        .with("registers", registers(view))
+        .with("registers", registers)
         .with("folds", folds(grid))
         .end()
 }
 
-fn curves(picture: &Picture, view: &View, elsewhere: Option<String>) -> String {
+/// `registers`: those of the messages, if there are diagrams of them.
+fn curves(
+    (picture, registers): (&Picture, &str),
+    view: &View,
+    elsewhere: Option<String>,
+) -> String {
     let labels = picture.time_labels();
     let sides = |track: &Track| match track.changed {
         Some((old, new, _)) => [Some(old.w.end()), Some(new.w.end())],
@@ -453,7 +495,7 @@ fn curves(picture: &Picture, view: &View, elsewhere: Option<String>) -> String {
                 let labels = picture.log_labels();
                 Object::new()
                     .with("title", string(&labels.stretch(&part.ticks)))
-                    .with("content", diagram(&part.grid, view))
+                    .with("content", diagram(&part.grid, registers))
                     .end()
             }))
         })),
@@ -580,16 +622,16 @@ fn track(track: &Track) -> String {
         );
     let last = axes.len() - 1;
     // Only a number in a box is there as a text.
-    let is_register =
-        !track.bit_names.is_empty() && (sides.iter()).all(|(_, side)| side.category().has_states());
-    if is_register {
-        out = out.with("bitNames", bit_names(&track.bit_names));
+    let is_word = (sides.iter()).all(|(_, side)| side.category().has_states());
+    let register = track.register.as_ref().filter(|_| is_word);
+    if let Some(register) = register {
+        out = out.with("register", parts(sides[0].1.decl(), register));
     }
     for (i, (name, side)) in sides.iter().enumerate() {
         let mut json = curve(*side, &axes[i.min(last)], i.min(last));
-        if is_register {
+        if register.is_some() {
             let changes = side.w.trace(side.id).changes().iter();
-            let bits = changes.map(|(_, value)| registers::bits(&side.decl().kind, value));
+            let bits = changes.map(|(_, value)| bits(&side.decl().kind, value));
             let bits = bits.map(|bits| optional(bits.map(|bits| format!("\"{bits}\""))));
             json = json.with("bits", list(bits));
         }
@@ -825,10 +867,12 @@ mod tests {
     use serde_json::{Value as Json, json};
 
     use crate::diff::tests::pair;
+    use crate::recording::arbitrary::with_registers;
     use crate::render::document_diff;
     use crate::render::interactive;
     use crate::{
-        Edge, Plot, Radix, Recorder, Recording, Scale, SequenceDiagram, Table, Timebase, View,
+        Edge, Plot, Radix, Recorder, Recording, Register, Scale, SequenceDiagram, Table, Timebase,
+        View,
     };
 
     #[test]
@@ -917,54 +961,61 @@ mod tests {
             rec.set(word, value);
         }
         let w = rec.finish();
-        let with_bits = View::of(Plot::all().bits("word", [(0, "ready")]));
+        let in_hex = View::default().radix("word", Radix::Hex);
         let text = |view| parse(None, &w, view)["tracks"][0]["both"]["text"].clone();
-        assert_eq!(text(&with_bits), json!(["1", "2"]));
+        assert_eq!(text(&in_hex), json!(["0x01", "0x02"]));
         assert_eq!(text(&View::default()), Json::Null);
     }
 
-    /// The page gets the names of bits, and next to each number what its bits are. Images only have the number.
+    /// The page gets what the bits mean, and next to each number what its bits are. Images only have the number.
     #[test]
-    fn bits_with_names() {
+    fn registers_of_numbers() {
+        let status = Register::new()
+            .bit(3, "fault")
+            .field(8..=9, "mode")
+            .bit(0, "ready")
+            .states("state", [(0x6F, 0x27, "On")]);
         let run = |value: u16| {
             let mut rec = Recorder::new(Timebase::ticks());
             let (on, word) = (rec.bool("on"), rec.int::<u16>("word"));
+            rec.bits(word, &status);
             for (tick, value) in [(0, 1), (5, value)] {
                 rec.tick(tick);
                 // So the rows of the table belong to each other.
                 rec.set(on, tick > 0);
                 rec.set(word, value);
                 rec.message_with("drive", "plc", "status", &value, |s, value| {
-                    s.field("word", *value);
+                    s.field("word", *value).bits(&status);
                 });
             }
             rec.finish()
         };
         let (old, new) = (run(0x0237), run(0x0218));
         let show = |view: View| {
-            let view = view.name_bits("word", [(3, "fault"), (0, "ready")]);
             let image = document_diff(&old, &new, &crate::diff(&old, &new), &view).text;
             assert!(!image.contains("data-bits"));
             parse(Some(&old), &new, &view)
         };
-        let names = json!([[3, "fault"], [0, "ready"]]);
+        let modes = json!(["state", [["111", "39", "On"]], 4]);
+        let parts = json!([modes, [0, "ready"], [3, "fault"], [8, 9, "mode"]]);
 
-        let track = show(View::of(
-            Plot::all().bits("word", [(0, "row"), (9, "remote")]),
-        ));
-        let track = &track["tracks"][1];
-        // Those of the rows below as well, in order.
-        let all = json!([[0, "ready"], [3, "fault"], [9, "remote"]]);
-        assert_eq!(track["bitNames"], all);
+        let track = &show(View::default())["tracks"][1];
+        assert_eq!(track["register"], parts);
         assert_eq!(track["old"]["bits"], json!(["1", "567"]));
         assert_eq!(track["new"]["bits"], json!(["1", "536"]));
 
-        let pictures = [View::of(Table::all()), View::of(SequenceDiagram::all())];
-        for content in pictures.map(|view| show(view)["content"].clone()) {
-            assert_eq!(content["registers"], json!([names]));
+        let pictures = [
+            (View::of(Table::all()), "s:word"),
+            (View::of(SequenceDiagram::all()), "f:status.word"),
+        ];
+        for (view, key) in pictures {
+            let content = show(view)["content"].clone();
+            let registers = json!({"s:word": parts, "f:status.word": parts});
+            assert_eq!(content["registers"], registers);
             let rows = content["rows"].to_string();
-            for both in [r#"data-bits=\"0 1\""#, r#"data-bits=\"0 567 536\""#] {
-                assert!(rows.contains(both), "{both} is not in {rows}");
+            for values in ["1", "567 536"] {
+                let bits = format!(r#"data-bits=\"{key} {values}\""#);
+                assert!(rows.contains(&bits), "{bits} is not in {rows}");
             }
         }
     }
@@ -1073,6 +1124,7 @@ mod tests {
     proptest! {
         #[test]
         fn always_valid((old, new) in pair()) {
+            let (old, new) = (with_registers(&old), with_registers(&new));
             for view in [View::default(), View::of(Table::of(new.signals().iter().map(|s| s.path.as_str()))), View::of(SequenceDiagram::all())] {
                 parse(Some(&old), &new, &view);
                 parse(None, &new, &view);

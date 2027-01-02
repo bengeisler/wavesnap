@@ -7,8 +7,7 @@ use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::diff::field_name;
 use crate::recording::Recording;
 use crate::representation::{
-    self, Laid, Output, Representation, Row, Section, check_bits, kind, number, selects,
-    valid_bits, valid_levels,
+    self, Laid, Output, Representation, Row, Section, kind, number, selects, valid_levels,
 };
 use crate::review::{Replay, with_tolerances_of};
 use crate::signal::{Kind, SignalDecl};
@@ -89,8 +88,6 @@ pub struct View {
     /// `(name, abbreviation)`, in the order of the legend.
     pub(crate) abbreviations: Vec<(Box<str>, Box<str>)>,
     radix: BTreeMap<Box<str>, Radix>,
-    /// By the signal or field.
-    pub(crate) bit_names: BTreeMap<Box<str>, Vec<(u32, Box<str>)>>,
     /// The pictures with their names. That of the first one is empty.
     pictures: Vec<(Box<str>, Arc<dyn Representation>)>,
     /// If it stands for only one of them, which one.
@@ -119,7 +116,6 @@ impl View {
             legend: Vec::new(),
             abbreviations: Vec::new(),
             radix: BTreeMap::new(),
-            bit_names: BTreeMap::new(),
             pictures: vec![("".into(), Arc::new(representation))],
             picked: None,
             replay: None,
@@ -365,83 +361,32 @@ impl View {
     /// The radix of a field: of its path, or else its name.
     pub(crate) fn radix_of_field(&self, decl: &SignalDecl) -> Radix {
         let radix = self.radix.get(decl.path.as_str());
-        (radix.or_else(|| self.radix.get(field_name(decl))).copied()).unwrap_or_default()
+        let radix = radix.or_else(|| self.radix.get(field_name(decl)));
+        radix.copied().unwrap_or_else(|| decl.usual_radix())
     }
 
-    /// What was given for fields of messages.
+    /// What was given for fields of messages and for parts of registers.
     pub(crate) fn field_radixes<'a>(
         &'a self,
         recording: &'a Recording,
     ) -> impl Iterator<Item = (&'a str, Radix)> {
+        let is_signal = |path: &str| {
+            let mut signals = recording.signals().iter();
+            signals.any(|decl| decl.path.as_str() == path)
+        };
         (self.radix.iter().map(|(path, radix)| (&**path, *radix)))
-            .filter(|(path, _)| recording.lookup(path).is_none())
+            .filter(move |(path, _)| !is_signal(path))
     }
 
-    /// The radix of the signal at `path`.
-    pub(crate) fn radix_of(&self, path: &str) -> Radix {
-        self.radix.get(path).copied().unwrap_or_default()
+    /// What was given for this signal.
+    pub(crate) fn chosen_radix(&self, path: &str) -> Option<Radix> {
+        self.radix.get(path).copied()
     }
 
-    /// Says what the bits of a whole number mean, for example of a status word. On the web page of `cargo wavesnap report`, you
-    /// then see them if you point at the number with the mouse:
-    ///
-    /// ```text
-    ///  0  ready to switch on   1
-    ///  2  operation enabled    1 → 0
-    ///  3  fault                0 → 1
-    /// ```
-    ///
-    /// All bits with a name are there, also those that are 0. One without a name is only there if it is 1, or if it differs.
-    ///
-    /// ```
-    /// use wavesnap::{Radix, Recorder, Table, Timebase, View, assert_snapshot};
-    ///
-    /// let mut rec = Recorder::new(Timebase::ticks());
-    /// let statusword = rec.int::<u16>("statusword");
-    /// for (t, value) in [(0, 0x0231), (10, 0x0237), (20, 0x0218)] {
-    ///     rec.tick(t);
-    ///     rec.set(statusword, value);
-    /// }
-    ///
-    /// let view = View::of(Table::of(["statusword"]))
-    ///     .radix("statusword", Radix::Hex)
-    ///     .name_bits("statusword", [(0, "ready to switch on"), (2, "operation enabled"), (3, "fault")]);
-    /// assert_snapshot("name_bits", &rec.finish(), &view);
-    /// ```
-    ///
-    /// It works for signals and for fields of messages, like [`radix`](Self::radix), and in every kind of picture. A [`Plot`]
-    /// shows the number as boxes then.
-    ///
-    /// An image and the terminal only show the number. So if a test is about certain bits, draw them with [`Plot::bits`]. In that
-    /// plot, you then see their names with the mouse as well.
-    ///
-    /// # Panics
-    /// If there are no bits, one of them is greater than 63, or one is there twice.
-    #[must_use]
-    #[track_caller]
-    pub fn name_bits<S: AsRef<str>>(
-        mut self,
-        signal: &str,
-        bits: impl IntoIterator<Item = (u32, S)>,
-    ) -> Self {
-        self.bit_names.insert(signal.into(), valid_bits(bits));
-        self
-    }
-
-    /// The names of the bits of each signal or field that has some.
-    pub(crate) fn registers(&self) -> impl Iterator<Item = &[(u32, Box<str>)]> {
-        self.bit_names.values().map(Vec::as_slice)
-    }
-
-    /// Which of the [`registers`](Self::registers) the signal at `path` is.
-    pub(crate) fn register_of(&self, path: &str) -> Option<usize> {
-        self.bit_names.keys().position(|key| **key == *path)
-    }
-
-    /// The same for a field: by its path, or else its name.
-    pub(crate) fn register_of_field(&self, decl: &SignalDecl) -> Option<usize> {
-        self.register_of(decl.path.as_str())
-            .or_else(|| self.register_of(field_name(decl)))
+    /// The radix of a signal.
+    pub(crate) fn radix_of(&self, decl: &SignalDecl) -> Radix {
+        let radix = self.radix.get(decl.path.as_str()).copied();
+        radix.unwrap_or_else(|| decl.usual_radix())
     }
 
     /// For two recordings with these names, see [`assert_agree`](crate::assert_agree). `not_compared`: what only the second
@@ -475,7 +420,8 @@ impl View {
         }
         let mut known: HashMap<&str, &str> = HashMap::new();
         for (name, short) in &self.abbreviations {
-            if !names.contains(&**name) {
+            // Such as a part of a register.
+            if !names.contains(&**name) && recording.lookup(name).is_none() {
                 return Err(format!("there is nothing named `{name}` to abbreviate"));
             }
             if names.contains(&**short) {
@@ -533,11 +479,6 @@ impl View {
             }
             Ok::<_, String>(kinds)
         };
-        for (path, bits) in &self.bit_names {
-            for kind in kinds(path)? {
-                check_bits(kind, path, bits)?;
-            }
-        }
         for path in self.radix.keys() {
             for kind in kinds(path)? {
                 if !matches!(kind, Kind::Int { .. }) {
@@ -650,8 +591,6 @@ pub struct Plot {
     references: BTreeSet<(Box<str>, Box<str>)>,
     /// Signals and groups whose states are drawn as heights.
     levels: BTreeMap<Box<str>, Vec<Box<str>>>,
-    /// Registers with rows for some of their bits, and the names of those.
-    bits: BTreeMap<Box<str>, Vec<(u32, Box<str>)>>,
     annotations: Vec<Annotation>,
     /// Signals over each other, above the curves.
     paths: Vec<(Box<str>, Box<str>)>,
@@ -865,48 +804,6 @@ impl Plot {
         states: impl IntoIterator<Item = S>,
     ) -> Self {
         self.levels.insert(signal.into(), valid_levels(states));
-        self
-    }
-
-    /// Draws bits of a register below it, each in a row with its name. So you see what the number means:
-    ///
-    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__register.svg"))]
-    ///
-    /// ```
-    /// use std::time::Duration;
-    /// use wavesnap::{Plot, Radix, Recorder, Timebase, View, assert_snapshot};
-    ///
-    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
-    /// let statusword = rec.int::<u16>("statusword");
-    /// for (t, value) in [(0, 0x0210), (20, 0x0231), (30, 0x0233), (50, 0x0237), (90, 0x0218)] {
-    ///     rec.tick(t);
-    ///     rec.set(statusword, value);
-    /// }
-    /// rec.tick(110);
-    ///
-    /// let plot = Plot::all().bits("statusword", [(0, "ready"), (2, "operation"), (3, "fault")]);
-    /// let view = View::of(plot).radix("statusword", Radix::Hex);
-    /// assert_snapshot("register", &rec.finish(), &view);
-    /// ```
-    ///
-    /// Only the number itself is recorded and compared. The names are labels, so you can change them without making a test fail.
-    ///
-    /// A difference shows the number and the bits that differ. If a bit without a name differs, you see it in the number:
-    ///
-    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__register.svg"))]
-    ///
-    /// For a marker at a bit, see [`Edge::bit_rise`]. To look up all bits on the web page, see [`View::name_bits`].
-    ///
-    /// # Panics
-    /// If there are no bits, one of them is greater than 63, or one is there twice.
-    #[must_use]
-    #[track_caller]
-    pub fn bits<S: AsRef<str>>(
-        mut self,
-        signal: &str,
-        bits: impl IntoIterator<Item = (u32, S)>,
-    ) -> Self {
-        self.bits.insert(signal.into(), valid_bits(bits));
         self
     }
 
@@ -1206,11 +1103,6 @@ impl Plot {
                 self.references
                     .iter()
                     .map(|(_, signal)| ("a reference", signal)),
-            )
-            .chain(
-                self.bits
-                    .keys()
-                    .map(|signal| ("a row for its bits", signal)),
             );
         for (what, signal) in options {
             if !shown.contains(&**signal) {
@@ -1295,9 +1187,6 @@ impl Representation for Plot {
             });
             if let Some(first) = first.filter(|first| *first != path) {
                 curve = curve.together_with(first);
-            }
-            if let Some(bits) = self.bits.get(path.as_str()) {
-                curve = curve.bits(bits.iter().map(|(bit, name)| (*bit, name)));
             }
             for (reference, _) in self
                 .references
@@ -1397,7 +1286,8 @@ pub(crate) fn check_names<'a>(
     names: impl IntoIterator<Item = &'a Box<str>>,
 ) -> Result<(), String> {
     for name in names {
-        if !(recording.signals().iter()).any(|d| selects(name, d.path.as_str())) {
+        let mut signals = recording.signals().iter();
+        if !signals.any(|d| selects(name, d.path.as_str())) && recording.lookup(name).is_none() {
             return Err(format!("there is no signal or group `{name}`"));
         }
     }
@@ -1522,38 +1412,6 @@ mod tests {
             stems("limit").unwrap_err(),
             "`limit` is a reference, so it can't have stems"
         );
-    }
-
-    #[test]
-    fn bits_need_an_int() {
-        let mut rec = Recorder::new(Timebase::ticks());
-        let (word, on) = (rec.int::<u8>("word"), rec.bool("on"));
-        rec.set(word, 1);
-        rec.set(on, true);
-        let recording = rec.finish();
-        let check = |plot: Plot| View::of(plot).check(&recording);
-        assert_eq!(
-            check(Plot::all().bits("word", [(7, "a"), (0, "b")])),
-            Ok(())
-        );
-        assert_eq!(
-            check(Plot::all().bits("word", [(8, "a")])).unwrap_err(),
-            "there is no bit 8, `word` has only 8 bits"
-        );
-        assert_eq!(
-            check(Plot::all().bits("on", [(0, "a")])).unwrap_err(),
-            "bits need an int signal, `on` is bool"
-        );
-        assert_eq!(
-            check(Plot::of(["on"]).bits("word", [(0, "a")])).unwrap_err(),
-            "`word` isn't in this plot, so it can't have a row for its bits"
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "wavesnap: bit 3 can't have two names")]
-    fn a_bit_with_two_names() {
-        let _ = Plot::all().bits("word", [(3, "a"), (3, "b")]);
     }
 
     #[test]
@@ -1760,17 +1618,6 @@ mod tests {
         assert_eq!(
             error(view().abbreviate("position", "open")),
             "`open` can't stand for `position`, as it is a name itself"
-        );
-        let named = |path, bit| view().name_bits(path, [(bit, "b")]).check(&w);
-        assert_eq!(named("position", 0), Ok(()));
-        assert_eq!(named("open.position", 0), Ok(()));
-        assert_eq!(
-            named("position", 63).unwrap_err(),
-            "there is no bit 63, `position` has only 8 bits"
-        );
-        assert_eq!(
-            named("ramp.up", 0).unwrap_err(),
-            "bits need an int signal, `ramp.up` is real"
         );
         // Fields can have a radix as well.
         assert_eq!(view().radix("position", Radix::Hex).check(&w), Ok(()));
