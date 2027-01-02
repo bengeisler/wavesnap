@@ -714,6 +714,7 @@ pub fn document_diff(
 }
 
 /// The picture of two recordings that agree. A table is Markdown then, as it needs no colors.
+#[doc(hidden)]
 pub(crate) fn document_agreeing(
     expected: &Recording,
     actual: &Recording,
