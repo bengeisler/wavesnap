@@ -738,3 +738,10 @@ pub fn interactive(expected: Option<&Recording>, actual: &Recording, view: &View
     let own = pictures::own(expected, actual, &diff, view);
     interactive::diff(expected, actual, &own, view)
 }
+
+/// What pictures show, for the tests of [`invariants`](crate::invariants).
+#[cfg(test)]
+pub(crate) mod seen {
+    pub(crate) use super::svg::tests::shows;
+    pub(crate) use super::table::tests::failing_columns;
+}

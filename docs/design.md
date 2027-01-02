@@ -410,6 +410,10 @@ loops and helper functions. It is a function and not a macro, because the file o
 wavesnap doesn't test itself with wavesnap, because a mistake in comparing would hide itself. It uses `insta`, and a second,
 simple implementation to compare with.
 
+- **What a test does:** a small random test runs twice, with one difference, such as one other value, one more signal or a longer wait
+  before the trigger. What may differ then is known without looking at how wavesnap works. This goes from the recorder to the
+  pictures, and covers every type that can be recorded: a new type doesn't compile in the tests until it has random values. If you
+  find a bug, think about what should always have been true, and add it to `wavesnap/src/invariants.rs`.
 - **Recordings:** random operations run against the builder and against a simple model that stores every value at every tick.
 - **Comparing:** the result has to be the same as if one compared tick by tick. There are no differences exactly if the file
   wouldn't change.

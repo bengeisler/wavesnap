@@ -2680,6 +2680,10 @@ impl<'a> Compare<'a> {
             (x.map(|c| &c.data), y.map(|c| &c.data))
         {
             let (od, nd) = (self.old.decl(*old_id), self.new.decl(*new_id));
+            let ticks = (*from).min(*to)..Tick((*from).max(*to).0 + 1);
+            if from != to && self.agree((*old_id, *new_id), &ticks) {
+                return y.map_or(Shown::Nothing, |cell| Shown::Same(cell.clone()));
+            }
             let a = self.old.value_at(*old_id, *from);
             let b = self.new.value_at(*new_id, *to);
             differs |= !same_value(a, od, b, nd, Deviation::default());
@@ -2776,8 +2780,12 @@ impl<'a> Compare<'a> {
         {
             return Shown::Nothing;
         }
-        let fails =
-            (old.as_ref().zip(new.as_ref())).is_some_and(|(old, new)| !self.is_same_way(old, new));
+        let both = old.as_ref().zip(new.as_ref());
+        let fails = both.is_some_and(|(old, new)| !self.is_same_way(old, new));
+        let is_only_row = both.is_some_and(|((a, old), (b, new))| {
+            let ticks = old.start.min(new.start)..old.end.max(new.end);
+            old != new && self.agree((*a, *b), &ticks)
+        });
         let of =
             |w: &Recording, (id, ticks): (SignalId, Range<Tick>)| Way::of(w, id, &ticks, scale);
         let (old, new) = (
@@ -2786,10 +2794,10 @@ impl<'a> Compare<'a> {
         );
         let is_one = |old: &Way, new: &Way| !fails && !old.looks_different(new);
         match (old, new) {
-            (Some(old), Some(new)) if is_one(&old, &new) => Shown::Way {
+            (Some(old), Some(new)) if is_only_row || is_one(&old, &new) => Shown::Way {
                 old: None,
                 new: Some(new),
-                fails,
+                fails: false,
             },
             (old, new) => Shown::Way { old, new, fails },
         }
@@ -2816,6 +2824,14 @@ impl<'a> Compare<'a> {
             let (from, to) = (Tick(old.start.0 + after), Tick(new.start.0 + after));
             self.same_values((*old_id, from), (*new_id, to))
         })
+    }
+
+    /// Whether a signal is the same at each of these ticks. Two rows that belong together can start at different ticks, if another
+    /// signal has changed earlier. Then their numbers differ as well, but the signal doesn't.
+    fn agree(&self, (old, new): (SignalId, SignalId), ticks: &Range<Tick>) -> bool {
+        let changes = changes_in(self.old, old, ticks).chain(changes_in(self.new, new, ticks));
+        let mut all = changes.chain([ticks.start]);
+        all.all(|tick| self.same_values((old, tick), (new, tick)))
     }
 
     /// Whether the value of a signal at a tick is the same as in the new recording at another one, within the tolerances.
@@ -2911,7 +2927,7 @@ fn html_value(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::Duration;
 
     use proptest::prelude::*;
@@ -3931,6 +3947,65 @@ mod tests {
             table.prop_map(|signals| View::of(Table::of(signals))),
             (cuts, blocks).prop_map(|(cuts, blocks)| View::of(Random { cuts, blocks })),
         ]
+    }
+
+    /// `state` changes one tick earlier, and its row with it. The number at the start of this row is another one then, but `level`
+    /// is the same at each tick.
+    #[test]
+    fn a_row_that_starts_earlier() {
+        let record = |ready: u64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let (state, level) = (rec.text("state"), rec.int::<u8>("level"));
+            rec.tolerance(level, 1);
+            for (t, value) in (0..).zip([0, 0, 50, 90, 90]) {
+                rec.tick(t);
+                rec.set(state, if t < ready { "fill" } else { "ready" });
+                rec.set(level, value);
+            }
+            rec.finish()
+        };
+        let (old, new) = (record(3), record(2));
+        let d = diff(&old, &new);
+        assert_eq!(d.signals.len(), 1);
+        let opts = TermOptions::default().width(80);
+        let view = View::of(Table::all());
+        let text = crate::render::terminal_diff(&old, &new, &d, &view, &opts);
+        insta::assert_snapshot!(text, @r"
+        @ [tick]  for [tick]  state             level
+               0       3 → 2  fill    0  ⣀⣀⣀⣀⣀⣀⣀⣀   0
+               2       2 → 3  ready  50  ⠒⠒⠚⠉⠉⠉⠉⠉  90
+               5           ■
+        ");
+    }
+
+    /// The signals whose cells say that the test fails, and whether a whole row is only in one of the recordings.
+    pub(crate) fn failing_columns(
+        old: &Recording,
+        new: &Recording,
+        diff: &Diff,
+    ) -> (HashSet<String>, bool) {
+        let grid = Grid::of_diff(old, new, diff, &View::of(Table::all()));
+        let fails = |cell: &Shown| {
+            matches!(
+                cell,
+                Shown::Differs { fails: true, .. } | Shown::Way { fails: true, .. }
+            )
+        };
+        // A way and the numbers at both of its ends have one heading.
+        let of_heading = |heading: &Heading| {
+            let name = heading.text.split(" [").next().unwrap();
+            let long = grid.short.iter().find(|(short, _)| short == name);
+            let name = long.map_or(name, |(_, long)| long).to_owned();
+            std::iter::repeat_n(name, heading.columns)
+        };
+        let names: Vec<String> = grid.headings.iter().flat_map(of_heading).collect();
+        let mut failing = HashSet::new();
+        for cells in grid.lines.iter().map(|line| &line.cells) {
+            let of_row = names.iter().zip(cells).filter(|(_, cell)| fails(cell));
+            failing.extend(of_row.map(|(name, _)| name.clone()));
+        }
+        let has_own_row = grid.lines.iter().any(|line| line.mark != Mark::Same);
+        (failing, has_own_row)
     }
 
     proptest! {

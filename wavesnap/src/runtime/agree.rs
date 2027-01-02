@@ -402,6 +402,12 @@ impl AgreeFiles {
     }
 }
 
+/// What [`assert_agree`] finds.
+#[cfg(test)]
+pub(crate) fn difference(expected: &Recording, actual: &Recording) -> Diff {
+    Pair::new("pair", ("a", expected), ("b", actual), &View::default()).diff
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;

@@ -2,6 +2,8 @@
 //! on [`assert_snapshot`].
 
 mod agree;
+#[cfg(test)]
+pub(crate) use agree::difference;
 
 use std::fmt::Write as _;
 use std::panic::Location;

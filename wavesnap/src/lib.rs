@@ -186,6 +186,8 @@ pub mod diff;
 #[cfg(any(doc, doctest))]
 pub mod examples;
 pub mod format;
+#[cfg(test)]
+mod invariants;
 pub mod record;
 mod recording;
 mod register;

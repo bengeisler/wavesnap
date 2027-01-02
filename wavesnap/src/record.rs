@@ -474,7 +474,11 @@ pub struct Sent(usize);
 
 /// Seals [`SignalType`]: the trait is public, but only this crate can implement it.
 mod sealed {
+    #[cfg(not(test))]
     pub trait Sealed {}
+    /// So that no type is forgotten when testing.
+    #[cfg(test)]
+    pub trait Sealed: crate::invariants::ByHand {}
 
     /// What a typed argument turns into before the recorder converts it to a `Value`
     /// (quantizing reals, interning enum labels).

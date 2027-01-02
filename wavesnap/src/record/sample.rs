@@ -795,7 +795,11 @@ impl Writer<'_, '_> {
 }
 
 mod sealed {
+    #[cfg(not(test))]
     pub trait Sealed {}
+    /// So that no type is forgotten when testing.
+    #[cfg(test)]
+    pub trait Sealed: crate::invariants::Sampled {}
 }
 
 /// The types that [`Sampler::field`] can record, and what they become:

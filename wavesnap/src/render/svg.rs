@@ -1876,7 +1876,7 @@ pub(super) fn escape(s: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::Duration;
 
     use proptest::prelude::*;
@@ -3036,7 +3036,7 @@ mod tests {
 
     /// Whether an image shows that the signal differs: its name and a place that is marked, wide enough, and where the
     /// curves are far enough apart to see it. Or a line of text. This only looks at the finished image.
-    fn shows(svg: &str, path: &str, short: &str, has_states: bool) -> bool {
+    pub(crate) fn shows(svg: &str, path: &str, short: &str, has_states: bool) -> bool {
         let texts: Vec<String> = texts(svg).into_iter().map(|(.., text)| text).collect();
         let is_named = |name: &str| {
             let name = escape(name);
