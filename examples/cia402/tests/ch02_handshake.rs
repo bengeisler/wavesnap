@@ -11,7 +11,7 @@ use wavesnap::{
     Radix, Recorder, Recording, SequenceDiagram, Table, Timebase, View, assert_snapshot, sample,
 };
 
-fn boot_with_messages(config: DriveConfig) -> Recording {
+fn boot_with_messages(config: DriveConfig, drop_enable: bool) -> Recording {
     let mut axis = Axis::new(config);
     let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
     let mut rx = RxPdo {
@@ -19,16 +19,27 @@ fn boot_with_messages(config: DriveConfig) -> Recording {
         ..RxPdo::default()
     };
     let (mut prev_control, mut prev_status) = (u16::MAX, u16::MAX);
+    let mut in_flight_rx = None;
+    let mut in_flight_tx = None;
 
     for t in 0..120 {
-        rx.controlword = match axis.drive.state {
+        rec.tick(t);
+        if let Some(sent) = in_flight_rx.take() {
+            rec.arrive(sent);
+        }
+        if let Some(sent) = in_flight_tx.take() {
+            rec.arrive(sent);
+        }
+
+        let desired = match axis.drive.state {
             State::NotReadyToSwitchOn => cw::DISABLE_VOLTAGE,
             State::ReadyToSwitchOn => cw::SWITCH_ON_CMD,
             State::SwitchedOn | State::OperationEnabled => cw::ENABLE_OP_CMD,
             _ => cw::SHUTDOWN,
         };
+        let lost = drop_enable && desired == cw::ENABLE_OP_CMD;
+        rx.controlword = if lost { cw::SWITCH_ON_CMD } else { desired };
         let tx = axis.cycle(rx);
-        rec.tick(t);
 
         rec.sample_with("", &axis.drive, |s, drive| {
             s.field("controlword", rx.controlword);
@@ -36,17 +47,21 @@ fn boot_with_messages(config: DriveConfig) -> Recording {
             sample!(s, drive => { state, brake_opens });
         });
 
-        if rx.controlword != prev_control {
-            prev_control = rx.controlword;
-            rec.message_with("plc", "drive", "rx_pdo", &rx.controlword, |s, word| {
+        if desired != prev_control {
+            prev_control = desired;
+            let sent = rec.send_with("plc", "drive", "rx_pdo", &desired, |s, word| {
                 s.field("cw", *word);
             });
+            if !lost {
+                in_flight_rx = Some(sent);
+            }
         }
         if tx.statusword != prev_status {
             prev_status = tx.statusword;
-            rec.message_with("drive", "plc", "tx_pdo", &tx.statusword, |s, word| {
+            let sent = rec.send_with("drive", "plc", "tx_pdo", &tx.statusword, |s, word| {
                 s.field("sw", *word);
             });
+            in_flight_tx = Some(sent);
         }
     }
     rec.finish()
@@ -100,17 +115,28 @@ fn handshake_view() -> View {
 
 #[test]
 fn boot_two_views() {
-    let recording = boot_with_messages(DriveConfig::default());
+    let recording = boot_with_messages(DriveConfig::default(), false);
     assert_snapshot("boot", &recording, &handshake_view());
 }
 
 #[test]
 fn missing_dc_voltage() {
-    let accepted = boot_with_messages(DriveConfig::default());
-    let no_voltage = boot_with_messages(DriveConfig {
-        dc_voltage: false,
-        ..DriveConfig::default()
-    });
+    let accepted = boot_with_messages(DriveConfig::default(), false);
+    let no_voltage = boot_with_messages(
+        DriveConfig {
+            dc_voltage: false,
+            ..DriveConfig::default()
+        },
+        false,
+    );
     let (_, telegrams) = handshake_view().pictures().nth(1).unwrap();
     change("ch02_no_voltage", &accepted, &no_voltage, &telegrams);
+}
+
+#[test]
+fn lost_enable_pdo() {
+    let accepted = boot_with_messages(DriveConfig::default(), false);
+    let lost = boot_with_messages(DriveConfig::default(), true);
+    let (_, telegrams) = handshake_view().pictures().nth(1).unwrap();
+    change("ch02_lost_pdo", &accepted, &lost, &telegrams);
 }

@@ -166,9 +166,14 @@ fn rotary_turn(rpm: f64, cam_bump: bool) -> Recording {
 fn rotary_modulo_axis() {
     let clean = rotary_turn(120.0, false);
     let view = View::of(Plot::all().interpolation("torque", Interpolation::Linear))
+        .also("polar", XyPlot::polar("angle", "torque"))
         .title("Rotary axis over modulo 360°: two full turns");
     assert_snapshot("rotary_modulo", &clean, &view);
 
     let bumped = rotary_turn(180.0, true);
-    change("ch09_rotary_bump", &clean, &bumped, &view);
+    let mut pics = view.pictures();
+    let (_, linear) = pics.next().unwrap();
+    let (_, polar) = pics.next().unwrap();
+    change("ch09_rotary_bump", &clean, &bumped, &linear);
+    change("ch09_rotary_bump_polar", &clean, &bumped, &polar);
 }

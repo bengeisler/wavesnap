@@ -2,7 +2,7 @@
 
 **CiA 402:** Two checks in drive commissioning do not belong on a time axis: checking whether torque (`0x6077`) stays inside the motor's datasheet curve at every speed (`0x606C`), and finding mechanical friction or cam loads at a given position (`0x6064`) even when Profile Velocity (`0x6081`) changes.
 
-**wavesnap:** `XyPlot` draws one signal over another with `reference`, `range_x`, `range_y`, `marker` and `ruler`, and `Plot::xy` places that path right above the time-domain curves. `Recorder::over` compares recordings over position or modulo angle instead of time, with `hold()` for discrete jumps.
+**wavesnap:** `XyPlot` draws one signal over another with `reference`, `range_x`, `range_y`, `marker` and `ruler`, `XyPlot::polar` draws a rotary signal around `0°–360°`, and `Plot::xy` places a path right above the time-domain curves. `Recorder::over` compares recordings over position or modulo angle instead of time, with `hold()` for discrete jumps.
 
 ## Motor torque–speed envelope (`XyPlot` and `Plot::xy`)
 
@@ -69,18 +69,42 @@ Now the slower speed cancels out completely, and only the mechanical bind from 8
 
 ![](../changes/ch09_bind_over_position.svg)
 
-## Rotary modulo axis (`modulo(360.0)`)
+## Rotary modulo axis (`modulo(360.0)`) and polar plot (`XyPlot::polar`)
 
-A rotary table wraps back to 0° after 360°. Without `.modulo(360.0)`, wavesnap treats the wrap-around as a reversal back through every angle. With `.modulo(360.0)`, two full turns at 120 rpm and 180 rpm compare cleanly angle by angle:
+A rotary table wraps back to 0° after 360°. Without `.modulo(360.0)`, wavesnap treats the wrap-around as a reversal back through every angle. With `.modulo(360.0)`, two full turns at 120 rpm and 180 rpm compare cleanly angle by angle. Attaching `.also("polar", XyPlot::polar("angle", "torque"))` adds a polar view of the exact same recording:
 
 ```rust
     let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
     rec.over("angle").every(10.0).modulo(360.0);
 ```
 
-When a cam lobe adds extra torque between 170° and 210°, both turns show the bump in the exact same angular window regardless of speed:
+```rust
+#[test]
+fn rotary_modulo_axis() {
+    let clean = rotary_turn(120.0, false);
+    let view = View::of(Plot::all().interpolation("torque", Interpolation::Linear))
+        .also("polar", XyPlot::polar("angle", "torque"))
+        .title("Rotary axis over modulo 360°: two full turns");
+    assert_snapshot("rotary_modulo", &clean, &view);
+
+    let bumped = rotary_turn(180.0, true);
+    let mut pics = view.pictures();
+    let (_, linear) = pics.next().unwrap();
+    let (_, polar) = pics.next().unwrap();
+    change("ch09_rotary_bump", &clean, &bumped, &linear);
+    change("ch09_rotary_bump_polar", &clean, &bumped, &polar);
+}
+```
+
+In the polar view, the clean sinusoidal torque profile (`20 ± 8 %`) forms a smooth loop around `0°–360°`:
+
+![](../tests/snapshots/ch09_envelope_and_position__rotary_modulo.polar.svg)
+
+When a cam lobe adds extra torque between 170° and 210°, both turns show the bump in the exact same angular window regardless of speed—both unwrapped over angle and directly on the polar circle:
 
 ![](../changes/ch09_rotary_bump.svg)
+
+![](../changes/ch09_rotary_bump_polar.svg)
 
 ---
 
