@@ -78,6 +78,30 @@ fn record_discrete_step(ts_ms: u32) -> Recording {
     rec.finish()
 }
 
+fn record_discrete_impulse(ts_ms: u32) -> Recording {
+    let ts = f64::from(ts_ms) / 1000.0;
+    let tau = 0.10;
+    let (kp, ki) = (3.2, 18.0);
+    let (mut y, mut integral) = (0.0_f64, 0.0_f64);
+    let mut rec = Recorder::new(Timebase::ticks());
+    rec.over("sample");
+
+    for k in 0..=10_u32 {
+        rec.tick(u64::from(k));
+        rec.sample_with("", &(k, y), |s, (sample, h)| {
+            s.field("sample", *sample);
+            s.field("h", *h).prec(3).tolerance(0.02);
+        });
+        let input = if k == 0 { 1.0 } else { 0.0 };
+        let err = input - y;
+        let u = kp * err + integral;
+        integral += ki * ts * err;
+        y += (ts / tau) * (u - y);
+        y = y.clamp(-4.0, 4.0);
+    }
+    rec.finish()
+}
+
 #[test]
 fn z_plane_stability_and_sample_time() {
     let fast = record_z_plane(0.02);
@@ -92,6 +116,14 @@ fn z_plane_stability_and_sample_time() {
 
     let slow = record_z_plane(0.06);
     change("ch06_z_plane_shift", &fast, &slow, &view);
+
+    let impulse_view = View::of(Plot::of(["h"]).interpolation("h", Interpolation::Stem)).title(
+        "Discrete impulse response h[k]: Ts = 20 ms decays, Ts = 60 ms alternates and grows",
+    );
+    let imp_fast = record_discrete_impulse(20);
+    let imp_slow = record_discrete_impulse(60);
+    assert_snapshot("discrete_impulse_fast", &imp_fast, &impulse_view);
+    change("ch06_impulse_unstable", &imp_fast, &imp_slow, &impulse_view);
 
     let step_view = View::of(
         Plot::of(["output"])
