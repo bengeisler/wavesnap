@@ -19,7 +19,7 @@ use crate::signal::{Deviation, Kind, SignalDecl, SignalId, SignalPath, Tolerance
 use crate::time::{Tick, Timebase};
 use crate::value::Value;
 use crate::view::{Interpolation, Plot, Radix, Scale, View};
-use crate::xy::XyPlot;
+use crate::xy::{Symbol, XyPlot};
 
 const LABELS: [&str; 4] = ["Idle", "Run", "x", "a b"];
 
@@ -460,7 +460,7 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
                 for (i, (signal, kind, other)) in others.into_iter().enumerate() {
                     let name = format!("other{i}");
                     view = match kind {
-                        0 => view.also(&name, XyPlot::of(path(signal), path(other))),
+                        0 => view.also(&name, xy_plot(path(signal), path(other))),
                         1 => view.also(&name, SequenceDiagram::all()),
                         2 => view.also(&name, Plot::of([path(signal)])),
                         _ => view.also(
@@ -627,4 +627,19 @@ pub(crate) fn replace_value(w: &Recording, id: SignalId, index: usize, value: Va
         &events(w),
         w.end(),
     )
+}
+
+/// With everything that can be in the same plot. Some of it fits only some signals.
+fn xy_plot(a: &str, b: &str) -> XyPlot {
+    let plot = match (a.len() + b.len()) % 4 {
+        0 => return XyPlot::of(a, b),
+        1 => XyPlot::points_of(a, b, Symbol::Dot).points(b, a, Symbol::Circle),
+        2 => XyPlot::of(a, b).path(b, a).points(a, a, Symbol::Cross),
+        _ => XyPlot::of(a, b).reference(a, a).points(b, b, Symbol::Dot),
+    };
+    if a < b {
+        plot.window([-20.0, 30.0], [-3.0, 50.0])
+    } else {
+        plot
+    }
 }

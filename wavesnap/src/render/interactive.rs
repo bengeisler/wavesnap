@@ -342,7 +342,8 @@ fn curves(picture: &Picture, view: &View, elsewhere: Option<String>) -> String {
     };
     // Without a changed signal, both may still end at different times.
     let along = picture.paths.iter().flat_map(Path::along);
-    let all = picture.tracks.iter().chain(along.map(|(track, _)| track));
+    let along = along.flat_map(|(both, _)| both);
+    let all = picture.tracks.iter().chain(along);
     let ends = all.map(sides).find(|ends| ends[0].is_some());
     let ends = ends.unwrap_or([None, Some(picture.full.end)]);
     let signals = picture.tracks.iter().flat_map(Track::signals);
@@ -415,19 +416,22 @@ fn curves(picture: &Picture, view: &View, elsewhere: Option<String>) -> String {
 fn path(path: &Path, picture: &Picture) -> String {
     let marks = path.marks(&picture.markers);
     let has_rows = !picture.tracks.is_empty() || !picture.log.is_empty();
-    let axis = |(signal, ends): (&Track, [f64; 2])| {
+    let series = |([x, y], is_path): ([&Track; 2], bool)| {
         Object::new()
-            .with("track", track(signal))
-            .with("ends", numbers(ends.map(Some)))
+            .with("x", track(x))
+            .with("y", track(y))
+            .with("isPath", is_path.to_string())
             .end()
     };
+    let ends = path.ends().map(|ends| numbers(ends.map(Some)));
     Object::new()
         .with(
             "image",
             string(&path.image(&marks, has_rows, &picture.sides)),
         )
         .with("place", numbers(path.place().map(Some)))
-        .with("axes", list(path.along().map(axis)))
+        .with("ends", list(ends))
+        .with("series", list(path.along().into_iter().map(series)))
         .with("isRound", path.is_round.to_string())
         .end()
 }

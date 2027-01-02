@@ -1,0 +1,771 @@
+---
+version: 1
+source: "a doctest"
+time-unit: tick
+over: w
+---
+signal L.im real prec=3
+signal L.re real prec=3
+signal critical.im real prec=3
+signal critical.re real prec=3
+signal unit.im real prec=3
+signal unit.re real prec=3
+signal w real prec=2 unit=rad/s
+
+@0
+  L.im=-30.317
+  L.re=0.533
+  critical.im=0.000
+  critical.re=-1.000
+  unit.im=0.000
+  unit.re=1.000
+  w=1.00
+@1
+  L.im=-28.980
+  L.re=0.527
+  unit.im=0.050
+  unit.re=0.999
+  w=1.05
+@2
+  L.im=-27.705
+  L.re=0.520
+  unit.im=0.100
+  unit.re=0.995
+  w=1.10
+@3
+  L.im=-26.488
+  L.re=0.513
+  unit.im=0.150
+  unit.re=0.989
+  w=1.15
+@4
+  L.im=-25.327
+  L.re=0.505
+  unit.im=0.200
+  unit.re=0.980
+  w=1.20
+@5
+  L.im=-24.219
+  L.re=0.496
+  unit.im=0.249
+  unit.re=0.969
+  w=1.26
+@6
+  L.im=-23.162
+  L.re=0.487
+  unit.im=0.297
+  unit.re=0.955
+  w=1.32
+@7
+  L.im=-22.154
+  L.re=0.477
+  unit.im=0.345
+  unit.re=0.939
+  w=1.38
+@8
+  L.im=-21.193
+  L.re=0.466
+  unit.im=0.391
+  unit.re=0.920
+  w=1.45
+@9
+  L.im=-20.276
+  L.re=0.454
+  unit.im=0.437
+  unit.re=0.899
+  w=1.51
+@10
+  L.im=-19.401
+  L.re=0.441
+  unit.im=0.482
+  unit.re=0.876
+  w=1.58
+@11
+  L.im=-18.567
+  L.re=0.427
+  unit.im=0.525
+  unit.re=0.851
+  w=1.66
+@12
+  L.im=-17.771
+  L.re=0.413
+  unit.im=0.567
+  unit.re=0.824
+  w=1.74
+@13
+  L.im=-17.012
+  L.re=0.397
+  unit.im=0.608
+  unit.re=0.794
+  w=1.82
+@14
+  L.im=-16.289
+  L.re=0.380
+  unit.im=0.647
+  unit.re=0.762
+  w=1.91
+@15
+  L.im=-15.598
+  L.re=0.361
+  unit.im=0.685
+  unit.re=0.729
+  w=2.00
+@16
+  L.im=-14.940
+  L.re=0.342
+  unit.im=0.720
+  unit.re=0.694
+  w=2.09
+@17
+  L.im=-14.312
+  L.re=0.321
+  unit.im=0.754
+  unit.re=0.657
+  w=2.19
+@18
+  L.im=-13.713
+  L.re=0.298
+  unit.im=0.786
+  unit.re=0.618
+  w=2.29
+@19
+  L.im=-13.141
+  L.re=0.275
+  unit.im=0.816
+  unit.re=0.578
+  w=2.40
+@20
+  L.im=-12.596
+  L.re=0.250
+  unit.im=0.844
+  unit.re=0.536
+  w=2.51
+@21
+  L.im=-12.075
+  L.re=0.223
+  unit.im=0.870
+  unit.re=0.493
+  w=2.63
+@22
+  L.im=-11.578
+  L.re=0.196
+  unit.im=0.894
+  unit.re=0.448
+  w=2.75
+@23
+  L.im=-11.103
+  L.re=0.166
+  unit.im=0.915
+  unit.re=0.403
+  w=2.88
+@24
+  L.im=-10.649
+  L.re=0.136
+  unit.im=0.934
+  unit.re=0.356
+  w=3.02
+@25
+  L.im=-10.215
+  L.re=0.104
+  unit.im=0.951
+  unit.re=0.309
+  w=3.16
+@26
+  L.im=-9.800
+  L.re=0.071
+  unit.im=0.965
+  unit.re=0.261
+  w=3.31
+@27
+  L.im=-9.403
+  L.re=0.036
+  unit.im=0.977
+  unit.re=0.212
+  w=3.47
+@28
+  L.im=-9.023
+  L.re=0.001
+  unit.im=0.987
+  unit.re=0.163
+  w=3.63
+@29
+  L.im=-8.659
+  L.re=-0.036
+  unit.im=0.994
+  unit.re=0.113
+  w=3.80
+@30
+  L.im=-8.311
+  L.re=-0.073
+  unit.im=0.998
+  unit.re=0.063
+  w=3.98
+@31
+  L.im=-7.976
+  L.re=-0.111
+  unit.im=1.000
+  unit.re=0.013
+  w=4.17
+@32
+  L.im=-7.654
+  L.re=-0.150
+  unit.im=0.999
+  unit.re=-0.038
+  w=4.37
+@33
+  L.im=-7.346
+  L.re=-0.189
+  unit.im=0.996
+  unit.re=-0.088
+  w=4.57
+@34
+  L.im=-7.049
+  L.re=-0.229
+  unit.im=0.990
+  unit.re=-0.138
+  w=4.79
+@35
+  L.im=-6.763
+  L.re=-0.269
+  unit.im=0.982
+  unit.re=-0.187
+  w=5.01
+@36
+  L.im=-6.489
+  L.re=-0.308
+  unit.im=0.972
+  unit.re=-0.236
+  w=5.25
+@37
+  L.im=-6.224
+  L.re=-0.347
+  unit.im=0.959
+  unit.re=-0.285
+  w=5.50
+@38
+  L.im=-5.969
+  L.re=-0.386
+  unit.im=0.943
+  unit.re=-0.333
+  w=5.75
+@39
+  L.im=-5.722
+  L.re=-0.425
+  unit.im=0.925
+  unit.re=-0.380
+  w=6.03
+@40
+  L.im=-5.485
+  L.re=-0.462
+  unit.im=0.905
+  unit.re=-0.426
+  w=6.31
+@41
+  L.im=-5.256
+  L.re=-0.499
+  unit.im=0.882
+  unit.re=-0.471
+  w=6.61
+@42
+  L.im=-5.034
+  L.re=-0.535
+  unit.im=0.858
+  unit.re=-0.514
+  w=6.92
+@43
+  L.im=-4.820
+  L.re=-0.569
+  unit.im=0.831
+  unit.re=-0.557
+  w=7.24
+@44
+  L.im=-4.614
+  L.re=-0.603
+  unit.im=0.802
+  unit.re=-0.598
+  w=7.59
+@45
+  L.im=-4.414
+  L.re=-0.635
+  unit.im=0.771
+  unit.re=-0.637
+  w=7.94
+@46
+  L.im=-4.221
+  L.re=-0.665
+  unit.im=0.738
+  unit.re=-0.675
+  w=8.32
+@47
+  L.im=-4.034
+  L.re=-0.694
+  unit.im=0.703
+  unit.re=-0.712
+  w=8.71
+@48
+  L.im=-3.854
+  L.re=-0.722
+  unit.im=0.666
+  unit.re=-0.746
+  w=9.12
+@49
+  L.im=-3.679
+  L.re=-0.748
+  unit.im=0.628
+  unit.re=-0.778
+  w=9.55
+@50
+  L.im=-3.511
+  L.re=-0.772
+  unit.im=0.588
+  unit.re=-0.809
+  w=10.00
+@51
+  L.im=-3.348
+  L.re=-0.795
+  unit.im=0.546
+  unit.re=-0.838
+  w=10.47
+@52
+  L.im=-3.190
+  L.re=-0.816
+  unit.im=0.504
+  unit.re=-0.864
+  w=10.96
+@53
+  L.im=-3.037
+  L.re=-0.836
+  unit.im=0.460
+  unit.re=-0.888
+  w=11.48
+@54
+  L.im=-2.890
+  L.re=-0.854
+  unit.im=0.414
+  unit.re=-0.910
+  w=12.02
+@55
+  L.im=-2.748
+  L.re=-0.870
+  unit.im=0.368
+  unit.re=-0.930
+  w=12.59
+@56
+  L.im=-2.610
+  L.re=-0.885
+  unit.im=0.321
+  unit.re=-0.947
+  w=13.18
+@57
+  L.im=-2.477
+  L.re=-0.898
+  unit.im=0.273
+  unit.re=-0.962
+  w=13.80
+@58
+  L.im=-2.348
+  L.re=-0.909
+  unit.im=0.224
+  unit.re=-0.975
+  w=14.45
+@59
+  L.im=-2.223
+  L.re=-0.920
+  unit.im=0.175
+  unit.re=-0.985
+  w=15.14
+@60
+  L.im=-2.103
+  L.re=-0.928
+  unit.im=0.125
+  unit.re=-0.992
+  w=15.85
+@61
+  L.im=-1.986
+  L.re=-0.936
+  unit.im=0.075
+  unit.re=-0.997
+  w=16.60
+@62
+  L.im=-1.873
+  L.re=-0.941
+  unit.im=0.025
+  unit.re=-1.000
+  w=17.38
+@63
+  L.im=-1.764
+  L.re=-0.946
+  unit.im=-0.025
+  w=18.20
+@64
+  L.im=-1.658
+  L.re=-0.949
+  unit.im=-0.075
+  unit.re=-0.997
+  w=19.05
+@65
+  L.im=-1.556
+  L.re=-0.950
+  unit.im=-0.125
+  unit.re=-0.992
+  w=19.95
+@66
+  L.im=-1.457
+  L.re=-0.951
+  unit.im=-0.175
+  unit.re=-0.985
+  w=20.89
+@67
+  L.im=-1.361
+  L.re=-0.949
+  unit.im=-0.224
+  unit.re=-0.975
+  w=21.88
+@68
+  L.im=-1.268
+  L.re=-0.947
+  unit.im=-0.273
+  unit.re=-0.962
+  w=22.91
+@69
+  L.im=-1.178
+  L.re=-0.943
+  unit.im=-0.321
+  unit.re=-0.947
+  w=23.99
+@70
+  L.im=-1.091
+  L.re=-0.937
+  unit.im=-0.368
+  unit.re=-0.930
+  w=25.12
+@71
+  L.im=-1.006
+  L.re=-0.930
+  unit.im=-0.414
+  unit.re=-0.910
+  w=26.30
+@72
+  L.im=-0.924
+  L.re=-0.922
+  unit.im=-0.460
+  unit.re=-0.888
+  w=27.54
+@73
+  L.im=-0.844
+  L.re=-0.912
+  unit.im=-0.504
+  unit.re=-0.864
+  w=28.84
+@74
+  L.im=-0.767
+  L.re=-0.900
+  unit.im=-0.546
+  unit.re=-0.838
+  w=30.20
+@75
+  L.im=-0.693
+  L.re=-0.887
+  unit.im=-0.588
+  unit.re=-0.809
+  w=31.62
+@76
+  L.im=-0.621
+  L.re=-0.872
+  unit.im=-0.628
+  unit.re=-0.778
+  w=33.11
+@77
+  L.im=-0.551
+  L.re=-0.856
+  unit.im=-0.666
+  unit.re=-0.746
+  w=34.67
+@78
+  L.im=-0.484
+  L.re=-0.838
+  unit.im=-0.703
+  unit.re=-0.712
+  w=36.31
+@79
+  L.im=-0.419
+  L.re=-0.818
+  unit.im=-0.738
+  unit.re=-0.675
+  w=38.02
+@80
+  L.im=-0.356
+  L.re=-0.797
+  unit.im=-0.771
+  unit.re=-0.637
+  w=39.81
+@81
+  L.im=-0.296
+  L.re=-0.773
+  unit.im=-0.802
+  unit.re=-0.598
+  w=41.69
+@82
+  L.im=-0.239
+  L.re=-0.748
+  unit.im=-0.831
+  unit.re=-0.557
+  w=43.65
+@83
+  L.im=-0.184
+  L.re=-0.722
+  unit.im=-0.858
+  unit.re=-0.514
+  w=45.71
+@84
+  L.im=-0.132
+  L.re=-0.693
+  unit.im=-0.882
+  unit.re=-0.471
+  w=47.86
+@85
+  L.im=-0.082
+  L.re=-0.663
+  unit.im=-0.905
+  unit.re=-0.426
+  w=50.12
+@86
+  L.im=-0.036
+  L.re=-0.631
+  unit.im=-0.925
+  unit.re=-0.380
+  w=52.48
+@87
+  L.im=0.008
+  L.re=-0.597
+  unit.im=-0.943
+  unit.re=-0.333
+  w=54.95
+@88
+  L.im=0.048
+  L.re=-0.562
+  unit.im=-0.959
+  unit.re=-0.285
+  w=57.54
+@89
+  L.im=0.085
+  L.re=-0.526
+  unit.im=-0.972
+  unit.re=-0.236
+  w=60.26
+@90
+  L.im=0.118
+  L.re=-0.488
+  unit.im=-0.982
+  unit.re=-0.187
+  w=63.10
+@91
+  L.im=0.149
+  L.re=-0.449
+  unit.im=-0.990
+  unit.re=-0.138
+  w=66.07
+@92
+  L.im=0.175
+  L.re=-0.410
+  unit.im=-0.996
+  unit.re=-0.088
+  w=69.18
+@93
+  L.im=0.198
+  L.re=-0.369
+  unit.im=-0.999
+  unit.re=-0.038
+  w=72.44
+@94
+  L.im=0.216
+  L.re=-0.329
+  unit.im=-1.000
+  unit.re=0.013
+  w=75.86
+@95
+  L.im=0.231
+  L.re=-0.288
+  unit.im=-0.998
+  unit.re=0.063
+  w=79.43
+@96
+  L.im=0.242
+  L.re=-0.248
+  unit.im=-0.994
+  unit.re=0.113
+  w=83.18
+@97
+  L.im=0.249
+  L.re=-0.208
+  unit.im=-0.987
+  unit.re=0.163
+  w=87.10
+@98
+  L.im=0.252
+  L.re=-0.169
+  unit.im=-0.977
+  unit.re=0.212
+  w=91.20
+@99
+  L.re=-0.131
+  unit.im=-0.965
+  unit.re=0.261
+  w=95.50
+@100
+  L.im=0.247
+  L.re=-0.095
+  unit.im=-0.951
+  unit.re=0.309
+  w=100.00
+@101
+  L.im=0.240
+  L.re=-0.061
+  unit.im=-0.934
+  unit.re=0.356
+  w=104.71
+@102
+  L.im=0.229
+  L.re=-0.029
+  unit.im=-0.915
+  unit.re=0.403
+  w=109.65
+@103
+  L.im=0.214
+  L.re=0.000
+  unit.im=-0.894
+  unit.re=0.448
+  w=114.82
+@104
+  L.im=0.198
+  L.re=0.026
+  unit.im=-0.870
+  unit.re=0.493
+  w=120.23
+@105
+  L.im=0.179
+  L.re=0.049
+  unit.im=-0.844
+  unit.re=0.536
+  w=125.89
+@106
+  L.im=0.158
+  L.re=0.068
+  unit.im=-0.816
+  unit.re=0.578
+  w=131.83
+@107
+  L.im=0.135
+  L.re=0.084
+  unit.im=-0.786
+  unit.re=0.618
+  w=138.04
+@108
+  L.im=0.112
+  L.re=0.096
+  unit.im=-0.754
+  unit.re=0.657
+  w=144.54
+@109
+  L.im=0.088
+  L.re=0.104
+  unit.im=-0.720
+  unit.re=0.694
+  w=151.36
+@110
+  L.im=0.065
+  L.re=0.108
+  unit.im=-0.685
+  unit.re=0.729
+  w=158.49
+@111
+  L.im=0.042
+  L.re=0.109
+  unit.im=-0.647
+  unit.re=0.762
+  w=165.96
+@112
+  L.im=0.021
+  L.re=0.106
+  unit.im=-0.608
+  unit.re=0.794
+  w=173.78
+@113
+  L.im=0.001
+  L.re=0.099
+  unit.im=-0.567
+  unit.re=0.824
+  w=181.97
+@114
+  L.im=-0.016
+  L.re=0.090
+  unit.im=-0.525
+  unit.re=0.851
+  w=190.55
+@115
+  L.im=-0.031
+  L.re=0.078
+  unit.im=-0.482
+  unit.re=0.876
+  w=199.53
+@116
+  L.im=-0.043
+  L.re=0.065
+  unit.im=-0.437
+  unit.re=0.899
+  w=208.93
+@117
+  L.im=-0.051
+  L.re=0.050
+  unit.im=-0.391
+  unit.re=0.920
+  w=218.78
+@118
+  L.im=-0.056
+  L.re=0.034
+  unit.im=-0.345
+  unit.re=0.939
+  w=229.09
+@119
+  L.im=-0.057
+  L.re=0.019
+  unit.im=-0.297
+  unit.re=0.955
+  w=239.88
+@120
+  L.im=-0.055
+  L.re=0.004
+  unit.im=-0.249
+  unit.re=0.969
+  w=251.19
+@121
+  L.im=-0.050
+  L.re=-0.009
+  unit.im=-0.200
+  unit.re=0.980
+  w=263.03
+@122
+  L.im=-0.042
+  L.re=-0.020
+  unit.im=-0.150
+  unit.re=0.989
+  w=275.42
+@123
+  L.im=-0.032
+  L.re=-0.028
+  unit.im=-0.100
+  unit.re=0.995
+  w=288.40
+@124
+  L.im=-0.021
+  L.re=-0.033
+  unit.im=-0.050
+  unit.re=0.999
+  w=302.00
+@125
+  L.im=-0.009
+  L.re=-0.034
+  unit.im=0.000
+  unit.re=1.000
+  w=316.23
+end @126

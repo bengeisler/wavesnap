@@ -21,10 +21,11 @@ use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::diff::diff;
 use crate::format::Snapshot;
 use crate::recording::Recording;
-use crate::representation::{Block, CurveBlock, Laid, Output, XyBlock};
+use crate::representation::{Block, CurveBlock, Form, Laid, Line, Output, XyBlock};
 use crate::signal::{Kind, SignalDecl, SignalPath};
 use crate::time::Tick;
 use crate::view::{Interpolation, Look, Radix, Scale, View};
+use crate::xy::Symbol;
 
 /// The first line. Another version of the format gets another number.
 const START: &str = "wavesnap review 1";
@@ -348,9 +349,13 @@ impl Lines {
                 let ends = |range: Option<[f64; 2]>| {
                     range.map_or(String::new(), |[low, high]| format!("{low} {high}"))
                 };
-                let [x, y] = path.ranges.map(ends);
-                let signals = path.signals();
-                let fields: Vec<&str> = ["xy", &x, &y].into_iter().chain(signals).collect();
+                let ranges = path.ranges.map(ends);
+                let window = path.window.map(|ends| ends.map(Some));
+                let window = window.unwrap_or_default().map(ends);
+                let ends = ranges.iter().chain(&window).map(String::as_str);
+                let lines = path.lines.iter();
+                let lines = lines.flat_map(|line| [form_name(line.form), &*line.x, &*line.y]);
+                let fields: Vec<&str> = ["xy"].into_iter().chain(ends).chain(lines).collect();
                 self.line(&fields);
             }
             Block::Annotation(Annotation { label, kind }) => {
@@ -543,12 +548,18 @@ fn block(fields: &[&str]) -> Option<Block> {
             has_difference: difference == "difference",
             references: references.iter().map(|&g| g.into()).collect(),
         }),
-        ["xy", range_x, range_y, x, y, ref references @ ..] => Block::Xy(XyBlock {
-            ranges: [range_of(range_x).ok()?, range_of(range_y).ok()?],
-            x: x.into(),
-            y: y.into(),
-            references: references.iter().map(|&r| r.into()).collect(),
-        }),
+        ["xy", range_x, range_y, window_x, window_y, ref lines @ ..] if !lines.is_empty() => {
+            let [window_x, window_y] = [window_x, window_y].map(|ends| range_of(ends).ok());
+            let (lines, []) = lines.as_chunks::<3>() else {
+                return None;
+            };
+            let line = |&[form, x, y]: &[&str; 3]| Some(Line::new(x, y, form_of(form)?));
+            Block::Xy(XyBlock {
+                ranges: [range_of(range_x).ok()?, range_of(range_y).ok()?],
+                window: window_x?.zip(window_y?).map(|(x, y)| [x, y]),
+                lines: lines.iter().map(line).collect::<Option<_>>()?,
+            })
+        }
         ["marker", label, on, path, value] => Block::Annotation(Annotation {
             label: label.into(),
             kind: AnnotationKind::Marker(Edge::from_fields([on, path, value])?),
@@ -560,6 +571,27 @@ fn block(fields: &[&str]) -> Option<Block> {
                 Edge::from_fields([on2, path2, value2])?,
             ),
         }),
+        _ => return None,
+    })
+}
+
+fn form_name(form: Form) -> &'static str {
+    match form {
+        Form::Path => "path",
+        Form::Reference => "reference",
+        Form::Points(Symbol::Cross) => "cross",
+        Form::Points(Symbol::Circle) => "circle",
+        Form::Points(Symbol::Dot) => "dot",
+    }
+}
+
+fn form_of(name: &str) -> Option<Form> {
+    Some(match name {
+        "path" => Form::Path,
+        "reference" => Form::Reference,
+        "cross" => Form::Points(Symbol::Cross),
+        "circle" => Form::Points(Symbol::Circle),
+        "dot" => Form::Points(Symbol::Dot),
         _ => return None,
     })
 }

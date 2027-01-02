@@ -14,6 +14,7 @@ use crate::signal::{Kind, SignalId};
 use crate::time::Tick;
 use crate::value::Value;
 use crate::view::{Interpolation, Look, Radix, Scale, check_range, one_line, valid_range};
+use crate::xy::Symbol;
 
 /// How a recording is shown. [`Plot`](crate::Plot), [`XyPlot`](crate::XyPlot), [`Table`](crate::Table) and
 /// [`SequenceDiagram`](crate::SequenceDiagram) are representations, and you can write your own if none of them fits.
@@ -102,7 +103,8 @@ pub enum Output {
     /// An image. It shows one of these:
     ///
     /// - Curves, with [`curve`](Row::curve), [`marker`](Row::marker) and [`ruler`](Row::ruler). They always show the whole
-    ///   recording, so you don't need more than one row. Above them, [`xy`](Row::xy) draws one signal over another.
+    ///   recording, so you don't need more than one row. Above them, [`xy`](Row::xy) draws one signal over another, and
+    ///   [`xy_points`](Row::xy_points) single points.
     /// - Messages, with [`arrow`](Row::arrow) and [`span`](Row::span). The cells of a table can be next to them, such as the
     ///   step in which a message is sent, and so can markers and rulers. With very many messages, you see all this in the
     ///   sequence diagrams below the overview.
@@ -520,14 +522,23 @@ impl Row {
         self.blocks.push(Block::Participants(names));
     }
 
-    /// One signal over another, as in [`XyPlot`](crate::XyPlot). Both have to be numbers. It stands above all curves, and also has
+    /// One signal over another, as in [`XyPlot`](crate::XyPlot). Both have to be numbers. With the options of [`Xy`], more paths and
+    /// points are in the same plot; calling `xy` again makes another plot. It stands above all curves, and also has
     /// all [markers](Self::marker) and [rulers](Self::ruler).
     pub fn xy(&mut self, x: &str, y: &str) -> Xy<'_> {
+        self.plane(Line::new(x, y, Form::Path))
+    }
+
+    /// The same with a symbol in each place instead of a line, as in [`XyPlot::points_of`](crate::XyPlot::points_of).
+    pub fn xy_points(&mut self, x: &str, y: &str, symbol: Symbol) -> Xy<'_> {
+        self.plane(Line::new(x, y, Form::Points(symbol)))
+    }
+
+    fn plane(&mut self, first: Line) -> Xy<'_> {
         self.blocks.push(Block::Xy(XyBlock {
-            x: x.into(),
-            y: y.into(),
-            references: Vec::new(),
+            lines: vec![first],
             ranges: [None; 2],
+            window: None,
         }));
         match self.blocks.last_mut() {
             Some(Block::Xy(block)) => Xy { block },
@@ -582,9 +593,33 @@ pub struct Xy<'a> {
     reason = "the options are set in the row"
 )]
 impl Xy<'_> {
-    /// Draws another signal over the same `x`, as in [`XyPlot::reference`](crate::XyPlot::reference).
-    pub fn reference(self, signal: &str) -> Self {
-        self.block.references.push(signal.into());
+    /// Another path in the same plot, as in [`XyPlot::path`](crate::XyPlot::path).
+    pub fn path(self, x: &str, y: &str) -> Self {
+        self.line(x, y, Form::Path)
+    }
+
+    /// Single points in the same plot, as in [`XyPlot::points`](crate::XyPlot::points).
+    pub fn points(self, x: &str, y: &str, symbol: Symbol) -> Self {
+        self.line(x, y, Form::Points(symbol))
+    }
+
+    /// A thin line to compare the others with, as in [`XyPlot::reference`](crate::XyPlot::reference).
+    pub fn reference(self, x: &str, y: &str) -> Self {
+        self.line(x, y, Form::Reference)
+    }
+
+    fn line(self, x: &str, y: &str, form: Form) -> Self {
+        self.block.lines.push(Line::new(x, y, form));
+        self
+    }
+
+    /// Shows only this part, as in [`XyPlot::window`](crate::XyPlot::window).
+    ///
+    /// # Panics
+    /// If the first number of an axis isn't smaller than the second one.
+    #[track_caller]
+    pub fn window(self, x: [f64; 2], y: [f64; 2]) -> Self {
+        self.block.window = Some([x, y].map(|[low, high]| valid_range(low, high)));
         self
     }
 
@@ -740,21 +775,46 @@ pub(crate) struct CurveBlock {
     pub(crate) references: Vec<Box<str>>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct XyBlock {
+/// What one signal over another looks like in an [`XyPlot`](crate::XyPlot).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Form {
+    Path,
+    Points(Symbol),
+    Reference,
+}
+
+/// One signal over another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Line {
     pub(crate) x: Box<str>,
     pub(crate) y: Box<str>,
-    /// Other signals over the same `x`.
-    pub(crate) references: Vec<Box<str>>,
+    pub(crate) form: Form,
+}
+
+impl Line {
+    pub(crate) fn new(x: &str, y: &str, form: Form) -> Self {
+        Self {
+            x: x.into(),
+            y: y.into(),
+            form,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct XyBlock {
+    /// At least one. The first one isn't a reference, and its signals decide how the axes look.
+    pub(crate) lines: Vec<Line>,
     /// Of both axes.
     pub(crate) ranges: [Option<[f64; 2]>; 2],
+    /// The same, but what is beyond isn't drawn.
+    pub(crate) window: Option<[[f64; 2]; 2]>,
 }
 
 impl XyBlock {
-    /// All of its signals.
+    /// All of its signals. One can be in it several times.
     pub(crate) fn signals(&self) -> impl Iterator<Item = &str> {
-        let references = self.references.iter().map(|signal| &**signal);
-        [&*self.x, &*self.y].into_iter().chain(references)
+        self.lines.iter().flat_map(|line| [&*line.x, &*line.y])
     }
 }
 
@@ -865,11 +925,7 @@ pub(crate) fn check(
                 for signal in path.signals() {
                     number(recording, "xy", signal)?;
                 }
-                for (signal, range) in [&path.x, &path.y].into_iter().zip(path.ranges) {
-                    if let Some(range) = range {
-                        check_range(recording, signal, range)?;
-                    }
-                }
+                check_plane(recording, path)?;
             }
             Block::Annotation(annotation) => {
                 let edges = match &annotation.kind {
@@ -880,6 +936,22 @@ pub(crate) fn check(
                     resolve(recording, edge).map_err(|e| format!("`{}`: {e}", annotation.label))?;
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// Checks the ends of both axes.
+fn check_plane(recording: &Recording, path: &XyBlock) -> Result<(), String> {
+    let has_range = path.ranges.iter().any(Option::is_some);
+    if has_range && path.window.is_some() {
+        return Err("an XY plot with a window can't have a range as well".to_owned());
+    }
+    let ends = path.window.map_or(path.ranges, |ends| ends.map(Some));
+    let first = &path.lines[0];
+    for (signal, range) in [&first.x, &first.y].into_iter().zip(ends) {
+        if let Some(range) = range {
+            check_range(recording, signal, range)?;
         }
     }
     Ok(())

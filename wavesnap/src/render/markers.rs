@@ -9,7 +9,7 @@ use crate::recording::Recording;
 use crate::time::Tick;
 
 /// Which recording a [`Run`] is from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Tone {
     /// From the only one, or it is the same in both.
     Same,

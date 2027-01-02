@@ -79,6 +79,8 @@ struct Glyphs {
     /// On a curve, where a ruler starts or ends, and from there to the ruler.
     dot: char,
     line: char,
+    /// Single points: a cross, a circle and a dot.
+    symbols: [char; 3],
     /// The border of a box with a state, and what it is filled with.
     state: [char; 2],
 }
@@ -99,6 +101,7 @@ const UNICODE: Glyphs = Glyphs {
     bar: '▄',
     dot: '●',
     line: '┊',
+    symbols: ['×', '○', '•'],
     state: ['│', '░'],
 };
 
@@ -118,6 +121,7 @@ const ASCII: Glyphs = Glyphs {
     bar: '#',
     dot: 'o',
     line: ':',
+    symbols: ['x', 'o', '.'],
     state: ['|', '.'],
 };
 

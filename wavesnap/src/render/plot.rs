@@ -663,17 +663,33 @@ impl<'a> Track<'a> {
         self.axes_for(for_image, MAX_STATE_NAME)
     }
 
-    /// The axis of a [path](super::path) for the track and its references, from one round value to another. `None` if it isn't a
-    /// number.
-    /// `range`: where it should start and end, if not as in the plot of the signal.
-    pub(super) fn axis_of_path(&self, range: Option<[f64; 2]>) -> Option<YAxis> {
-        let references = self.references.iter().flat_map(Track::all_sides);
-        let mut all: Vec<Side> = references.chain(self.all_sides()).collect();
-        for side in &mut all {
-            side.look.range = range.or(side.look.range);
+    /// The axis of a [path](super::path) for these signals, from one round value to another. The first one decides how the numbers
+    /// are written. `None` if that isn't a number.
+    ///
+    /// `range`: where it should start and end, if not as in the plot of the signal. `window`: where it does, whatever the values
+    /// are.
+    pub(super) fn axis_of_paths(
+        all: &[&Self],
+        range: Option<[f64; 2]>,
+        window: Option<[f64; 2]>,
+    ) -> Option<YAxis> {
+        // The last one decides.
+        let mut sides: Vec<Side> = all.iter().rev().flat_map(|t| t.all_sides()).collect();
+        for side in &mut sides {
+            side.look.range = window.or(range).or(side.look.range);
         }
-        (all.last()?.category() == Category::Number)
-            .then(|| YAxis::with_limits(&all, &[], true, MAX_TEXT_LABEL))
+        let last = *sides.last()?;
+        if last.category() != Category::Number {
+            return None;
+        }
+        let Some(window) = window else {
+            return Some(YAxis::with_limits(&sides, &[], true, MAX_TEXT_LABEL));
+        };
+        let ends = window.map(|end| value_near(last, end).map(|(_, value)| (last, value)));
+        let ends: Vec<(Side, Value)> = ends.into_iter().flatten().collect();
+        let mut axis = YAxis::numeric(&[], &ends, last, true);
+        axis.drop_odd_ends();
+        Some(axis)
     }
 
     fn axes_for(&self, for_image: bool, longest: usize) -> Vec<YAxis> {
@@ -1154,8 +1170,7 @@ impl<'a> Picture<'a> {
 
     /// The signals whose differences one sees on a path, if so many pixels of its image are visible.
     pub(super) fn told(&self, least: f64) -> impl Iterator<Item = &str> {
-        let paths = self.paths.iter().filter(move |path| path.is_clear(least));
-        paths.flat_map(Path::signals)
+        self.paths.iter().flat_map(move |path| path.told(least))
     }
 
     /// The lines below the drawing. Those about differences are left out if they are `visible` in it. Signals that differ within
@@ -1236,7 +1251,7 @@ fn drop_told(tracks: &mut Vec<(String, Track)>, paths: &[Path], view: &Shown) {
         let mut own = paths
             .iter()
             .filter(|path| path.signals().any(|s| s == signal));
-        let is_told = view.curves.is_on_path(signal) && own.all(|path| path.tells);
+        let is_told = view.curves.is_on_path(signal) && own.all(|path| path.tells(signal));
         !is_told || view.shows(signal)
     });
 }
@@ -1825,6 +1840,47 @@ impl YAxis {
     /// Where these two numbers are.
     pub(super) fn places(&self, [low, high]: [Number; 2]) -> (f64, f64) {
         (self.place(low), self.place(high))
+    }
+
+    /// Labels the ends of a window only if they are as round as the other labels: they say nothing about the values.
+    fn drop_odd_ends(&mut self) {
+        let round: Vec<f64> = self.ticks[self.ends..].iter().map(|(at, _)| *at).collect();
+        let gaps = round.windows(2).map(|ends| (ends[1] - ends[0]).abs());
+        let step = gaps.fold(f64::INFINITY, f64::min);
+        if !step.is_finite() || self.scale != Scale::Linear {
+            return;
+        }
+        let is_round = |at: f64| {
+            let steps = (at - round[0]) / step;
+            (steps - steps.round()).abs() < 1e-6
+        };
+        let ends = self
+            .ticks
+            .drain(..self.ends)
+            .filter(|(at, _)| is_round(*at));
+        let mut ticks: Vec<(f64, String)> = ends.collect();
+        self.ends = ticks.len();
+        ticks.append(&mut self.ticks);
+        self.ticks = ticks;
+    }
+
+    /// The smallest and the largest value of a signal, if they are beyond this axis.
+    pub(super) fn beyond(&self, track: &Track) -> [Option<String>; 2] {
+        let mut ends = [(self.low, None), (self.high, None)];
+        for side in track.all_sides() {
+            for (_, value) in side.w.trace(side.id).changes() {
+                let Some(at) = self.position(side.decl(), value) else {
+                    continue;
+                };
+                if at < ends[0].0 {
+                    ends[0] = (at, Some((side, value)));
+                }
+                if at > ends[1].0 {
+                    ends[1] = (at, Some((side, value)));
+                }
+            }
+        }
+        ends.map(|(_, end)| end.map(|(side, value)| side.text(value)))
     }
 
     /// `position` as a fraction from the bottom (0) to the top (1); 0.5 on a flat axis.
