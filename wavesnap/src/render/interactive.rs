@@ -467,6 +467,7 @@ fn path(path: &Path, picture: &Picture) -> String {
         .with("ends", list(ends))
         .with("series", list(path.along().into_iter().map(series)))
         .with("isRound", path.is_round.to_string())
+        .with("turn", optional(path.turn.map(|turn| turn.to_string())))
         .end()
 }
 

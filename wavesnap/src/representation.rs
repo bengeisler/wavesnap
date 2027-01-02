@@ -15,6 +15,7 @@ use crate::time::Tick;
 use crate::value::Value;
 use crate::view::{Interpolation, Look, Radix, Scale, check_range, one_line, valid_range};
 use crate::xy::Symbol;
+use crate::xy::turn_of;
 
 /// How a recording is shown. [`Plot`](crate::Plot), [`XyPlot`](crate::XyPlot), [`Table`](crate::Table) and
 /// [`SequenceDiagram`](crate::SequenceDiagram) are representations, and you can write your own if none of them fits.
@@ -541,11 +542,19 @@ impl Row {
         self.plane(Line::new(x, y, Form::Points(symbol)))
     }
 
+    /// The same around a center, as in [`XyPlot::polar`](crate::XyPlot::polar).
+    pub fn polar(&mut self, angle: &str, radius: &str) -> Xy<'_> {
+        let xy = self.plane(Line::new(angle, radius, Form::Path));
+        xy.block.is_polar = true;
+        xy
+    }
+
     fn plane(&mut self, first: Line) -> Xy<'_> {
         self.blocks.push(Block::Xy(XyBlock {
             lines: vec![first],
             ranges: [None; 2],
             window: None,
+            is_polar: false,
         }));
         match self.blocks.last_mut() {
             Some(Block::Xy(block)) => Xy { block },
@@ -840,6 +849,8 @@ pub(crate) struct XyBlock {
     pub(crate) ranges: [Option<[f64; 2]>; 2],
     /// The same, but what is beyond isn't drawn.
     pub(crate) window: Option<[[f64; 2]; 2]>,
+    /// The first signal of each line is an angle, and the second one the distance from the center.
+    pub(crate) is_polar: bool,
 }
 
 impl XyBlock {
@@ -1088,8 +1099,26 @@ fn check_levels(recording: &Recording, path: &str, levels: &[Box<str>]) -> Resul
     }
 }
 
-/// Checks the ends of both axes.
+/// Checks the angles of a polar plot, and the ends of both axes.
 fn check_plane(recording: &Recording, path: &XyBlock) -> Result<(), String> {
+    if path.is_polar {
+        for line in &path.lines {
+            let id = recording.lookup(&line.x);
+            let unit = id.and_then(|id| recording.decl(id).unit.as_deref());
+            if turn_of(unit).is_none() {
+                let what = unit.map_or_else(|| "none".to_owned(), |unit| format!("`{unit}`"));
+                return Err(format!(
+                    "the angle of a polar plot needs the unit `deg`, `°` or `rad`, `{}` has {what}",
+                    line.x
+                ));
+            }
+        }
+        if path.window.is_some() || path.ranges[0].is_some() {
+            return Err(
+                "a polar plot always goes all around, so it can only have a `range_y`".to_owned(),
+            );
+        }
+    }
     let has_range = path.ranges.iter().any(Option::is_some);
     if has_range && path.window.is_some() {
         return Err("an XY plot with a window can't have a range as well".to_owned());

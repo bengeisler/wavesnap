@@ -7,6 +7,7 @@ mod course;
 mod geometry;
 mod marks;
 mod names;
+mod polar;
 mod svg;
 
 pub(super) use marks::{Mark, Part};
@@ -16,9 +17,9 @@ use super::markers::Tone;
 use super::plot::{Shown, Side, Track, YAxis};
 use crate::recording::Recording;
 use crate::representation::{Form, XyBlock};
-use crate::xy::Symbol;
+use crate::xy::{Symbol, turn_of};
 use course::{Course, Plane, Seen, allowed};
-use geometry::is_inside;
+use geometry::{distance, is_inside};
 
 pub(super) type Point = (f64, f64);
 
@@ -92,6 +93,8 @@ pub(super) struct Path<'a> {
     pub(super) is_round: bool,
     /// Whether what is beyond the axes is cut off.
     has_window: bool,
+    /// In a polar plot: how much a whole turn is in the unit of the angle.
+    pub(super) turn: Option<f64>,
     /// As exact as in an image.
     pub(super) lines: Vec<Line>,
     pub(super) dots: Vec<Dot>,
@@ -117,12 +120,28 @@ impl<'a> Path<'a> {
         let axis_of = |i: usize| {
             let tracks: Vec<&Track> = all().map(|(both, _)| &both[i]).collect();
             let window = block.window.map(|ends| ends[i]);
-            Track::axis_of_paths(&tracks, block.ranges[i], window)
+            // Otherwise, the distances from the center would mean nothing.
+            let has_zero = block.is_polar && i == 1 && block.ranges[i].is_none();
+            Track::axis_of_paths(&tracks, block.ranges[i], window, has_zero)
         };
         let (first, _) = own.first()?;
         let axes = [axis_of(0)?, axis_of(1)?];
         let unit = |track: &Track| Some(track.all_sides().last()?.decl().unit.clone());
-        let (size, is_round) = size_of(&axes, unit(&first[0]) == unit(&first[1]));
+        let turn = block.is_polar.then(|| {
+            let unit = unit(&first[0]).flatten();
+            turn_of(unit.as_deref()).unwrap_or(360.0)
+        });
+        let (size, is_round) = if block.is_polar {
+            ([2.0 * polar::RADIUS; 2], true)
+        } else {
+            size_of(&axes, unit(&first[0]) == unit(&first[1]))
+        };
+        let plane = Plane {
+            axes: &axes,
+            size,
+            has_window: block.window.is_some(),
+            turn,
+        };
         let (names, names_of_series) = names::of(&tracks);
         let series = tracks.into_iter().zip(names_of_series);
         let series = series.map(|(([x, y], form), name)| {
@@ -131,7 +150,7 @@ impl<'a> Path<'a> {
                 (old, Side::find(new, path, view))
             };
             let both = [sides(&x.path), sides(&y.path)];
-            let course = Course::new([&x, &y], both, &axes, size);
+            let course = Course::new([&x, &y], both, &plane);
             // If only one recording has a signal, there is nothing to compare.
             let is_in_both = |track: &Track| track.changed.is_some() || track.is_same();
             let mut seen = course.seen(matches!(form, Form::Points(_)), size);
@@ -145,13 +164,15 @@ impl<'a> Path<'a> {
                 name,
             }
         });
+        let series = series.collect();
         let mut path = Self {
-            series: series.collect(),
+            series,
             axes,
             names,
             size,
             is_round,
             has_window: block.window.is_some(),
+            turn,
             lines: Vec::new(),
             dots: Vec::new(),
         };
@@ -225,11 +246,15 @@ impl<'a> Path<'a> {
         moves
     }
 
-    /// Between both paths, where the test fails and one sees it.
+    /// Where the test fails and one sees it: between both paths, or in a polar plot, in these directions.
     fn areas(&self, thin: f64) -> Vec<Vec<Point>> {
-        let told = self.all_with(|form| form == Form::Path).into_iter();
-        told.filter(|(_, series)| series.seen.is_told)
-            .flat_map(|(_, series)| series.course.areas(thin, self.size))
+        let all = self.all_with(|form| form == Form::Path).into_iter();
+        let told = all.filter(|(_, series)| series.seen.is_told);
+        let told = told.map(|(_, series)| &series.course);
+        if self.turn.is_some() {
+            return polar::sectors(told);
+        }
+        told.flat_map(|course| course.areas(thin, self.size))
             .collect()
     }
 
@@ -241,6 +266,7 @@ impl<'a> Path<'a> {
                 axes: &self.axes,
                 size: self.size,
                 has_window: self.has_window,
+                turn: self.turn,
             };
             let is_line = series.form == Form::Path;
             allowed(
@@ -330,12 +356,21 @@ impl<'a> Path<'a> {
         all.into_iter().map(|(_, series)| series).collect()
     }
 
-    /// Where the only path starts, if one sees it.
-    fn start(&self) -> Option<Point> {
+    /// Where the only path starts, if one sees it. Two if the accepted one starts somewhere else.
+    fn starts(&self) -> Vec<(Tone, Point)> {
         let [(_, only)] = self.all_with(|form| form == Form::Path)[..] else {
-            return None;
+            return Vec::new();
         };
-        only.course.start().filter(|at| is_inside(*at, self.size))
+        let starts = match only.course.starts() {
+            [Some(old), Some(new)] if distance(old, new) >= 1.0 => {
+                vec![(Tone::Gone, old), (Tone::Fresh, new)]
+            }
+            [old, new] => new.or(old).map(|at| (Tone::Same, at)).into_iter().collect(),
+        };
+        let seen = starts
+            .into_iter()
+            .filter(|(_, at)| is_inside(*at, self.size));
+        seen.collect()
     }
 
     /// The lowest and the highest number of both axes.
@@ -700,7 +735,7 @@ mod tests {
         }
         assert!(!svg.contains("ms (1ms/cycle)"), "no axis of the time");
         // Few points are enough for a smooth curve.
-        assert!(svg.len() < 6000, "{}", svg.len());
+        assert!(svg.len() < 6200, "{}", svg.len());
         insta::assert_snapshot!(terminal(&w, &view(), &plain()));
     }
 

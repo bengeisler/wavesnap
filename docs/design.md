@@ -259,6 +259,11 @@ says what is stable. Each of them has signals for both axes. So nothing in it is
 **Several XY plots are next to each other if there is room.** Two views of the same path, from above and from the side, belong
 together, and one compares them more easily side by side. In a terminal, they are always below each other.
 
+**A polar plot is an XY plot around a center.** Everything else stays the same: what is compared, tolerances, markers, and that the
+curves are below if it can't show a difference. The tolerance of the distance is a ring. The background shows the directions in
+which the test fails, and not the area between both paths: near the center, one would hardly see it. The angle comes from its unit,
+so nobody has to say twice whether it is in degrees.
+
 **A window is the only thing that cuts something off.** With an integrator in the loop, a Nyquist plot starts far away, and then
 almost nothing is left of the part that matters. So that nothing is hidden, a line says how far the signals go outside, and if the
 test fails there, the curves are below.

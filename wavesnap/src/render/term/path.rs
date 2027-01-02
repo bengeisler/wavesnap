@@ -105,10 +105,14 @@ pub(super) fn lines(
             let line = draw_mark(&mut cells, mark, &size, glyphs, only, opts);
             rest.extend(line.filter(|line| !has_rows && !rest.contains(line)));
         }
+        if path.turn.is_some() {
+            draw_directions(&mut cells, path, &size, opts);
+        }
         let labels = y_labels(path, &size);
         for (row, (cells, label)) in cells.into_iter().zip(labels).enumerate() {
             let name = if k == 0 && row == 0 { y_name } else { "" };
             let gutter = match label {
+                _ if path.turn.is_some() => String::new(),
                 Some(label) => format!("{label} {}", glyphs.y_mark),
                 None => glyphs.y_line.to_string(),
             };
@@ -116,7 +120,11 @@ pub(super) fn lines(
             out.push(Line::new(name.to_owned(), tag, gutter, cells));
         }
     }
-    out.extend(x_axis(path, &size, glyphs, x_name));
+    if path.turn.is_some() {
+        out.push(radius_line(path, x_name, glyphs));
+    } else {
+        out.extend(x_axis(path, &size, glyphs, x_name));
+    }
     let chars = |text: &str| text.chars().count();
     let names = out.iter().map(|line| chars(&line.label)).max();
     let tags = out.iter().map(|line| chars(&line.tag.text(&opts.sides)));
@@ -153,6 +161,11 @@ fn plot(path: &Path, size: &Size, glyphs: &Glyphs, only: Option<Tone>) -> Vec<Ve
                 dots[y / 4][x / 2][layer] |= BITS[y % 4][x % 2];
             });
         }
+    }
+    for ends in path.largest_ring().windows(2) {
+        connect(size.dots_of(ends[0]), size.dots_of(ends[1]), |x, y| {
+            dots[y / 4][x / 2][3] |= BITS[y % 4][x % 2];
+        });
     }
     let cell = |[same, gone, fresh, reference]: [u8; 4]| {
         let (bits, paint) = match (fresh, gone, same) {
@@ -364,6 +377,46 @@ fn connect(a: (usize, usize), b: (usize, usize), mut set: impl FnMut(usize, usiz
     for step in (0..=steps).filter(|_| steps > 0) {
         set(at(a.0, b.0, step), at(a.1, b.1, step));
     }
+}
+
+/// The directions at the largest ring of a polar plot, and its center, where there is room.
+fn draw_directions(cells: &mut [Vec<Cell>], path: &Path, size: &Size, opts: &TermOptions) {
+    let dim = |text: &str| -> Vec<Cell> {
+        let text = text.chars().filter(|ch| !opts.ascii || ch.is_ascii());
+        let cell = |ch| Cell {
+            ch,
+            paint: Paint::Dim,
+        };
+        text.map(cell).collect()
+    };
+    for (near, label) in path.directions() {
+        let (x, y) = size.dots_of(near);
+        write_near(cells, [(x / 2, y / 4)].into_iter(), &dim(&label));
+    }
+    let (x, y) = size.dots_of((path.size[0] / 2.0, path.size[1] / 2.0));
+    let center = &mut cells[y / 4][x / 2];
+    if center.ch == ' ' {
+        *center = dim("+")[0];
+    }
+}
+
+/// What is in the center of a polar plot, and at the largest ring.
+fn radius_line(path: &Path, name: &str, glyphs: &Glyphs) -> Line {
+    let [low, high] = path.ends()[1].map(|end| {
+        let text = format!("{end:.3}");
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    });
+    let text = format!("{low} in the center, {high} at the edge");
+    let cell = |ch| Cell {
+        ch,
+        paint: Paint::Dim,
+    };
+    Line::new(
+        truncate(name, MAX_NAME, glyphs.ellipsis),
+        Tag::None,
+        String::new(),
+        text.chars().map(cell).collect(),
+    )
 }
 
 /// For each row, its label.

@@ -355,3 +355,27 @@ fn send() {
     let view = View::of(SequenceDiagram::all());
     draw("send", &run(4, true), &run(6, false), &view);
 }
+
+/// A chuck with three jaws presses a shaft out of shape.
+#[test]
+fn polar() {
+    let run = |pressed: f64| {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.over("angle");
+        let (angle, runout) = (rec.real("angle", 0), rec.real("runout", 2));
+        rec.unit(angle, "deg");
+        rec.unit(runout, "um");
+        rec.tolerance(runout, 0.5);
+        for t in 0..=180_u32 {
+            let now = f64::from(2 * t);
+            rec.tick(t.into());
+            rec.set(angle, now);
+            let off = 1.5 * (now - 35.0).to_radians().cos();
+            let pressed = pressed * (3.0 * now).to_radians().cos();
+            rec.set(runout, 6.0 + off + pressed);
+        }
+        rec.finish()
+    };
+    let view = View::of(XyPlot::polar("angle", "runout"));
+    draw("polar", &run(0.0), &run(1.2), &view);
+}

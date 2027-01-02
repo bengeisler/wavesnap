@@ -405,8 +405,9 @@ function extent(sides, from, to) {
  * zooms, but what is in a group `.at` only moves, such as a name.
  */
 class Path {
-  constructor({ image, place, ends, series, isRound }, recording, onZoom) {
-    Object.assign(this, { image, place, ends, isRound, recording, onZoom });
+  constructor({ image, place, ends, series, isRound, turn }, recording, onZoom) {
+    // `turn`: of a polar plot, how much a whole turn is in the unit of the angle.
+    Object.assign(this, { image, place, ends, isRound, turn, recording, onZoom });
     const make = (track) => new Track(track, recording.ends, recording.names);
     // All paths, and all that is only points.
     this.series = series.map(({ x, y, isPath }) => {
@@ -486,10 +487,14 @@ class Path {
     const [x, y] = series.tracks.map((track, axis) => {
       const side = this.side(track, name);
       const position = side && tick < side.end ? side.at(tick) : null;
+      if (position === null) return null;
+      if (this.turn && axis === 0) return ((position + side.origin) / this.turn) * 2 * Math.PI;
       const [low, high] = this.ends[axis];
-      return position === null ? null : high > low ? (position + side.origin - low) / (high - low) : 0.5;
+      return high > low ? (position + side.origin - low) / (high - low) : 0.5;
     });
-    return x === null || y === null ? null : [x * width, (1 - y) * height];
+    if (x === null || y === null) return null;
+    const middle = width / 2;
+    return this.turn ? [middle * (1 + y * Math.cos(x)), middle * (1 - y * Math.sin(x))] : [x * width, (1 - y) * height];
   }
 
   /** The series that is closest to this place, and the time at which it is, unless all are far away. */
@@ -620,7 +625,46 @@ class Path {
       node.setAttribute("transform", `translate(${at.join(" ")})`);
       node.style.display = this.isInside(at) ? "" : "none";
     }
-    scale.innerHTML = isZoomed ? this.grid() : allScale;
+    scale.innerHTML = !isZoomed ? allScale : this.turn ? this.rings() : this.grid();
+  }
+
+  /** Rings at round values, and lines from the center, with labels where one sees them. */
+  rings() {
+    const [left, top, width, height] = this.place;
+    const [x, y] = this.shown([width / 2, height / 2]);
+    const radius = ((width / 2) * width) / (this.part[2] - this.part[0]);
+    const [low, high] = this.ends[1];
+    const [toX, toY] = [width / 2 - x, height / 2 - y];
+    const isCenterThere = this.isInside([x, y]);
+    const towards = isCenterThere ? Math.PI / 12 : Math.atan2(-toY, toX);
+    const at = (angle, far) => [x + far * Math.cos(angle), y - far * Math.sin(angle)];
+    const out = [];
+    const label = ([x, y], text) => {
+      if (x < 12 || x > width - 12 || y < 10 || y > height - 6) return;
+      out.push(`<text class="muted" x="${x}" y="${y + 4}" text-anchor="middle">${text}</text>`);
+    };
+    const step = round(((high - low) * 50) / radius);
+    const digits = Math.max(0, Math.ceil(-Math.log10(step) - 1e-9));
+    for (let k = Math.ceil(low / step - 1e-9); k * step <= high + step * 1e-9; k++) {
+      const far = ((k * step - low) / (high - low)) * radius;
+      if (far < 0.5) continue;
+      out.push(`<circle class="grid" fill="none" cx="${x}" cy="${y}" r="${far}"/>`);
+      label(at(towards, far), (k * step || 0).toFixed(digits));
+    }
+    // So many degrees that the lines aren't too close to each other.
+    const far = isCenterThere ? width / 2 : Math.hypot(toX, toY);
+    const degrees = [1, 5, 10].find((degrees) => (far * degrees * Math.PI) / 180 > 60) ?? 30;
+    for (let angle = 0; angle < 360; angle += degrees) {
+      const direction = (angle * Math.PI) / 180;
+      const [endX, endY] = at(direction, radius);
+      const [from, to] = [inside(x, endX, 0, width), inside(y, endY, 0, height)];
+      const [start, end] = [Math.max(from[0], to[0]), Math.min(from[1], to[1])];
+      if (start >= end) continue;
+      out.push(`<path class="grid" d="M${x} ${y}L${endX} ${endY}"/>`);
+      label(at(direction, end * radius - 16), this.turn > 7 ? `${angle}°` : String(tenth(angle * Math.PI / 18) / 10));
+    }
+    const size = `width="${width}" height="${height}" style="height: ${height}px"`;
+    return `<svg x="${left}" y="${top}" ${size} overflow="hidden">${out.join("")}</svg>`;
   }
 
   /** Lines at round values with their labels. */

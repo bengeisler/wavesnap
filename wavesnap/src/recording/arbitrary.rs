@@ -536,7 +536,7 @@ const TOLERANCES: &[&[(u64, i64, u16)]] = &[
 fn plain_recording() -> impl Strategy<Value = Recording> {
     let signal = (
         kind(),
-        prop::option::of(prop::sample::select(vec!["bar", "m s", ""])),
+        prop::option::of(prop::sample::select(vec!["bar", "m s", "deg", ""])),
         prop::sample::select(TOLERANCES),
     );
     (
@@ -663,10 +663,12 @@ pub(crate) fn replace_value(w: &Recording, id: SignalId, index: usize, value: Va
 
 /// With everything that can be in the same plot. Some of it fits only some signals.
 fn xy_plot(a: &str, b: &str) -> XyPlot {
-    let plot = match (a.len() + b.len()) % 4 {
+    let plot = match (a.len() + b.len()) % 5 {
         0 => return XyPlot::of(a, b),
         1 => XyPlot::points_of(a, b, Symbol::Dot).points(b, a, Symbol::Circle),
         2 => XyPlot::of(a, b).path(b, a).points(a, a, Symbol::Cross),
+        // Only if it has the unit of an angle.
+        3 => return XyPlot::polar(a, b).range_y(-5.0, 20.0),
         _ => XyPlot::of(a, b).reference(a, a).points(b, b, Symbol::Dot),
     };
     if a < b {

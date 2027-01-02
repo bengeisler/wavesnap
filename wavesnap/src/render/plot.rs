@@ -738,6 +738,7 @@ impl<'a> Track<'a> {
         all: &[&Self],
         range: Option<[f64; 2]>,
         window: Option<[f64; 2]>,
+        has_zero: bool,
     ) -> Option<YAxis> {
         // The last one decides.
         let mut sides: Vec<Side> = all.iter().rev().flat_map(|t| t.all_sides()).collect();
@@ -749,7 +750,13 @@ impl<'a> Track<'a> {
             return None;
         }
         let Some(window) = window else {
-            return Some(YAxis::with_limits(&sides, &[], true, MAX_TEXT_LABEL));
+            let zero = has_zero.then(|| (last, last.zero()));
+            return Some(YAxis::with_limits(
+                &sides,
+                zero.as_slice(),
+                true,
+                MAX_TEXT_LABEL,
+            ));
         };
         let ends = window.map(|end| value_near(last, end).map(|(_, value)| (last, value)));
         let ends: Vec<(Side, Value)> = ends.into_iter().flatten().collect();

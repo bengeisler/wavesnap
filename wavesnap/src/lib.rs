@@ -74,7 +74,7 @@
 //! A [`View`] says how to draw a recording:
 //!
 //! - [`Plot`] draws signals as curves. This is the default.
-//! - [`XyPlot`] draws one signal over another, such as the path of a gantry, and single points, such as poles and zeros.
+//! - [`XyPlot`] draws one signal over another, such as the path of a gantry, also around a center, and single points, such as poles and zeros.
 //! - [`Table`] has a row for each change. It suits step sequences.
 //! - [`SequenceDiagram`] draws messages as arrows between the participants.
 //! - With [`Representation`](representation::Representation), you can write your own.
