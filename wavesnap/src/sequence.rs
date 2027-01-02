@@ -39,6 +39,9 @@ use crate::view::one_line;
 /// If one message is late, all messages after it are late too. So that you only see the cause, wavesnap compares `Δ` and not
 /// `@` when it marks the differences.
 ///
+/// A message from [`Recorder::send`](crate::Recorder::send) takes time to arrive. Its arrow goes down to a row of its own, in which
+/// `Δ` is how long the message was on its way. If it never arrives, the arrow ends with a cross.
+///
 /// # Very many messages
 ///
 /// A fieldbus sends the same telegrams again and again, and an arrow for each of them would fill many pages. If there are
@@ -46,6 +49,7 @@ use crate::view::one_line;
 ///
 /// - For each cyclic message, a curve shows how long ago the last one was. If one is missing, the curve has a peak.
 ///   A message counts as cyclic if three out of four come after about the same time.
+/// - If messages take time to arrive, another curve shows how long.
 /// - Fields that change are curves as well. Messages that aren't cyclic are marks.
 /// - Below, there are normal sequence diagrams of the interesting places: the first and the longest gap, or the places
 ///   where the recordings differ. A gap is more than one and a half times as long as usual.
@@ -170,7 +174,7 @@ impl SequenceDiagram {
     }
 
     /// Measures the time from each message `from` to the next message `to`, such as from a request to its answer. Other messages
-    /// can be in between.
+    /// can be in between. The time starts and ends when they are sent, and not when they arrive.
     ///
     #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__response.svg"))]
     ///

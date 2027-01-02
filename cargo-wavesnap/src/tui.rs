@@ -547,19 +547,24 @@ impl App {
     }
 }
 
-/// The ticks of messages that differ. Those that follow each other closely are one.
+/// When messages that differ were sent and arrived. Ticks that follow each other closely are one.
 fn message_spans(old: &Recording, new: &Recording, diff: &Diff) -> Vec<Range<Tick>> {
+    let ends = |w: &Recording, i: usize| {
+        let message = &w.messages()[i];
+        [Some(message.tick), message.arrived]
+            .into_iter()
+            .flatten()
+            .collect()
+    };
     let mut ticks: Vec<Tick> = (diff.messages.iter())
         .flat_map(|m| match m {
-            MessageDiff::Missing(i) => vec![old.messages()[*i].tick],
-            MessageDiff::Extra(j) => vec![new.messages()[*j].tick],
+            MessageDiff::Missing(i) => ends(old, *i),
+            MessageDiff::Extra(j) => ends(new, *j),
             MessageDiff::Changed {
                 expected: i,
                 actual: j,
                 ..
-            } => {
-                vec![old.messages()[*i].tick, new.messages()[*j].tick]
-            }
+            } => [ends(old, *i), ends(new, *j)].concat(),
             _ => Vec::new(),
         })
         .collect();
@@ -1323,6 +1328,26 @@ mod tests {
         assert!(!other.contains("picture 1/"), "{other}");
         app.handle(Key::Char('p'));
         assert_eq!(app.message.as_deref(), Some("there is only one picture"));
+    }
+
+    #[test]
+    fn messages_that_arrive_at_another_time() {
+        let sent = |arrives: Option<u64>| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            rec.tick(100);
+            let ask = rec.send("plc", "drive", "ask");
+            if let Some(tick) = arrives {
+                rec.tick(tick);
+                rec.arrive(ask);
+            }
+            rec.tick(1999);
+            rec.finish()
+        };
+        let spans = |a: &Recording, b: &Recording| message_spans(a, b, &wavesnap::diff(a, b));
+        let (soon, late, never) = (sent(Some(500)), sent(Some(900)), sent(None));
+        let [start, old, new] = [100, 500, 900].map(|t| Tick(t)..Tick(t + 1));
+        assert_eq!(spans(&soon, &late), [start.clone(), old.clone(), new]);
+        assert_eq!(spans(&soon, &never), [start, old]);
     }
 
     /// The sequence diagrams follow the curves, and `n` goes to the messages that differ.

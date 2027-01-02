@@ -13,6 +13,8 @@ use super::log::{RADIUS, number};
 use super::names::Columns;
 use super::sides::Sides;
 use super::spans::{Place, Span, levels};
+use super::svg::markers::Rect;
+use super::svg::slant::{self, Classes};
 use super::svg::{CHAR, FONT, MARGIN, n, page, text, wrap, wrapped};
 use super::table::{ASCII_EXCEEDED, EXCEEDED, Grid, Line, Mark, Shown};
 use super::way;
@@ -50,18 +52,43 @@ pub(super) struct Arrow {
     pub(super) to: usize,
     /// Its name, then its fields.
     pub(super) items: Vec<Item>,
+    /// If it takes time: to the line of its arrival, or to an accepted one and a new one.
+    pub(super) flights: Vec<Flight>,
     /// Texts of the view below it.
     pub(super) explanations: Vec<Box<str>>,
 }
 
+/// From the line of a message to that of its arrival.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Flight {
+    /// `None`: it never arrives.
+    pub(super) to: Option<usize>,
+    /// If both recordings have the message, but not the same arrival.
+    pub(super) mark: Mark,
+}
+
+/// The end of an arrow that starts in another line.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Arrival {
+    pub(super) from: usize,
+    pub(super) to: usize,
+    /// Of the message, for the terminal: it can't draw the arrow from one line to another one.
+    pub(super) name: String,
+}
+
 impl Arrow {
+    /// The lines in which it arrives.
+    pub(super) fn arrivals(&self) -> impl Iterator<Item = usize> {
+        self.flights.iter().filter_map(|flight| flight.to)
+    }
+
     pub(super) fn deviates(&self) -> bool {
         let parts = self.items.iter().flat_map(|item| &item.0);
         parts.into_iter().any(|(_, tone)| *tone == Tone::Allowed)
     }
 
     pub(super) fn differs(&self) -> bool {
-        self.items.iter().any(Item::differs)
+        self.flights.len() > 1 || self.items.iter().any(Item::differs)
     }
 
     /// Longest item, and all in one line.
@@ -307,14 +334,17 @@ impl Layout {
         lines
     }
 
+    /// How wide a line of a label is.
+    fn width_of(&self, items: &[&Item]) -> usize {
+        let items_width: usize = items.iter().map(|i| i.width(self.medium)).sum();
+        items_width + FIELD_GAP * items.len().saturating_sub(1)
+    }
+
     /// The label of an arrow in lines, and where each starts.
     fn label<'a>(&self, arrow: &'a Arrow) -> Vec<(usize, Vec<&'a Item>)> {
         let own = arrow.from == arrow.to;
         let (start, room) = self.room(arrow);
-        let width = |items: &[&Item]| -> usize {
-            let items_width: usize = items.iter().map(|i| i.width(self.medium)).sum();
-            items_width + FIELD_GAP * items.len().saturating_sub(1)
-        };
+        let width = |items: &[&Item]| self.width_of(items);
         let mut lines: Vec<Vec<&Item>> = vec![Vec::new()];
         for item in &arrow.items {
             let line = lines.last_mut().expect("never empty");
@@ -334,6 +364,15 @@ impl Layout {
                 (start + indent, line)
             })
             .collect()
+    }
+}
+
+/// The line of a participant, and that of an arrow with its heads, its corner and what is left open.
+fn glyphs(opts: &TermOptions) -> [char; 6] {
+    if opts.ascii {
+        ['|', '-', '>', '<', '+', '.']
+    } else {
+        ['│', '─', '►', '◄', '┘', '┄']
     }
 }
 
@@ -408,6 +447,40 @@ impl Layout {
         canvas.finish(false)
     }
 
+    /// The end of an arrow from another line: dotted up to the name of the message, as the rest isn't there.
+    pub(super) fn arrival(&self, arrival: &Arrival, mark: Mark, opts: &TermOptions) -> Vec<String> {
+        let [between, dash, right, left, corner, dot] = glyphs(opts);
+        let mut canvas = Canvas::new(self, between);
+        let [old, new] = opts.sides.colors();
+        let all = match mark {
+            Mark::Same => None,
+            Mark::Gone => Some(old),
+            Mark::New => Some(new),
+        };
+        let (line, head) = (all.unwrap_or(DIM), all.unwrap_or(""));
+        let (a, b) = (self.lanes[arrival.from], self.lanes[arrival.to]);
+        let count = arrival.name.chars().count();
+        if a == b {
+            canvas.put(a + 1, &left.to_string(), head);
+            canvas.put(a + 2, &format!("{dash}{corner}"), line);
+            canvas.put(a + HOOK + 1, &arrival.name, line);
+            return vec![canvas.finish(opts.color)];
+        }
+        let (from, to) = (a.min(b) + 1, a.max(b));
+        let start = from + PAD + (to - from - 2 * PAD).saturating_sub(count) / 2;
+        let dashes = |from: usize, to: usize, ch: char| ch.to_string().repeat(to - from);
+        let (before, after) = if a < b { (dot, dash) } else { (dash, dot) };
+        canvas.put(from, &dashes(from, start, before), line);
+        canvas.put(start, &dashes(start, to, after), line);
+        canvas.put(start - 1, &format!(" {} ", arrival.name), line);
+        if a < b {
+            canvas.put(to - 1, &right.to_string(), head);
+        } else {
+            canvas.put(from, &left.to_string(), head);
+        }
+        vec![canvas.finish(opts.color)]
+    }
+
     /// Time passes: the lines of the participants are dotted.
     pub(super) fn pause(&self, opts: &TermOptions) -> Option<String> {
         let canvas = Canvas::new(self, if opts.ascii { ':' } else { '┊' });
@@ -447,14 +520,74 @@ impl Layout {
             .collect()
     }
 
+    /// An arrow that goes on in another line: after the label, it is dotted. If it never arrives, it ends there with a cross.
+    /// `label`: where that is.
+    fn start_of_arrow(
+        &self,
+        canvas: &mut Canvas,
+        arrow: &Arrow,
+        all: Option<&'static str>,
+        label: Range<usize>,
+        opts: &TermOptions,
+    ) {
+        let [_, dash, .., dot] = glyphs(opts);
+        let [old, new] = opts.sides.colors();
+        let lost = arrow.flights.iter().find(|flight| flight.to.is_none());
+        let cross = lost.map(|flight| {
+            let code = match flight.mark {
+                Mark::Same => all.unwrap_or(""),
+                Mark::Gone => old,
+                Mark::New => new,
+            };
+            (if opts.ascii { "x" } else { "✕" }, code)
+        });
+        let line = all.unwrap_or(DIM);
+        let (a, b) = (self.lanes[arrow.from], self.lanes[arrow.to]);
+        let arrives = arrow.arrivals().next().is_some();
+        if a == b {
+            canvas.put(a + 1, &dash.to_string().repeat(2), line);
+            let corner = if opts.ascii { "+" } else { "┐" };
+            let (end, code) = cross.unwrap_or((corner, line));
+            canvas.put(a + 3, end, code);
+            return;
+        }
+        for x in a.min(b) + 1..a.max(b) {
+            let is_after = if a < b {
+                x >= label.end
+            } else {
+                x < label.start
+            };
+            let ch = match (is_after, arrives) {
+                (false, _) => dash,
+                (true, true) => dot,
+                (true, false) => continue,
+            };
+            canvas.put(x, &ch.to_string(), line);
+        }
+        if let Some((cross, code)) = cross {
+            let x = if a < b {
+                label.end + 1
+            } else {
+                label.start - 2
+            };
+            canvas.put(x, cross, code);
+        }
+    }
+
     /// From one participant to the other. The line is dim, so that the text on it stands out.
     fn arrow(
         &self,
         canvas: &mut Canvas,
         arrow: &Arrow,
         all: Option<&'static str>,
-        [dash, right, left, corner]: [char; 4],
+        label: Range<usize>,
+        opts: &TermOptions,
     ) {
+        if !arrow.flights.is_empty() {
+            self.start_of_arrow(canvas, arrow, all, label, opts);
+            return;
+        }
+        let [_, dash, right, left, corner, _] = glyphs(opts);
         let (a, b) = (self.lanes[arrow.from], self.lanes[arrow.to]);
         let (line, head) = (all.unwrap_or(DIM), all.unwrap_or(""));
         if a == b {
@@ -473,11 +606,7 @@ impl Layout {
 
     /// The lines of a message: its label on the arrow, or above it if it is longer.
     pub(super) fn lines(&self, arrow: &Arrow, mark: Mark, opts: &TermOptions) -> Vec<String> {
-        let [lane, dash, right, left, corner] = if opts.ascii {
-            ['|', '-', '>', '<', '+']
-        } else {
-            ['│', '─', '►', '◄', '┘']
-        };
+        let [lane, ..] = glyphs(opts);
         let [old, new] = opts.sides.colors();
         let all = match mark {
             Mark::Same => None,
@@ -491,7 +620,8 @@ impl Layout {
         for (start, items) in labels {
             let mut canvas = Canvas::new(self, lane);
             if is_on_arrow {
-                self.arrow(&mut canvas, arrow, all, [dash, right, left, corner]);
+                let end = start + self.width_of(&items);
+                self.arrow(&mut canvas, arrow, all, start..end, opts);
             }
             let mut x = start;
             // Not through the label.
@@ -545,7 +675,8 @@ impl Layout {
         }
         if !is_on_arrow {
             let mut canvas = Canvas::new(self, lane);
-            self.arrow(&mut canvas, arrow, all, [dash, right, left, corner]);
+            let middle = usize::midpoint(self.lanes[arrow.from], self.lanes[arrow.to]);
+            self.arrow(&mut canvas, arrow, all, middle..middle, opts);
             lines.push(canvas.finish(opts.color));
         }
         for (start, first, text) in self.explanations(arrow) {
@@ -853,6 +984,8 @@ pub(super) struct Pieces {
     /// Where the lines of the participants are.
     pub(super) lanes: Vec<f64>,
     pub(super) rows: Vec<Piece>,
+    /// The arrows from one row to another.
+    pub(super) flights: Vec<Slant>,
     pub(super) rulers: Vec<Ruler>,
 }
 
@@ -861,6 +994,8 @@ pub(super) struct Piece {
     pub(super) height: f64,
     /// Where its arrow is.
     pub(super) base: f64,
+    /// Where arrows from other rows must not go through.
+    pub(super) taken: Vec<Rect>,
     pub(super) svg: String,
 }
 
@@ -904,6 +1039,7 @@ pub(super) fn pieces(grid: &Grid) -> Pieces {
             label,
         }
     };
+    let takes_time = grid.lines.iter().any(Line::takes_time);
     let mut rows: Vec<Piece> = (grid.lines.iter())
         .map(|line| {
             let (mut svg, mut drawn) = (String::new(), vec![0.0; lane_x.len()]);
@@ -925,7 +1061,17 @@ pub(super) fn pieces(grid: &Grid) -> Pieces {
                 }
                 lane(&mut svg, *x, *from, height);
             }
-            Piece { height, base, svg }
+            let taken = if takes_time {
+                texts_of(line, &places, left_of(&places, &lane_x), 0.0)
+            } else {
+                Vec::new()
+            };
+            Piece {
+                height,
+                base,
+                taken,
+                svg,
+            }
         })
         .collect();
     if let Some(last) = rows.last_mut() {
@@ -952,6 +1098,7 @@ pub(super) fn pieces(grid: &Grid) -> Pieces {
         ),
         width,
         top: 28.0,
+        flights: flights(grid, &lane_x),
         rulers: grid.spans.iter().map(ruler).collect(),
         rows,
         lanes: lane_x,
@@ -1043,6 +1190,9 @@ fn rows(body: &mut String, grid: &Grid, places: &Places, mut y: f64, width: f64)
     let mut drawn = vec![y; lane_x.len()];
     // The arrow of each row.
     let mut bases = Vec::new();
+    // Where arrows to other rows must not go through.
+    let takes_time = grid.lines.iter().any(Line::takes_time);
+    let mut taken = Vec::new();
     let mut folds = places.folds.iter().peekable();
     for (i, line) in grid.lines.iter().enumerate() {
         if let Some(fold) = folds.peek().filter(|fold| fold.contains(&i)) {
@@ -1056,6 +1206,9 @@ fn rows(body: &mut String, grid: &Grid, places: &Places, mut y: f64, width: f64)
             }
             continue;
         }
+        if takes_time {
+            taken.extend(texts_of(line, places, left_of(places, &lane_x), y));
+        }
         let base;
         (base, y) = row(body, grid, line, places, (&lane_x, &mut drawn), y, width);
         bases.push(Some(base));
@@ -1067,6 +1220,14 @@ fn rows(body: &mut String, grid: &Grid, places: &Places, mut y: f64, width: f64)
     if has_end && let Some(base) = bases.last_mut() {
         *base = Some(y);
     }
+    for flight in flights(grid, &lane_x) {
+        let [Some(from), to] = [Some(flight.row), flight.to].map(|row| bases[row?]) else {
+            continue;
+        };
+        if flight.to.is_none() || to.is_some() {
+            flight_svg(body, &flight, from, to, &taken);
+        }
+    }
     spans_svg(body, grid, places, &lane_x, &bases);
     for (x, from) in lane_x.iter().zip(&drawn) {
         lane(body, *x, *from, y);
@@ -1075,6 +1236,144 @@ fn rows(body: &mut String, grid: &Grid, places: &Places, mut y: f64, width: f64)
         }
     }
     if has_end { y + 8.0 } else { y }
+}
+
+/// An arrow from a row to another one.
+pub(super) struct Slant {
+    pub(super) row: usize,
+    /// The row in which it arrives. `None`: it never does.
+    pub(super) to: Option<usize>,
+    /// Where the lines of both participants are.
+    pub(super) x: [f64; 2],
+    pub(super) class: &'static str,
+}
+
+/// The arrows of all messages that take time.
+fn flights(grid: &Grid, lane_x: &[f64]) -> Vec<Slant> {
+    let class = |mark| match mark {
+        Mark::Same => "",
+        Mark::Gone => "gone",
+        Mark::New => "fresh",
+    };
+    let of_line = |(row, line): (usize, &Line)| {
+        let arrow = line.arrow.as_ref()?;
+        let all = class(line.mark);
+        let slants = arrow.flights.iter().map(move |flight| Slant {
+            row,
+            to: flight.to,
+            x: [lane_x[arrow.from], lane_x[arrow.to]],
+            class: if all.is_empty() {
+                class(flight.mark)
+            } else {
+                all
+            },
+        });
+        Some(slants.collect::<Vec<_>>())
+    };
+    let lines = grid.lines.iter().enumerate();
+    lines.filter_map(of_line).flatten().collect()
+}
+
+/// Draws an arrow from one row to another one, or to a cross.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn flight_svg(body: &mut String, flight: &Slant, from: f64, to: Option<f64>, taken: &[Rect]) {
+    let class = flight.class;
+    let (line, head) = (format!("arrow {class}"), format!("head {class}"));
+    let classes = Classes {
+        line: line.trim_end(),
+        head: head.trim_end(),
+    };
+    let [a, b] = flight.x;
+    if a.total_cmp(&b).is_ne() {
+        if let Some(to) = to {
+            slant::arrow(body, &classes, [a, from], [b, to], taken);
+        } else {
+            let cross = [a + LOST_AT * (b - a), from + LOST];
+            slant::lost(body, &classes, [a, from], cross, taken);
+        }
+        return;
+    }
+    // To oneself: a hook.
+    let x = a + (HOOK - 1) as f64 * CHAR;
+    let _ = write!(
+        body,
+        r#"<path class="{}" d="M{} {}H{}"/>"#,
+        classes.line,
+        n(a),
+        n(from),
+        n(x)
+    );
+    match to {
+        Some(to) => {
+            let down = slant::line([x, from], [x, to], taken);
+            let _ = write!(body, r#"<path class="{}" d="{down}"/>"#, classes.line);
+            slant::arrow(body, &classes, [x, to], [a, to], &[]);
+        }
+        None => slant::lost(body, &classes, [x, from], [x, from + LOST], &[]),
+    }
+}
+
+/// Where the diagram starts, as its columns are in characters.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn left_of(places: &Places, lane_x: &[f64]) -> f64 {
+    let first = places.layout.lanes.first().copied().unwrap_or(0);
+    lane_x
+        .first()
+        .map_or(0.0, |x| x - MARGIN - first as f64 * CHAR)
+}
+
+/// Where the texts of a row at `y` are, next to the lines of the participants.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn texts_of(line: &Line, places: &Places, left: f64, y: f64) -> Vec<Rect> {
+    let layout = &places.layout;
+    let rect = |start: usize, count: usize, baseline: f64| {
+        let x = left + MARGIN + start as f64 * CHAR;
+        Rect {
+            x: (x, x + count as f64 * CHAR),
+            y: (baseline - FONT, baseline + 4.0),
+        }
+    };
+    if let Some(text) = &line.log {
+        let lines = layout.log_label(text).into_iter().zip(0_u8..);
+        let first = y + ABOVE + BELOW + 4.0;
+        return lines
+            .map(|((start, text), i)| {
+                rect(start, text.chars().count(), first + f64::from(i) * LINE)
+            })
+            .collect();
+    }
+    let Some(arrow) = &line.arrow else {
+        return Vec::new();
+    };
+    let mut baseline = y + ABOVE;
+    let mut all: Vec<Rect> = (layout.label(arrow).into_iter())
+        .map(|(start, items)| {
+            baseline += LINE;
+            rect(start, layout.width_of(&items), baseline)
+        })
+        .collect();
+    let explanations = layout.explanations(arrow);
+    let first = baseline + BELOW + depth(arrow) + 5.0;
+    all.extend(
+        explanations
+            .iter()
+            .zip(1_u8..)
+            .map(|((start, _, text), i)| {
+                let count = text.chars().count() + 2;
+                rect(*start, count, first + f64::from(i) * LINE)
+            }),
+    );
+    all
+}
+
+/// How far an arrow goes down that never arrives, and after which part of its way.
+pub(super) const LOST: f64 = 16.0;
+pub(super) const LOST_AT: f64 = 0.55;
+
+/// The room that a cross needs below the line of its message.
+fn depth(arrow: &Arrow) -> f64 {
+    let is_lost = arrow.flights.iter().any(|flight| flight.to.is_none());
+    if is_lost { LOST } else { 0.0 }
 }
 
 /// Where the recording ends, so do the lines of the participants.
@@ -1592,14 +1891,15 @@ fn row(
         (Some(labels), _) => labels.len(),
         // The last line is as high as the times.
         (None, Some(lines)) => lines.len() - 1,
-        (None, None) => usize::from(!line.is_end),
+        (None, None) => usize::from(!line.is_end && line.arrival.is_none()),
     };
     let base = y + ABOVE + count as f64 * LINE + BELOW;
     let explanations = (line.arrow.as_ref()).map_or_else(Vec::new, |a| layout.explanations(a));
+    let depth = line.arrow.as_ref().map_or(0.0, depth);
     let below = if explanations.is_empty() {
-        0.0
+        depth
     } else {
-        explanations.len() as f64 * LINE + 12.0
+        depth + explanations.len() as f64 * LINE + 12.0
     };
     let all = match line.mark {
         Mark::Same => None,
@@ -1641,7 +1941,8 @@ fn row(
                 }
             }
             Shown::Same(cell) => {
-                let class = if cell.is_start() { "muted" } else { "" };
+                let is_muted = cell.is_start() || line.arrival.is_some();
+                let class = if is_muted { "muted" } else { "" };
                 value(body, x, base + 4.0, all.unwrap_or(class), &cell.text);
             }
             Shown::Differs {
@@ -1658,8 +1959,7 @@ fn row(
             ),
         }
     }
-    // Where the diagram starts.
-    let left = lane_x.first().map_or(0.0, |x| x - x_of(layout.lanes[0]));
+    let left = left_of(places, lane_x);
     if let Some(lines) = log {
         log_svg(body, layout, &lines, all, (lane_x, drawn), left, base);
         return (base, base);
@@ -1669,15 +1969,14 @@ fn row(
     };
     let at = [left, y + ABOVE];
     label_svg(body, &labels, all, &grid.sides, (lane_x, drawn), at);
-    arrow_svg(
-        body,
-        lane_x[arrow.from],
-        lane_x[arrow.to],
-        base,
-        all.unwrap_or(""),
-    );
+    // One that arrives in another row is drawn when that one has its place.
+    if arrow.flights.is_empty() {
+        let [from, to] = [arrow.from, arrow.to].map(|lane| lane_x[lane]);
+        arrow_svg(body, from, to, base, all.unwrap_or(""));
+    }
     if !explanations.is_empty() {
-        explanations_svg(body, &explanations, all, (lane_x, drawn), left, base);
+        let from = base + depth;
+        explanations_svg(body, &explanations, all, (lane_x, drawn), left, from);
     }
     (base, base + below)
 }
@@ -1830,6 +2129,85 @@ mod tests {
         );
     }
 
+    /// Messages that take time: each arrival has a row.
+    fn fieldbus(target_at: u64, is_lost: bool) -> Recording {
+        let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
+        let mut on_way = Vec::new();
+        for t in 0..14 {
+            rec.tick(t);
+            for (_, message) in on_way.extract_if(.., |(at, _)| *at == t) {
+                rec.arrive(message);
+            }
+            match t {
+                0 => on_way.push((target_at, rec.send("plc", "drive", "target"))),
+                2 => on_way.push((3, rec.send("drive", "plc", "actual"))),
+                7 => on_way.push((9, rec.send("plc", "plc", "check"))),
+                10 => {
+                    let at = if is_lost { u64::MAX } else { 11 };
+                    on_way.push((at, rec.send("plc", "drive", "heartbeat")));
+                }
+                _ => {}
+            }
+        }
+        rec.finish()
+    }
+
+    #[test]
+    fn messages_that_take_time() {
+        let (old, new) = (fieldbus(4, false), fieldbus(8, true));
+        let view = View::of(SequenceDiagram::all().ruler("answer", "target", "actual"));
+        let opts = TermOptions::default().width(70);
+        let d = diff(&old, &new);
+        insta::assert_snapshot!(crate::render::terminal(&old, &view, &opts), @r"
+        @ [ms]  Δ [ms]   plc            drive
+        0       0         │─── target ┄┄┄┄│    ┄┐ answer  2 ms
+        2       2         │┄┄┄ actual ────│    ┄┘
+        3       1         │◄── actual ┄┄┄┄│
+        4       4         │┄┄┄ target ───►│
+        7       5         │   check       │
+                          │──┐            │
+        9       2         │◄─┘ check      │
+        10      3         │── heartbeat ┄┄│
+        11      1         │┄┄ heartbeat ─►│
+        14      4         ┴               ┴
+        ");
+        insta::assert_snapshot!(crate::render::terminal_diff(&old, &new, &d, &view, &opts), @r"
+          @ [ms]  Δ [ms]   plc            drive
+          0       0         │─── target ┄┄┄┄│    ┄┐ answer  2 ms
+          2       2         │┄┄┄ actual ────│    ┄┘
+          3       1         │◄── actual ┄┄┄┄│
+        - 4       4         │┄┄┄ target ───►│
+          7       5         │   check       │
+                            │──┐            │
+        + 8       8         │┄┄┄ target ───►│
+          9       2         │◄─┘ check      │
+          10      3         │── heartbeat ✕┄│
+        - 11      1         │┄┄ heartbeat ─►│
+          14      4         ┴               ┴
+        ");
+        insta::assert_snapshot!(
+            "fieldbus_diff.svg",
+            crate::render::document_diff(&old, &new, &d, &view).text
+        );
+    }
+
+    /// Within the tolerance of the time, an arrival is the same.
+    #[test]
+    fn arrivals_have_the_tolerance_of_the_time() {
+        let record = |arrives: u64, tolerance: u64| {
+            let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
+            rec.time_tolerance(Duration::from_millis(tolerance));
+            let sent = rec.send("a", "b", "go");
+            rec.tick(arrives);
+            rec.arrive(sent);
+            rec.tick(20);
+            rec.finish()
+        };
+        assert_eq!(diff(&record(5, 1), &record(6, 1)).messages.len(), 0);
+        assert_eq!(diff(&record(5, 1), &record(7, 1)).messages.len(), 1);
+        assert_eq!(diff(&record(5, 0), &record(6, 0)).messages.len(), 1);
+    }
+
     /// Only what is near a difference, and the page gets the rest as well.
     #[test]
     fn unchanged_messages_are_left_out() {
@@ -1876,6 +2254,7 @@ mod tests {
             from,
             to,
             items: widths.iter().map(|w| item(*w)).collect(),
+            flights: Vec::new(),
         };
         let names = |count: usize| vec!["ab".to_owned(); count];
         let lanes = |arrows: &[Arrow], count, available| {

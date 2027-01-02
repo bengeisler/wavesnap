@@ -23,7 +23,7 @@ use crate::review::mark;
 use crate::signal::{Deviation, Kind, SignalDecl, SignalId, SignalPath};
 use crate::time::Tick;
 use crate::value::Value;
-use crate::view::{Interpolation, Plot, View};
+use crate::view::{Interpolation, Plot, Radix, View};
 
 /// Up to so many messages have an arrow each.
 const FEW: usize = 100;
@@ -48,6 +48,8 @@ struct Flow {
     messages: [Vec<usize>; 2],
     /// The usual time from one to the next, if there is one.
     usual: Option<u64>,
+    /// Whether any of them doesn't arrive at once.
+    takes_time: bool,
 }
 
 impl Flow {
@@ -172,7 +174,9 @@ impl<'a> Traffic<'a> {
             return None;
         }
         let end = recordings.iter().map(|w| w.end()).max()?;
-        let sides: Vec<Side> = recordings.iter().map(|w| Side::new(w, view, end)).collect();
+        let sides: Vec<Side> = (recordings.iter())
+            .map(|w| Side::new(w, view, end).with_arrivals(&recordings))
+            .collect();
         if sides.iter().any(|side| !side.has_only_messages()) {
             return None;
         }
@@ -268,21 +272,25 @@ impl<'a> Traffic<'a> {
         // The time between messages is always shown: it says what the others are about.
         (picture.tracks).retain(|track| context || !is_same(track) || is_gap(&track.path));
         for track in &mut picture.tracks {
-            let Some((flow, field)) = self.source(&track.path) else {
+            let Some((flow, source)) = self.source(&track.path) else {
                 continue;
             };
             let who = format!("{} → {}", names.short(&flow.from), names.short(&flow.to));
             let several = (self.flows.iter()).filter(|f| f.name == flow.name && f.is_often());
-            match (field, flow.usual) {
-                (Some(decl), _) => {
+            let name = names.short(&flow.name);
+            match source {
+                Source::Field(decl) => {
                     track.label = names.signal(decl);
                     track.sub = (several.count() > 1).then_some(who);
                 }
-                (None, usual) => {
-                    let name = names.short(&flow.name);
+                Source::Way => {
+                    track.label = format!("{name} on its way [{}]", unit.labels.unit());
+                    track.sub = Some(who);
+                }
+                Source::Gap => {
                     track.label = format!("{name} Δ [{}]", unit.labels.unit());
                     track.sub = Some(who);
-                    let usual = usual.unwrap_or(1);
+                    let usual = flow.usual.unwrap_or(1);
                     let length = usual.max(self.step);
                     track.usual = Some((unit.value(length), unit.labels.amount(length)));
                     let width = track.label.chars().count()
@@ -316,27 +324,22 @@ impl<'a> Traffic<'a> {
         old.into_iter().chain([self.new]).collect()
     }
 
-    /// The messages a curve is made from, and the field, if it isn't the time between them.
-    fn source(&self, path: &str) -> Option<(&Flow, Option<&'a SignalDecl>)> {
+    /// The messages a curve is made from, and what it shows of them.
+    fn source(&self, path: &str) -> Option<(&Flow, Source<'a>)> {
         let (flow, rest) = path.strip_prefix('f')?.split_once('.')?;
         let flow = &self.flows[flow.parse::<usize>().ok()?];
-        if rest == GAP {
-            return Some((flow, None));
+        match rest {
+            GAP => return Some((flow, Source::Gap)),
+            WAY => return Some((flow, Source::Way)),
+            _ => {}
         }
         let field = |w: &&'a Recording| {
             w.fields()
                 .iter()
                 .find(|d| field_path(d) == rest && is_of(d, flow))
         };
-        Some((
-            flow,
-            Some(
-                self.recordings()
-                    .into_iter()
-                    .rev()
-                    .find_map(|w| field(&w))?,
-            ),
-        ))
+        let mut recordings = self.recordings().into_iter().rev();
+        Some((flow, Source::Field(recordings.find_map(|w| field(&w))?)))
     }
 
     /// Where a message is missing, in any of the recordings: from the last one before to the next one, or to
@@ -621,11 +624,23 @@ impl<'a> Traffic<'a> {
         let curves = &self.curves[0];
         curves.ids().filter_map(|id| {
             let decl = curves.decl(id);
-            let (_, field) = self.source(decl.path.as_str())?;
-            let field = field?;
+            let (flow, source) = self.source(decl.path.as_str())?;
             let mut values = curves.trace(id).changes().iter();
             let (Some((_, value)), None) = (values.next(), values.next()) else {
                 return None;
+            };
+            let field = match source {
+                Source::Field(field) => field,
+                Source::Gap => return None,
+                Source::Way => {
+                    let after = value_text(decl, Radix::Dec, value);
+                    let unit = lengths(self.new, &self.flows).labels;
+                    return Some(format!(
+                        "{} arrives after {after} {}",
+                        flow.name,
+                        unit.unit()
+                    ));
+                }
             };
             let unit = field
                 .unit
@@ -708,9 +723,11 @@ fn flows(sides: &[Side]) -> Vec<Flow> {
                     name: m.name.clone(),
                     messages: [Vec::new(), Vec::new()],
                     usual: None,
+                    takes_time: false,
                 });
                 flows.len() - 1
             });
+            flows[flow].takes_time |= m.arrived != Some(m.tick);
             flows[flow].messages[first + k].push(i);
         }
     }
@@ -729,8 +746,18 @@ fn flows(sides: &[Side]) -> Vec<Flow> {
     flows
 }
 
-/// The last part of the path of the curve with the time between messages.
+/// The last part of the path of the curve with the time between messages, and of that with the time until they arrive.
 const GAP: &str = "gap";
+const WAY: &str = "way";
+
+/// What a curve shows of the messages of a flow.
+enum Source<'a> {
+    /// The time since the last one.
+    Gap,
+    /// How long they take to arrive.
+    Way,
+    Field(&'a SignalDecl),
+}
 
 fn is_of(field: &SignalDecl, flow: &Flow) -> bool {
     field.path.segments().next() == Some(&*flow.name)
@@ -790,6 +817,7 @@ fn lengths(w: &Recording, flows: &[Flow]) -> Lengths {
 /// What becomes of a flow.
 struct Curve {
     gap: Option<SignalId>,
+    way: Option<SignalId>,
     fields: Vec<(SignalPath, SignalId)>,
     /// The next message.
     next: usize,
@@ -797,7 +825,8 @@ struct Curve {
     last: Option<u64>,
 }
 
-/// The time since the last message of each flow with a cycle, then the fields of all that occur often.
+/// The time since the last message of each flow with a cycle, then how long they take to arrive, if they don't arrive at once,
+/// and the fields of all that occur often.
 fn curves(
     w: &Recording,
     flows: &[Flow],
@@ -821,6 +850,10 @@ fn curves(
     let mut curves: Vec<Curve> = (flows.iter().enumerate().zip(gaps))
         .map(|((f, flow), gap)| Curve {
             gap,
+            way: (flow.is_often() && flow.takes_time).then(|| {
+                let kind = Kind::Real { prec: lengths.prec };
+                declare(format!("f{f}.{WAY}"), kind)
+            }),
             fields: (w.fields().iter())
                 .filter(|decl| flow.is_often() && is_of(decl, flow))
                 .map(|decl| {
@@ -838,7 +871,7 @@ fn curves(
         _ => Deviation::default(),
     };
     builder.time_tolerance = w.time_tolerance().div_ceil(step);
-    for id in curves.iter().filter_map(|curve| curve.gap) {
+    for id in (curves.iter()).flat_map(|curve| curve.gap.into_iter().chain(curve.way)) {
         let set = builder.set_tolerance(id, Tick(0), may_differ(w.time_tolerance()));
         set.expect("declared above");
     }
@@ -856,6 +889,11 @@ fn curves(
                 longest = longest.max(curve.last.map(|last| at - last));
                 curve.last = Some(at);
                 curve.next += 1;
+                if let Some(id) = curve.way {
+                    let way = w.messages()[i].time_on_way();
+                    let value = way.map_or(Value::Undefined, |way| lengths.value(way));
+                    builder.set(id, value).expect("a real");
+                }
                 let values = w.message_fields(i);
                 for (path, id) in &curve.fields {
                     let field = values.iter().find(|(decl, _)| decl.path == *path);
@@ -998,6 +1036,51 @@ mod tests {
                 "   452     2         │◄─ actual  speed 40 rpm  mode 3 ──│",
             ]
         );
+    }
+
+    /// How long the messages take has a curve, and one that gets lost has a sequence diagram.
+    #[test]
+    fn messages_that_take_time() {
+        let on_way = |slow: Range<u64>, lost: u64| {
+            let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
+            for i in 0..120 {
+                rec.tick(i * 10);
+                let sent = rec.send("plc", "drive", "ask");
+                if i != lost {
+                    rec.tick(i * 10 + if slow.contains(&i) { 6 } else { 2 });
+                    rec.arrive(sent);
+                }
+            }
+            rec.tick(1199);
+            rec.finish()
+        };
+        let (old, new) = (on_way(0..0, 200), on_way(60..70, 20));
+        let opts = TermOptions::default().width(70).plot_rows(2);
+        let text = terminal_diff(&old, &new, &crate::diff(&old, &new), &view(), &opts);
+        insta::assert_snapshot!(text, @r"
+                                                 A
+        ask Δ [ms] plc → drive          10 ┤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒
+
+        ask on its way [ms]    accepted  6 ┤
+        plc → drive                      2 ┤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀
+                               new       6 ┤                 ⡏⠉⢹
+                                         2 ┤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡇ ⢸⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀
+                                                 ━           ━━━
+                                           └┬─────────────┬─────────────┬─────
+        ms (1ms/cycle)                      0             500           1000
+
+        A    @ [ms]  Δ [ms]   plc        drive
+             190               │─── ask ┄┄┄│
+             192     2         │┄┄┄ ask ──►│
+             200     10        │─── ask ✕┄┄│
+           - 202     2         │┄┄┄ ask ──►│
+             210     10        │─── ask ┄┄┄│
+             212     2         │┄┄┄ ask ──►│
+        ");
+        // If all take as long, one line says it.
+        assert!(self::text(&old, &view()).contains("constant: ask arrives after 2 ms"));
+        let svg = document_diff(&old, &new, &crate::diff(&old, &new), &view()).text;
+        assert!(svg.contains("ask on its way [ms]"), "{svg}");
     }
 
     /// Columns next to the messages are in the sequence diagrams, and so are markers.

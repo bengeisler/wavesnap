@@ -3,13 +3,13 @@
 
 mod svg;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::rc::Rc;
 
 use super::beside::{self, Allowed, Beside, Found};
-use super::diagram::{self, Arrow, Item, Layout, Tone, brackets};
+use super::diagram::{self, Arrival, Arrow, Flight, Item, Layout, Tone, brackets};
 use super::markers::not_found;
 use super::names::{Columns, Names};
 use super::plot::{TimeLabels, last_lines, left_out, one_line, same_type, value_text};
@@ -22,8 +22,8 @@ use super::{Drawing, TermOptions};
 use crate::align::{Pair, align};
 use crate::annotation::{Annotation, AnnotationKind};
 use crate::diff::{Diff, LogDiff, MessageDiff, Near, field_tolerance, same_value};
-use crate::recording::Recording;
 use crate::recording::over::Reach;
+use crate::recording::{Message, Recording};
 use crate::representation::{Block, Laid, Output};
 use crate::review::mark;
 use crate::signal::{Deviation, Kind, SignalDecl, SignalId};
@@ -296,6 +296,8 @@ struct SideRow<'a> {
     key: String,
     blocks: Vec<Block>,
     message: Option<SideMessage<'a>>,
+    /// Not a row of the representation, but the arrival of the message at this position.
+    arrival: Option<usize>,
     /// The position of a log entry.
     log: Option<usize>,
     /// Not a row of the representation, but in place of so many messages.
@@ -324,11 +326,14 @@ pub(super) struct Window {
 }
 
 impl Window {
-    /// Whether a row is in it, or left out in between.
+    /// Whether a row is in it, or left out in between. An arrival belongs to its message.
     fn covers(&self, w: &Recording, row: &SideRow) -> bool {
         let (Some(first), Some(last)) = (self.ticks.first(), self.ticks.last()) else {
             return false;
         };
+        if row.arrival.is_some() {
+            return false;
+        }
         let is_concerned = |m: &SideMessage| {
             let m = &w.messages()[m.index];
             let has = |pair: &[Box<str>; 2]| pair.contains(&m.from) && pair.contains(&m.to);
@@ -342,6 +347,8 @@ impl Window {
 #[derive(Clone)]
 struct SideMessage<'a> {
     index: usize,
+    /// Whether its arrival has a row of its own.
+    takes_time: bool,
     explanations: Vec<Box<str>>,
     fields: Vec<(&'a SignalDecl, &'a Value)>,
 }
@@ -399,6 +406,7 @@ impl<'a> Side<'a> {
                     key,
                     blocks,
                     message,
+                    arrival: None,
                     log,
                     left_out: 0,
                     is_end: false,
@@ -423,6 +431,7 @@ impl<'a> Side<'a> {
                         let own = explanations.iter().filter(|(i, _)| *i == index);
                         let message = SideMessage {
                             index,
+                            takes_time: false,
                             explanations: own.map(|(_, text)| text.clone()).collect(),
                             fields: w.message_fields(index),
                         };
@@ -451,6 +460,73 @@ impl<'a> Side<'a> {
             annotations,
             within: None,
         }
+    }
+
+    /// Adds a row for each arrival, as messages can arrive in another order than they are sent. Only for messages that take time
+    /// in one of the `recordings`, so that both have the same rows if only one of them does.
+    pub(super) fn with_arrivals(mut self, recordings: &[&Recording]) -> Self {
+        let kind = |m: &Message| [m.from.clone(), m.to.clone(), m.name.clone()];
+        let slow = recordings.iter().flat_map(|w| w.messages());
+        let slow: HashSet<_> = slow
+            .filter(|m| m.arrived != Some(m.tick))
+            .map(kind)
+            .collect();
+        if slow.is_empty() {
+            return self;
+        }
+        let messages = self.w.messages();
+        let is_time = |b: &&Block| matches!(b, Block::Start | Block::After);
+        let mut known = HashSet::new();
+        let mut arrivals: Vec<SideRow> = Vec::new();
+        for row in &mut self.rows {
+            let Some(message) = row.message.as_mut() else {
+                continue;
+            };
+            let sent = &messages[message.index];
+            message.takes_time = slow.contains(&kind(sent));
+            let Some(tick) = sent.arrived.filter(|_| message.takes_time) else {
+                continue;
+            };
+            if known.insert(message.index) {
+                arrivals.push(SideRow {
+                    ticks: tick..tick,
+                    // How long it was on its way, so that the next one isn't said to be earlier if this one is later.
+                    after: Some(tick.0 - sent.tick.0),
+                    key: "(arrival)".to_owned(),
+                    blocks: row.blocks.iter().filter(is_time).cloned().collect(),
+                    message: None,
+                    arrival: Some(message.index),
+                    log: None,
+                    left_out: 0,
+                    is_end: false,
+                });
+            }
+        }
+        arrivals.sort_by_key(|row| row.ticks.start);
+        // What arrives comes before what is sent at the same time: that can be the answer.
+        let mut rows = Vec::new();
+        for row in self.rows {
+            let (start, sent) = (row.ticks.start, row.message.as_ref().map(|m| m.index));
+            let is_before = |arrival: &mut SideRow| {
+                let tick = arrival.ticks.start;
+                row.is_end || tick < start || tick == start && arrival.after != Some(0)
+            };
+            rows.extend(arrivals.extract_if(.., is_before));
+            rows.push(row);
+            let is_at_once =
+                |arrival: &mut SideRow| arrival.arrival == sent && arrival.after == Some(0);
+            rows.extend(arrivals.extract_if(.., is_at_once));
+        }
+        rows.append(&mut arrivals);
+        Side { rows, ..self }
+    }
+
+    /// The row in which the message of row `i` arrives. `None` if it never does.
+    fn arrival_of(&self, i: usize) -> Option<usize> {
+        let message = self.rows[i].message.as_ref()?.index;
+        self.w.messages()[message].arrived?;
+        let is_it = |row: &SideRow| row.arrival == Some(message);
+        Some(i + self.rows[i..].iter().position(is_it)?)
     }
 
     /// Where the markers and rulers of a table are.
@@ -562,7 +638,7 @@ impl<'a> Side<'a> {
     /// Whether every row is a message or a log entry. There can be cells next to it.
     pub(super) fn has_only_messages(&self) -> bool {
         self.own_rows()
-            .all(|row| row.message.is_some() || row.log.is_some())
+            .all(|row| row.message.is_some() || row.arrival.is_some() || row.log.is_some())
     }
 
     /// The names of its markers and rulers.
@@ -581,12 +657,19 @@ impl<'a> Side<'a> {
         let mut rows: Vec<SideRow> = Vec::new();
         let mut left_out = 0;
         let mut before = None;
-        for row in self.own_rows().filter(|row| window.covers(self.w, row)) {
+        // The messages that are shown.
+        let mut sent = HashSet::new();
+        for row in self.own_rows() {
             let tick = row.ticks.start.0;
-            if !window.ticks.iter().any(|ticks| ticks.contains(&tick)) {
+            let is_arrival = row.arrival.is_some_and(|message| sent.contains(&message));
+            if !is_arrival && !window.covers(self.w, row) {
+                continue;
+            }
+            if !is_arrival && !window.ticks.iter().any(|ticks| ticks.contains(&tick)) {
                 left_out += 1;
                 continue;
             }
+            sent.extend(row.message.as_ref().map(|message| message.index));
             if left_out > 0 {
                 rows.push(SideRow {
                     ticks: row.ticks.clone(),
@@ -594,11 +677,16 @@ impl<'a> Side<'a> {
                     key: "(left out)".to_owned(),
                     blocks: Vec::new(),
                     message: None,
+                    arrival: None,
                     log: None,
                     left_out: std::mem::take(&mut left_out),
                     is_end: false,
                 });
                 before = None;
+            }
+            if is_arrival {
+                rows.push(row.clone());
+                continue;
             }
             rows.push(SideRow {
                 after: before.map(|before| tick - before),
@@ -635,7 +723,8 @@ impl<'a> Side<'a> {
 
     /// From how many ticks on it is worth showing that time passes between two rows.
     fn long_time(&self) -> u64 {
-        let mut times: Vec<u64> = (self.own_rows().skip(1))
+        let sent = self.own_rows().filter(|row| row.arrival.is_none());
+        let mut times: Vec<u64> = (sent.skip(1))
             .filter_map(|row| row.after.filter(|after| *after > 0))
             .collect();
         times.sort_unstable();
@@ -887,7 +976,8 @@ impl<'a> Side<'a> {
     fn complete(&self, columns: &[Column]) -> HashSet<&'a str> {
         let mut complete: HashSet<&str> =
             (self.w.signals().iter()).map(|d| d.path.as_str()).collect();
-        for (i, row) in self.rows.iter().enumerate().filter(|(_, row)| !row.is_end) {
+        let rows = self.rows.iter().enumerate();
+        for (i, row) in rows.filter(|(_, row)| !row.is_end && row.arrival.is_none()) {
             let cells = self.cells(i, columns);
             let timed = row.blocks.iter().any(|b| matches!(b, Block::Duration));
             let whole: HashSet<&str> = (cells.iter().flatten())
@@ -935,6 +1025,7 @@ fn end_row<'a>(w: &Recording, rows: &[SideRow<'a>]) -> Option<SideRow<'a>> {
         key: "(end)".to_owned(),
         blocks: times,
         message: None,
+        arrival: None,
         log: None,
         left_out: 0,
         is_end: true,
@@ -1101,6 +1192,8 @@ pub(super) struct Line {
     pub(super) mark: Mark,
     pub(super) cells: Vec<Shown>,
     pub(super) arrow: Option<Arrow>,
+    /// The end of an arrow that starts in another line.
+    pub(super) arrival: Option<Arrival>,
     /// A log entry.
     pub(super) log: Option<String>,
     /// Much time has passed since the line before.
@@ -1118,6 +1211,11 @@ impl Line {
                 Shown::Nothing | Shown::Same(_) => false,
             })
             || self.arrow.as_ref().is_some_and(Arrow::differs)
+    }
+
+    /// Whether its arrow ends in another line.
+    pub(super) fn takes_time(&self) -> bool {
+        (self.arrow.as_ref()).is_some_and(|arrow| !arrow.flights.is_empty())
     }
 
     /// Whether something isn't the same although the tolerance allows it.
@@ -1224,6 +1322,7 @@ fn arrow(
             from: lane(&m.from)?,
             to: lane(&m.to)?,
             items,
+            flights: Vec::new(),
             explanations: message.explanations.clone(),
         });
     };
@@ -1264,8 +1363,47 @@ fn arrow(
         from: lane(&m.from)?,
         to: lane(&m.to)?,
         items,
+        flights: Vec::new(),
         explanations: message.explanations.clone(),
     })
+}
+
+/// The end of the arrow of a message, in the row of its arrival.
+fn arrival(side: &Side, row: &SideRow, lanes: &[Box<str>], names: &Names) -> Option<Arrival> {
+    let m = &side.w.messages()[row.arrival?];
+    let lane = |name: &str| lanes.iter().position(|l| **l == *name);
+    Some(Arrival {
+        from: lane(&m.from)?,
+        to: lane(&m.to)?,
+        name: names.short(&m.name),
+    })
+}
+
+/// How a message gets from the line in which it is sent to the one in which it arrives.
+fn flights(
+    old: Option<(&Side, usize)>,
+    new: Option<(&Side, usize)>,
+    line_of_old: impl Fn(usize) -> Option<usize>,
+    line_of_new: impl Fn(usize) -> Option<usize>,
+) -> Vec<Flight> {
+    let takes_time = |(side, i): &(&Side, usize)| {
+        let message = side.rows[*i].message.as_ref();
+        message.is_some_and(|message| message.takes_time)
+    };
+    if !old.iter().chain(&new).any(takes_time) {
+        return Vec::new();
+    }
+    let flight = |to, mark| Flight { to, mark };
+    let old = old.map(|(side, i)| side.arrival_of(i).and_then(line_of_old));
+    let new = new.map(|(side, i)| side.arrival_of(i).and_then(line_of_new));
+    match (old, new) {
+        (Some(old), Some(new)) if old != new => {
+            vec![flight(old, Mark::Gone), flight(new, Mark::New)]
+        }
+        (old, new) => (new.or(old).into_iter())
+            .map(|to| flight(to, Mark::Same))
+            .collect(),
+    }
 }
 
 /// What the rows show of a difference, if they mark anything at all.
@@ -1298,7 +1436,12 @@ fn visible<'a>(
             expected: i,
             actual: j,
             ..
-        } => timed || a.w.messages()[*i].tick == b.w.messages()[*j].tick,
+        } => {
+            let (old, new) = (&a.w.messages()[*i], &b.w.messages()[*j]);
+            // One sees that one of them never arrives.
+            let arrivals = old.arrived.zip(new.arrived);
+            timed || old.tick == new.tick && arrivals.is_none_or(|(old, new)| old == new)
+        }
         _ => true,
     };
     let positions = |is_it: &dyn Fn(&MessageDiff) -> bool| {
@@ -1338,10 +1481,19 @@ fn lines(side: &Side, columns: &[Column], who: &[Box<str>], names: &Names, long:
     (side.rows.iter().enumerate())
         .map(|(i, row)| Line {
             mark: Mark::Same,
-            is_late: !row.is_end && i > 0 && row.after.is_some_and(|after| after > long),
+            is_late: !row.is_end
+                && row.arrival.is_none()
+                && i > 0
+                && row.after.is_some_and(|after| after > long),
             is_end: row.is_end,
             log: side.log_text(i),
-            arrow: (row.message.as_ref()).and_then(|m| arrow(None, Some((side, m)), who, names)),
+            arrow: (row.message.as_ref())
+                .and_then(|m| arrow(None, Some((side, m)), who, names))
+                .map(|arrow| Arrow {
+                    flights: flights(None, Some((side, i)), |_| None, Some),
+                    ..arrow
+                }),
+            arrival: arrival(side, row, who, names),
             cells: only(side, (columns, &scales), side.cells(i, columns)),
         })
         .collect()
@@ -1384,7 +1536,7 @@ fn lines_of_both(
     let compare = Compare::new(a, b, diff.map_or(&[], |diff| &diff.log));
     let scales = scales(columns, &[a.w, b.w]);
     let same = |x: &Option<Cell>, y: &Option<Cell>| compare.same(x.as_ref(), y.as_ref());
-    let pairs = align(a.rows.len(), b.rows.len(), |i, j| {
+    let equal = |i: usize, j: usize| {
         (a.rows[i].key == b.rows[j].key).then(|| {
             let equal = old_cells[i].iter().zip(&new_cells[j]);
             // What a message says counts more than when it was sent.
@@ -1395,22 +1547,22 @@ fn lines_of_both(
             // One more for the match itself, which `align` counts as well.
             (same + 1) * TIES - 1 + usize::from(is_same_time)
         })
-    });
-    let old_message = |i: usize| a.rows[i].message.as_ref().map(|m| (a, m));
-    let new_message = |j: usize| b.rows[j].message.as_ref().map(|m| (b, m));
-    let one_sided = |mark, (side, cells): (&Side, &[Option<Cell>]), arrow, log| Line {
+    };
+    let pairs = pairs_of_rows(a, b, equal, |old, new| compare.same_length(old, new));
+    let one_sided = |mark, (side, row): (&Side, usize), cells: &[Option<Cell>], arrow| Line {
         mark,
         arrow,
-        log,
+        arrival: arrival(side, &side.rows[row], who, names),
+        log: side.log_text(row),
         is_late: false,
         is_end: false,
         cells: only(side, (columns, &scales), cells.to_vec()),
     };
-    let line_of = |is_it: &dyn Fn(&Pair) -> bool| pairs.iter().position(is_it);
-    let old_line =
-        |row: usize| line_of(&|pair| matches!(pair, Pair::Gone(i) | Pair::Both(i, _) if *i == row));
-    let new_line =
-        |row: usize| line_of(&|pair| matches!(pair, Pair::New(j) | Pair::Both(_, j) if *j == row));
+    let lines_of = lines_of_rows(&pairs, [a.rows.len(), b.rows.len()]);
+    let [old_line, new_line] = [0, 1].map(|side| {
+        let lines: &[Option<usize>] = &lines_of[side];
+        move |row: usize| lines[row]
+    });
     let differs = |annotation: &Annotation| diff.is_none_or(|diff| concerns(annotation, diff));
     let (old, new) = (a.measured(old_line, differs), b.measured(new_line, differs));
     let tolerance = (b.w.time_tolerance(), b.view.names.is_some());
@@ -1426,25 +1578,31 @@ fn lines_of_both(
     } else {
         Vec::new()
     };
+    let arrow = |old: Option<usize>, new: Option<usize>| {
+        let of_old = old.and_then(|i| Some((a, a.rows[i].message.as_ref()?)));
+        let of_new = new.and_then(|j| Some((b, b.rows[j].message.as_ref()?)));
+        let arrow = arrow(of_old, of_new, who, names)?;
+        let (old, new) = (old.map(|i| (a, i)), new.map(|j| (b, j)));
+        Some(Arrow {
+            flights: flights(old, new, old_line, new_line),
+            ..arrow
+        })
+    };
     let lines = pairs
         .into_iter()
         .map(|pair| match pair {
-            Pair::Gone(i) => {
-                let arrow = arrow(old_message(i), None, who, names);
-                one_sided(Mark::Gone, (a, &old_cells[i]), arrow, a.log_text(i))
-            }
-            Pair::New(j) => {
-                let arrow = arrow(None, new_message(j), who, names);
-                one_sided(Mark::New, (b, &new_cells[j]), arrow, b.log_text(j))
-            }
+            Pair::Gone(i) => one_sided(Mark::Gone, (a, i), &old_cells[i], arrow(Some(i), None)),
+            Pair::New(j) => one_sided(Mark::New, (b, j), &new_cells[j], arrow(None, Some(j))),
             Pair::Both(i, j) => Line {
                 mark: Mark::Same,
                 is_late: !b.rows[j].is_end
+                    && b.rows[j].arrival.is_none()
                     && j > 0
                     && b.rows[j].after.is_some_and(|after| after > late),
                 is_end: b.rows[j].is_end,
                 log: b.log_text(j),
-                arrow: arrow(old_message(i), new_message(j), who, names),
+                arrow: arrow(Some(i), Some(j)),
+                arrival: arrival(b, &b.rows[j], who, names),
                 cells: {
                     let cells = (old_cells[i].iter().zip(&new_cells[j])).zip(&scales).map(
                         |((x, y), scale)| compare.shown(x.as_ref(), y.as_ref(), (b.view, *scale)),
@@ -1459,6 +1617,71 @@ fn lines_of_both(
         spans,
         beside,
     }
+}
+
+/// In which line each row of the two recordings is.
+fn lines_of_rows(pairs: &[Pair], counts: [usize; 2]) -> [Vec<Option<usize>>; 2] {
+    let [mut old, mut new] = counts.map(|count| vec![None; count]);
+    for (line, pair) in pairs.iter().enumerate() {
+        if let Pair::Gone(i) | Pair::Both(i, _) = pair {
+            old[*i] = Some(line);
+        }
+        if let Pair::New(j) | Pair::Both(_, j) = pair {
+            new[*j] = Some(line);
+        }
+    }
+    [old, new]
+}
+
+/// The rows that belong together. Arrivals do if their messages do, and if these take the same time.
+fn pairs_of_rows(
+    a: &Side,
+    b: &Side,
+    equal: impl Fn(usize, usize) -> Option<usize>,
+    is_same_time: impl Fn(&Range<Tick>, &Range<Tick>) -> bool,
+) -> Vec<Pair> {
+    let others = |side: &Side| -> Vec<usize> {
+        let rows = (0..side.rows.len()).filter(|i| side.rows[*i].arrival.is_none());
+        rows.collect()
+    };
+    let (old, new) = (others(a), others(b));
+    let pairs = align(old.len(), new.len(), |i, j| equal(old[i], new[j]));
+    if old.len() == a.rows.len() && new.len() == b.rows.len() {
+        return pairs;
+    }
+    let mut both: BTreeMap<usize, usize> = (pairs.iter())
+        .filter_map(|pair| match pair {
+            Pair::Both(i, j) => Some((old[*i], new[*j])),
+            _ => None,
+        })
+        .collect();
+    let sent: Vec<(usize, usize)> = both.iter().map(|(i, j)| (*i, *j)).collect();
+    for (i, j) in sent {
+        let Some((i, j)) = a.arrival_of(i).zip(b.arrival_of(j)) else {
+            continue;
+        };
+        let way = |row: &SideRow| after_of(row, row.after.unwrap_or(0));
+        // Each keeps its place in both orders.
+        let is_between = both
+            .range(..i)
+            .next_back()
+            .is_none_or(|(_, before)| *before < j)
+            && both.range(i..).next().is_none_or(|(_, after)| *after > j);
+        if is_between && is_same_time(&way(&a.rows[i]), &way(&b.rows[j])) {
+            both.insert(i, j);
+        }
+    }
+    let mut all = Vec::new();
+    let (mut next_i, mut next_j) = (0, 0);
+    for (i, j) in both.into_iter().chain([(a.rows.len(), b.rows.len())]) {
+        all.extend((next_i..i).map(Pair::Gone));
+        all.extend((next_j..j).map(Pair::New));
+        if i < a.rows.len() {
+            all.push(Pair::Both(i, j));
+        }
+        (next_i, next_j) = (i + 1, j + 1);
+    }
+    all
 }
 
 /// The markers and rulers of a recording, at the lines of their rows.
@@ -1484,7 +1707,7 @@ impl Grid {
     }
 
     pub(super) fn of_recording(w: &Recording, view: &View) -> Self {
-        let side = Side::new(w, view, w.end());
+        let side = Side::new(w, view, w.end()).with_arrivals(&[w]);
         let names = Names::new(view, vec![w]);
         let who = participants(&[&side]);
         let columns = with_ways(side.columns(), &[&side]);
@@ -1534,8 +1757,8 @@ impl Grid {
 
     pub(super) fn of_diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> Self {
         let end = old.end().max(new.end());
-        let mut a = Side::accepted(old, new, view, end);
-        let mut b = Side::new(new, view, end);
+        let mut a = Side::accepted(old, new, view, end).with_arrivals(&[old, new]);
+        let mut b = Side::new(new, view, end).with_arrivals(&[old, new]);
         let has_same_unit = a.labels.unit() == b.labels.unit();
         (a.with_unit, b.with_unit) = (!has_same_unit, !has_same_unit);
         let (a, b) = (a, b);
@@ -1908,6 +2131,10 @@ impl Grid {
             let drawn = match (arrow, &line.log) {
                 (Some(arrow), _) => layout.lines(arrow, line.mark, opts),
                 (None, Some(text)) => layout.log(text, line.mark, opts),
+                _ if line.arrival.is_some() => {
+                    let arrival = line.arrival.as_ref().expect("checked above");
+                    layout.arrival(arrival, line.mark, opts)
+                }
                 (None, None) if line.is_end => layout.end(opts),
                 (None, None) => Vec::new(),
             };
@@ -2021,6 +2248,13 @@ impl Grid {
         // What the tolerance allows as well, but never in place of a difference.
         for i in rows_with(Line::deviates).filter(|_| !self.sides.are_named()) {
             show(&mut shown, i..i + 1);
+        }
+        // An arrow needs both of its ends as well.
+        for (i, line) in self.lines.iter().enumerate() {
+            for to in line.arrow.iter().flat_map(Arrow::arrivals) {
+                let is_shown = shown[i] || shown[to];
+                (shown[i], shown[to]) = (is_shown, is_shown);
+            }
         }
         // A bracket needs both of its ends. And always how far it goes.
         for i in self.ends_of_changed().chain(rows_with(|line| line.is_end)) {
@@ -2355,6 +2589,12 @@ impl<'a> Compare<'a> {
         let length = |ticks: &Range<Tick>| ticks.end.0 - ticks.start.0;
         let apart = length(old).abs_diff(length(new));
         !is_near(old.start, new.start) && apart <= self.new.time_tolerance()
+    }
+
+    /// The same for a time that no cell shows.
+    fn same_length(&self, old: &Range<Tick>, new: &Range<Tick>) -> bool {
+        let length = |ticks: &Range<Tick>| ticks.end.0 - ticks.start.0;
+        length(old) == length(new) || self.same_time(old, new)
     }
 
     /// What a row shows of two cells.

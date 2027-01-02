@@ -581,6 +581,8 @@ pub struct Plot {
     annotations: Vec<Annotation>,
     /// Signals over each other, above the curves.
     paths: Vec<(Box<str>, Box<str>)>,
+    /// Signals and groups that share an axis.
+    shared: Vec<Vec<Box<str>>>,
 }
 
 impl Plot {
@@ -771,11 +773,11 @@ impl Plot {
     ///
     /// A bool has the states `"0"` and `"1"`. Without `levels`, it is a curve.
     ///
-    /// The arrows are [messages](crate::Recorder::message) to a signal in the plot. If the sender isn't in the plot, such as the timer, the
-    /// arrow is short.
+    /// The arrows are [messages](crate::Recorder::message) to a signal in the plot. One that [takes time](crate::Recorder::send) has a
+    /// slanted arrow. If the sender isn't in the plot, such as the timer, the arrow is short.
     ///
     /// While `hmi` has the bus, it has to run with the priority of `motion`. If someone removes that, `plc` runs first, and
-    /// `motion` has to wait for both:
+    /// `motion` has to wait for both. What both recordings have is gray, and only the rest is red or green:
     ///
     #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__levels.svg"))]
     ///
@@ -875,6 +877,56 @@ impl Plot {
     #[must_use]
     pub fn reference(mut self, signal: &str, reference: &str) -> Self {
         self.references.insert((reference.into(), signal.into()));
+        self
+    }
+
+    /// Draws several signals on one axis, such as the currents of three phases. They have to be numbers with the same unit:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__together.svg"))]
+    ///
+    /// ```
+    /// use std::{f64::consts::TAU, time::Duration};
+    /// use wavesnap::{Plot, Recorder, Timebase, View, assert_snapshot};
+    ///
+    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_micros(125)));
+    /// let phases = ["i.u", "i.v", "i.w"].map(|name| rec.real(name, 1));
+    /// for phase in phases {
+    ///     rec.unit(phase, "A");
+    ///     rec.tolerance(phase, 1.0);
+    /// }
+    /// for t in 0..=320_u32 {
+    ///     rec.tick(t.into());
+    ///     for (phase, shift) in phases.into_iter().zip([0.0, 1.0, 2.0]) {
+    ///         rec.set(phase, 10.0 * (TAU * (f64::from(t) / 160.0 - shift / 3.0)).sin());
+    ///     }
+    /// }
+    ///
+    /// let plot = Plot::all().together(["i.u", "i.v", "i.w"]);
+    /// assert_snapshot("together", &rec.finish(), &View::of(plot));
+    /// ```
+    ///
+    /// The curves have the same color, as red and green are for differences. So each has its name at its end. This works for about
+    /// 2 to 4 curves. A group counts as all of its signals: `together(["i"])` is the same here.
+    ///
+    /// If one of them differs, it is red and green among the others. If several differ, each of them has its own plot, with the others
+    /// behind it. Here the motor is blocked from 20 ms on, and the currents get higher:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__together.svg"))]
+    ///
+    /// The [`scale`](Self::scale) and the [`range`](Self::range) of one of them count for all. If one signal is what the other one is
+    /// compared with, such as a setpoint or a limit, [`reference`](Self::reference) fits better.
+    ///
+    /// # Panics
+    /// If there are no signals.
+    #[must_use]
+    #[track_caller]
+    pub fn together<S: AsRef<str>>(mut self, signals: impl IntoIterator<Item = S>) -> Self {
+        let signals: Vec<Box<str>> = signals.into_iter().map(|s| s.as_ref().into()).collect();
+        assert!(
+            !signals.is_empty(),
+            "wavesnap: there are no signals to draw together"
+        );
+        self.shared.push(signals);
         self
     }
 
@@ -1014,6 +1066,9 @@ impl Plot {
     /// ```
     ///
     /// The references and the range of both signals count there as well.
+    ///
+    /// If you call it several times, the XY plots are next to each other, as far as there is room. So you can see the way of a
+    /// gantry from above and from the side: `.xy("x", "y").xy("x", "z")`.
     #[must_use]
     pub fn xy(mut self, x: &str, y: &str) -> Self {
         self.paths.push((x.into(), y.into()));
@@ -1022,9 +1077,13 @@ impl Plot {
 
     /// Checks that each option is for a signal that it shows. Otherwise, nothing would happen, and nobody would know why.
     fn check_shown(&self, recording: &Recording) -> Result<(), String> {
-        let shown = self.paths(recording);
+        let in_order = self.paths(recording);
         let on_paths = self.paths.iter().flat_map(|(x, y)| [&**x, &**y]);
-        let shown: HashSet<&str> = shown.iter().map(String::as_str).chain(on_paths).collect();
+        let shown: HashSet<&str> = in_order
+            .iter()
+            .map(String::as_str)
+            .chain(on_paths)
+            .collect();
         let options = (self.scale.keys().map(|signal| ("a scale", signal)))
             .chain(self.range.keys().map(|signal| ("a range", signal)))
             .chain(
@@ -1052,6 +1111,26 @@ impl Plot {
                 return Err(format!(
                     "`{signal}` isn't in this plot, so it can't have {what}"
                 ));
+            }
+        }
+        let mut taken: HashSet<&str> = HashSet::new();
+        for names in &self.shared {
+            for name in names {
+                if !in_order.iter().any(|path| selects(name, path)) {
+                    return Err(format!(
+                        "`{name}` isn't in this plot, so it can't be together with others"
+                    ));
+                }
+            }
+            let is_in = |path: &&String| names.iter().any(|name| selects(name, path));
+            let signals: Vec<&String> = in_order.iter().filter(is_in).collect();
+            if let [only] = signals[..] {
+                return Err(format!(
+                    "`{only}` is alone, but `together` needs at least two signals"
+                ));
+            }
+            if let Some(twice) = signals.into_iter().find(|signal| !taken.insert(signal)) {
+                return Err(format!("`{twice}` can't be on two axes"));
             }
         }
         for name in self.levels.keys() {
@@ -1101,6 +1180,15 @@ impl Representation for Plot {
             let levels = self.levels.iter().filter(|(name, _)| selects(name, path));
             if let Some((_, states)) = levels.max_by_key(|(name, _)| name.len()) {
                 curve = curve.levels(states);
+            }
+            let axis =
+                (self.shared.iter()).find(|names| names.iter().any(|name| selects(name, path)));
+            let first = axis.and_then(|names| {
+                let mut shown = paths.iter();
+                shown.find(|path| names.iter().any(|name| selects(name, path)))
+            });
+            if let Some(first) = first.filter(|first| *first != path) {
+                curve = curve.together_with(first);
             }
             if let Some(bits) = self.bits.get(path.as_str()) {
                 curve = curve.bits(bits.iter().map(|(bit, name)| (*bit, name)));

@@ -104,6 +104,8 @@ pub(crate) enum Entry {
         from: String,
         to: String,
         name: String,
+        /// After so many ticks. `None`: never.
+        arrives: Option<u64>,
         /// By their path: `open.position`.
         fields: Vec<(String, Value)>,
     },
@@ -152,9 +154,15 @@ pub(crate) fn build(
                     from,
                     to,
                     name,
+                    arrives,
                     fields: values,
                 } => {
-                    b.message(from, to, name).unwrap();
+                    let index = b.message(from, to, name).unwrap();
+                    // What arrives too late is lost.
+                    let arrived = arrives.map(|after| Tick(tick.0 + after));
+                    if let Some(arrived) = arrived.filter(|arrived| *arrived < end) {
+                        b.arrive(index, arrived).unwrap();
+                    }
                     fields.advance(Tick(messages)).unwrap();
                     fields.clear_group(name);
                     for (path, value) in values {
@@ -189,6 +197,7 @@ pub(crate) fn events(w: &Recording) -> Events {
             from: m.from.to_string(),
             to: m.to.to_string(),
             name: m.name.to_string(),
+            arrives: m.arrived.map(|tick| tick.0 - m.tick.0),
             fields: (w.message_fields(*i).into_iter())
                 .map(|(decl, value)| (decl.path.to_string(), value.clone()))
                 .collect(),
@@ -283,10 +292,12 @@ fn entry() -> impl Strategy<Value = Entry> {
         participant(),
         prop::sample::select(vec!["open", "ack", "tick"]),
         vec(prop::option::of(0..3_i64), 4),
+        // Most messages arrive at once.
+        prop_oneof![3 => Just(Some(0)), 2 => (1..5_u64).prop_map(Some), 1 => Just(None)],
     );
     prop_oneof![
         text.prop_map(|t| Entry::Log(t.to_owned())),
-        message.prop_map(|(from, to, name, values)| {
+        message.prop_map(|(from, to, name, values, arrives)| {
             let fields = (field_decls().iter().zip(values))
                 .filter(|(decl, _)| decl.path.segments().next() == Some(name))
                 .filter_map(|(decl, value)| {
@@ -303,6 +314,7 @@ fn entry() -> impl Strategy<Value = Entry> {
                 from: from.to_owned(),
                 to: to.to_owned(),
                 name: name.to_owned(),
+                arrives,
                 fields,
             }
         }),
@@ -352,9 +364,9 @@ pub(crate) fn recording() -> impl Strategy<Value = Recording> {
         })
 }
 
-/// A recording, and the same with one event gone, repeated, later, or with another value in a field.
+/// A recording, and the same with one event gone, repeated, later, or with another arrival or another value in a field.
 pub(crate) fn recording_with_one_event_changed() -> impl Strategy<Value = (Recording, Recording)> {
-    (recording(), any::<Index>(), 0..4u8).prop_filter_map("needs an event", |(w, pick, how)| {
+    (recording(), any::<Index>(), 0..5u8).prop_filter_map("needs an event", |(w, pick, how)| {
         let mut events = events(&w);
         if events.list.is_empty() {
             return None;
@@ -367,6 +379,16 @@ pub(crate) fn recording_with_one_event_changed() -> impl Strategy<Value = (Recor
                 let limit = events.list.get(i + 1).map_or(w.end().0 - 1, |(t, _)| t.0);
                 events.list[i].0 = Tick((events.list[i].0.0 + 1).min(limit));
             }
+            3 => match &mut events.list[i] {
+                (_, Entry::Log(text)) => text.push('?'),
+                (sent, Entry::Message { arrives, .. }) => {
+                    *arrives = match *arrives {
+                        Some(after) if sent.0 + after + 1 < w.end().0 => Some(after + 1),
+                        Some(_) => None,
+                        None => Some(0),
+                    }
+                }
+            },
             _ => match &mut events.list[i].1 {
                 Entry::Log(text) => text.push('!'),
                 Entry::Message { fields, .. } => match &mut fields.first_mut()?.1 {
@@ -401,13 +423,14 @@ fn with_option(plot: Plot, signal: &str, kind: &Kind, option: u8, other: &str) -
         8 if *kind == Kind::Bool => plot.levels(signal, ["0", "1"]),
         8 => plot.levels(signal, ["Idle", "x", "Run"]),
         9 => plot.interpolation(signal, Interpolation::Stem),
+        10 => plot.together([signal, other]),
         _ => plot.bits(signal, [(0, "ready"), (2, "on")]),
     }
 }
 
 /// A recording with a view of it: any selection of signals, all options, some of which don't fit.
 pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
-    let looks = vec((any::<Index>(), 0..11u8, any::<Index>()), 0..6);
+    let looks = vec((any::<Index>(), 0..12u8, any::<Index>()), 0..6);
     let others = vec((any::<Index>(), 0..4u8, any::<Index>()), 0..3);
     let edges = vec(
         (
@@ -514,7 +537,7 @@ const TOLERANCES: &[&[(u64, i64, u16)]] = &[
 fn plain_recording() -> impl Strategy<Value = Recording> {
     let signal = (
         kind(),
-        prop::option::of(prop::sample::select(vec!["bar", "m s", ""])),
+        prop::option::of(prop::sample::select(vec!["bar", "m s", "deg", ""])),
         prop::sample::select(TOLERANCES),
     );
     (
@@ -641,10 +664,12 @@ pub(crate) fn replace_value(w: &Recording, id: SignalId, index: usize, value: Va
 
 /// With everything that can be in the same plot. Some of it fits only some signals.
 fn xy_plot(a: &str, b: &str) -> XyPlot {
-    let plot = match (a.len() + b.len()) % 4 {
+    let plot = match (a.len() + b.len()) % 5 {
         0 => return XyPlot::of(a, b),
         1 => XyPlot::points_of(a, b, Symbol::Dot).points(b, a, Symbol::Circle),
         2 => XyPlot::of(a, b).path(b, a).points(a, a, Symbol::Cross),
+        // Only if it has the unit of an angle.
+        3 => return XyPlot::polar(a, b).range_y(-5.0, 20.0),
         _ => XyPlot::of(a, b).reference(a, a).points(b, b, Symbol::Dot),
     };
     if a < b {

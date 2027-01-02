@@ -1,5 +1,7 @@
 //! [`XyPlot`]: a representation of one signal over another.
 
+use std::f64::consts::TAU;
+
 use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::representation::{Form, Line, Output, Representation, Row, Section};
 use crate::view::{one_line, valid_range};
@@ -104,6 +106,7 @@ pub struct XyPlot {
     /// Of both axes.
     ranges: [Option<[f64; 2]>; 2],
     window: Option<[[f64; 2]; 2]>,
+    is_polar: bool,
 }
 
 /// What stands in the place of a point, see [`XyPlot::points`].
@@ -146,12 +149,55 @@ impl XyPlot {
         Self::first(x, y, Form::Points(symbol))
     }
 
+    /// Draws how far something is from a center, in the direction of an angle: the runout of a shaft, what a laser scanner sees, or
+    /// the torque of a motor while it turns once.
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__polar.svg"))]
+    ///
+    /// ```
+    /// use wavesnap::{Recorder, Timebase, View, XyPlot, assert_snapshot};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// rec.over("angle");
+    /// let (angle, runout) = (rec.real("angle", 0), rec.real("runout", 2));
+    /// rec.unit(angle, "deg");
+    /// rec.unit(runout, "um");
+    /// rec.tolerance(runout, 0.5);
+    /// for t in 0..=180_u32 {
+    ///     let now = f64::from(2 * t);
+    ///     rec.tick(t.into());
+    ///     rec.set(angle, now);
+    ///     // The shaft isn't exactly in the middle.
+    ///     rec.set(runout, 6.0 + 1.5 * (now - 35.0).to_radians().cos());
+    /// }
+    ///
+    /// assert_snapshot("polar", &rec.finish(), &View::of(XyPlot::polar("angle", "runout")));
+    /// ```
+    ///
+    /// The angle needs the [unit](crate::Recorder::unit) `deg`, `°` or `rad`. It is 0 on the right and goes counter-clockwise. 0 is in
+    /// the center, unless there are negative numbers, or you set the [`range_y`](Self::range_y).
+    ///
+    /// In a difference, the background shows in which directions the test fails. Here the chuck presses the shaft out of shape:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__polar.svg"))]
+    ///
+    /// The other methods work here as well: [`path`](Self::path) adds another line, with its angle and its distance. Only a
+    /// [`window`](Self::window) and a [`range_x`](Self::range_x) aren't possible, as the plot always goes all around.
+    #[must_use]
+    pub fn polar(angle: &str, radius: &str) -> Self {
+        Self {
+            is_polar: true,
+            ..Self::first(angle, radius, Form::Path)
+        }
+    }
+
     fn first(x: &str, y: &str, form: Form) -> Self {
         Self {
             lines: vec![Line::new(x, y, form)],
             annotations: Vec::new(),
             ranges: [None; 2],
             window: None,
+            is_polar: false,
         }
     }
 
@@ -324,6 +370,15 @@ impl XyPlot {
     }
 }
 
+/// How much a whole turn is in a unit of angles.
+pub(crate) fn turn_of(unit: Option<&str>) -> Option<f64> {
+    match unit? {
+        "deg" | "°" => Some(360.0),
+        "rad" => Some(TAU),
+        _ => None,
+    }
+}
+
 impl Representation for XyPlot {
     fn output(&self) -> Output {
         Output::Drawing
@@ -332,6 +387,7 @@ impl Representation for XyPlot {
     fn draw(&self, _: &Section, row: &mut Row) {
         let (first, others) = self.lines.split_first().expect("at least one");
         let mut path = match first.form {
+            _ if self.is_polar => row.polar(&first.x, &first.y),
             Form::Points(symbol) => row.xy_points(&first.x, &first.y, symbol),
             _ => row.xy(&first.x, &first.y),
         };

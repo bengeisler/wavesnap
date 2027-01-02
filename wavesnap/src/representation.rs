@@ -15,6 +15,7 @@ use crate::time::Tick;
 use crate::value::Value;
 use crate::view::{Interpolation, Look, Radix, Scale, check_range, one_line, valid_range};
 use crate::xy::Symbol;
+use crate::xy::turn_of;
 
 /// How a recording is shown. [`Plot`](crate::Plot), [`XyPlot`](crate::XyPlot), [`Table`](crate::Table) and
 /// [`SequenceDiagram`](crate::SequenceDiagram) are representations, and you can write your own if none of them fits.
@@ -465,6 +466,7 @@ impl Row {
             references: Vec::new(),
             levels: Vec::new(),
             bits: Vec::new(),
+            shares_with: None,
         }));
         match self.blocks.last_mut() {
             Some(Block::Curve(block)) => Curve { block },
@@ -477,6 +479,8 @@ impl Row {
     ///
     /// Next to curves, the arrow goes from one of them to another: those of the signals with the names of the sender and the
     /// receiver. So there has to be a curve for the receiver. Without one for the sender, the arrow is short.
+    ///
+    /// If the message takes time, the arrow goes to the time or to the row of its arrival. wavesnap adds this row itself.
     pub fn arrow(&mut self, message: usize) {
         self.blocks.push(Block::Arrow(message));
     }
@@ -528,8 +532,8 @@ impl Row {
     }
 
     /// One signal over another, as in [`XyPlot`](crate::XyPlot). Both have to be numbers. With the options of [`Xy`], more paths and
-    /// points are in the same plot; calling `xy` again makes another plot. It stands above all curves, and also has
-    /// all [markers](Self::marker) and [rulers](Self::ruler).
+    /// points are in the same plot; calling `xy` again makes another plot, next to it if there is room. It stands above all
+    /// curves, and also has all [markers](Self::marker) and [rulers](Self::ruler).
     pub fn xy(&mut self, x: &str, y: &str) -> Xy<'_> {
         self.plane(Line::new(x, y, Form::Path))
     }
@@ -539,11 +543,19 @@ impl Row {
         self.plane(Line::new(x, y, Form::Points(symbol)))
     }
 
+    /// The same around a center, as in [`XyPlot::polar`](crate::XyPlot::polar).
+    pub fn polar(&mut self, angle: &str, radius: &str) -> Xy<'_> {
+        let xy = self.plane(Line::new(angle, radius, Form::Path));
+        xy.block.is_polar = true;
+        xy
+    }
+
     fn plane(&mut self, first: Line) -> Xy<'_> {
         self.blocks.push(Block::Xy(XyBlock {
             lines: vec![first],
             ranges: [None; 2],
             window: None,
+            is_polar: false,
         }));
         match self.blocks.last_mut() {
             Some(Block::Xy(block)) => Xy { block },
@@ -714,6 +726,21 @@ impl Curve<'_> {
         self.block.references.push(signal.into());
         self
     }
+
+    /// Draws it on the same axis as the curve of `signal`, as in [`Plot::together`](crate::Plot::together). Further curves name the same
+    /// `signal`:
+    ///
+    /// ```
+    /// # use wavesnap::representation::Row;
+    /// # let row = &mut Row::default();
+    /// row.curve("i.u");
+    /// row.curve("i.v").together_with("i.u");
+    /// row.curve("i.w").together_with("i.u");
+    /// ```
+    pub fn together_with(self, signal: &str) -> Self {
+        self.block.shares_with = Some(signal.into());
+        self
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -802,6 +829,8 @@ pub(crate) struct CurveBlock {
     pub(crate) levels: Vec<Box<str>>,
     /// Those with a row of their own, and their names.
     pub(crate) bits: Vec<(u32, Box<str>)>,
+    /// A curve on whose axis it is drawn.
+    pub(crate) shares_with: Option<Box<str>>,
 }
 
 /// What one signal over another looks like in an [`XyPlot`](crate::XyPlot).
@@ -838,6 +867,8 @@ pub(crate) struct XyBlock {
     pub(crate) ranges: [Option<[f64; 2]>; 2],
     /// The same, but what is beyond isn't drawn.
     pub(crate) window: Option<[[f64; 2]; 2]>,
+    /// The first signal of each line is an angle, and the second one the distance from the center.
+    pub(crate) is_polar: bool,
 }
 
 impl XyBlock {
@@ -902,6 +933,7 @@ pub(crate) fn check(
         })
         .collect();
     check_stems(&rows)?;
+    check_shared_axes(recording, &rows)?;
     for block in rows.iter().flat_map(|row| &row.blocks) {
         let (name, place) = block.describe();
         // Markers and rulers fit everything.
@@ -1025,6 +1057,58 @@ fn check_stems(rows: &[Laid]) -> Result<(), String> {
     }
 }
 
+/// Curves on one axis are lines of numbers with the same unit.
+fn check_shared_axes(recording: &Recording, rows: &[Laid]) -> Result<(), String> {
+    let blocks = rows.iter().flat_map(|row| &row.blocks);
+    let curves: Vec<&CurveBlock> = (blocks.clone())
+        .filter_map(|block| match block {
+            Block::Curve(curve) => Some(curve),
+            _ => None,
+        })
+        .collect();
+    let references: HashSet<&str> = curves
+        .iter()
+        .flat_map(|curve| curve.references.iter().map(|path| &**path))
+        .collect();
+    let unit =
+        |path: &str| (recording.lookup(path)).and_then(|id| recording.decl(id).unit.as_deref());
+    for curve in &curves {
+        let (signal, Some(with)) = (&curve.signal, &curve.shares_with) else {
+            continue;
+        };
+        let Some(other) = curves.iter().find(|other| other.signal == *with) else {
+            return Err(format!(
+                "`{signal}` can't be together with `{with}`, which has no curve"
+            ));
+        };
+        if signal == with || other.shares_with.is_some() {
+            return Err(format!(
+                "`{signal}` can't be together with `{with}`, as that one isn't the first curve of its axis"
+            ));
+        }
+        for curve in [curve, other] {
+            let signal = &curve.signal;
+            number(recording, "a shared axis", signal)?;
+            if curve.look.has_stems() {
+                return Err(format!("`{signal}` shares an axis, so it can't have stems"));
+            }
+            if references.contains(&**signal) {
+                return Err(format!(
+                    "`{signal}` is a reference, so it can't share an axis"
+                ));
+            }
+        }
+        if unit(signal) != unit(with) {
+            let [a, b] = [signal, with]
+                .map(|path| unit(path).map_or("none".to_owned(), |unit| format!("`{unit}`")));
+            return Err(format!(
+                "curves on one axis need the same unit, but `{signal}` has {a} and `{with}` has {b}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Bits that can have rows.
 #[track_caller]
 pub(crate) fn valid_bits<S: AsRef<str>>(
@@ -1086,8 +1170,26 @@ fn check_levels(recording: &Recording, path: &str, levels: &[Box<str>]) -> Resul
     }
 }
 
-/// Checks the ends of both axes.
+/// Checks the angles of a polar plot, and the ends of both axes.
 fn check_plane(recording: &Recording, path: &XyBlock) -> Result<(), String> {
+    if path.is_polar {
+        for line in &path.lines {
+            let id = recording.lookup(&line.x);
+            let unit = id.and_then(|id| recording.decl(id).unit.as_deref());
+            if turn_of(unit).is_none() {
+                let what = unit.map_or_else(|| "none".to_owned(), |unit| format!("`{unit}`"));
+                return Err(format!(
+                    "the angle of a polar plot needs the unit `deg`, `°` or `rad`, `{}` has {what}",
+                    line.x
+                ));
+            }
+        }
+        if path.window.is_some() || path.ranges[0].is_some() {
+            return Err(
+                "a polar plot always goes all around, so it can only have a `range_y`".to_owned(),
+            );
+        }
+    }
     let has_range = path.ranges.iter().any(Option::is_some);
     if has_range && path.window.is_some() {
         return Err("an XY plot with a window can't have a range as well".to_owned());
@@ -1140,16 +1242,23 @@ pub(crate) struct Curves {
     pub(crate) annotations: Vec<Annotation>,
     /// Above all curves.
     pub(crate) paths: Vec<XyBlock>,
+    /// The signals of each axis with several curves, in order.
+    pub(crate) shared: Vec<Vec<Box<str>>>,
 }
 
 impl Curves {
     pub(crate) fn of(rows: Vec<Laid>) -> Self {
         let mut curves = Self::default();
+        // Each with the first one of its axis.
+        let mut members: BTreeMap<Box<str>, Box<str>> = BTreeMap::new();
         for block in rows.into_iter().flat_map(|row| row.blocks) {
             match block {
                 Block::Curve(curve) => {
                     if curve.has_difference {
                         curves.differences.insert(curve.signal.clone());
+                    }
+                    if let Some(with) = curve.shares_with {
+                        members.insert(curve.signal.clone(), with);
                     }
                     for reference in curve.references {
                         curves.references.insert((reference, curve.signal.clone()));
@@ -1171,7 +1280,32 @@ impl Curves {
                 _ => {}
             }
         }
+        curves.share_axes(&members);
         curves
+    }
+
+    /// `members`: each signal with the first one of its axis. Their options for the axis count for all of them.
+    fn share_axes(&mut self, members: &BTreeMap<Box<str>, Box<str>>) {
+        let firsts: BTreeSet<&Box<str>> = members.values().collect();
+        for first in firsts {
+            let signals = self.signals.iter();
+            let signals =
+                signals.filter(|signal| *signal == first || members.get(*signal) == Some(first));
+            let signals: Vec<Box<str>> = signals.cloned().collect();
+            let looks = || signals.iter().filter_map(|signal| self.looks.get(signal));
+            let scale = looks()
+                .map(|look| look.scale)
+                .find(|scale| *scale != Scale::default());
+            let range = (looks().filter_map(|look| look.range))
+                .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])]);
+            for signal in &signals {
+                if let Some(look) = self.looks.get_mut(signal) {
+                    look.scale = scale.unwrap_or_default();
+                    look.range = range;
+                }
+            }
+            self.shared.push(signals);
+        }
     }
 
     /// The signals that `recording` has.
@@ -1184,7 +1318,9 @@ impl Curves {
     /// Whether a curve compares it with another one, or its two recordings with each other.
     pub(crate) fn is_compared(&self, signal: &str) -> bool {
         let pairs = self.references.iter();
+        let mut shared = self.shared.iter().flatten();
         self.is_on_path(signal)
+            || shared.any(|other| **other == *signal)
             || self.differences.contains(signal)
             || pairs
                 .flat_map(|(a, b)| [a, b])

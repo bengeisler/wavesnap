@@ -1,4 +1,5 @@
-//! Signals with [states](crate::render::states) in an image.
+//! Signals with [states](crate::render::states) in an image. The two strips of a difference are one if all states have heights:
+//! what both have is gray, and only the rest has a color.
 
 use std::fmt::Write as _;
 use std::ops::Range;
@@ -37,6 +38,8 @@ pub(super) const STYLES: &str = "\
 /// The strips of a plot, and the names outside.
 pub(in crate::render) struct Band {
     pub(super) strips: Vec<(Vec<State>, Style)>,
+    /// Whether both strips are drawn as one.
+    is_one: bool,
     /// Those above the first strip and below the last one, with how many rows they need.
     above: (Vec<Name>, usize),
     below: (Vec<Name>, usize),
@@ -129,8 +132,10 @@ impl Band {
                 (states, *style)
             })
             .collect();
+        let mut all = strips.iter().flat_map(|(states, _)| states);
         let mut band = Band {
             strips: Vec::new(),
+            is_one: strips.len() == 2 && all.all(|state| state.level.is_some()),
             above: (Vec::new(), 0),
             below: (Vec::new(), 0),
             crowds: Vec::new(),
@@ -176,6 +181,16 @@ impl Band {
         self.top() + self.height_of_strips() + rows(self.below.1)
     }
 
+    /// Whether what both recordings have is drawn once.
+    pub(super) fn is_one(&self) -> bool {
+        self.is_one
+    }
+
+    /// How many strips one sees.
+    pub(super) fn count(&self) -> usize {
+        if self.is_one { 1 } else { self.strips.len() }
+    }
+
     /// Where the first strip starts.
     pub(super) fn top(&self) -> f64 {
         rows(self.above.1)
@@ -183,7 +198,7 @@ impl Band {
 
     #[allow(clippy::cast_precision_loss, reason = "two at most")]
     fn height_of_strips(&self) -> f64 {
-        let count = self.strips.len() as f64;
+        let count = self.count() as f64;
         count * HEIGHT + (count - 1.0) * BETWEEN
     }
 
@@ -200,7 +215,7 @@ impl Band {
 
     /// The middle of the strip that is `old` or not.
     pub(super) fn middle(&self, old: bool) -> f64 {
-        let strip = usize::from(!old && self.strips.len() == 2);
+        let strip = usize::from(!old && self.count() == 2);
         self.top_of(strip) + HEIGHT / 2.0
     }
 
@@ -211,7 +226,7 @@ impl Band {
 
     /// How many characters there are at the y-axis.
     pub(super) fn tag_width(&self) -> usize {
-        if self.strips.len() == 2 {
+        if self.count() == 2 {
             self.names.widest()
         } else {
             0
@@ -239,21 +254,18 @@ impl Band {
         if spec.is_alone() {
             apart = vec![(frame.plot_x, f64::INFINITY)];
         }
-        let fails = areas(frame, spec, |c| spec.is_alone() || column_in(c, spec.fails));
+        let fails = areas(frame, spec, |c| spec.is_failing(c));
+        if self.is_one {
+            let top = y + self.top();
+            background(body, &fails, "differs", top);
+            both_heights(body, frame, [0, 1].map(|i| &*self.strips[i].0), top);
+            return;
+        }
         for (i, (states, style)) in self.strips.iter().enumerate() {
             let top = y + self.top_of(i);
             let is_old = matches!(style, Style::Old | Style::Gone);
             let class = if is_old { "differs gone" } else { "differs" };
-            for (from, to) in &fails {
-                let _ = write!(
-                    body,
-                    r#"<rect class="{class}" x="{}" y="{}" width="{}" height="{}"/>"#,
-                    n(*from),
-                    n(top),
-                    n(to - from),
-                    n(HEIGHT),
-                );
-            }
+            background(body, &fails, class, top);
             if self.strips.len() == 2 {
                 let (x, base) = (n(frame.plot_x - 8.0), n(top + HEIGHT / 2.0 + 4.0));
                 let _ = write!(
@@ -291,6 +303,20 @@ impl Band {
                 &name.text,
             );
         }
+    }
+}
+
+/// Where the test fails.
+fn background(body: &mut String, fails: &[(f64, f64)], class: &str, top: f64) {
+    for (from, to) in fails {
+        let _ = write!(
+            body,
+            r#"<rect class="{class}" x="{}" y="{}" width="{}" height="{}"/>"#,
+            n(*from),
+            n(top),
+            n(to - from),
+            n(HEIGHT),
+        );
     }
 }
 
@@ -396,6 +422,64 @@ fn heights(
         Style::Only => "level",
     };
     for (class, d) in [("level", same), (class, own)] {
+        if !d.is_empty() {
+            let _ = write!(body, r#"<path class="{class}" d="{d}"/>"#);
+        }
+    }
+}
+
+/// The states of both recordings in one strip, if all have a height: gray up to where both are, and above that in the
+/// color of the higher one.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn both_heights(body: &mut String, frame: &Frame, both: [&[State]; 2], top: f64) {
+    let bottom = top + HEIGHT;
+    let ends = |state: &State| [state.columns.start, state.columns.end];
+    let mut cuts: Vec<usize> = both.iter().flat_map(|s| s.iter().flat_map(ends)).collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut areas = [const { String::new() }; 3];
+    let mut lines = [const { Vec::<Vec<(f64, f64)>>::new() }; 3];
+    for cut in cuts.windows(2) {
+        let [from, to] = [cut[0], cut[1]].map(|c| frame.plot_x + c as f64 * frame.column_width);
+        let height_of = |states: &[State]| {
+            let next = states.partition_point(|state| state.columns.end <= cut[0]);
+            let state = states.get(next).filter(|s| s.columns.start <= cut[0])?;
+            Some(state.level?.height(LOW, HEIGHT - FREE))
+        };
+        let (old, new) = (height_of(both[0]), height_of(both[1]));
+        // Also the lowest state has a line, and no value has none.
+        let whose = match (old, new) {
+            (Some(_), Some(_)) => 0,
+            (Some(_), None) => 1,
+            (None, Some(_)) => 2,
+            (None, None) => continue,
+        };
+        match lines[whose].last_mut() {
+            Some(line) if line[1].0 >= from => line[1].0 = to,
+            _ => lines[whose].push(vec![(from, bottom - 0.5), (to, bottom - 0.5)]),
+        }
+        let (old, new) = (old.unwrap_or(0.0), new.unwrap_or(0.0));
+        let shared = old.min(new);
+        for (out, [low, high]) in
+            areas
+                .iter_mut()
+                .zip([[0.0, shared], [shared, old], [shared, new]])
+        {
+            if low < high {
+                let (x, y) = (n(from), n(bottom - high));
+                let _ = write!(out, "M{x} {y}H{}V{}H{x}Z", n(to), n(bottom - low));
+            }
+        }
+    }
+    for (class, lines) in ["grid", "gone-line", "fresh-line"].into_iter().zip(&lines) {
+        if !lines.is_empty() {
+            let _ = write!(body, r#"<path class="{class}" d="{}"/>"#, path(lines));
+        }
+    }
+    for (class, d) in ["level", "level gone", "level fresh"]
+        .into_iter()
+        .zip(areas)
+    {
         if !d.is_empty() {
             let _ = write!(body, r#"<path class="{class}" d="{d}"/>"#);
         }
@@ -730,10 +814,35 @@ mod tests {
         let svg = document(&task(9), &View::default()).text;
         assert!(!svg.contains("class=\"muted\">runs"), "{svg}");
         let svg = diff_with(&task(9), &task(12), &levels());
-        for class in ["level gone", "level fresh"] {
-            assert!(svg.contains(&format!("class=\"{class}\"")), "{svg}");
+        // It runs later, and is never higher than before.
+        for (class, count) in [("level gone", 2), ("level fresh", 1)] {
+            let found = svg.matches(&format!("class=\"{class}\"")).count();
+            assert_eq!(found, count, "{class}: {svg}");
         }
         assert_eq!(texts(&svg, "fails").len(), 1);
+    }
+
+    /// What both have is there once. No value isn't the same as the lowest state.
+    #[test]
+    fn heights_of_both_are_in_one_strip() {
+        let old = record(&[("waits", 10), ("ready", 10), ("runs", 10)]);
+        let new = record(&[("?", 10), ("runs", 10), ("runs", 10)]);
+        let svg = diff_with(&old, &new, &levels());
+        // The legend comes first.
+        let (_, plot) = svg.split_once(">fails<").unwrap();
+        let drawn = |class: &str| {
+            let (_, rest) = plot.split_once(&format!("class=\"{class}\" d=\""))?;
+            Some(rest.split_once('"')?.0)
+        };
+        assert_eq!(drawn("level").unwrap().matches('M').count(), 2, "{svg}");
+        // The new one has no line where it has no value, and is only higher in the middle.
+        assert_eq!(drawn("gone-line").unwrap().matches('M').count(), 1);
+        assert_eq!(drawn("level fresh").unwrap().matches('M').count(), 1);
+        assert_eq!((drawn("fresh-line"), drawn("level gone")), (None, None));
+        // A state without a height needs a strip for its name.
+        let old = record(&[("waits", 20), ("fault", 10)]);
+        let svg = diff_with(&old, &new, &levels());
+        assert!(svg.contains("class=\"differs gone\""), "{svg}");
     }
 
     /// A bool is a curve, or has two heights. Which one is the lower one is up to the view.
@@ -760,12 +869,12 @@ mod tests {
         let svg = diff_with(&old, &new, &with(["0", "1"]));
         assert_eq!(
             [areas(&svg, "level gone"), areas(&svg, "level fresh")],
-            [0, 1]
+            [1, 2]
         );
         let svg = diff_with(&old, &new, &with(["1", "0"]));
         assert_eq!(
             [areas(&svg, "level gone"), areas(&svg, "level fresh")],
-            [1, 0]
+            [2, 1]
         );
         let options = TermOptions::default().width(50);
         let d = diff(&old, &new);

@@ -467,6 +467,10 @@ pub struct Text;
 #[derive(Debug, Clone, Copy)]
 pub struct Enum;
 
+/// A message on its way, from [`Recorder::send`]. You need it to record that it [arrives](Recorder::arrive).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Sent(usize);
+
 /// Seals [`SignalType`]: the trait is public, but only this crate can implement it.
 mod sealed {
     pub trait Sealed {}
@@ -1443,8 +1447,8 @@ impl Recorder {
     /// assert_eq!(rec.finish().messages().len(), 2);
     /// ```
     ///
-    /// If a message has content, use [`message_with`](Self::message_with). If you care about when it is sent and when it
-    /// arrives, record two messages.
+    /// If a message has content, use [`message_with`](Self::message_with). If it takes time until it arrives, use
+    /// [`send`](Self::send).
     ///
     /// The test fails if a message is missing, if there is one more, or if it comes at another time. Here the controller has
     /// to repeat its command before the valve answers:
@@ -1490,6 +1494,77 @@ impl Recorder {
         value: &T,
         f: impl FnOnce(&mut Sampler<'_>, &T),
     ) {
+        let sent = self.send_with(from, to, name, value, f);
+        self.arrive(sent);
+    }
+
+    /// Records that `from` sends a message that takes time to arrive, for example over a fieldbus or a queue. Call
+    /// [`arrive`](Self::arrive) when it does:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__send.svg"))]
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use wavesnap::{Recorder, SequenceDiagram, Timebase, View, assert_snapshot};
+    ///
+    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
+    /// let target = rec.send("plc", "drive", "target");
+    /// rec.tick(2);
+    /// let actual = rec.send("drive", "plc", "actual");
+    /// rec.tick(3);
+    /// rec.arrive(actual);
+    /// rec.tick(4);
+    /// rec.arrive(target);
+    /// rec.tick(8);
+    /// let _lost = rec.send("plc", "drive", "heartbeat");
+    /// rec.tick(12);
+    ///
+    /// let view = View::of(SequenceDiagram::all());
+    /// assert_snapshot("send", &rec.finish(), &view);
+    /// ```
+    ///
+    /// Here, `actual` overtakes `target`. `heartbeat` never arrives: it got lost, or was still on its way when the recording
+    /// ended.
+    ///
+    /// The test fails if a message is sent or arrives at another time. In the difference, it is still one message, with the
+    /// accepted arrow and the new one:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__send.svg"))]
+    ///
+    /// # Panics
+    /// Like [`message`](Self::message).
+    #[must_use = "pass it to `arrive` when the message arrives, otherwise the message is lost"]
+    #[track_caller]
+    pub fn send(&mut self, from: &str, to: &str, name: &str) -> Sent {
+        self.send_with(from, to, name, &(), |_, ()| {})
+    }
+
+    /// The same for a message with content, see [`message_with`](Self::message_with).
+    ///
+    /// ```
+    /// use wavesnap::{Recorder, Tick, Timebase};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// let target = rec.send_with("plc", "drive", "target", &80_u8, |s, position| {
+    ///     s.field("position", *position).unit("mm");
+    /// });
+    /// rec.tick(3);
+    /// rec.arrive(target);
+    /// assert_eq!(rec.finish().messages()[0].arrived, Some(Tick(3)));
+    /// ```
+    ///
+    /// # Panics
+    /// Like [`message_with`](Self::message_with).
+    #[must_use = "pass it to `arrive` when the message arrives, otherwise the message is lost"]
+    #[track_caller]
+    pub fn send_with<T: ?Sized>(
+        &mut self,
+        from: &str,
+        to: &str,
+        name: &str,
+        value: &T,
+        f: impl FnOnce(&mut Sampler<'_>, &T),
+    ) -> Sent {
         let index = ok(self.builder.message(from, to, name));
         let fields = self
             .fields
@@ -1498,6 +1573,17 @@ impl Recorder {
         fields.tick(index as u64);
         fields.builder.clear_group(name);
         fields.sample_with(name, value, f);
+        Sent(index)
+    }
+
+    /// Records that a message from [`send`](Self::send) arrives now.
+    ///
+    /// # Panics
+    /// If it has already arrived, or if it is from another recorder.
+    #[track_caller]
+    pub fn arrive(&mut self, sent: Sent) {
+        let now = self.builder.cursor();
+        ok(self.builder.arrive(sent.0, now));
     }
 
     /// The current tick, for panic messages.
@@ -2307,6 +2393,40 @@ mod tests {
         other.bool("a");
         let b = other.bool("b");
         rec().set(b, true);
+    }
+
+    #[test]
+    #[should_panic(expected = "message `go` has already arrived at @3")]
+    fn panics_if_a_message_arrives_twice() {
+        let mut rec = rec();
+        let go = rec.send("a", "b", "go");
+        rec.tick(3);
+        rec.arrive(go);
+        rec.tick(4);
+        rec.arrive(go);
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown message (from another recorder?)")]
+    fn panics_if_a_message_of_another_recorder_arrives() {
+        let go = rec().send("a", "b", "go");
+        rec().arrive(go);
+    }
+
+    #[test]
+    fn messages_arrive_later_or_never() {
+        let mut rec = rec();
+        let slow = rec.send("a", "b", "slow");
+        let _lost = rec.send("a", "b", "lost");
+        rec.message("a", "b", "fast");
+        rec.tick(2);
+        let at_once = rec.send("a", "b", "at_once");
+        rec.arrive(at_once);
+        rec.arrive(slow);
+        let recording = rec.finish();
+        let arrived = recording.messages().iter().map(|m| m.arrived);
+        let expected = [Some(Tick(2)), None, Some(Tick(0)), Some(Tick(2))];
+        assert_eq!(arrived.collect::<Vec<_>>(), expected);
     }
 
     #[test]

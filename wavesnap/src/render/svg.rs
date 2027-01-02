@@ -10,7 +10,8 @@
 mod arrows;
 mod lanes;
 mod legend;
-mod markers;
+pub(super) mod markers;
+pub(super) mod slant;
 mod states;
 mod stems;
 
@@ -37,8 +38,8 @@ use super::log::{self, Entry, RADIUS};
 use super::names::Columns;
 use super::path::{self, Around, Detail, Path};
 use super::plot::{
-    Band, Numbers, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, nice_step,
-    start_of, starts_sample, ticks_of, truncate,
+    Band, Kin, Numbers, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of,
+    nice_step, start_of, starts_sample, ticks_of, truncate,
 };
 use super::sides::Sides;
 use super::summary::Visible;
@@ -117,6 +118,9 @@ const RULES: &str = "\
 const REFERENCES: &str = "\
 .wavesnap .reference{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-opacity:.6}\
 .wavesnap .main{stroke-width:1.6}";
+/// What the other signals on the same axis do.
+const BEHIND: &str =
+    ".wavesnap .behind{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-opacity:.35}";
 /// For two recordings with names, in addition to [`LIGHT`] and [`DARK`]: none is gone or new.
 pub(super) const NAMED_LIGHT: &str =
     "--ws-gone:#1f66bd;--ws-fresh:#b5179e;--ws-outside:#fff3cf;--ws-band:#dfe9f7";
@@ -129,6 +133,8 @@ const NAMED: &str = "\
 
 /// Of an image with only paths, so that there is room for the lines below.
 const MIN_PATH_WIDTH: f64 = 560.0;
+/// How wide paths next to each other can be: about as wide as a long plot over time with its labels.
+const PATHS_WIDTH: f64 = 1160.0;
 
 /// Between a plot and the names of its references.
 const TO_NAME: f64 = 15.0;
@@ -187,6 +193,8 @@ pub(super) struct PlotSpec<'a> {
     is_difference: bool,
     /// Where the test fails, as the values differ by more than the tolerance. The background is colored there.
     pub(super) fails: &'a [Range<Tick>],
+    /// It also fails where only one of the recordings goes on. This is too simple to need a close-up.
+    rest: Option<Range<Tick>>,
     /// What is allowed, if values may differ by a tolerance.
     tolerance: Option<Band<'a>>,
     /// Its only label, if it is low.
@@ -195,8 +203,10 @@ pub(super) struct PlotSpec<'a> {
     band: Option<Strips>,
     /// The signals to compare with, on the same axis.
     references: Vec<PlotSpec<'a>>,
-    /// Of a reference: what stands at the end of its line.
+    /// What stands at the end of its line, if there are several signals.
     name: Option<String>,
+    /// What it is if it is one of the `references`.
+    kin: Kin,
 }
 
 /// A track with its plots.
@@ -241,9 +251,10 @@ impl PlotSpec<'_> {
     }
 
     /// Whether the test fails in a column, because of the signal or one of its references.
-    fn is_failing(&self, column: &Column) -> bool {
+    pub(super) fn is_failing(&self, column: &Column) -> bool {
         self.is_alone()
             || column_in(column, self.fails)
+            || column_in(column, self.rest.as_slice())
             || self.references.iter().any(|r| r.is_failing(column))
     }
 
@@ -298,11 +309,13 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
             is_named,
             is_difference: difference.is_some(),
             fails: difference.map_or(&[], |d| d.fails),
+            rest: None,
             tolerance: difference.and_then(|_| track.band()),
             low: None,
             band: None,
             references: Vec::new(),
             name: None,
+            kin: track.kin,
         });
     }
     if let Some((old, new, spans)) = track.changed {
@@ -316,11 +329,13 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
                 is_named,
                 is_difference: false,
                 fails: spans,
+                rest: track.rest.clone(),
                 tolerance: track.band(),
                 low: None,
                 band: None,
                 references: Vec::new(),
                 name: None,
+                kin: track.kin,
             });
         } else {
             for (side, style) in [(old, Style::Old), (new, Style::New)] {
@@ -332,11 +347,13 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
                     is_named,
                     is_difference: false,
                     fails: spans,
+                    rest: track.rest.clone(),
                     tolerance: None,
                     low: None,
                     band: None,
                     references: Vec::new(),
                     name: None,
+                    kin: track.kin,
                 });
             }
         }
@@ -349,6 +366,7 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
     }
     // Only numbers have references, and then there is one plot.
     if let [spec] = &mut specs[..] {
+        spec.name = track.own_name().map(str::to_owned);
         for reference in &track.references {
             let of_reference = plots(reference).into_iter().map(|own| PlotSpec {
                 axis: spec.axis.clone(),
@@ -469,7 +487,7 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
         .map(|close_up| close_up.mark(&mut letters, &frame, y))
         .fold(0.0, f64::max);
         for (i, spec) in specs.iter().enumerate() {
-            let label = (i == 0).then_some(track.label.as_str());
+            let label = (i == 0).then_some(track.heading());
             let top = y;
             tops.push(y);
             y = draw_plot(&mut plots, &frame, spec, label, y);
@@ -556,8 +574,26 @@ fn least_width(
         MIN_PATH_WIDTH
     };
     let least = 2.0 * MARGIN + MIN_TEXT as f64 * CHAR;
-    let paths = picture.paths.iter().map(|path| path.width() + MARGIN);
+    let rows = rows_of_paths(&picture.paths).into_iter();
+    let paths = rows.map(|row| row.iter().map(Path::width).sum::<f64>() + MARGIN);
     paths.fold(plots.max(least), f64::max)
+}
+
+/// Paths are next to each other if there is room, so that one can compare them.
+fn rows_of_paths<'p, 'a>(paths: &'p [Path<'a>]) -> Vec<&'p [Path<'a>]> {
+    let mut rows = Vec::new();
+    let mut rest = paths;
+    while !rest.is_empty() {
+        let mut width = MARGIN;
+        let fits = rest.iter().take_while(|path| {
+            width += path.width();
+            width <= PATHS_WIDTH
+        });
+        let (row, others) = rest.split_at(fits.count().max(1));
+        rows.push(row);
+        rest = others;
+    }
+    rows
 }
 
 /// What is above all plots over time. Returns the y below it.
@@ -575,14 +611,27 @@ fn write_head(
         plot_x
     };
     y = legend.draw(body, [start, y], width);
-    for path in &picture.paths {
-        let marks = path.marks(&picture.markers);
-        let around = Around {
-            marks: &marks,
-            log: &picture.log,
-            has_rows: !picture.has_only_paths(),
-        };
-        y = path.svg(body, [y, width], &around, Detail::IMAGE) + PAD;
+    for row in rows_of_paths(&picture.paths) {
+        let (mut x, mut bottom) = (0.0, y);
+        for (i, path) in row.iter().enumerate() {
+            let marks = path.marks(&picture.markers);
+            let around = Around {
+                marks: &marks,
+                log: &picture.log,
+                has_rows: !picture.has_only_paths(),
+            };
+            let is_last = i + 1 == row.len();
+            let end = if is_last { width - x } else { path.width() };
+            if i > 0 {
+                let _ = write!(body, r#"<g transform="translate({} 0)">"#, n(x));
+            }
+            bottom = bottom.max(path.svg(body, [y, end], &around, Detail::IMAGE));
+            if i > 0 {
+                body.push_str("</g>");
+            }
+            x += path.width();
+        }
+        y = bottom + PAD;
     }
     y
 }
@@ -612,6 +661,9 @@ fn styles_of(picture: &Picture, tracks: &[Plots], has_close_ups: bool) -> String
     };
     let has_references = (tracks.iter()).any(|(track, _)| !track.references.is_empty());
     let references = if has_references { REFERENCES } else { "" };
+    let mut others = tracks.iter().flat_map(|(track, _)| &track.references);
+    let has_behind = others.any(|other| other.kin == Kin::Behind);
+    let behind = if has_behind { BEHIND } else { "" };
     let has_paths = !picture.paths.is_empty();
     let paths = if has_paths { path::CSS } else { "" };
     let colors = if has_colors || has_references || has_paths {
@@ -621,7 +673,7 @@ fn styles_of(picture: &Picture, tracks: &[Plots], has_close_ups: bool) -> String
     };
     let has_stems = (tracks.iter()).any(|(_, specs)| specs.iter().any(PlotSpec::has_stems));
     let stems = if has_stems { stems::STYLES } else { "" };
-    format!("{markers}{colors}{states}{references}{paths}{stems}")
+    format!("{markers}{colors}{states}{references}{behind}{paths}{stems}")
 }
 
 /// How far to the right the names of states and references go, from the start of the plots.
@@ -629,7 +681,7 @@ fn styles_of(picture: &Picture, tracks: &[Plots], has_close_ups: bool) -> String
 fn names_end(tracks: &[Plots], plot_width: f64) -> f64 {
     let specs = || tracks.iter().flat_map(|(_, specs)| specs);
     let bands = specs().map(PlotSpec::names_end);
-    let references = specs().flat_map(|spec| &spec.references);
+    let references = specs().flat_map(|spec| spec.references.iter().chain([spec]));
     let names = (references.filter_map(|reference| reference.name.as_ref()))
         .map(|name| plot_width + TO_NAME + name.chars().count() as f64 * CHAR);
     bands.chain(names).fold(0.0, f64::max)
@@ -688,7 +740,7 @@ fn close_ups_of<'a>(
 fn draw_sub(body: &mut String, track: &Track, top: f64) {
     let Some(sub) = &track.sub else { return };
     let (x, y) = if track.is_low {
-        let label = track.label.chars().count() + 1;
+        let label = track.heading().chars().count() + 1;
         (label as f64 * CHAR, FONT * 0.8)
     } else {
         (0.0, FONT * 2.0)
@@ -949,10 +1001,19 @@ pub(super) fn draw_plot(
         draw_tolerances(body);
     }
     // The signal itself is on top.
-    for reference in &spec.references {
-        draw_curves(body, frame, reference, y_of);
+    let is_main = spec.references.iter().any(|other| other.kin != Kin::Peer);
+    for kin in [Kin::Behind, Kin::Reference, Kin::Peer] {
+        for reference in spec.references.iter().filter(|other| other.kin == kin) {
+            let class = match kin {
+                Kin::Reference => "reference",
+                Kin::Behind => "behind",
+                Kin::Peer => "new",
+            };
+            let is_main = is_main && kin == Kin::Peer;
+            draw_curves(body, frame, reference, (class, is_main), y_of);
+        }
     }
-    draw_curves(body, frame, spec, y_of);
+    draw_curves(body, frame, spec, ("new", is_main), y_of);
     let bottom = y + height + 2.0 * PAD;
     write_names(body, frame, spec, y_of, bottom);
     texts_below(body, spec, plot_x, bottom, width)
@@ -1017,7 +1078,14 @@ fn draw_tolerance(body: &mut String, frame: &Frame, spec: &PlotSpec, y_of: impl 
     let _ = write!(body, r#"<path class="tolerance" d="{d}"/>"#);
 }
 
-fn draw_curves(body: &mut String, frame: &Frame, spec: &PlotSpec, y_of: impl Fn(f64) -> f64) {
+/// `class`: of what is the same in both, and whether it stands out from the others.
+fn draw_curves(
+    body: &mut String,
+    frame: &Frame,
+    spec: &PlotSpec,
+    (own_class, is_main): (&str, bool),
+    y_of: impl Fn(f64) -> f64,
+) {
     if spec.has_stems() {
         stems::draw(body, frame, spec, is_apart(spec), y_of);
         return;
@@ -1036,21 +1104,14 @@ fn draw_curves(body: &mut String, frame: &Frame, spec: &PlotSpec, y_of: impl Fn(
             if d.is_empty() {
                 continue;
             }
-            let class = match class {
-                "new" if spec.name.is_some() => "reference",
-                class => class,
-            };
-            let main = if spec.references.is_empty() {
-                ""
-            } else {
-                " main"
-            };
+            let class = if class == "new" { own_class } else { class };
+            let main = if is_main { " main" } else { "" };
             let _ = write!(body, r#"<path class="{class}{main}" d="{d}"/>"#);
         }
     }
 }
 
-/// The names of references, at the ends of their lines. They go down if they would cover each other.
+/// The names of several signals, at the ends of their lines. They go down if they would cover each other.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 fn write_names(
     body: &mut String,
@@ -1060,13 +1121,27 @@ fn write_names(
     bottom: f64,
 ) {
     let mut names = Vec::new();
-    for reference in &spec.references {
-        let name = reference.name.as_deref().unwrap_or_default();
+    for reference in spec.references.iter().chain([spec]) {
+        let Some(name) = reference.name.as_deref() else {
+            continue;
+        };
+        let same = match reference.kin {
+            Kin::Peer => "",
+            _ if std::ptr::eq(reference, spec) => "",
+            Kin::Reference | Kin::Behind => "muted",
+        };
         let mut ends: Vec<(f64, &str)> = Vec::new();
         // If they agree, one name is enough.
         let agrees = reference.is_named && reference.fails.is_empty() && !reference.is_alone();
         let count = if agrees { 1 } else { reference.curves.len() };
-        for (side, style) in reference.curves.iter().take(count) {
+        // If only one of them goes on, the other one doesn't end there.
+        let last = reference.curves.iter().map(|(side, _)| side.w.end()).max();
+        let ending = reference
+            .curves
+            .iter()
+            .filter(|(side, _)| Some(side.w.end()) == last);
+        let is_only = ending.clone().count() < reference.curves.len() && reference.apart.is_empty();
+        for (side, style) in ending.take(count) {
             let position = |c: &Column| {
                 reference
                     .axis
@@ -1077,13 +1152,13 @@ fn write_names(
                 continue;
             };
             let class = match style {
-                _ if agrees => "muted",
-                Style::Only => "muted",
+                _ if agrees || is_only => same,
+                Style::Only => same,
                 Style::Old | Style::Gone => "gone",
                 Style::New | Style::Fresh => "fresh",
             };
             match ends.last_mut() {
-                Some(last) if (last.0 - y).abs() < 0.1 => last.1 = "muted",
+                Some(last) if (last.0 - y).abs() < 0.1 => last.1 = same,
                 _ => ends.push((y, class)),
             }
         }
@@ -2825,6 +2900,50 @@ mod tests {
         assert!(end.contains(&start(0)[1..]), "{drawn:?}");
     }
 
+    /// If one recording goes on, this is a difference like all others, also of signals that are the same before.
+    #[test]
+    fn a_longer_recording() {
+        let run = |ticks: u8| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let level = rec.int::<u8>("level");
+            let word = rec.int::<u8>("word");
+            let state = rec.enumeration("state", ["off", "on"]);
+            for tick in 0..ticks {
+                rec.tick(u64::from(tick));
+                rec.set(level, tick);
+                rec.set(word, tick / 3);
+                rec.set(state, if tick < 2 { "off" } else { "on" });
+            }
+            rec.finish()
+        };
+        let view = View::of(Plot::all().bits("word", [(0, "ready")]));
+        let (short, long) = (run(4), run(6));
+        let svg = |old: &Recording, new: &Recording| {
+            let svg = diff(old, new, &compute_diff(old, new), &view);
+            svg.split_once(">fails<").unwrap().1.to_owned()
+        };
+        let count = |svg: &str, class: &str| svg.matches(&format!("class=\"{class}\"")).count();
+        // The level, the word, its bit and the state.
+        let (longer, shorter) = (svg(&short, &long), svg(&long, &short));
+        assert_eq!(
+            [count(&longer, "fresh-line"), count(&longer, "gone-line")],
+            [4, 0],
+            "{longer}"
+        );
+        assert_eq!(
+            [count(&shorter, "fresh-line"), count(&shorter, "gone-line")],
+            [0, 4],
+            "{shorter}"
+        );
+        for svg in [&longer, &shorter] {
+            assert_eq!(
+                [count(svg, "differs"), count(svg, "differs gone")],
+                [4, 2],
+                "{svg}"
+            );
+        }
+    }
+
     #[test]
     fn coordinates_have_one_decimal() {
         assert_eq!(n(12.0), "12");
@@ -2939,11 +3058,17 @@ mod tests {
         });
         // The legend has such an area as well.
         let is_marked = widths.skip(1).any(|width| width >= MIN_VISIBLE - 0.1);
-        // A bool can also have strips, and only these have a background for each recording.
-        let has_strips = svg.contains("class=\"differs gone\"");
+        // A bool can also have heights. They are in the legend as well.
+        let has = |class: &str| svg.matches(&format!("class=\"{class}\" d=")).count() > 0;
+        let has_strips = has("level gone") || has("level fresh");
         let is_apart = has_states || has_strips || distance(svg) >= MIN_VISIBLE - 0.2;
         // One that stays at the same place is a ring.
-        let classes = ["path gone-line", "path fresh-line"];
+        let classes = [
+            "path gone-line",
+            "path fresh-line",
+            "symbol gone",
+            "symbol fresh",
+        ];
         let is_on_path = classes
             .iter()
             .any(|class| svg.contains(&format!("class=\"{class}")));

@@ -95,6 +95,15 @@
 //! Fields are declared per name of a message, and have the kinds and values of signals. One that a
 //! message doesn't have is left out.
 //!
+//! If a message takes [time to arrive](crate::Recorder::send), the tick of its arrival stands after the receiver, or `@never`
+//! if it doesn't arrive before the end of the recording:
+//!
+//! ```text
+//! @30
+//!   plc -> valve @32: open position=80
+//!   plc -> valve @never: close
+//! ```
+//!
 //! # Log
 //!
 //! A log entry is text at a tick: what happened, such as an alarm raised or a command given

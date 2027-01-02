@@ -2,12 +2,13 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::f64::consts::TAU;
 use std::ops::Range;
 
 use super::geometry::{
     clipped, clipped_area, distance, hull, is_inside, pieces, simplified, to_line,
 };
-use super::{Detail, Point};
+use super::{Detail, Point, polar};
 use crate::recording::Reader;
 use crate::render::markers::Tone;
 use crate::render::plot::{Side, Track, YAxis};
@@ -30,6 +31,8 @@ pub(super) struct Course {
     /// Where the accepted one has its own color, and where the test fails.
     is_apart: Vec<bool>,
     fails: Vec<Range<usize>>,
+    /// Whether each direction of a polar plot has only one place of both, so one sees each difference.
+    is_once: bool,
 }
 
 /// What one sees of the places where the test fails.
@@ -51,18 +54,47 @@ impl Seen {
 }
 
 /// The plot that a path is in.
+#[derive(Clone, Copy)]
 pub(super) struct Plane<'a> {
     pub(super) axes: &'a [YAxis; 2],
     pub(super) size: [f64; 2],
     pub(super) has_window: bool,
+    /// In a polar plot: how much a whole turn is in the unit of the angle.
+    pub(super) turn: Option<f64>,
+}
+
+impl Plane<'_> {
+    /// Where these positions on both axes are.
+    fn place(&self, [x, y]: [f64; 2]) -> Point {
+        if let Some(turn) = self.turn {
+            return polar::point(
+                self.angle(x, turn),
+                self.axes[1].fraction(y) * polar::RADIUS,
+            );
+        }
+        let [width, height] = self.size;
+        (
+            self.axes[0].fraction(x) * width,
+            (1.0 - self.axes[1].fraction(y)) * height,
+        )
+    }
+
+    fn angle(&self, position: f64, turn: f64) -> f64 {
+        (position + self.axes[0].origin()) / turn * TAU
+    }
+
+    fn angles(&self, side: Side, turn: f64) -> Vec<f64> {
+        let values = side.w.trace(side.id).changes().iter();
+        let positions = values.filter_map(|(_, value)| self.axes[0].position(side.decl(), value));
+        positions.map(|at| self.angle(at, turn)).collect()
+    }
 }
 
 impl Course {
     pub(super) fn new(
         [x, y]: [&Track; 2],
         [xs, ys]: [(Option<Side>, Option<Side>); 2],
-        axes: &[YAxis; 2],
-        size: [f64; 2],
+        plane: &Plane,
     ) -> Self {
         let fails = union([x.own_fails(), y.own_fails()].concat());
         let apart = union([x.apart(), y.apart()].concat());
@@ -87,9 +119,9 @@ impl Course {
             let at = |tick: &Tick| {
                 let of = |i: usize, side: Side| {
                     let value = (*tick < side.w.end()).then(|| readers[i].value_at(*tick))?;
-                    Some(axes[i].fraction(axes[i].position(side.decl(), value)?))
+                    plane.axes[i].position(side.decl(), value)
                 };
-                Some((of(0, x)? * size[0], (1.0 - of(1, y)?) * size[1]))
+                Some(plane.place([of(0, x)?, of(1, y)?]))
             };
             ticks.iter().map(at).collect()
         };
@@ -103,8 +135,8 @@ impl Course {
                 is_diff && (is_in || old.is_some() != new.is_some())
             })
             .collect();
-        let place = |tick: Tick| ticks.partition_point(|t| *t < tick);
-        let fails = fails.iter().map(|span| place(span.start)..place(span.end));
+        let index = |tick: Tick| ticks.partition_point(|t| *t < tick);
+        let fails = fails.iter().map(|span| index(span.start)..index(span.end));
         let fails = fails.filter(|span| !span.is_empty()).collect();
         Self {
             ticks,
@@ -112,13 +144,16 @@ impl Course {
             new,
             is_apart,
             fails,
+            is_once: plane.turn.is_some_and(|turn| {
+                let angles = xs.1.or(xs.0).map(|side| plane.angles(side, turn));
+                x.is_same() && angles.is_some_and(|angles| goes_around_once(&angles))
+            }),
         }
     }
 
-    /// Where the new one starts, or if there is none, the accepted one.
-    pub(super) fn start(&self) -> Option<Point> {
-        let all = self.new.iter().chain(&self.old);
-        all.flatten().next().copied()
+    /// Where the accepted and the new one start.
+    pub(super) fn starts(&self) -> [Option<Point>; 2] {
+        [&self.old, &self.new].map(|points| points.iter().flatten().next().copied())
     }
 
     /// Where the accepted or the new one is at `tick`.
@@ -187,13 +222,19 @@ impl Course {
             else {
                 continue;
             };
+            let most = distance(farthest.0, farthest.1);
+            if self.is_once {
+                seen.apart = seen.apart.min(most);
+                seen.is_told &= most >= VISIBLE;
+                continue;
+            }
             let samples = (all.iter().copied()).step_by(all.len().div_ceil(count));
             let off = samples
                 .chain([farthest])
                 .map(|(old, new)| to_lines(&both[0], new).max(to_lines(&both[1], old)));
             let off = off.fold(0.0, f64::max);
             seen.apart = seen.apart.min(off);
-            seen.is_told &= off >= VISIBLE && off >= PART * distance(farthest.0, farthest.1);
+            seen.is_told &= off >= VISIBLE && off >= PART * most;
         }
         seen
     }
@@ -270,6 +311,16 @@ impl Course {
             .filter(move |ends| ends.iter().all(|end| is_inside(*end, size)))
     }
 
+    /// The way of the accepted and of the new one where the test fails, up to the points next to it.
+    pub(super) fn ways_that_fail(&self) -> impl Iterator<Item = Vec<Point>> {
+        self.fails.iter().flat_map(|span| {
+            let span = span.start.saturating_sub(1)..(span.end + 1).min(self.ticks.len());
+            let way =
+                |points: &[Option<Point>]| points[span.clone()].iter().flatten().copied().collect();
+            [way(&self.old), way(&self.new)]
+        })
+    }
+
     /// Between both paths where the test fails.
     pub(super) fn areas(&self, thin: f64, size: [f64; 2]) -> Vec<Vec<Point>> {
         let area = |span: &Range<usize>| {
@@ -288,6 +339,16 @@ impl Course {
         let areas = self.fails.iter().map(area);
         areas.filter(|area| !area.is_empty()).collect()
     }
+}
+
+/// Whether these angles go at most once around, in one direction.
+fn goes_around_once(angles: &[f64]) -> bool {
+    let is_forward = angles.windows(2).all(|ends| ends[0] < ends[1]);
+    let is_back = angles.windows(2).all(|ends| ends[0] > ends[1]);
+    let (Some(first), Some(last)) = (angles.first(), angles.last()) else {
+        return false;
+    };
+    (is_forward || is_back) && (last - first).abs() <= TAU + 1e-6
 }
 
 /// Two places with the same key look the same.
@@ -336,8 +397,20 @@ pub(super) fn allowed(
     if bands.iter().all(Option::is_none) {
         return Vec::new();
     }
-    let corners = |i: usize| -> Option<[Point; 4]> {
+    let corners = |i: usize| -> Option<Vec<Point>> {
         let (x, y) = course.old[i]?;
+        if let Some(turn) = plane.turn {
+            let [angles, distances] = [0, 1].map(|axis| {
+                let (low, high) = axes[axis].tolerated(bands[axis].as_ref()?, course.ticks[i])?;
+                Some([low, high])
+            });
+            let angles = angles.map(|ends| ends.map(|end| plane.angle(end, turn)));
+            let distances = distances.map(|ends| {
+                let far = |end| axes[1].fraction(end) * polar::RADIUS;
+                ends.map(|end| far(end).clamp(0.0, polar::RADIUS + AROUND))
+            });
+            return Some(polar::allowed((x, y), angles, distances));
+        }
         let ends = |axis: usize, at: f64| {
             let band = bands[axis].as_ref();
             let ends = band.and_then(|band| axes[axis].tolerated(band, course.ticks[i]));
@@ -356,7 +429,12 @@ pub(super) fn allowed(
             })
         };
         let ([left, right], [bottom, top]) = (ends(0, x), ends(1, y));
-        Some([(left, top), (right, top), (right, bottom), (left, bottom)])
+        Some(vec![
+            (left, top),
+            (right, top),
+            (right, bottom),
+            (left, bottom),
+        ])
     };
     let mut out = Vec::new();
     let mut start = 0;
@@ -366,12 +444,12 @@ pub(super) fn allowed(
             .into_iter()
             .map(|i| start + i)
             .collect();
-        let boxes: Vec<[Point; 4]> = (kept.into_iter().take(line.len()))
+        let boxes: Vec<Vec<Point>> = (kept.into_iter().take(line.len()))
             .filter_map(corners)
             .collect();
         match boxes.as_slice() {
-            [only] => out.push(hull(only.to_vec())),
-            _ if !is_line => out.extend(boxes.iter().map(|one| hull(one.to_vec()))),
+            [only] => out.push(hull(only.clone())),
+            _ if !is_line => out.extend(boxes.iter().map(|one| hull(one.clone()))),
             _ => out.extend(boxes.windows(2).map(|ends| hull(ends.concat()))),
         }
         start += run.len();

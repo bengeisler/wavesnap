@@ -1,0 +1,545 @@
+---
+version: 1
+source: "a doctest"
+time-unit: tick
+over: angle
+---
+signal angle real prec=0 unit=deg
+signal runout real prec=2 unit=um
+
+@0
+  angle=0
+  runout=7.23
+@1
+  angle=2
+  runout=7.26
+@2
+  angle=4
+  runout=7.29
+@3
+  angle=6
+  runout=7.31
+@4
+  angle=8
+  runout=7.34
+@5
+  angle=10
+  runout=7.36
+@6
+  angle=12
+  runout=7.38
+@7
+  angle=14
+  runout=7.40
+@8
+  angle=16
+  runout=7.42
+@9
+  angle=18
+  runout=7.43
+@10
+  angle=20
+  runout=7.45
+@11
+  angle=22
+  runout=7.46
+@12
+  angle=24
+  runout=7.47
+@13
+  angle=26
+  runout=7.48
+@14
+  angle=28
+  runout=7.49
+@15
+  angle=30
+@16
+  angle=32
+  runout=7.50
+@17
+  angle=34
+@18
+  angle=36
+@19
+  angle=38
+@20
+  angle=40
+  runout=7.49
+@21
+  angle=42
+@22
+  angle=44
+  runout=7.48
+@23
+  angle=46
+  runout=7.47
+@24
+  angle=48
+  runout=7.46
+@25
+  angle=50
+  runout=7.45
+@26
+  angle=52
+  runout=7.43
+@27
+  angle=54
+  runout=7.42
+@28
+  angle=56
+  runout=7.40
+@29
+  angle=58
+  runout=7.38
+@30
+  angle=60
+  runout=7.36
+@31
+  angle=62
+  runout=7.34
+@32
+  angle=64
+  runout=7.31
+@33
+  angle=66
+  runout=7.29
+@34
+  angle=68
+  runout=7.26
+@35
+  angle=70
+  runout=7.23
+@36
+  angle=72
+  runout=7.20
+@37
+  angle=74
+  runout=7.17
+@38
+  angle=76
+  runout=7.13
+@39
+  angle=78
+  runout=7.10
+@40
+  angle=80
+  runout=7.06
+@41
+  angle=82
+  runout=7.02
+@42
+  angle=84
+  runout=6.98
+@43
+  angle=86
+  runout=6.94
+@44
+  angle=88
+  runout=6.90
+@45
+  angle=90
+  runout=6.86
+@46
+  angle=92
+  runout=6.82
+@47
+  angle=94
+  runout=6.77
+@48
+  angle=96
+  runout=6.73
+@49
+  angle=98
+  runout=6.68
+@50
+  angle=100
+  runout=6.63
+@51
+  angle=102
+  runout=6.59
+@52
+  angle=104
+  runout=6.54
+@53
+  angle=106
+  runout=6.49
+@54
+  angle=108
+  runout=6.44
+@55
+  angle=110
+  runout=6.39
+@56
+  angle=112
+  runout=6.34
+@57
+  angle=114
+  runout=6.29
+@58
+  angle=116
+  runout=6.23
+@59
+  angle=118
+  runout=6.18
+@60
+  angle=120
+  runout=6.13
+@61
+  angle=122
+  runout=6.08
+@62
+  angle=124
+  runout=6.03
+@63
+  angle=126
+  runout=5.97
+@64
+  angle=128
+  runout=5.92
+@65
+  angle=130
+  runout=5.87
+@66
+  angle=132
+  runout=5.82
+@67
+  angle=134
+  runout=5.77
+@68
+  angle=136
+  runout=5.71
+@69
+  angle=138
+  runout=5.66
+@70
+  angle=140
+  runout=5.61
+@71
+  angle=142
+  runout=5.56
+@72
+  angle=144
+  runout=5.51
+@73
+  angle=146
+  runout=5.46
+@74
+  angle=148
+  runout=5.41
+@75
+  angle=150
+  runout=5.37
+@76
+  angle=152
+  runout=5.32
+@77
+  angle=154
+  runout=5.27
+@78
+  angle=156
+  runout=5.23
+@79
+  angle=158
+  runout=5.18
+@80
+  angle=160
+  runout=5.14
+@81
+  angle=162
+  runout=5.10
+@82
+  angle=164
+  runout=5.06
+@83
+  angle=166
+  runout=5.02
+@84
+  angle=168
+  runout=4.98
+@85
+  angle=170
+  runout=4.94
+@86
+  angle=172
+  runout=4.90
+@87
+  angle=174
+  runout=4.87
+@88
+  angle=176
+  runout=4.83
+@89
+  angle=178
+  runout=4.80
+@90
+  angle=180
+  runout=4.77
+@91
+  angle=182
+  runout=4.74
+@92
+  angle=184
+  runout=4.71
+@93
+  angle=186
+  runout=4.69
+@94
+  angle=188
+  runout=4.66
+@95
+  angle=190
+  runout=4.64
+@96
+  angle=192
+  runout=4.62
+@97
+  angle=194
+  runout=4.60
+@98
+  angle=196
+  runout=4.58
+@99
+  angle=198
+  runout=4.57
+@100
+  angle=200
+  runout=4.55
+@101
+  angle=202
+  runout=4.54
+@102
+  angle=204
+  runout=4.53
+@103
+  angle=206
+  runout=4.52
+@104
+  angle=208
+  runout=4.51
+@105
+  angle=210
+@106
+  angle=212
+  runout=4.50
+@107
+  angle=214
+@108
+  angle=216
+@109
+  angle=218
+@110
+  angle=220
+  runout=4.51
+@111
+  angle=222
+@112
+  angle=224
+  runout=4.52
+@113
+  angle=226
+  runout=4.53
+@114
+  angle=228
+  runout=4.54
+@115
+  angle=230
+  runout=4.55
+@116
+  angle=232
+  runout=4.57
+@117
+  angle=234
+  runout=4.58
+@118
+  angle=236
+  runout=4.60
+@119
+  angle=238
+  runout=4.62
+@120
+  angle=240
+  runout=4.64
+@121
+  angle=242
+  runout=4.66
+@122
+  angle=244
+  runout=4.69
+@123
+  angle=246
+  runout=4.71
+@124
+  angle=248
+  runout=4.74
+@125
+  angle=250
+  runout=4.77
+@126
+  angle=252
+  runout=4.80
+@127
+  angle=254
+  runout=4.83
+@128
+  angle=256
+  runout=4.87
+@129
+  angle=258
+  runout=4.90
+@130
+  angle=260
+  runout=4.94
+@131
+  angle=262
+  runout=4.98
+@132
+  angle=264
+  runout=5.02
+@133
+  angle=266
+  runout=5.06
+@134
+  angle=268
+  runout=5.10
+@135
+  angle=270
+  runout=5.14
+@136
+  angle=272
+  runout=5.18
+@137
+  angle=274
+  runout=5.23
+@138
+  angle=276
+  runout=5.27
+@139
+  angle=278
+  runout=5.32
+@140
+  angle=280
+  runout=5.37
+@141
+  angle=282
+  runout=5.41
+@142
+  angle=284
+  runout=5.46
+@143
+  angle=286
+  runout=5.51
+@144
+  angle=288
+  runout=5.56
+@145
+  angle=290
+  runout=5.61
+@146
+  angle=292
+  runout=5.66
+@147
+  angle=294
+  runout=5.71
+@148
+  angle=296
+  runout=5.77
+@149
+  angle=298
+  runout=5.82
+@150
+  angle=300
+  runout=5.87
+@151
+  angle=302
+  runout=5.92
+@152
+  angle=304
+  runout=5.97
+@153
+  angle=306
+  runout=6.03
+@154
+  angle=308
+  runout=6.08
+@155
+  angle=310
+  runout=6.13
+@156
+  angle=312
+  runout=6.18
+@157
+  angle=314
+  runout=6.23
+@158
+  angle=316
+  runout=6.29
+@159
+  angle=318
+  runout=6.34
+@160
+  angle=320
+  runout=6.39
+@161
+  angle=322
+  runout=6.44
+@162
+  angle=324
+  runout=6.49
+@163
+  angle=326
+  runout=6.54
+@164
+  angle=328
+  runout=6.59
+@165
+  angle=330
+  runout=6.63
+@166
+  angle=332
+  runout=6.68
+@167
+  angle=334
+  runout=6.73
+@168
+  angle=336
+  runout=6.77
+@169
+  angle=338
+  runout=6.82
+@170
+  angle=340
+  runout=6.86
+@171
+  angle=342
+  runout=6.90
+@172
+  angle=344
+  runout=6.94
+@173
+  angle=346
+  runout=6.98
+@174
+  angle=348
+  runout=7.02
+@175
+  angle=350
+  runout=7.06
+@176
+  angle=352
+  runout=7.10
+@177
+  angle=354
+  runout=7.13
+@178
+  angle=356
+  runout=7.17
+@179
+  angle=358
+  runout=7.20
+@180
+  angle=360
+  runout=7.23
+end @181
+
+tolerance signal runout 0.50

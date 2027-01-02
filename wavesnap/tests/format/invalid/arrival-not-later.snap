@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: a message sent at @3 has to arrive later; if it arrives at once, no tick is written
+ --> arrival-not-later.wave:7:16
+  |
+7 |   plc -> valve @3: open
+  |                ^^

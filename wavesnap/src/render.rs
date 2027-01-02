@@ -121,6 +121,7 @@ pub(crate) use summary::largest_difference;
 mod svg;
 mod table;
 mod term;
+mod together;
 mod traffic;
 mod way;
 mod x_axis;

@@ -96,6 +96,10 @@ the same value twice, but in a file this is an error.
 **The fields of messages are signals too.** Their ticks are the positions of the messages. So types, units, tolerances and
 comparing only exist once.
 
+**A message can arrive later than it is sent.** It is still one message with two times, and not two events that one has to match. So
+in a diff, the accepted arrow and the new one start at the same point, and one sees at once that it took longer. A message
+without an arrival got lost. wavesnap can't know this by itself, so the test says when a message arrives.
+
 There are two ways to record. For a few signals, a test declares each one. For a struct, `sample!` takes the names and types
 from its fields. You may ask why it isn't a derive macro. It would force the code under test to depend on wavesnap. And
 `serde` can't say how many decimal places, which unit or which tolerance a field has.
@@ -212,7 +216,8 @@ drawn a second time below, but larger.
 
 **Some states do have an order**, such as those of a task, which waits, is ready or runs. With `Plot::levels`, they have a height
 instead of a name, so one sees at once which task preempts which other one. We didn't use light and full colors for
-this, because a light area already says where the test fails.
+this, because a light area already says where the test fails. In a diff, one strip shows both recordings, as heights can be drawn over
+each other and names can't: it is gray up to the height both have, and only the rest is red or green.
 
 **An arrow in a plot is a message that the test has recorded.** wavesnap never guesses that one thing is the cause of another one. If
 a task preempts another one, there is no arrow: one sees it, as both change at the same time. But one can't see who a task waits for, so
@@ -232,6 +237,14 @@ have recordings of their own, made in `bits`, so they are drawn like any bool.
 **A reference is drawn in the plot of another signal**, for example a setpoint. It is thin, and the signal itself is thicker,
 so you always know which one the plot is about.
 
+**Curves on one axis have the same color.** Red and green say what has changed, so they can't say which signal a curve belongs to. Its
+name at its end does. If several curves differ, nobody could tell all the red and green ones apart. So each of these signals has its
+own plot, with the same axis, and the others are light gray behind it. We also tried to keep one plot, but already three sine
+waves were unreadable.
+
+**If a recording ends later, the additional part is new.** The signals may be the same up to the accepted end, but after it,
+there is nothing to compare them with. So this part is green, and if the new recording ends earlier, the missing part is red.
+
 **Values that stand alone aren't connected.** A line between the 5th and the 7th harmonic would show values that don't exist. So
 with `Interpolation::Stem`, each value is a line from 0 to a point. In a diff, both are at the same place: if the new one were next to
 the accepted one, it would seem to have moved. The line is gray up to where both are equal, and only the rest is red or green.
@@ -247,6 +260,14 @@ their distance, they are in the same places again.
 
 **Several things can share the plane of an XY plot:** the branches of a root locus, its poles and zeros, and the circle that
 says what is stable. Each of them has signals for both axes. So nothing in it is only drawn: the circle is recorded as well.
+
+**Several XY plots are next to each other if there is room.** Two views of the same path, from above and from the side, belong
+together, and one compares them more easily side by side. In a terminal, they are always below each other.
+
+**A polar plot is an XY plot around a center.** Everything else stays the same: what is compared, tolerances, markers, and that the
+curves are below if it can't show a difference. The tolerance of the distance is a ring. The background shows the directions in
+which the test fails, and not the area between both paths: near the center, one would hardly see it. The angle comes from its unit,
+so nobody has to say twice whether it is in degrees.
 
 **A window is the only thing that cuts something off.** With an integrator in the loop, a Nyquist plot starts far away, and then
 almost nothing is left of the part that matters. So that nothing is hidden, a line says how far the signals go outside, and if the
@@ -267,7 +288,7 @@ they all are within the same row.
 time, and it also works with many entries.
 
 **Thousands of messages are curves.** With an arrow for each, nobody would find the one that is missing. A curve of the time
-since the last message has a peak there.
+since the last message has a peak there. If messages take time, another curve shows how long.
 
 **The whole recording is always visible.** If it is too long, wavesnap folds the times in which nothing happens. If this isn't
 enough, several ticks share a column, which then shows all of their values. So even the shortest pulse is visible.

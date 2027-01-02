@@ -17,10 +17,11 @@ use super::difference::Differences;
 use super::log::Entry;
 use super::markers::{Marker, Tone};
 use super::path::Path;
-use super::plot::{Band, Category, Picture, Side, Track, YAxis};
+use super::plot::{Band, Category, Kin, Picture, Side, Track, YAxis};
 use super::spans::Place;
 use super::states::Level;
 use super::summary::{ELSEWHERE, Visible, not_in_picture};
+use super::svg::markers::Rect;
 use super::table::{Grid, Mark};
 use super::traffic::{Extras, Traffic};
 use super::x_axis::XAxis;
@@ -315,7 +316,19 @@ fn diagram(grid: &Grid) -> String {
     let pieces = diagram::pieces(grid);
     let rows = pieces.rows.iter().map(|row| {
         let (height, base) = (number(row.height), number(row.base));
-        format!("[{height},{base},{}]", string(&row.svg))
+        let taken = row
+            .taken
+            .iter()
+            .map(|Rect { x, y }| numbers([x.0, x.1, y.0, y.1].map(Some)));
+        format!("[{height},{base},{},{}]", string(&row.svg), list(taken))
+    });
+    let flights = pieces.flights.iter().map(|flight| {
+        Object::new()
+            .with("from", flight.row.to_string())
+            .with("to", optional(flight.to.map(|row| row.to_string())))
+            .with("x", numbers(flight.x.map(Some)))
+            .with("class", string(flight.class))
+            .end()
     });
     let rulers = pieces.rulers.iter().map(|ruler| {
         Object::new()
@@ -344,6 +357,7 @@ fn diagram(grid: &Grid) -> String {
         .with("top", number(pieces.top))
         .with("lanes", numbers(pieces.lanes.iter().map(|x| Some(*x))))
         .with("rows", list(rows))
+        .with("flights", list(flights))
         .with("rulers", list(rulers))
         .with("folds", folds(grid))
         .end()
@@ -453,10 +467,11 @@ fn path(path: &Path, picture: &Picture) -> String {
         .with("ends", list(ends))
         .with("series", list(path.along().into_iter().map(series)))
         .with("isRound", path.is_round.to_string())
+        .with("turn", optional(path.turn.map(|turn| turn.to_string())))
         .end()
 }
 
-/// A message between two rows: when, from which one to which one, its name, and whose it is.
+/// A message between two rows: when, from which one to which one, its name, whose it is, and when it arrives.
 fn arrow(arrow: &Arrow, picture: &Picture) -> String {
     let row = |path: &str| picture.row_of(path).map(|i| i.to_string());
     let sign = match arrow.tone {
@@ -470,6 +485,7 @@ fn arrow(arrow: &Arrow, picture: &Picture) -> String {
         optional(row(&arrow.to)),
         string(&arrow.name),
         string(sign),
+        optional(arrow.arrived.map(|tick| tick.0.to_string())),
     ])
 }
 
@@ -524,10 +540,11 @@ fn track(track: &Track) -> String {
     let decl = sides[0].1.decl();
     // An abbreviated name has its unit in the legend only, but here is room for it.
     let own = decl.unit.as_deref().map(plot::quoted);
-    let label = track.label.strip_suffix(']');
+    let heading = track.heading();
+    let label = heading.strip_suffix(']');
     let (name, unit) = match label.and_then(|label| label.rsplit_once(" [")) {
         Some((name, unit)) => (name, Some(unit)),
-        None => (track.label.as_str(), own.as_deref()),
+        None => (heading, own.as_deref()),
     };
     let mut out = Object::new()
         .with("name", string(name))
@@ -541,7 +558,7 @@ fn track(track: &Track) -> String {
                     .map(|(a, s)| axis(a, s)),
             ),
         )
-        .with("fails", ranges(spans))
+        .with("fails", ranges(&[spans, track.rest.as_slice()].concat()))
         .with(
             "heights",
             list(track.levels.iter().map(|state| string(state))),
@@ -563,16 +580,28 @@ fn track(track: &Track) -> String {
     if track.difference.is_some() {
         out = out.with("isDifference", "true");
     }
+    if let Some(name) = track.own_name() {
+        out = out
+            .with("ownName", string(name))
+            .with("place", track.place.to_string());
+    }
     let references = (track.references.iter()).map(|r| reference(r, track, &axes[last]));
     out.with("references", list(references)).end()
 }
 
 /// A reference has the axis of its `target`.
 fn reference(track: &Track, target: &Track, axis: &YAxis) -> String {
-    let mut out = Object::new().with("name", string(track.name_for(target)));
+    let kin = match track.kin {
+        Kin::Reference => "reference",
+        Kin::Peer => "peer",
+        Kin::Behind => "behind",
+    };
+    let mut out = Object::new()
+        .with("name", string(track.name_for(target)))
+        .with("kin", string(kin));
     if let Some((old, new, spans)) = track.changed {
         out = out
-            .with("fails", ranges(spans))
+            .with("fails", ranges(&[spans, track.rest.as_slice()].concat()))
             .with("old", curve(old, axis, 0).end())
             .with("new", curve(new, axis, 0).end());
         if let Some(allowed) = track.band() {
@@ -581,6 +610,14 @@ fn reference(track: &Track, target: &Track, axis: &YAxis) -> String {
         return out.end();
     }
     out = out.with("fails", ranges(&[]));
+    if track.kin == Kin::Behind {
+        for (name, is_old) in [("old", true), ("new", false)] {
+            if let Some(side) = track.side(is_old) {
+                out = out.with(name, curve(side, axis, 0).end());
+            }
+        }
+        return out.end();
+    }
     for (side, role) in &track.sides {
         out = out.with(name_of(*role), curve(*side, axis, 0).end());
     }
@@ -628,10 +665,13 @@ fn axis(axis: &YAxis, side: Side) -> String {
     out.end()
 }
 
-/// The decimals of numbers that the page can write from their position.
+/// The decimals of numbers that the page can write from their position. Not those in boxes, as these are names.
 fn plain_digits(side: Side) -> Option<u8> {
     // Up to here, a float has all digits.
     const EXACT: u64 = 1 << 53;
+    if side.category().has_states() {
+        return None;
+    }
     let is_exact = side
         .w
         .trace(side.id)
@@ -838,6 +878,40 @@ mod tests {
             json!({"sign": "-", "stretches": [[2, 8, true, true, "60 ms", "60", false]]})
         );
         assert_eq!(runs[1]["stretches"][0][4], "40 ms");
+    }
+
+    #[test]
+    fn numbers_in_boxes_have_texts() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let word = rec.int::<u8>("word");
+        for (tick, value) in [(0, 1), (1, 2)] {
+            rec.tick(tick);
+            rec.set(word, value);
+        }
+        let w = rec.finish();
+        let with_bits = View::of(Plot::all().bits("word", [(0, "ready")]));
+        let text = |view| parse(None, &w, view)["tracks"][0]["both"]["text"].clone();
+        assert_eq!(text(&with_bits), json!(["1", "2"]));
+        assert_eq!(text(&View::default()), Json::Null);
+    }
+
+    #[test]
+    fn a_longer_recording_fails_at_its_end() {
+        let run = |ticks: u64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let on = rec.bool("on");
+            for tick in 0..ticks {
+                rec.tick(tick);
+                rec.set(on, true);
+            }
+            rec.finish()
+        };
+        let json = parse(Some(&run(4)), &run(6), &View::default());
+        let on = &json["tracks"][0];
+        assert_eq!(on["fails"], json!([[4, 6]]));
+        assert_eq!([&on["old"]["end"], &on["new"]["end"]], [4, 6]);
+        let json = parse(Some(&run(4)), &run(4), &View::default());
+        assert_eq!(json["tracks"][0]["both"]["end"], 4);
     }
 
     #[test]
