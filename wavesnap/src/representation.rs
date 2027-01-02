@@ -901,6 +901,7 @@ pub(crate) fn check(
             _ => None,
         })
         .collect();
+    check_stems(&rows)?;
     for block in rows.iter().flat_map(|row| &row.blocks) {
         let (name, place) = block.describe();
         // Markers and rulers fit everything.
@@ -1001,6 +1002,27 @@ pub(crate) fn valid_levels<S: AsRef<str>>(states: impl IntoIterator<Item = S>) -
         );
     }
     states
+}
+
+/// A reference is a line next to the values of another signal. So it can't have stems itself.
+fn check_stems(rows: &[Laid]) -> Result<(), String> {
+    let curves = || {
+        let blocks = rows.iter().flat_map(|row| &row.blocks);
+        blocks.filter_map(|block| match block {
+            Block::Curve(curve) => Some(curve),
+            _ => None,
+        })
+    };
+    let references: HashSet<&str> = curves()
+        .flat_map(|curve| curve.references.iter().map(|path| &**path))
+        .collect();
+    let mut stems = curves().filter(|curve| curve.look.has_stems());
+    match stems.find(|curve| references.contains(&*curve.signal)) {
+        Some(CurveBlock { signal, .. }) => {
+            Err(format!("`{signal}` is a reference, so it can't have stems"))
+        }
+        None => Ok(()),
+    }
 }
 
 /// Bits that can have rows.

@@ -49,6 +49,9 @@ pub enum Interpolation {
     Step,
     /// Straight lines between the values. For samples of a continuous signal, e.g. a sensor.
     Linear,
+    /// Nothing connects the values: each is a line from 0 to a point. For values that stand alone, such as the harmonics of
+    /// a spectrum or the bars of a histogram.
+    Stem,
 }
 
 /// How a recording is shown: as curves, as a table or as a sequence diagram, and with which title.
@@ -510,6 +513,10 @@ impl Look {
     pub(crate) fn is_linear(self) -> bool {
         self.interpolation == Some(Interpolation::Linear)
     }
+
+    pub(crate) fn has_stems(self) -> bool {
+        self.interpolation == Some(Interpolation::Stem)
+    }
 }
 
 /// Draws signals as curves over time.
@@ -682,6 +689,35 @@ impl Plot {
     /// let plot = Plot::all().interpolation("linear", Interpolation::Linear);
     /// assert_snapshot("interpolation", &rec.finish(), &View::of(plot));
     /// ```
+    ///
+    /// Some values stand alone, such as the harmonics in the current of a drive. There is nothing between the 5th and the 7th one.
+    /// [`Interpolation::Stem`] doesn't connect them:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__stems.svg"))]
+    ///
+    /// ```
+    /// use wavesnap::{Interpolation, Plot, Recorder, Timebase, View, assert_snapshot};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// let order = rec.int::<u8>("order");
+    /// rec.over("order");
+    /// let current = rec.real("current", 1);
+    /// rec.unit(current, "%");
+    /// let harmonics = [(1, 100.0), (5, 31.0), (7, 18.5), (11, 8.0), (13, 6.5), (17, 4.0), (19, 3.0)];
+    /// for (tick, number) in (0..=20).enumerate() {
+    ///     rec.tick(tick as u64);
+    ///     rec.set(order, number);
+    ///     let found = harmonics.iter().find(|(order, _)| *order == number);
+    ///     rec.set(current, found.map_or(0.0, |(_, percent)| *percent));
+    /// }
+    ///
+    /// let plot = Plot::all().interpolation("current", Interpolation::Stem);
+    /// assert_snapshot("stems", &rec.finish(), &View::of(plot));
+    /// ```
+    ///
+    /// In a difference, the line is gray up to where both values are equal. The box is the tolerance:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__stems.svg"))]
     #[must_use]
     pub fn interpolation(mut self, signal: &str, interpolation: Interpolation) -> Self {
         self.interpolation.insert(signal.into(), interpolation);
@@ -989,24 +1025,32 @@ impl Plot {
         let shown = self.paths(recording);
         let on_paths = self.paths.iter().flat_map(|(x, y)| [&**x, &**y]);
         let shown: HashSet<&str> = shown.iter().map(String::as_str).chain(on_paths).collect();
-        let options = (self.scale.keys().map(|signal| ("scale", signal)))
-            .chain(self.range.keys().map(|signal| ("range", signal)))
+        let options = (self.scale.keys().map(|signal| ("a scale", signal)))
+            .chain(self.range.keys().map(|signal| ("a range", signal)))
             .chain(
                 self.interpolation
                     .keys()
-                    .map(|signal| ("interpolation", signal)),
+                    .map(|signal| ("an interpolation", signal)),
             )
-            .chain(self.differences.iter().map(|signal| ("difference", signal)))
+            .chain(
+                self.differences
+                    .iter()
+                    .map(|signal| ("a difference", signal)),
+            )
             .chain(
                 self.references
                     .iter()
-                    .map(|(_, signal)| ("reference", signal)),
+                    .map(|(_, signal)| ("a reference", signal)),
             )
-            .chain(self.bits.keys().map(|signal| ("row for its bits", signal)));
+            .chain(
+                self.bits
+                    .keys()
+                    .map(|signal| ("a row for its bits", signal)),
+            );
         for (what, signal) in options {
             if !shown.contains(&**signal) {
                 return Err(format!(
-                    "`{signal}` isn't in this plot, so it can't have a {what}"
+                    "`{signal}` isn't in this plot, so it can't have {what}"
                 ));
             }
         }
@@ -1265,6 +1309,24 @@ mod tests {
         assert_eq!(
             check(Plot::of(["speed"]).levels("a", ["Off", "On"])).unwrap_err(),
             "`a` isn't in this plot, so it can't have levels"
+        );
+    }
+
+    #[test]
+    fn a_reference_has_no_stems() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let (a, limit) = (rec.int::<u8>("a"), rec.int::<u8>("limit"));
+        rec.set(a, 1);
+        rec.set(limit, 2);
+        let recording = rec.finish();
+        let stems = |signal| {
+            let plot = Plot::all().reference("a", "limit");
+            View::of(plot.interpolation(signal, Interpolation::Stem)).check(&recording)
+        };
+        assert_eq!(stems("a"), Ok(()));
+        assert_eq!(
+            stems("limit").unwrap_err(),
+            "`limit` is a reference, so it can't have stems"
         );
     }
 

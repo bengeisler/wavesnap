@@ -12,6 +12,7 @@ mod lanes;
 mod legend;
 mod markers;
 mod states;
+mod stems;
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -217,6 +218,11 @@ impl PlotSpec<'_> {
         (labels.map(|label| label.chars().count().min(most)))
             .max()
             .unwrap_or(0)
+    }
+
+    /// Whether its values stand alone.
+    fn has_stems(&self) -> bool {
+        !self.curves.is_empty() && self.curves.iter().all(|(side, _)| side.has_stems())
     }
 
     /// How far below the top of the plot its first line is.
@@ -613,7 +619,9 @@ fn styles_of(picture: &Picture, tracks: &[Plots], has_close_ups: bool) -> String
     } else {
         ""
     };
-    format!("{markers}{colors}{states}{references}{paths}")
+    let has_stems = (tracks.iter()).any(|(_, specs)| specs.iter().any(PlotSpec::has_stems));
+    let stems = if has_stems { stems::STYLES } else { "" };
+    format!("{markers}{colors}{states}{references}{paths}{stems}")
 }
 
 /// How far to the right the names of states and references go, from the start of the plots.
@@ -991,6 +999,10 @@ fn draw_tolerance(body: &mut String, frame: &Frame, spec: &PlotSpec, y_of: impl 
     let Some(allowed) = &spec.tolerance else {
         return;
     };
+    if spec.has_stems() {
+        stems::tolerance(body, frame, spec, y_of);
+        return;
+    }
     let linear = allowed.side.look.is_linear();
     let d = band(
         frame.columns,
@@ -1006,6 +1018,10 @@ fn draw_tolerance(body: &mut String, frame: &Frame, spec: &PlotSpec, y_of: impl 
 }
 
 fn draw_curves(body: &mut String, frame: &Frame, spec: &PlotSpec, y_of: impl Fn(f64) -> f64) {
+    if spec.has_stems() {
+        stems::draw(body, frame, spec, is_apart(spec), y_of);
+        return;
+    }
     let apart = apart(frame, spec);
     // Accepted first, new on top.
     for (side, style) in &spec.curves {
@@ -1167,17 +1183,19 @@ fn thinned(lines: Vec<Vec<Point>>) -> Vec<Vec<Point>> {
     joined.into_iter().map(thin).collect()
 }
 
-/// Where the accepted and the new curve of a plot are apart, from left to right: where their values
-/// differ, and where only one of them goes on.
+/// Where the accepted and the new curve of a plot are apart, from left to right.
 fn apart(frame: &Frame, spec: &PlotSpec) -> Vec<(f64, f64)> {
+    areas(frame, spec, is_apart(spec))
+}
+
+/// Whether they are apart in a column: their values differ, or only one of them goes on.
+fn is_apart(spec: &PlotSpec) -> impl Fn(&Column) -> bool {
     let ends = (spec.curves.iter())
         .filter(|(_, style)| matches!(style, Style::Old | Style::New))
         .map(|(side, _)| side.w.end());
     // A plot of its own doesn't show where the other one ends.
     let common = ends.min().filter(|_| spec.caption.is_none());
-    areas(frame, spec, |c| {
-        column_in(c, &spec.apart) || common.is_some_and(|end| start_of(c) >= end)
-    })
+    move |c| column_in(c, &spec.apart) || common.is_some_and(|end| start_of(c) >= end)
 }
 
 /// The changed signals that need no line below the plots, as all of their differences can be seen.
@@ -1276,7 +1294,7 @@ fn far_apart(spec: &PlotSpec, height: f64, least: f64) -> impl Fn(&Column) -> bo
 }
 
 /// The left and right ends of the stretches where `differs`, as the curves of a plot show them: straight
-/// lines part at the sample before the first one that differs, and meet at the one after the last.
+/// lines part at the sample before the first one that differs, and meet at the one after the last. What stands alone is in the middle.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 fn areas(frame: &Frame, spec: &PlotSpec, differs: impl Fn(&Column) -> bool) -> Vec<(f64, f64)> {
     let x_of = |i: usize| frame.plot_x + i as f64 * frame.column_width;
@@ -1284,6 +1302,12 @@ fn areas(frame: &Frame, spec: &PlotSpec, differs: impl Fn(&Column) -> bool) -> V
     runs(frame.columns, differs)
         .into_iter()
         .map(|run| {
+            if spec.has_stems() {
+                // Around them.
+                let half = stems::room(frame) / 2.0;
+                let start = (x_of(run.start) - half).max(frame.plot_x);
+                return (start, x_of(run.end) - half);
+            }
             let before = frame.columns[..run.start].iter().rposition(starts_sample);
             let start = before.filter(|_| is_linear).unwrap_or(run.start);
             (x_of(start), x_of(run.end))
@@ -2845,6 +2869,9 @@ mod tests {
         };
         for path in plots.split("<path class=\"").skip(1) {
             let (class, rest) = path.split_once('"').unwrap();
+            if class.ends_with(" tip") {
+                continue;
+            }
             let d = || {
                 corners(
                     rest.split_once("d=\"")
@@ -2855,6 +2882,19 @@ mod tests {
                         .0,
                 )
             };
+            if class.starts_with("gone-line") || class.starts_with("fresh-line") {
+                // A value that stands alone has a line of its own, as long as the difference.
+                for line in d() {
+                    if let [from, to] = line[..]
+                        && from.0.to_bits() == to.0.to_bits()
+                    {
+                        most = most.max((from.1 - to.1).abs());
+                    }
+                }
+            }
+            if class.ends_with(" stem") {
+                continue;
+            }
             if class.starts_with("gone-line") {
                 gone = Some(d());
             } else if class.starts_with("fresh-line") {

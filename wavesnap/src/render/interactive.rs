@@ -661,6 +661,9 @@ fn curve(side: Side, axis: &YAxis, index: usize) -> Object {
         .with("linear", side.look.is_linear().to_string())
         .with("t", ticks(changes.iter().map(|(tick, _)| *tick)))
         .with("y", numbers(changes.iter().map(|(_, value)| at(value))));
+    if let Some(zero) = at(&side.zero()).filter(|_| side.has_stems()) {
+        out = out.with("zero", number(zero));
+    }
     if plain_digits(side).is_none() {
         out = out.with(
             "text",

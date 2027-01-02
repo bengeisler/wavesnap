@@ -182,9 +182,11 @@ impl<'v> Shown<'v> {
         } else {
             Interpolation::Step
         };
+        // A reference is a line next to them.
+        let is_wanted = |_: &Interpolation| !look.has_stems() || !self.curves.is_reference(path);
         Look {
             radix: self.view.radix_of(path),
-            interpolation: look.interpolation.or(Some(usual)),
+            interpolation: look.interpolation.filter(is_wanted).or(Some(usual)),
             is_word: self.words.contains(path),
             has_levels: !self.curves.levels(path).is_empty(),
             ..look
@@ -255,11 +257,16 @@ impl<'a> Side<'a> {
     }
 
     /// 0 as a value of this number.
-    fn zero(&self) -> Value {
+    pub(super) fn zero(&self) -> Value {
         match self.decl().kind {
             Kind::Real { .. } => Value::Real(0),
             _ => Value::Int(0),
         }
+    }
+
+    /// Whether its values stand alone, each on a line from 0.
+    pub(super) fn has_stems(&self) -> bool {
+        self.look.has_stems() && self.category() == Category::Number
     }
 
     /// The ticks at which it changes.
@@ -406,9 +413,20 @@ impl<'a> Band<'a> {
         self.steps[after.checked_sub(1)?].1
     }
 
-    /// The lowest and the highest number of all, each with a side that can write it.
-    fn limits(&self) -> Vec<(Side<'a>, Value)> {
-        let all = self.steps.iter().filter_map(|(_, ends)| *ends);
+    /// The lowest and the highest number of what is drawn, each with a side that can write it. `apart`: where the values aren't the
+    /// same.
+    fn limits(&self, apart: &[Range<Tick>]) -> Vec<(Side<'a>, Value)> {
+        // There is a box only around those of the values that stand alone.
+        let is_everywhere = !self.side.has_stems();
+        let nexts = self.steps.iter().skip(1).map(|(tick, _)| *tick);
+        let steps = self.steps.iter().zip(nexts.chain([self.side.w.end()]));
+        let is_drawn = |from: Tick, to: Tick| {
+            let next = apart.partition_point(|span| span.end <= from);
+            apart.get(next).is_some_and(|span| span.start < to)
+        };
+        let all = steps
+            .filter(|((from, _), to)| is_everywhere || is_drawn(*from, *to))
+            .filter_map(|((_, ends), _)| *ends);
         let ends = all.reduce(|[low, high], [below, above]| {
             let is_lower = below.compare(low) == Ordering::Less;
             let is_higher = above.compare(high) == Ordering::Greater;
@@ -726,8 +744,10 @@ impl<'a> Track<'a> {
             let references = if numeric { &references[..] } else { &[] };
             if numeric && for_image {
                 let bands = self.references.iter().filter_map(Track::band);
-                limits.extend(bands.flat_map(|band| band.limits()));
+                limits.extend(bands.flat_map(|band| band.limits(&[])));
             }
+            let stems = sides.iter().filter(|side| side.has_stems());
+            limits.extend(stems.map(|side| (*side, side.zero())));
             let all = [references, sides].concat();
             let mut axis = YAxis::with_limits(&all, &limits, for_image, longest);
             axis.label_references(references);
@@ -736,12 +756,14 @@ impl<'a> Track<'a> {
             }
             axis
         };
+        // A difference has one at every value.
+        let all = [Tick(0)..Tick(u64::MAX)];
         let mut axes: Vec<YAxis> = self
             .sides
             .iter()
             .map(|(s, _)| {
                 let limits = match self.band().filter(|_| self.difference.is_some()) {
-                    Some(band) if for_image => band.limits(),
+                    Some(band) if for_image => band.limits(&all),
                     // One wants to see how far it is from there.
                     Some(_) => vec![(*s, s.zero())],
                     None => Vec::new(),
@@ -752,7 +774,7 @@ impl<'a> Track<'a> {
         if let Some((old, new, _)) = self.changed {
             if old.category() == new.category() {
                 let band = self.band().filter(|_| for_image);
-                let limits = band.map_or_else(Vec::new, |band| band.limits());
+                let limits = band.map_or_else(Vec::new, |band| band.limits(&self.apart()));
                 axes.push(with_references(&[old, new], limits));
             } else {
                 axes.push(with_references(&[old], Vec::new()));

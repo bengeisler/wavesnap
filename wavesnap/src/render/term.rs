@@ -1377,6 +1377,10 @@ fn canvas(frame: &Frame, axis: &TermAxis, side: Side) -> Vec<Vec<u8>> {
         linear_canvas(frame, axis, side, &mut set);
         return cells;
     }
+    if side.has_stems() {
+        stem_canvas(frame, axis, side, &mut set);
+        return cells;
+    }
     let mut previous: Option<usize> = None;
     for (col, column) in frame.columns.iter().enumerate() {
         let y = side.value(column).and_then(|v| axis.dot_row_of(side, v));
@@ -1428,6 +1432,27 @@ fn linear_canvas(frame: &Frame, axis: &TermAxis, side: Side, set: &mut impl FnMu
         };
     }
     hold(set, run);
+}
+
+/// Each value alone: a line from 0, which has dots as far as there are values.
+fn stem_canvas(frame: &Frame, axis: &TermAxis, side: Side, set: &mut impl FnMut(usize, usize)) {
+    let Some(zero) = axis.dot_row_of(side, &side.zero()) else {
+        return;
+    };
+    for (col, column) in frame.columns.iter().enumerate() {
+        let Some(y) = side.value(column).and_then(|v| axis.dot_row_of(side, v)) else {
+            continue;
+        };
+        let (from, to) = frame.dots_of(col);
+        for x in from..=to {
+            set(x, zero);
+        }
+        if starts_sample(column) {
+            for y in y.min(zero)..=y.max(zero) {
+                set(from, y);
+            }
+        }
+    }
 }
 
 /// The dots from `a` to `b` (`a.0 <= b.0`), without gaps on steep slopes.
@@ -1615,6 +1640,9 @@ fn overlay(
         let (o, n) = (old_dots[row][col], new_dots[row][col]);
         match (o, n, frame.columns_in(col).iter().any(apart)) {
             (0, 0, _) => references.dots[row][col],
+            // Stems are the same up to where the shorter one ends.
+            _ if o == n && new.has_stems() => (n, Paint::Plain),
+            (_, _, true) if o | n == o && new.has_stems() => (o, Paint::Red),
             (_, 0, true) => (o, Paint::Red),
             (_, 0, false) => (o | references.dots[row][col].0, Paint::Dim),
             (_, _, true) => (n, Paint::Green),
