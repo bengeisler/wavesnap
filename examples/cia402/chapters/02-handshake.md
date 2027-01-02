@@ -10,6 +10,77 @@ In Chapter 1, the table showed signals at every change. For a fieldbus protocol,
 
 A recording can contain both signals and messages. Because `View` only controls the picture, one test can attach several views to the same recording with `View::also`. What one picture shows is not listed as missing below the others, and `cargo wavesnap review` reviews all of them together.
 
+## Describe a register once (`Register`)
+
+In CiA 402, `0x6040` (Controlword) and `0x6041` (Statusword) appear as signals, as PDO message fields, in plots, in tables, and in edge triggers. Defining each layout once as a `Register` in `tests/common/mod.rs` avoids repeating bit numbers and state masks across chapters:
+
+```rust
+pub fn controlword() -> Register {
+    Register::new()
+        .bit(0, "switch_on")
+        .bit(1, "enable_voltage")
+        .bit(2, "quick_stop")
+        .bit(3, "enable_op")
+        .bit(7, "fault_reset")
+        .bit(8, "halt")
+        .states(
+            "command",
+            [
+                (0x0082, 0x0000, "Disable voltage"),
+                (0x0086, 0x0002, "Quick stop"),
+                (0x0087, 0x0006, "T2: Shutdown"),
+                (0x008F, 0x0007, "T3: Switch on"),
+                (0x008F, 0x000F, "T4: Enable operation"),
+                (0x0080, 0x0080, "T15: Fault reset"),
+            ],
+        )
+}
+
+/// Shared `CiA` 402 Statusword (`0x6041`) register layout.
+/// Mode-specific bits (12 and 13) are added by each mode's test.
+pub fn statusword() -> Register {
+    Register::new()
+        .bit(0, "ready")
+        .bit(1, "switched_on")
+        .bit(2, "op_enabled")
+        .bit(3, "fault")
+        .bit(4, "voltage_enabled")
+        .bit(5, "quick_stop")
+        .bit(10, "target_reached")
+        .states(
+            "state",
+            [
+                (sw::FAULT_MASK.into(), 0x0000, "Not ready to switch on"),
+                (
+                    sw::FAULT_MASK.into(),
+                    sw::DISABLED_BITS.into(),
+                    "Switch on disabled",
+                ),
+                (
+                    sw::STATE_MASK.into(),
+                    sw::READY_BITS.into(),
+                    "Ready to switch on",
+                ),
+                (
+                    sw::STATE_MASK.into(),
+                    sw::SWITCHED_ON_BITS.into(),
+                    "Switched on",
+                ),
+                (
+                    sw::STATE_MASK.into(),
+                    sw::OP_ENABLED_BITS.into(),
+                    "Operation enabled",
+                ),
+                (sw::STATE_MASK.into(), 0x0007, "Quick stop active"),
+                (sw::FAULT_MASK.into(), 0x000F, "Fault reaction active"),
+                (sw::FAULT_MASK.into(), sw::FAULT_BITS.into(), "Fault"),
+            ],
+        )
+}
+```
+
+Attaching `.bits(&sw_reg)` to a signal or message field gives every bit and state its own path—such as `tx_pdo.sw.state` and `tx_pdo.sw.voltage_enabled`—and formats the register in hexadecimal without `View::radix`. Only the raw integer is written to `.wave` and compared, so renaming a bit never fails a test. On the web report (`cargo wavesnap report`), pointing at any register value shows all of its named parts.
+
 ## Record signals and in-flight PDO messages together
 
 In each 1 ms cycle, the test delivers any PDO that was sent on the previous cycle via `rec.arrive(sent)` and sends a new `rx_pdo` or `tx_pdo` via `rec.send_with(...)` whenever `controlword` or `statusword` changes. Dropping the returned handle without calling `arrive` records a lost frame:
@@ -44,8 +115,6 @@ In each 1 ms cycle, the test delivers any PDO that was sent on the previous cycl
 ```
 
 ## Two pictures from one snapshot
-
-In `tests/common/mod.rs`, `controlword()` and `statusword()` define each CiA 402 `Register` once with `.bit(...)` and `.states(...)`. Attaching `.bits(&sw_reg)` gives every bit and state its own path—such as `tx_pdo.sw.state` and `tx_pdo.sw.voltage_enabled`—and automatically formats the register in hexadecimal without `View::radix`. Only the raw integer is written to `.wave`, so renaming a bit never fails a test.
 
 `SequenceDiagram::explain_states` prints the decoded command or PDS state below each arrow, and `explain("tx_pdo.sw.voltage_enabled", 0, "No DC bus voltage")` flags a missing power supply:
 

@@ -47,20 +47,25 @@ fn check_markdown(md_path: &Path, sources: &str, snapshots: &str) {
     }
 }
 
+fn collect_rs(dir: &Path, out: &mut String) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            collect_rs(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push_str(&fs::read_to_string(&path).unwrap());
+            out.push('\n');
+        }
+    }
+}
+
 #[test]
 fn all_chapters_match_code_and_snapshots() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
 
     let mut sources = String::new();
-    for folder in ["src", "tests"] {
-        for entry in fs::read_dir(root.join(folder)).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_some_and(|e| e == "rs") {
-                sources.push_str(&fs::read_to_string(&path).unwrap());
-                sources.push('\n');
-            }
-        }
-    }
+    collect_rs(&root.join("src"), &mut sources);
+    collect_rs(&root.join("tests"), &mut sources);
 
     let mut snapshots = String::new();
     for entry in fs::read_dir(root.join("tests/snapshots")).unwrap() {
