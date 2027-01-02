@@ -743,5 +743,5 @@ pub fn interactive(expected: Option<&Recording>, actual: &Recording, view: &View
 #[cfg(test)]
 pub(crate) mod seen {
     pub(crate) use super::svg::tests::shows;
-    pub(crate) use super::table::tests::failing_columns;
+    pub(crate) use super::table::tests::{failing_columns, failing_messages};
 }

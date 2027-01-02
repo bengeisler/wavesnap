@@ -6,6 +6,8 @@
 //!
 //! - [`rules`] says what has to be true, for [all types](types) that can be recorded.
 //! - [`exact`] checks the calculated values.
+//! - `pictures` says what one has to see.
+//! - [`measured`] says when two measurements have to be the same.
 //! - `random` tries them with random programs, in `cargo test`.
 //! - [`fuzz`] does the same with the bytes of a fuzzer, see `fuzz/` next to `src/`.
 //!
@@ -13,6 +15,9 @@
 
 mod exact;
 pub mod fuzz;
+mod measured;
+#[cfg(test)]
+mod pictures;
 mod program;
 #[cfg(test)]
 mod random;

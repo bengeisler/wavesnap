@@ -417,6 +417,8 @@ simple implementation to compare with.
   find a bug, think about what should always have been true, and add it to `wavesnap/src/invariants.rs`.
 - **Calculated values**, such as those between two time stamps or at the edge of a tolerance, are checked against the exact
   fraction, with whole numbers only.
+- **Measurements:** the same movement is looked at more often, with exact values in between. That says nothing new, so the
+  recording has to stay the same, with any trigger and over any signal.
 - **Recordings:** random operations run against the builder and against a simple model that stores every value at every tick.
 - **Comparing:** the result has to be the same as if one compared tick by tick. There are no differences exactly if the file
   wouldn't change.
@@ -425,6 +427,9 @@ simple implementation to compare with.
 - **Pictures:** one value changes in a random recording with a random view. The test then measures in the finished image
   whether the two curves are far enough apart to see it. If not, there has to be a line below that names the signal.
   Everything else stays in place.
+- **Marks:** if the test fails, each kind of picture says so, in the image, in the terminal and on the page. If it passes, none of
+  them does, although values that the tolerance allows may differ. Only an XY plot has no mark in the terminal, where one sees
+  both paths.
 - **Documentation:** all examples are tests, and the pictures in them are their results.
 
 There are also two fuzz tests. A fuzzer changes its input step by step, to get to places in the code where it hasn't been yet. `parse`

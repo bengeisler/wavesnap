@@ -3978,6 +3978,15 @@ pub(super) mod tests {
         ");
     }
 
+    /// Which messages are marked in a sequence diagram, if both recordings have the same ones.
+    pub(crate) fn failing_messages(old: &Recording, new: &Recording, diff: &Diff) -> BTreeSet<u64> {
+        let view = View::of(crate::SequenceDiagram::all());
+        let grid = Grid::of_diff(old, new, diff, &view);
+        let messages = grid.lines.iter().filter(|line| line.arrow.is_some());
+        let marked = (0..).zip(messages).filter(|(_, line)| line.differs());
+        marked.map(|(i, _)| i).collect()
+    }
+
     /// The signals whose cells say that the test fails, and whether a whole row is only in one of the recordings.
     pub(crate) fn failing_columns(
         old: &Recording,

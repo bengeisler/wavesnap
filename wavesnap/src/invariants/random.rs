@@ -6,6 +6,8 @@ use proptest::prelude::*;
 use proptest::sample::{Index, subsequence};
 
 use super::exact::{self, Path};
+use super::measured::{self, Event, Setup, Step};
+use super::pictures::{self, Mistake};
 use super::program::{Edit, Program};
 use super::{fuzz, rules, types};
 use crate::render::{document_diff, seen};
@@ -48,6 +50,49 @@ fn path(far: u32) -> impl Strategy<Value = Path> {
     );
     (prop::collection::vec(step, 1..7), any::<bool>())
         .prop_map(|(steps, falls)| Path::new(&steps, falls))
+}
+
+/// Of the fields with a tolerance, most of the others don't allow anything.
+fn with_tolerance() -> impl Strategy<Value = Program> {
+    program_of(|field| {
+        let mut pairs = (0..field.count).flat_map(|old| (0..old).map(move |new| (old, new)));
+        pairs.any(|(old, new)| !(field.fails)(old, new).contains(&true))
+    })
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    let says = prop::option::weighted(0.3, 0..3_usize);
+    (1..40_u64, -4..=4_i64, any::<bool>(), 0..3_u8, says).prop_map(
+        |(long, speed, valve, mode, says)| Step {
+            long,
+            speed,
+            valve,
+            mode,
+            says,
+        },
+    )
+}
+
+fn setup() -> impl Strategy<Value = Setup> {
+    let limit = || {
+        let event = prop_oneof![
+            (-100..100_i64).prop_map(Event::Position),
+            Just(Event::Valve)
+        ];
+        prop::option::of(event)
+    };
+    let after = prop::option::of(0..4_u64);
+    let over = prop::option::of(prop_oneof![1..8_u32, 1..60_u32]);
+    (1..20_u64, limit(), limit(), 0..3_u64, after, over).prop_map(
+        |(period, start, until, before, after, over)| Setup {
+            period,
+            start,
+            until,
+            before,
+            after,
+            over,
+        },
+    )
 }
 
 proptest! {
@@ -145,6 +190,18 @@ proptest! {
     }
 
     #[test]
+    fn one_more_look_changes_nothing(
+        steps in prop::collection::vec(step(), 2..8),
+        setup in setup(),
+        more in prop::collection::vec(0..3_000_u64, 1..6),
+        near in prop::collection::vec(0..200_u64, 0..6),
+    ) {
+        // Also some while it moves.
+        let more: Vec<u64> = more.into_iter().chain(near.iter().map(|time| 1_000 + time)).collect();
+        measured::one_more_look_changes_nothing(&steps, &setup, &more);
+    }
+
+    #[test]
     fn tolerances_are_exact(
         old in prop_oneof![-100..100_i32, any::<i32>()],
         apart in prop_oneof![-20..20_i32, -2_000_000..2_000_000],
@@ -191,6 +248,54 @@ proptest! {
                 prop_assert!(seen::shows(&svg, path, path, has_states), "`{}` in {}", path, svg);
             }
         }
+    }
+}
+
+proptest! {
+    // Each case draws many pictures.
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn the_page_marks_exactly_what_fails(old in program(), edits in prop::collection::vec(edit(), 0..4)) {
+        pictures::the_page_marks_exactly_what_fails(&old, &edits);
+    }
+
+    #[test]
+    fn what_passes_looks_like_it(
+        old in with_tolerance(),
+        edits in prop::collection::vec(edit(), 0..6),
+        points in prop::collection::vec((-9..9_i32, -9..9_i32), 8),
+        moves in prop::collection::vec((-2..=2_i32, -2..=2_i32), 1..4),
+    ) {
+        pictures::what_passes_looks_like_it(&old, &edits, &points, &moves);
+    }
+
+    #[test]
+    fn what_fails_looks_like_it(
+        program in program(),
+        points in prop::collection::vec((-9..9_i32, -9..9_i32), 8),
+        at in 0..8_usize,
+        mistake in prop_oneof![
+            prop_oneof![-20..=-3_i32, 3..20_i32].prop_map(Mistake::X),
+            prop::sample::select(vec![Mistake::Bool, Mistake::Task, Mistake::Log, Mistake::Message]),
+        ],
+    ) {
+        pictures::what_fails_looks_like_it(&program, &points, at, mistake);
+    }
+
+    #[test]
+    fn of_many_messages_too(
+        lost in prop::collection::vec(0..60_u32, 0..3),
+        at in 0..60_u32,
+        by in prop_oneof![-20..=-3_i32, 3..20_i32],
+        is_lost: bool,
+    ) {
+        pictures::of_many_messages_too(&lost, at, by, is_lost);
+    }
+
+    #[test]
+    fn exactly_this_message_is_marked(old in program(), edits in prop::collection::vec(edit(), 0..3)) {
+        pictures::exactly_this_message_is_marked(&old, &edits);
     }
 }
 

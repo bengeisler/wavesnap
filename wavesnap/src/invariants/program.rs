@@ -36,6 +36,16 @@ impl Program {
         new
     }
 
+    /// The same, but only with what the tolerance allows.
+    #[cfg(test)]
+    pub(super) fn with_allowed(&self, edits: &[Edit]) -> Self {
+        edits.iter().fold(self.clone(), |so_far, edit| {
+            let new = so_far.with(std::slice::from_ref(edit));
+            let passes = self.expected(&new).is_empty() && self.lens() == new.lens();
+            if passes { new } else { so_far }
+        })
+    }
+
     #[cfg(test)]
     pub(super) fn only(&self, field: usize) -> Self {
         Self {
