@@ -414,6 +414,7 @@ class Rows {
       return step;
     };
     holder.addEventListener("click", open);
+    listenForBits(holder, this.registers);
     holder.addEventListener("keydown", (event) => {
       if (![" ", "Enter"].includes(event.key) || !open(event)) return;
       event.preventDefault();
@@ -632,7 +633,7 @@ function alignPairs(svg) {
     );
     for (const node of [now, area].filter(Boolean)) node.style.setProperty("--back", by);
     // The unit is written once.
-    const unit = now.textContent.match(/^\S+( .+)$/)?.[1];
+    const unit = now.matches(".explained") ? null : now.textContent.match(/^\S+( .+)$/)?.[1];
     if (unit && !old.textContent.endsWith(unit)) {
       const more = document.createElementNS(SVG, "tspan");
       more.setAttribute("class", "alone");

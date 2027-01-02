@@ -39,6 +39,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use super::{LogEntry, Message, Recording, Trace};
+use crate::register::Register;
 use crate::signal::{Deviation, Kind, KindError, SignalDecl, SignalId, SignalPath, validate_label};
 use crate::time::{Tick, Timebase};
 use crate::value::{UNDEFINED, Value, ValueError};
@@ -300,6 +301,15 @@ impl RecordingBuilder {
     pub(crate) fn set_steady(&mut self, id: SignalId, is_steady: bool) -> Result<(), BuildError> {
         let decl = (self.signals.get_mut(id.index())).ok_or(BuildError::UnknownSignal(id))?;
         decl.steady = Some(is_steady);
+        Ok(())
+    }
+
+    /// Says what the bits of a signal mean.
+    pub(crate) fn set_register(&mut self, id: SignalId, register: &Register) -> Result<(), String> {
+        let decl = (self.signals.get_mut(id.index()))
+            .ok_or_else(|| BuildError::UnknownSignal(id).to_string())?;
+        register.check(decl)?;
+        decl.register = Some(register.clone());
         Ok(())
     }
 
@@ -569,6 +579,7 @@ impl RecordingBuilder {
             messages: self.messages,
             fields: self.fields.map(Box::new),
             alignment: None,
+            parts: super::Parts::default(),
         };
         debug_assert_eq!(recording.check_invariants(), Ok(()));
         Ok(recording)

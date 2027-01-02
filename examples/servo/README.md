@@ -91,21 +91,35 @@ s.nest_with("controller", &axis.controller, |s, controller| {
 ### Messages
 
 A message goes from one participant to another, and can have fields with values. `SequenceDiagram` draws messages as arrows, from top
-to bottom. Three options make them easier to read:
+to bottom.
 
-- `explain` writes the meaning next to a value.
-- `ruler` measures the time from one message to the next.
-- `Radix::Hex` writes numbers in hexadecimal, as in the manual of a device.
+Here the controller switches the drive on step by step, and the drive confirms each step. Both send a word whose bits together
+stand for a command or a state. A `Register` gives them names. Each line has a mask, a value and a name: if the bits in the mask
+have this value, the name applies.
 
-Here the controller switches the drive on step by step, and the drive confirms each step:
+```rust
+let controlword = Register::new().states(
+    "command",
+    [
+        (0x87, 0x06, "Shut down"),
+        (0x8F, 0x07, "Switch on"),
+        (0x8F, 0x0F, "Enable operation"),
+    ],
+);
+```
+
+`bits` says which field is this register. `explain_states` writes the name below each message, and `ruler` measures the time from
+one message to the next:
+
+```rust
+s.field("value", *value).bits(&controlword);
+```
 
 ```rust
 let sequence = SequenceDiagram::of(["plc", "drive"])
-    .explain("controlword.value", 0x06, "Shut down")
-    .explain("controlword.value", 0x07, "Switch on")
-    .explain("controlword.value", 0x0F, "Enable operation")
+    .explain_states("controlword.value.command")
+    .explain_states("statusword.value.state")
     .ruler("response", "controlword", "statusword");
-let view = View::of(sequence).radix("value", Radix::Hex);
 ```
 
 ![](tests/snapshots/axis__commands.svg)

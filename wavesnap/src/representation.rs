@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::ops::Range;
 
-use crate::annotation::{Annotation, AnnotationKind, Edge, bit_mask, resolve};
+use crate::annotation::{Annotation, AnnotationKind, Edge, check_unit, resolve};
 use crate::recording::{LogEntry, Message, Recording};
 use crate::render::value_text;
 use crate::signal::{Kind, SignalId};
@@ -236,6 +236,7 @@ impl Recording {
                 .map(|d| d.path.as_str())
                 .filter(|path| selects(name, path))
                 .peekable();
+            // Such as a part of a register, which is in no group.
             if found.peek().is_none() && known.insert(name.to_owned()) {
                 paths.push(name.to_owned());
             }
@@ -465,7 +466,6 @@ impl Row {
             has_difference: false,
             references: Vec::new(),
             levels: Vec::new(),
-            bits: Vec::new(),
             shares_with: None,
         }));
         match self.blocks.last_mut() {
@@ -491,8 +491,17 @@ impl Row {
     /// If `text` contains a line break or other control character.
     #[track_caller]
     pub fn explain(&mut self, message: usize, text: &str) {
+        self.blocks.push(Block::Explanation(
+            message,
+            "".into(),
+            one_line("explanation", text),
+        ));
+    }
+
+    /// The same about one field. In a diff, a text is next to the one about the same field.
+    pub(crate) fn explain_field(&mut self, message: usize, field: &str, text: &str) {
         self.blocks
-            .push(Block::Explanation(message, one_line("explanation", text)));
+            .push(Block::Explanation(message, field.into(), text.into()));
     }
 
     /// A bracket with the time from one message to another, as in [`SequenceDiagram::ruler`](crate::SequenceDiagram::ruler). Both need an
@@ -585,6 +594,16 @@ impl Row {
         self.annotate(label, AnnotationKind::Ruler(from, to));
     }
 
+    /// A [`ruler`](Self::ruler) that counts in the time that `signal` says, as in [`Plot::ruler_in`](crate::Plot::ruler_in).
+    ///
+    /// # Panics
+    /// If `label` contains a line break or other control character.
+    #[track_caller]
+    pub fn ruler_in(&mut self, signal: &str, label: &str, from: Edge, to: Edge) {
+        let ruler = Annotation::new(one_line("label", label), AnnotationKind::Ruler(from, to));
+        self.blocks.push(Block::Annotation(ruler.in_unit(signal)));
+    }
+
     pub(crate) fn annotations(&mut self, all: &[Annotation]) {
         let blocks = all.iter().cloned().map(Block::Annotation);
         self.blocks.extend(blocks);
@@ -594,7 +613,7 @@ impl Row {
     fn annotate(&mut self, label: &str, kind: AnnotationKind) {
         let label = one_line("label", label);
         self.blocks
-            .push(Block::Annotation(Annotation { label, kind }));
+            .push(Block::Annotation(Annotation::new(label, kind)));
     }
 }
 
@@ -711,16 +730,6 @@ impl Curve<'_> {
         self
     }
 
-    /// Draws these bits of a register below it, each with a name, as in [`Plot::bits`](crate::Plot::bits).
-    ///
-    /// # Panics
-    /// If there are no bits, one of them is greater than 63, or one is there twice.
-    #[track_caller]
-    pub fn bits<S: AsRef<str>>(self, bits: impl IntoIterator<Item = (u32, S)>) -> Self {
-        self.block.bits = valid_bits(bits);
-        self
-    }
-
     /// Draws another signal in the same plot to compare it with, as in [`Plot::reference`](crate::Plot::reference).
     pub fn reference(self, signal: &str) -> Self {
         self.block.references.push(signal.into());
@@ -765,7 +774,8 @@ pub(crate) enum Block {
     Arrow(usize),
     Log(usize),
     LogEntries,
-    Explanation(usize, Box<str>),
+    /// The message, the field that it is about, and the text.
+    Explanation(usize, Box<str>, Box<str>),
     /// From one message to another one, or to the end. `None`: there is no such message.
     Span(Box<str>, Option<(usize, Option<usize>)>),
     Participants(Vec<Box<str>>),
@@ -827,8 +837,6 @@ pub(crate) struct CurveBlock {
     pub(crate) references: Vec<Box<str>>,
     /// Its states from the lowest to the highest one, if they are drawn as heights.
     pub(crate) levels: Vec<Box<str>>,
-    /// Those with a row of their own, and their names.
-    pub(crate) bits: Vec<(u32, Box<str>)>,
     /// A curve on whose axis it is drawn.
     pub(crate) shares_with: Option<Box<str>>,
 }
@@ -954,13 +962,13 @@ pub(crate) fn check(
             | Block::Note { .. }
             | Block::LogEntries
             | Block::Participants(_) => {}
-            Block::Arrow(i) | Block::Explanation(i, _) if *i < recording.messages().len() => {
+            Block::Arrow(i) | Block::Explanation(i, ..) if *i < recording.messages().len() => {
                 let Message { to, name, .. } = &recording.messages()[*i];
                 if has_curves && !curves.contains(&**to) {
                     return Err(format!("the message `{name}` needs a curve of `{to}`"));
                 }
             }
-            Block::Arrow(i) | Block::Explanation(i, _) => {
+            Block::Arrow(i) | Block::Explanation(i, ..) => {
                 return Err(format!("there is no message {i}"));
             }
             Block::Span(label, ends) => {
@@ -992,7 +1000,6 @@ pub(crate) fn check(
                     number(recording, "difference", &curve.signal)?;
                 }
                 check_levels(recording, &curve.signal, &curve.levels)?;
-                check_bits(recording, &curve.signal, &curve.bits)?;
                 if curve.look.interpolation.is_some() {
                     number(recording, "interpolation", &curve.signal)?;
                 }
@@ -1010,6 +1017,10 @@ pub(crate) fn check(
                 };
                 for edge in edges {
                     resolve(recording, edge).map_err(|e| format!("`{}`: {e}", annotation.label))?;
+                }
+                if let Some(signal) = &annotation.unit {
+                    check_unit(recording, signal)
+                        .map_err(|e| format!("`{}`: {e}", annotation.label))?;
                 }
             }
         }
@@ -1109,43 +1120,6 @@ fn check_shared_axes(recording: &Recording, rows: &[Laid]) -> Result<(), String>
     Ok(())
 }
 
-/// Bits that can have rows.
-#[track_caller]
-pub(crate) fn valid_bits<S: AsRef<str>>(
-    bits: impl IntoIterator<Item = (u32, S)>,
-) -> Vec<(u32, Box<str>)> {
-    let bits: Vec<(u32, Box<str>)> = (bits.into_iter())
-        .map(|(bit, name)| (bit, one_line("the name of a bit", name.as_ref())))
-        .collect();
-    assert!(!bits.is_empty(), "wavesnap: there are no bits to draw");
-    for (i, (bit, _)) in bits.iter().enumerate() {
-        // It panics if there is no such bit.
-        bit_mask(*bit);
-        assert!(
-            bits[..i].iter().all(|(other, _)| other != bit),
-            "wavesnap: bit {bit} can't have two names"
-        );
-    }
-    bits
-}
-
-/// Checks that a signal has these bits.
-fn check_bits(recording: &Recording, path: &str, bits: &[(u32, Box<str>)]) -> Result<(), String> {
-    let Some(highest) = bits.iter().map(|(bit, _)| *bit).max() else {
-        return Ok(());
-    };
-    match kind(recording, path)? {
-        Kind::Int { bits, .. } if highest < u32::from(*bits) => Ok(()),
-        Kind::Int { bits, .. } => Err(format!(
-            "there is no bit {highest}, `{path}` has only {bits} bits"
-        )),
-        other => Err(format!(
-            "bits need an int signal, `{path}` is {}",
-            other.keyword()
-        )),
-    }
-}
-
 /// Checks that a signal can have these states.
 fn check_levels(recording: &Recording, path: &str, levels: &[Box<str>]) -> Result<(), String> {
     if levels.is_empty() {
@@ -1235,8 +1209,6 @@ pub(crate) struct Curves {
     pub(crate) differences: BTreeSet<Box<str>>,
     /// The states that are drawn as heights.
     levels: BTreeMap<Box<str>, Vec<Box<str>>>,
-    /// The bits with rows of their own, and their names.
-    bits: BTreeMap<Box<str>, Vec<(u32, Box<str>)>>,
     /// The positions of messages between curves.
     pub(crate) arrows: Vec<usize>,
     pub(crate) annotations: Vec<Annotation>,
@@ -1266,9 +1238,6 @@ impl Curves {
                     if !curves.looks.contains_key(&curve.signal) {
                         curves.signals.push(curve.signal.clone());
                         curves.levels.insert(curve.signal.clone(), curve.levels);
-                        if !curve.bits.is_empty() {
-                            curves.bits.insert(curve.signal.clone(), curve.bits);
-                        }
                         curves.looks.insert(curve.signal, curve.look);
                     }
                 }
@@ -1347,11 +1316,6 @@ impl Curves {
     /// The states of a signal from the lowest to the highest one, if they are drawn as heights.
     pub(crate) fn levels(&self, path: &str) -> &[Box<str>] {
         self.levels.get(path).map_or(&[], Vec::as_slice)
-    }
-
-    /// The registers with rows for some of their bits, and the names of those.
-    pub(crate) fn bits(&self) -> impl Iterator<Item = (&str, &[(u32, Box<str>)])> {
-        self.bits.iter().map(|(path, bits)| (&**path, &bits[..]))
     }
 
     /// The signals in whose plots the signal at `path` is drawn, if it is a reference.

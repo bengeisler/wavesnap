@@ -1077,10 +1077,12 @@ class Plot {
     const rows = hang(strip.names);
     const isPlaced = (i) => rows[i] !== undefined && strip.names[i].to <= right;
     strip.names.forEach((name, i) => Object.assign(name, { row: rows[i], left: name.from, end: name.to }));
-    const placed = strip.names.filter((_, i) => isPlaced(i));
+    let placed = strip.names.filter((_, i) => isPlaced(i));
     let others = strip.names.filter((_, i) => !isPlaced(i));
     if (others.length > MOST_SQUEEZED) others = [];
-    // Those that differ get their place first.
+    // Those that differ get their place first, also before others that had one. From right to left, the line of one doesn't
+    // cross the name of the next one.
+    if (others.some((name) => name.box.differs) && strip.names.length <= MOST_SQUEEZED) [placed, others] = [[], strip.names.toReversed()];
     others = [...others.filter((name) => name.box.differs), ...others.filter((name) => !name.box.differs)];
     for (const name of others) {
       const place = squeeze(name, placed, this.x(this.from), right);
@@ -1176,8 +1178,9 @@ class Plot {
     this.out.push(`<rect class="${name}" x="${x}" y="${y}" width="${width}" height="${height}"/>`);
   }
 
-  text(x, y, content, name = "", anchor = "start") {
-    this.out.push(`<text class="${name}" x="${x}" y="${y}" text-anchor="${anchor}">${escaped(content)}</text>`);
+  /** `data`: more attributes. */
+  text(x, y, content, name = "", anchor = "start", data = "") {
+    this.out.push(`<text class="${name}" x="${x}" y="${y}" text-anchor="${anchor}"${data}>${escaped(content)}</text>`);
   }
 
   path(d, name) {
@@ -1412,14 +1415,15 @@ class Plot {
         for (const [x, name] of sides) this.line(x, top, x, bottom, name);
       });
       const color = (box) => `${box.differs ? text : ""} ${side}`;
-      for (const box of boxes.filter((box) => box.fits && box.level === null)) this.text((box.from + box.to) / 2, top + 15, box.name, color(box), "middle");
+      const bits = ({ start, end }) => (row.track.register ? ` data-bits="${this.rows.indexOf(row)} ${start} ${end}"` : "");
+      for (const box of boxes.filter((box) => box.fits && box.level === null)) this.text((box.from + box.to) / 2, top + 15, box.name, color(box), "middle", bits(box));
       for (const { box, from, left, row: line } of names) {
         const isAbove = i + 1 < strips.length;
         const base = isAbove ? top - 8 - line * NAME : bottom + 16 + line * NAME;
         const name = `${box.differs ? own.replace(" dashed", "") : same} mark`;
         this.line(from, isAbove ? base - 9 : bottom, from, isAbove ? top : base + 1, name);
         const isLeft = left < from;
-        this.text(isLeft ? from - 5 : from + 5, base, box.name, color(box), isLeft ? "end" : "start");
+        this.text(isLeft ? from - 5 : from + 5, base, box.name, color(box), isLeft ? "end" : "start", bits(box));
       }
       if (strips.length > 1) this.text(this.columns.plot - 8, top + 15, this.recording.names ? this.recording.name(sign) : sign, text, "end");
     });
@@ -2007,6 +2011,19 @@ class Plot {
     return 0;
   }
 
+  /** What the bits of a number in a box mean, at the time of the cursor. */
+  showBits(target) {
+    const node = target.closest?.("[data-bits]");
+    if (!node) return bitBox.hide();
+    const [row, start, end] = node.dataset.bits.split(" ").map(Number);
+    const { track } = this.rows[row];
+    // A name next to its box is at another time.
+    const tick = Math.max(start, Math.min(end - 1, Math.floor(this.cursor)));
+    const bitsOf = (side) => (side && tick < side.end ? side.bits[side.index(tick)] : undefined);
+    const [old, now] = track.both ? [undefined, track.both] : [track.old, track.new];
+    bitBox.show(node, track.register, bitsOf(old) ?? undefined, bitsOf(now) ?? undefined);
+  }
+
   /** The text of an entry that had no room for it. */
   drawHiddenText(x) {
     for (const row of this.rows.filter((row) => row.places)) {
@@ -2079,6 +2096,7 @@ class Plot {
       this.cursor = Math.min(this.recording.full - 1, this.tickAt(x) + ahead);
       this.drawCursor();
       this.recording.point(Math.floor(this.cursor), this);
+      if (start === null) this.showBits(event.target);
     });
     svg.addEventListener("pointerup", () => {
       const { selected } = this;
@@ -2092,6 +2110,7 @@ class Plot {
     });
     svg.addEventListener("pointerleave", () => {
       if (Plot.underMouse === this) Plot.underMouse = null;
+      bitBox.hide();
       if (start !== null) return;
       this.show(null);
       this.recording.point(null, this);

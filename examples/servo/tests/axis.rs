@@ -10,8 +10,8 @@ use servo::{Axis, Buttons, Setup, Step};
 use wavesnap::render::{TermOptions, terminal_diff};
 use wavesnap::representation::{Cut, Representation, Row, Section};
 use wavesnap::{
-    Edge, Interpolation, Plot, Radix, Recorder, Recording, SequenceDiagram, Table, Timebase, View,
-    XyPlot, assert_snapshot, diff, sample,
+    Edge, Interpolation, Plot, Recorder, Recording, Register, SequenceDiagram, Table, Timebase,
+    View, XyPlot, assert_snapshot, diff, sample,
 };
 
 const README: &str = include_str!("../README.md");
@@ -123,6 +123,26 @@ fn setpoint() {
 
 #[test]
 fn commands() {
+    let statusword = Register::new().states(
+        "state",
+        [
+            (0x4F, 0x00, "Not ready to switch on"),
+            (0x4F, 0x40, "Switch on disabled"),
+            (0x6F, 0x21, "Ready to switch on"),
+            (0x6F, 0x23, "Switched on"),
+            (0x6F, 0x27, "Operation enabled"),
+            (0x4F, 0x0F, "Fault reaction active"),
+            (0x4F, 0x08, "Fault"),
+        ],
+    );
+    let controlword = Register::new().states(
+        "command",
+        [
+            (0x87, 0x06, "Shut down"),
+            (0x8F, 0x07, "Switch on"),
+            (0x8F, 0x0F, "Enable operation"),
+        ],
+    );
     let run = |setup| {
         let (mut status, mut control) = (0, 0);
         each_cycle(setup, Step::SwitchOn, 0..120, |rec, axis| {
@@ -130,24 +150,22 @@ fn commands() {
             if drive.status() != status {
                 status = drive.status();
                 rec.message_with("drive", "plc", "statusword", drive, |s, drive| {
-                    s.field("value", drive.status());
-                    s.debug("state", drive.state);
+                    s.field("value", drive.status()).bits(&statusword);
                 });
             }
             if controller.control != control {
                 control = controller.control;
                 rec.message_with("plc", "drive", "controlword", &control, |s, value| {
-                    s.field("value", *value);
+                    s.field("value", *value).bits(&controlword);
                 });
             }
         })
     };
     let sequence = SequenceDiagram::of(["plc", "drive"])
-        .explain("controlword.value", 0x06, "Shut down")
-        .explain("controlword.value", 0x07, "Switch on")
-        .explain("controlword.value", 0x0F, "Enable operation")
+        .explain_states("controlword.value.command")
+        .explain_states("statusword.value.state")
         .ruler("response", "controlword", "statusword");
-    let view = View::of(sequence).radix("value", Radix::Hex);
+    let view = View::of(sequence);
     let accepted = run(Setup::default());
     assert_snapshot("commands", &accepted, &view);
 

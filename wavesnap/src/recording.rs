@@ -10,11 +10,14 @@ pub(crate) mod over;
 
 use builder::BuildError;
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use crate::register::Register;
 use crate::signal::{Deviation, Kind, SignalDecl, SignalId, SignalPath, Tolerance};
 use crate::time::{Tick, Timebase};
 use crate::value::{UNDEFINED, Value};
@@ -89,6 +92,40 @@ pub struct Recording {
     fields: Option<Box<Recording>>,
     /// Only in one that is drawn or compared with another one.
     alignment: Option<Arc<over::Alignment>>,
+    parts: Parts,
+}
+
+/// The parts of its registers as signals. They are worked out when someone needs them, and a copy forgets them, as it may get
+/// other signals or values. They follow from the rest, so they don't matter for `==`.
+#[derive(Default)]
+struct Parts(OnceLock<Box<[PartSignal]>>);
+
+struct PartSignal {
+    path: SignalPath,
+    /// The position of its register in `signals`, and its own one in there.
+    register: usize,
+    part: usize,
+    signal: OnceLock<(SignalDecl, Trace)>,
+}
+
+impl Clone for Parts {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for Parts {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Parts {}
+
+impl fmt::Debug for Parts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Parts")
+    }
 }
 
 /// A message that one participant has sent to another, see [`Recording::messages`].
@@ -170,6 +207,10 @@ pub struct Trace {
 }
 
 impl Trace {
+    pub(crate) fn new(changes: Vec<(Tick, Value)>) -> Self {
+        Self { changes }
+    }
+
     /// The changes in the order of time, each with its new value.
     #[must_use]
     pub fn changes(&self) -> &[(Tick, Value)] {
@@ -290,6 +331,26 @@ impl Recording {
         self
     }
 
+    /// The bits of these fields and signals mean this.
+    pub(crate) fn with_registers(mut self, registers: &[(bool, String, Register)]) -> Self {
+        let fields = self.fields.as_mut().map(|fields| {
+            fields.parts = Parts::default();
+            &mut fields.signals
+        });
+        let fields = fields.into_iter().flatten().map(|decl| (true, decl));
+        for (is_field, decl) in (self.signals.iter_mut().map(|decl| (false, decl))).chain(fields) {
+            let register = registers
+                .iter()
+                .find(|(of_field, path, _)| *of_field == is_field && decl.path.as_str() == path);
+            let register = register.map(|(_, _, register)| register);
+            decl.register = register
+                .filter(|register| register.check_bits(decl).is_ok())
+                .cloned();
+        }
+        self.parts = Parts::default();
+        self
+    }
+
     /// By how many ticks something may be earlier or later, see
     /// [`Recorder::time_tolerance`](crate::Recorder::time_tolerance).
     #[must_use]
@@ -370,6 +431,7 @@ impl Recording {
             messages,
             fields,
             alignment: None,
+            parts: Parts::default(),
         };
         debug_assert_eq!(cut.check_invariants(), Ok(()));
         cut
@@ -524,7 +586,10 @@ impl Recording {
     /// If `id` does not belong to this recording.
     #[must_use]
     pub fn decl(&self, id: SignalId) -> &SignalDecl {
-        &self.signals[id.index()]
+        match self.signals.get(id.index()) {
+            Some(decl) => decl,
+            None => &self.part_signal(id).0,
+        }
     }
 
     /// The values of a signal over time.
@@ -533,7 +598,10 @@ impl Recording {
     /// If `id` does not belong to this recording.
     #[must_use]
     pub fn trace(&self, id: SignalId) -> &Trace {
-        &self.traces[id.index()]
+        match self.traces.get(id.index()) {
+            Some(trace) => trace,
+            None => &self.part_signal(id).1,
+        }
     }
 
     /// Finds a signal by its name.
@@ -552,7 +620,58 @@ impl Recording {
         self.signals
             .iter()
             .position(|d| d.path.as_str() == path)
+            .or_else(|| {
+                let parts = self.parts();
+                let part = parts.iter().position(|part| part.path.as_str() == path)?;
+                Some(self.signals.len() + part)
+            })
             .map(SignalId::from_index)
+    }
+
+    /// The parts of all registers.
+    fn parts(&self) -> &[PartSignal] {
+        self.parts.0.get_or_init(|| {
+            let signals = self.signals.iter().enumerate();
+            let registers =
+                signals.filter_map(|(i, decl)| Some((i, decl, decl.register.as_ref()?)));
+            let parts = registers.flat_map(|(i, decl, register)| {
+                (register.parts().iter().enumerate()).map(move |(k, part)| PartSignal {
+                    path: decl.path.child(&part.name),
+                    register: i,
+                    part: k,
+                    signal: OnceLock::new(),
+                })
+            });
+            parts.collect()
+        })
+    }
+
+    fn part_signal(&self, id: SignalId) -> &(SignalDecl, Trace) {
+        let part = &self.parts()[id.index() - self.signals.len()];
+        part.signal.get_or_init(|| {
+            let (decl, trace) = (&self.signals[part.register], &self.traces[part.register]);
+            let register = decl.register.as_ref().expect("has this part");
+            register.parts()[part.part].signal(part.path.clone(), decl, trace)
+        })
+    }
+
+    /// The signal of which it is a part, if it is one.
+    pub(crate) fn register_of(&self, id: SignalId) -> Option<SignalId> {
+        let part = self
+            .parts()
+            .get(id.index().checked_sub(self.signals.len())?)?;
+        Some(SignalId::from_index(part.register))
+    }
+
+    /// The signals, each followed by its parts, with their paths.
+    pub(crate) fn with_parts(&self) -> impl Iterator<Item = (SignalId, &SignalPath)> {
+        let parts = self.parts();
+        self.ids().zip(&self.signals).flat_map(move |(id, decl)| {
+            let own = parts.iter().zip(self.signals.len()..);
+            let own = own.filter(move |(part, _)| part.register == id.index());
+            let own = own.map(|(part, i)| (SignalId::from_index(i), &part.path));
+            std::iter::once((id, &decl.path)).chain(own)
+        })
     }
 
     /// The value of a signal at `tick`.
@@ -573,7 +692,74 @@ impl Recording {
                 decl.steady = other.decl(id).steady;
             }
         }
+        recording.take_registers_of(other);
         recording
+    }
+
+    /// From now on, the bits of its signals and fields mean what they do in `other`. What only this recording has stays.
+    pub(crate) fn take_registers_of(&mut self, other: &Recording) {
+        for decl in &mut self.signals {
+            let theirs = other.signals.iter().find(|d| d.path == decl.path);
+            let theirs = theirs.and_then(|d| d.register.as_ref());
+            // It can have had another type.
+            if let Some(register) = theirs.filter(|register| register.check_bits(decl).is_ok()) {
+                decl.register = Some(register.clone());
+            }
+        }
+        self.parts = Parts::default();
+        if let (Some(fields), Some(theirs)) = (&mut self.fields, &other.fields) {
+            fields.take_registers_of(theirs);
+        }
+    }
+
+    /// If only one of them knows what the bits of a signal mean, both do. If they don't say the same, `other` is right. If that one
+    /// has a tolerance instead, it is a number in both, as the tolerance counts.
+    pub(crate) fn sharing_registers<'a>(&'a self, other: &'a Recording) -> [Cow<'a, Recording>; 2] {
+        let registers = |w: &'a Recording| {
+            let all = w.signals.iter().chain(w.fields());
+            all.filter_map(|d| Some((&d.path, d.register.as_ref()?)))
+                .collect::<HashMap<_, _>>()
+        };
+        let has_tolerance = |w: &Recording, path: &SignalPath, is_field: bool| {
+            let decls = if is_field { w.fields() } else { &w.signals };
+            (decls.iter()).any(|decl| decl.path == *path && !decl.tolerance.is_zero())
+        };
+        let is_number = |is_field: bool| {
+            move |decl: &SignalDecl| {
+                decl.register.is_some() && has_tolerance(other, &decl.path, is_field)
+            }
+        };
+        let fits = |w: &Recording| {
+            !w.signals.iter().any(is_number(false)) && !w.fields().iter().any(is_number(true))
+        };
+        if registers(self) == registers(other) && fits(self) {
+            return [Cow::Borrowed(self), Cow::Borrowed(other)];
+        }
+        let (mut both, mut new) = (self.clone(), other.clone());
+        both.take_registers_of(other);
+        new.take_registers_of(&both);
+        for w in [&mut both, &mut new] {
+            for decl in &mut w.signals {
+                if is_number(false)(decl) {
+                    decl.register = None;
+                }
+            }
+            if let Some(fields) = &mut w.fields {
+                for decl in &mut fields.signals {
+                    if is_number(true)(decl) {
+                        decl.register = None;
+                    }
+                }
+                fields.parts = Parts::default();
+            }
+            w.parts = Parts::default();
+        }
+        [Cow::Owned(both), Cow::Owned(new)]
+    }
+
+    /// Whether the bits of a signal or field have names.
+    pub(crate) fn has_registers(&self) -> bool {
+        (self.signals.iter().chain(self.fields())).any(|decl| decl.register.is_some())
     }
 
     /// The same with these tolerances of signals and fields.
@@ -690,6 +876,7 @@ impl Recording {
             messages: Vec::new(),
             fields: None,
             alignment: None,
+            parts: Parts::default(),
         };
         debug_assert!(self.alignment.is_some() || part.check_invariants() == Ok(()));
         part
@@ -736,6 +923,7 @@ impl Recording {
             zero: self.zero,
             end: self.end,
             alignment: None,
+            parts: Parts::default(),
         };
         debug_assert_eq!(arranged.check_invariants(), Ok(()));
         arranged

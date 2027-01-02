@@ -213,6 +213,7 @@ fn cell(
             new,
             tolerance,
             fails,
+            ..
         } => pair(
             body,
             [x, base],

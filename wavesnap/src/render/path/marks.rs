@@ -68,7 +68,7 @@ fn occurrences(marker: &Marker) -> Vec<Vec<One<'_>>> {
     let mut all: Vec<Vec<One>> = same.collect();
     if gone.len() == fresh.len() {
         all.extend(gone.into_iter().zip(fresh).map(|(old, new)| {
-            if old.is_shared && old.stretch == new.stretch {
+            if old.is_shared && old.stretch.is_same(&new.stretch) {
                 vec![(Tone::Same, new, false)]
             } else {
                 vec![(Tone::Gone, old, true), (Tone::Fresh, new, false)]

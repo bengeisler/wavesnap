@@ -107,10 +107,22 @@ impl Table {
     #[must_use]
     #[track_caller]
     pub fn ruler(mut self, label: &str, from: Edge, to: Edge) -> Self {
-        self.annotations.push(Annotation {
-            label: one_line("label", label),
-            kind: AnnotationKind::Ruler(from, to),
-        });
+        let label = one_line("label", label);
+        self.annotations
+            .push(Annotation::new(label, AnnotationKind::Ruler(from, to)));
+        self
+    }
+
+    /// A [`ruler`](Self::ruler) that counts in the time that `signal` says, as in a [plot](crate::Plot::ruler_in).
+    ///
+    /// # Panics
+    /// If `label` contains a line break or another control character.
+    #[must_use]
+    #[track_caller]
+    pub fn ruler_in(mut self, signal: &str, label: &str, from: Edge, to: Edge) -> Self {
+        let label = one_line("label", label);
+        let ruler = Annotation::new(label, AnnotationKind::Ruler(from, to));
+        self.annotations.push(ruler.in_unit(signal));
         self
     }
 
@@ -122,10 +134,9 @@ impl Table {
     #[must_use]
     #[track_caller]
     pub fn marker(mut self, label: &str, at: Edge) -> Self {
-        self.annotations.push(Annotation {
-            label: one_line("label", label),
-            kind: AnnotationKind::Marker(at),
-        });
+        let label = one_line("label", label);
+        self.annotations
+            .push(Annotation::new(label, AnnotationKind::Marker(at)));
         self
     }
 }

@@ -6,11 +6,13 @@
 //! gets cut: if there isn't enough room, the picture is wider.
 
 use std::fmt::Write as _;
+use std::iter;
 use std::ops::Range;
 
 use super::TermOptions;
 use super::log::{RADIUS, number};
 use super::names::Columns;
+use super::registers::NamedBits;
 use super::sides::Sides;
 use super::spans::{Place, Span, levels};
 use super::svg::markers::Rect;
@@ -55,7 +57,7 @@ pub(super) struct Arrow {
     /// If it takes time: to the line of its arrival, or to an accepted one and a new one.
     pub(super) flights: Vec<Flight>,
     /// Texts of the view below it.
-    pub(super) explanations: Vec<Box<str>>,
+    pub(super) explanations: Vec<Item>,
 }
 
 /// From the line of a message to that of its arrival.
@@ -83,7 +85,7 @@ impl Arrow {
     }
 
     pub(super) fn deviates(&self) -> bool {
-        let parts = self.items.iter().flat_map(|item| &item.0);
+        let parts = self.items.iter().flat_map(|item| &item.parts);
         parts.into_iter().any(|(_, tone)| *tone == Tone::Allowed)
     }
 
@@ -101,7 +103,11 @@ impl Arrow {
 
 /// The name of a message, or a field with its value. Never broken into two lines.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Item(pub(super) Vec<(String, Tone)>);
+pub(super) struct Item {
+    pub(super) parts: Vec<(String, Tone)>,
+    /// If it is a number whose bits have names.
+    pub(super) register: Option<NamedBits>,
+}
 
 /// What a part of an [`Item`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,36 +133,57 @@ enum Medium {
 }
 
 impl Item {
+    pub(super) fn new(parts: Vec<(String, Tone)>) -> Self {
+        Self {
+            parts,
+            register: None,
+        }
+    }
+
     fn differs(&self) -> bool {
-        let has = |tone| self.0.iter().any(|(_, t)| *t == tone);
+        let has = |tone| self.parts.iter().any(|(_, t)| *t == tone);
         (has(Tone::Old) || has(Tone::New)) && !has(Tone::Allowed)
     }
 
     /// Whether two recordings with names have values that the tolerance allows.
     fn agrees(&self, sides: &Sides) -> bool {
-        sides.are_named() && self.0.iter().any(|(_, tone)| *tone == Tone::Allowed)
+        sides.are_named() && self.parts.iter().any(|(_, tone)| *tone == Tone::Allowed)
     }
 
     fn has_both(&self) -> bool {
-        let has = |tone| self.0.iter().any(|(_, t)| *t == tone);
+        let has = |tone| self.parts.iter().any(|(_, t)| *t == tone);
         has(Tone::Old) && has(Tone::New)
     }
 
     fn width(&self, medium: Medium) -> usize {
-        let parts: usize = self.0.iter().map(|(text, _)| text.chars().count()).sum();
+        let parts: usize = self
+            .parts
+            .iter()
+            .map(|(text, _)| text.chars().count())
+            .sum();
         let arrow = if medium == Medium::Terminal && self.has_both() {
             2
         } else {
             0
         };
-        let sign = if medium == Medium::Terminal && self.0.iter().any(|(_, t)| *t == Tone::Exceeded)
-        {
-            EXCEEDED.chars().count()
-        } else {
-            0
-        };
-        parts + self.0.len() - 1 + arrow + sign
+        let sign =
+            if medium == Medium::Terminal && self.parts.iter().any(|(_, t)| *t == Tone::Exceeded) {
+                EXCEEDED.chars().count()
+            } else {
+                0
+            };
+        parts + self.parts.len() - 1 + arrow + sign
     }
+}
+
+/// What starts in a line below an arrow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Begins {
+    Nothing,
+    /// An explanation.
+    Text,
+    /// The new one, below the accepted one.
+    Now,
 }
 
 /// Where the participants are, in characters from the left edge of the diagram.
@@ -179,7 +206,7 @@ fn need(arrow: &Arrow, medium: Medium) -> (usize, usize) {
     let explanation = arrow
         .explanations
         .iter()
-        .map(|text| text.chars().count() + EXPLAINS.chars().count());
+        .map(|item| item.width(medium) + EXPLAINS.chars().count());
     let explanation = explanation.max().unwrap_or(0);
     let longest = longest.max(explanation.min(MIN_LOG));
     // On an arrow, some of its line should be seen as well.
@@ -310,26 +337,37 @@ impl Layout {
         }
     }
 
-    /// The explanations of an arrow in lines, and where each starts, including room for [`EXPLAINS`]. The
-    /// flag says where one begins.
-    fn explanations(&self, arrow: &Arrow) -> Vec<(usize, bool, String)> {
+    /// The explanations of an arrow in lines, and where each starts, including room for [`EXPLAINS`], and what begins there.
+    fn explanations(&self, arrow: &Arrow) -> Vec<(usize, Begins, Item)> {
         let (start, room) = self.room(arrow);
         let mark = EXPLAINS.chars().count();
         let mut lines = Vec::new();
-        for text in &arrow.explanations {
-            let wrapped = wrap(text, room.saturating_sub(mark).max(1));
-            let longest = wrapped.iter().map(|line| line.chars().count()).max();
+        let room_of_text = room.saturating_sub(mark).max(1);
+        for item in &arrow.explanations {
+            let wrapped = if item.width(self.medium) <= room_of_text {
+                vec![(Begins::Text, item.clone())]
+            } else {
+                // Each text in lines of its own.
+                let parts = item.parts.iter().enumerate();
+                let lines = parts.flat_map(|(i, (text, tone))| {
+                    let begins = if i == 0 { Begins::Text } else { Begins::Now };
+                    let begins = iter::once(begins).chain(iter::repeat(Begins::Nothing));
+                    let lines = wrap(text, room_of_text).into_iter();
+                    begins.zip(lines.map(|line| Item::new(vec![(line, *tone)])))
+                });
+                lines.collect()
+            };
+            let longest = wrapped
+                .iter()
+                .map(|(_, line)| line.width(self.medium))
+                .max();
             let indent = if arrow.from == arrow.to {
                 0
             } else {
                 room.saturating_sub(longest.unwrap_or(0) + mark) / 2
             };
-            let first = (0..).map(|i| i == 0);
-            lines.extend(
-                first
-                    .zip(wrapped)
-                    .map(|(first, line)| (start + indent, first, line)),
-            );
+            lines
+                .extend((wrapped.into_iter()).map(|(begins, line)| (start + indent, begins, line)));
         }
         lines
     }
@@ -389,6 +427,52 @@ fn widen(gaps: &mut [usize], needed: usize) {
 pub(super) struct Canvas(Vec<(char, &'static str)>);
 
 impl Canvas {
+    /// A name or a field from `x` on. `plain`: the color of a value that doesn't differ. Returns the column after it.
+    fn put_item(
+        &mut self,
+        mut x: usize,
+        item: &Item,
+        all: Option<&'static str>,
+        plain: &'static str,
+        opts: &TermOptions,
+    ) -> usize {
+        let canvas = self;
+        let [old, new] = opts.sides.colors();
+        for (k, (text, tone)) in item.parts.iter().enumerate() {
+            if k > 0 {
+                let between = match (tone, item.has_both()) {
+                    (Tone::New, true) if opts.sides.are_named() => " / ",
+                    (Tone::New, true) if opts.ascii => " > ",
+                    (Tone::New, true) => " → ",
+                    _ => " ",
+                };
+                canvas.put(x, between, "");
+                x += between.chars().count();
+            }
+            let code = all.unwrap_or(match tone {
+                Tone::Name | Tone::Value => plain,
+                Tone::Field | Tone::Allowed | Tone::Exceeded => DIM,
+                Tone::Old | Tone::New if item.agrees(&opts.sides) => "",
+                Tone::Old => old,
+                Tone::New => new,
+            });
+            // As many characters in ASCII, as the place is reserved.
+            let is_tolerance = matches!(tone, Tone::Allowed | Tone::Exceeded);
+            if opts.ascii && is_tolerance {
+                canvas.put(x, &text.replace('±', "~"), code);
+            } else {
+                canvas.put(x, text, code);
+            }
+            x += text.chars().count();
+            if *tone == Tone::Exceeded {
+                let sign = if opts.ascii { ASCII_EXCEEDED } else { EXCEEDED };
+                canvas.put(x, sign, "");
+                x += sign.chars().count();
+            }
+        }
+        x
+    }
+
     pub(super) fn empty() -> Self {
         Self(Vec::new())
     }
@@ -631,38 +715,7 @@ impl Layout {
                     canvas.put(x, &" ".repeat(FIELD_GAP), "");
                     x += FIELD_GAP;
                 }
-                for (k, (text, tone)) in item.0.iter().enumerate() {
-                    if k > 0 {
-                        let between = match (tone, item.has_both()) {
-                            (Tone::New, true) if opts.sides.are_named() => " / ",
-                            (Tone::New, true) if opts.ascii => " > ",
-                            (Tone::New, true) => " → ",
-                            _ => " ",
-                        };
-                        canvas.put(x, between, "");
-                        x += between.chars().count();
-                    }
-                    let code = all.unwrap_or(match tone {
-                        Tone::Name | Tone::Value => "",
-                        Tone::Field | Tone::Allowed | Tone::Exceeded => DIM,
-                        Tone::Old | Tone::New if item.agrees(&opts.sides) => "",
-                        Tone::Old => old,
-                        Tone::New => new,
-                    });
-                    // As many characters in ASCII, as the place is reserved.
-                    let is_tolerance = matches!(tone, Tone::Allowed | Tone::Exceeded);
-                    if opts.ascii && is_tolerance {
-                        canvas.put(x, &text.replace('±', "~"), code);
-                    } else {
-                        canvas.put(x, text, code);
-                    }
-                    x += text.chars().count();
-                    if *tone == Tone::Exceeded {
-                        let sign = if opts.ascii { ASCII_EXCEEDED } else { EXCEEDED };
-                        canvas.put(x, sign, "");
-                        x += sign.chars().count();
-                    }
-                }
+                x = canvas.put_item(x, item, all, "", opts);
             }
             canvas.put(x, " ", "");
             // The label may end where the line of a participant is.
@@ -679,14 +732,18 @@ impl Layout {
             self.arrow(&mut canvas, arrow, all, middle..middle, opts);
             lines.push(canvas.finish(opts.color));
         }
-        for (start, first, text) in self.explanations(arrow) {
-            let mark = match (first, opts.ascii) {
-                (false, _) => "  ",
-                (true, false) => EXPLAINS,
-                (true, true) => ASCII_EXPLAINS,
+        for (start, begins, item) in self.explanations(arrow) {
+            let mark = match (begins, opts.ascii) {
+                (Begins::Nothing, _) => "  ",
+                (Begins::Text, false) => EXPLAINS,
+                (Begins::Text, true) => ASCII_EXPLAINS,
+                (Begins::Now, _) if opts.sides.are_named() => "/ ",
+                (Begins::Now, false) => "→ ",
+                (Begins::Now, true) => "> ",
             };
             let mut canvas = Canvas::new(self, lane);
-            canvas.put(start, &format!("{mark}{text}"), all.unwrap_or(DIM));
+            canvas.put(start, mark, all.unwrap_or(DIM));
+            canvas.put_item(start + mark.chars().count(), &item, all, DIM, opts);
             lines.push(canvas.finish(opts.color));
         }
         lines
@@ -879,6 +936,8 @@ struct Places {
     levels: Vec<usize>,
     /// The rows that are left out.
     folds: Vec<Range<usize>>,
+    /// Whether numbers say what their bits are, for the web page.
+    with_bits: bool,
 }
 
 impl Places {
@@ -920,6 +979,7 @@ impl Places {
             layout,
             levels,
             folds,
+            with_bits: false,
         }
     }
 
@@ -1016,7 +1076,10 @@ pub(super) struct Ruler {
 /// All rows of a diagram, without what the page writes itself.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 pub(super) fn pieces(grid: &Grid) -> Pieces {
-    let places = Places::new(grid, 0, SVG_CHARS, Vec::new());
+    let places = Places {
+        with_bits: true,
+        ..Places::new(grid, 0, SVG_CHARS, Vec::new())
+    };
     let width = 2.0 * MARGIN + places.width() as f64 * CHAR;
     let mut body = String::new();
     let lane_x = headings(&mut body, grid, &places, 22.0);
@@ -1358,8 +1421,8 @@ fn texts_of(line: &Line, places: &Places, left: f64, y: f64) -> Vec<Rect> {
         explanations
             .iter()
             .zip(1_u8..)
-            .map(|((start, _, text), i)| {
-                let count = text.chars().count() + 2;
+            .map(|((start, _, item), i)| {
+                let count = item.width(layout.medium) + 2;
                 rect(*start, count, first + f64::from(i) * LINE)
             }),
     );
@@ -1743,7 +1806,7 @@ fn label_svg(
     body: &mut String,
     labels: &[(usize, Vec<&Item>)],
     all: Option<&'static str>,
-    sides: &Sides,
+    (sides, with_bits): (&Sides, bool),
     (lane_x, drawn): (&[f64], &mut [f64]),
     [left, mut baseline]: [f64; 2],
 ) {
@@ -1756,9 +1819,14 @@ fn label_svg(
             if i > 0 {
                 x += FIELD_GAP as f64 * CHAR;
             }
-            for (k, (part, tone)) in item.0.iter().enumerate() {
+            let register = item.register.as_ref().filter(|_| with_bits);
+            for (k, (part, tone)) in item.parts.iter().enumerate() {
                 if k > 0 {
                     x += CHAR;
+                }
+                // After the name of the field.
+                if k == 1 {
+                    open_register(body, register);
                 }
                 let class = match (tone, all) {
                     (Tone::Old | Tone::New, None) if item.agrees(sides) => "blue",
@@ -1777,6 +1845,7 @@ fn label_svg(
                 text(body, x, baseline, class, part);
                 x += part.chars().count() as f64 * CHAR;
             }
+            close_register(body, register);
         }
         // Lines that the label covers end above it.
         for (lane_at, from) in lane_x.iter().zip(drawn.iter_mut()) {
@@ -1791,12 +1860,25 @@ fn label_svg(
     }
 }
 
+/// A group around a number whose bits have names.
+fn open_register(body: &mut String, register: Option<&NamedBits>) {
+    if let Some(register) = register {
+        let _ = write!(body, "<g{}>", register.attribute());
+    }
+}
+
+fn close_register(body: &mut String, register: Option<&NamedBits>) {
+    if register.is_some() {
+        body.push_str("</g>");
+    }
+}
+
 /// The explanations of the arrow at `base`, in a box below it.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 fn explanations_svg(
     body: &mut String,
-    lines: &[(usize, bool, String)],
-    all: Option<&'static str>,
+    lines: &[(usize, Begins, Item)],
+    (all, fails): (Option<&'static str>, bool),
     (lane_x, drawn): (&[f64], &mut [f64]),
     left: f64,
     base: f64,
@@ -1806,21 +1888,35 @@ fn explanations_svg(
     let from = lines.iter().map(|line| line.0).min().unwrap_or(0);
     let to = lines
         .iter()
-        .map(|line| line.0 + line.2.chars().count())
+        .map(|line| line.0 + line.2.width(Medium::Svg))
         .max();
     let (from, to) = (x_of(from) - 6.0, x_of(to.unwrap_or(0)) + 6.0);
     let (top, height) = (base + 6.0, lines.len() as f64 * LINE + 4.0);
     let _ = write!(
         body,
-        r#"<rect class="explains" x="{}" y="{}" width="{}" height="{}" rx="3"/>"#,
+        r#"<rect class="{}" x="{}" y="{}" width="{}" height="{}" rx="3"/>"#,
+        format!("explains {}", all.unwrap_or_default()).trim_end(),
         n(from),
         n(top),
         n(to - from),
         n(height),
     );
-    for (i, (start, _, content)) in lines.iter().enumerate() {
+    for (i, (start, _, item)) in lines.iter().enumerate() {
         let y = top + 1.0 + (i + 1) as f64 * LINE - 2.0;
-        text(body, x_of(*start), y, all.unwrap_or(""), content);
+        let mut x = x_of(*start);
+        for (content, tone) in &item.parts {
+            let (side, class) = match tone {
+                Tone::Old => (Some("gone"), "gone struck"),
+                Tone::New => (Some("fresh"), "fresh strong explained"),
+                _ => (None, ""),
+            };
+            let count = content.chars().count();
+            if let Some(side) = side.filter(|_| fails && all.is_none()) {
+                wash(body, side, x, y, count);
+            }
+            text(body, x, y, all.unwrap_or(class), content);
+            x += (count + 1) as f64 * CHAR;
+        }
     }
     for (lane_at, drawn_to) in lane_x.iter().zip(drawn.iter_mut()) {
         if from - 1.0 < *lane_at && *lane_at < to + 1.0 {
@@ -1925,6 +2021,8 @@ fn row(
     }
     for (cell, x) in line.cells.iter().zip(columns) {
         let x = x_of(*x);
+        let register = cell.register().filter(|_| places.with_bits);
+        open_register(body, register);
         match cell {
             Shown::Nothing | Shown::Log(_) => {}
             Shown::Way { old, new, .. } => {
@@ -1950,6 +2048,7 @@ fn row(
                 new,
                 tolerance,
                 fails,
+                ..
             } => pair(
                 body,
                 [x, base + 4.0],
@@ -1958,6 +2057,7 @@ fn row(
                 Pair::of(*fails, &grid.sides),
             ),
         }
+        close_register(body, register);
     }
     let left = left_of(places, lane_x);
     if let Some(lines) = log {
@@ -1968,7 +2068,8 @@ fn row(
         return (base, base);
     };
     let at = [left, y + ABOVE];
-    label_svg(body, &labels, all, &grid.sides, (lane_x, drawn), at);
+    let how = (&grid.sides, places.with_bits);
+    label_svg(body, &labels, all, how, (lane_x, drawn), at);
     // One that arrives in another row is drawn when that one has its place.
     if arrow.flights.is_empty() {
         let [from, to] = [arrow.from, arrow.to].map(|lane| lane_x[lane]);
@@ -1976,7 +2077,8 @@ fn row(
     }
     if !explanations.is_empty() {
         let from = base + depth;
-        explanations_svg(body, &explanations, all, (lane_x, drawn), left, from);
+        let how = (all, arrow.differs());
+        explanations_svg(body, &explanations, how, (lane_x, drawn), left, from);
     }
     (base, base + below)
 }
@@ -2248,7 +2350,7 @@ mod tests {
     /// Widths are shared as evenly as possible, and what is left goes to those with longer labels.
     #[test]
     fn participants_are_as_far_apart_as_needed() {
-        let item = |width: usize| Item(vec![("x".repeat(width), Tone::Value)]);
+        let item = |width: usize| Item::new(vec![("x".repeat(width), Tone::Value)]);
         let arrow = |from, to, widths: &[usize]| Arrow {
             explanations: Vec::new(),
             from,
@@ -2308,7 +2410,8 @@ mod tests {
     /// Only a value that differs has both, and an arrow between them in the terminal.
     #[test]
     fn values_that_differ_have_an_arrow_in_the_terminal() {
-        let item = |tones: &[Tone]| Item(tones.iter().map(|t| ("ab".to_owned(), *t)).collect());
+        let item =
+            |tones: &[Tone]| Item::new(tones.iter().map(|t| ("ab".to_owned(), *t)).collect());
         let widths = |item: Item| (item.width(Medium::Svg), item.width(Medium::Terminal));
         assert_eq!(widths(item(&[Tone::Field, Tone::Old, Tone::New])), (8, 10));
         let exceeded = [Tone::Field, Tone::Old, Tone::New, Tone::Exceeded];
@@ -2535,14 +2638,15 @@ mod tests {
             ]
         );
         assert!(text(true).contains("  ^ The guard door"), "{}", text(true));
-        // Of a message that differs, the new one is explained; one that is gone keeps its text.
+        // Of a message that differs, both are explained; one that is gone keeps its text.
         let changed = |new: &Recording| {
             let d = diff(&w, new);
             crate::render::terminal_diff(&w, new, &d, &view, &TermOptions::default().context(true))
         };
         let other = changed(&record(8, true));
         assert_eq!(other.matches("Another reason").count(), 2, "{other}");
-        assert!(!other.contains("guard door"), "{other}");
+        assert_eq!(other.matches("The guard door").count(), 2, "{other}");
+        assert_eq!(other.matches("→ Another reason").count(), 2, "{other}");
         assert_eq!(
             changed(&record(7, false)).matches("The guard door").count(),
             2

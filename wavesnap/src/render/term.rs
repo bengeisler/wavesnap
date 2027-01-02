@@ -22,7 +22,6 @@ use markers::Rows;
 use states::Band;
 
 use super::arrows::no_room;
-use super::bits::Bits;
 use super::difference::Differences;
 use super::layout::{Axis, Column, Piece};
 use super::log::{Entry, Listed, listed};
@@ -480,8 +479,7 @@ impl TermAxis {
 }
 
 pub(super) fn recording(w: &Recording, view: &View, opts: &TermOptions) -> Drawing {
-    let bits = Bits::of(None, w, view);
-    let picture = Picture::of_recording(w, view).with_bits(&bits, true);
+    let picture = Picture::of_recording(w, view);
     if picture.has_only_paths() {
         return empty(&picture, opts);
     }
@@ -503,10 +501,8 @@ pub(super) fn diff(
 ) -> Drawing {
     let (old, new) = align(old, new);
     let differences = Differences::of(&old, &new, view);
-    let bits = Bits::of(Some((&old, diff)), &new, view);
-    let picture = Picture::of_diff(&old, &new, diff, view, opts.context)
-        .with_differences(&differences, diff)
-        .with_bits(&bits, opts.context);
+    let picture =
+        Picture::of_diff(&old, &new, diff, view, opts.context).with_differences(&differences, diff);
     if picture.tracks.is_empty() {
         return empty(&picture, opts);
     }
@@ -819,6 +815,9 @@ impl Layout {
             .map(|(track, strips)| TermAxis::of(track, plot_rows, glyphs.ellipsis, *strips))
             .collect();
         let label_width = label_width(picture);
+        // A marker can differ even if no signal has both recordings.
+        let runs = picture.markers.iter().flat_map(|marker| &marker.runs);
+        let of_markers = runs.filter(|run| run.tone != Tone::Same);
         let tag_width = tracks
             .iter()
             .flat_map(|t| t.sides.iter().map(|(_, role)| role_style(*role).0))
@@ -829,6 +828,7 @@ impl Layout {
                     .filter(|t| t.changed.is_some())
                     .map(|_| opts.sides.widest()),
             )
+            .chain(of_markers.map(|_| opts.sides.widest()))
             .max()
             .unwrap_or(0);
         let gutter_width = y_axes

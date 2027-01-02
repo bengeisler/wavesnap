@@ -187,6 +187,7 @@ pub mod examples;
 pub mod format;
 pub mod record;
 mod recording;
+mod register;
 pub mod render;
 pub mod representation;
 #[doc(hidden)]
@@ -219,6 +220,7 @@ pub use record::Recorder;
 #[doc(hidden)]
 pub use record::autoref as __private;
 pub use recording::Recording;
+pub use register::Register;
 pub use runtime::{Outcome, assert_agree, assert_snapshot, check_snapshot};
 pub use sequence::SequenceDiagram;
 pub use table::Table;

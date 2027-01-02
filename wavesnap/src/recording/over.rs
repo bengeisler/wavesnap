@@ -451,6 +451,7 @@ impl<'a> Placed<'a> {
                 original: w.clone(),
                 missing,
             })),
+            parts: super::Parts::default(),
         };
         debug_assert_eq!(recording.check_invariants(), Ok(()));
         recording

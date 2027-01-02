@@ -6,10 +6,10 @@ use std::collections::HashSet;
 
 use super::Kind;
 use super::traffic::Traffic;
-use crate::diff::{Diff, LogDiff, MessageDiff};
+use crate::diff::{Change, Diff, LogDiff, MessageDiff, SignalDiff, are_all_in_parts, of_parts};
 use crate::recording::Recording;
 use crate::representation::{Block, Laid, XyBlock};
-use crate::signal::SignalId;
+use crate::signal::{SignalId, SignalPath};
 use crate::view::View;
 
 /// What one of the pictures has of two recordings.
@@ -19,6 +19,10 @@ struct Has {
     tells_time: bool,
     /// `None`: all of them.
     signals: Option<HashSet<Box<str>>>,
+    /// How the parts of registers differ that it shows.
+    parts: Vec<SignalDiff>,
+    /// The registers that it doesn't show itself, but these parts tell how they differ.
+    told: HashSet<SignalPath>,
     /// The positions of messages and of log entries, in the accepted recording and in the new one.
     messages: [HashSet<usize>; 2],
     log: [HashSet<usize>; 2],
@@ -28,7 +32,54 @@ impl Has {
     fn of_diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> Self {
         let rows = [view.lay_out_accepted(old, new), view.lay_out(new)];
         let is_overview = Traffic::of(Some((old, diff)), new, view).is_some();
-        Self::new([old, new], &rows, view, is_overview)
+        let mut has = Self::new([old, new], &rows, view, is_overview);
+        if new.has_registers() {
+            has.add_parts([old, new], diff);
+        }
+        has
+    }
+
+    fn add_parts(&mut self, [old, new]: [&Recording; 2], diff: &Diff) {
+        let is_part = |path: &str| {
+            let is_it =
+                |w: &Recording| (w.lookup(path)).is_some_and(|id| w.register_of(id).is_some());
+            is_it(old) || is_it(new)
+        };
+        let is_known = |path: &str| {
+            diff.signals
+                .iter()
+                .any(|signal| signal.path.as_str() == path)
+        };
+        let paths = self.signals.iter().flatten().map(|path| &**path);
+        let mut paths: Vec<&str> =
+            (paths.filter(|path| is_part(path) && !is_known(path))).collect();
+        paths.sort_unstable();
+        self.parts = of_parts(old, new, paths);
+        for signal in &diff.signals {
+            let path = &signal.path;
+            let Change::Changed {
+                kind: None,
+                unit: None,
+                spans,
+            } = &signal.change
+            else {
+                continue;
+            };
+            let of_it = |part: &&SignalDiff| {
+                let rest = part.path.as_str().strip_prefix(path.as_str());
+                rest.is_some_and(|rest| rest.starts_with('.'))
+            };
+            let parts: Vec<&SignalDiff> = self.parts.iter().filter(of_it).collect();
+            let (Some(a), Some(b)) = (old.lookup(path.as_str()), new.lookup(path.as_str())) else {
+                continue;
+            };
+            if !parts.is_empty()
+                && !self.signal(path.as_str())
+                && are_all_in_parts((old, a), (new, b), spans, &parts)
+            {
+                self.told.insert(path.clone());
+            }
+        }
     }
 
     fn of_recording(w: &Recording, view: &View) -> Self {
@@ -76,13 +127,16 @@ impl Has {
             is_curves,
             tells_time: !has_only_paths,
             signals,
+            parts: Vec::new(),
+            told: HashSet::new(),
             messages,
             log,
         }
     }
 
     fn signal(&self, path: &str) -> bool {
-        (self.signals.as_ref()).is_none_or(|signals| signals.contains(path))
+        let is_shown = (self.signals.as_ref()).is_none_or(|signals| signals.contains(path));
+        is_shown || self.told.contains(path)
     }
 
     fn message(&self, message: &MessageDiff) -> bool {
@@ -145,7 +199,8 @@ fn log_of(w: &Recording, rows: &[Laid]) -> HashSet<usize> {
 }
 
 /// The differences that the picture of `view` is about: without those that only other pictures of it show. What no picture has is
-/// left to the first one with curves, as it can draw all signals, or else to the first one.
+/// left to the first one with curves, as it can draw all signals, or else to the first one. With the parts of registers that it
+/// shows, and without the registers about which they tell everything.
 pub(super) fn own<'d>(
     old: &Recording,
     new: &Recording,
@@ -153,7 +208,7 @@ pub(super) fn own<'d>(
     view: &View,
 ) -> Cow<'d, Diff> {
     let (all, this) = view.with_others();
-    if all.len() == 1 {
+    if all.len() == 1 && !new.has_registers() {
         return Cow::Borrowed(diff);
     }
     let (old, new) = (old.original(), new.original());
@@ -168,8 +223,9 @@ pub(super) fn own<'d>(
     let mut own = diff.clone();
     own.signals.retain(|signal| {
         let path = signal.path.as_str();
-        axis == Some(path) || is_own(&|has| has.signal(path))
+        axis == Some(path) || is_own(&|has| has.signal(path)) && !all[this].told.contains(path)
     });
+    own.signals.extend(all[this].parts.iter().cloned());
     own.messages.retain(|m| is_own(&|has| has.message(m)));
     own.log.retain(|entry| is_own(&|has| has.log(entry)));
     // Fields belong to the messages.
@@ -233,8 +289,12 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::Tick;
     use crate::diff::tests::pair;
+    use crate::recording::arbitrary::with_registers;
+    use crate::register::bits;
     use crate::render::{TermOptions, document_diff, draw, draw_diff, terminal, terminal_diff};
+    use crate::representation::selects;
     use crate::{Plot, Recorder, SequenceDiagram, Table, Timebase, diff};
 
     fn record(start: u64, text: &str, level: i64) -> Recording {
@@ -318,15 +378,90 @@ mod tests {
         assert_eq!(messages.pictures().count(), 1);
     }
 
+    /// Tick by tick: whether the parts of a register that `own` has differ where the register does, and all bits that differ are in
+    /// one of them.
+    fn parts_tell(old: &Recording, new: &Recording, signal: &SignalDiff, own: &Diff) -> bool {
+        let path = signal.path.as_str();
+        let Change::Changed { spans, .. } = &signal.change else {
+            return false;
+        };
+        let (a, b) = (old.lookup(path).unwrap(), new.lookup(path).unwrap());
+        let Some(register) = &new.decl(b).register else {
+            return false;
+        };
+        let parts = own.signals.iter().filter_map(|part| match &part.change {
+            Change::Changed { spans, .. } if selects(path, part.path.as_str()) => {
+                Some((&part.path.as_str()[path.len() + 1..], spans))
+            }
+            _ => None,
+        });
+        let parts: Vec<_> = parts.collect();
+        let known = |w: &Recording, id, tick| {
+            let number = bits(&w.decl(id).kind, w.value_at(id, tick));
+            let known = |number| register.known(number, |name| parts.iter().any(|p| p.0 == name));
+            number.map(|number| (number, known(number)))
+        };
+        let changes = |w: &Recording, id| w.trace(id).changes().to_vec();
+        let ticks = changes(old, a).into_iter().chain(changes(new, b));
+        let ticks = ticks
+            .map(|(tick, _)| tick)
+            .chain(spans.iter().map(|span| span.start));
+        ticks
+            .filter(|tick| spans.iter().any(|span| span.contains(tick)))
+            .all(|tick| {
+                let fails = parts
+                    .iter()
+                    .any(|(_, spans)| spans.iter().any(|s| s.contains(&tick)));
+                let is_known = match (known(old, a, tick), known(new, b, tick)) {
+                    (Some((x, of_x)), Some((y, of_y))) => (x ^ y) & !(of_x & of_y) == 0,
+                    _ => true,
+                };
+                fails && is_known
+            })
+    }
+
     proptest! {
+        /// The parts only show what the register has: they don't differ where it agrees.
+        #[test]
+        fn a_part_differs_only_with_its_register((old, new) in pair(), ticks in 0_u64..4) {
+            let with_time = |w: &Recording| {
+                with_registers(&w.with_tolerances(ticks, |decl| decl.tolerance.clone()))
+            };
+            let (old, new) = (with_time(&old), with_time(&new));
+            let [old, new] = &old.sharing_registers(&new);
+            let d = diff(old, new);
+            let paths = new.with_parts().filter(|(id, _)| new.register_of(*id).is_some());
+            for part in of_parts(old, new, paths.map(|(_, path)| path.as_str())) {
+                let register = part.path.as_str().rsplit_once('.').unwrap().0;
+                let Change::Changed { spans, .. } = &part.change else {
+                    prop_assert!(d.signals.iter().any(|s| s.path.as_str() == register));
+                    continue;
+                };
+                // In another type, a number without a state has other digits.
+                let kind = |w: &Recording| w.decl(w.lookup(register).unwrap()).kind.clone();
+                let spans = spans.iter().filter(|_| kind(old) == kind(new));
+                for span in spans {
+                    let fails = |tick| d.spans_of(register).iter().any(|s| s.contains(&tick));
+                    if ticks > 0 {
+                        // One marks what is wrong, and only otherwise what is missing. That isn't at the same time.
+                        prop_assert!(!d.spans_of(register).is_empty(), "{} at {span:?}", part.path);
+                        continue;
+                    }
+                    prop_assert!(fails(span.start), "{} at {span:?}", part.path);
+                    prop_assert!(fails(Tick(span.end.0 - 1)), "{} at {span:?}", part.path);
+                }
+            }
+        }
+
         /// Who accepts all pictures has seen all differences: each one is left to at least one of them.
         #[test]
         fn nothing_is_left_out(
             (old, new) in pair(),
-            picks in prop::collection::vec((0_usize..4, 0_usize..4), 1..4),
+            picks in prop::collection::vec((0_usize..4, 0_usize..16), 1..4),
         ) {
+            let (old, new) = (with_registers(&old), with_registers(&new));
             let d = diff(&old, &new);
-            let paths: Vec<&str> = new.signals().iter().map(|s| s.path.as_str()).collect();
+            let paths: Vec<&str> = new.with_parts().map(|(_, path)| path.as_str()).collect();
             let mut view = View::of(Table::of([0; 0].map(|_: i32| "")));
             for (i, (kind, signal)) in picks.iter().enumerate() {
                 let some = paths.get(*signal).copied();
@@ -343,7 +478,9 @@ mod tests {
                 .map(|view| own(&old, &new, &d, view).into_owned())
                 .collect();
             for signal in &d.signals {
-                prop_assert!(all.iter().any(|own| own.signals.contains(signal)), "{signal:?}");
+                let is_told = |own: &Diff| parts_tell(&old, &new, signal, own);
+                let is_in = |own: &Diff| own.signals.contains(signal) || is_told(own);
+                prop_assert!(all.iter().any(is_in), "{signal:?}");
             }
             for message in &d.messages {
                 prop_assert!(all.iter().any(|own| own.messages.contains(message)));

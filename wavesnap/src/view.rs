@@ -7,8 +7,7 @@ use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::diff::field_name;
 use crate::recording::Recording;
 use crate::representation::{
-    self, Laid, Output, Representation, Row, Section, kind, number, selects, valid_bits,
-    valid_levels,
+    self, Laid, Output, Representation, Row, Section, kind, number, selects, valid_levels,
 };
 use crate::review::{Replay, with_tolerances_of};
 use crate::signal::{Kind, SignalDecl};
@@ -362,21 +361,32 @@ impl View {
     /// The radix of a field: of its path, or else its name.
     pub(crate) fn radix_of_field(&self, decl: &SignalDecl) -> Radix {
         let radix = self.radix.get(decl.path.as_str());
-        (radix.or_else(|| self.radix.get(field_name(decl))).copied()).unwrap_or_default()
+        let radix = radix.or_else(|| self.radix.get(field_name(decl)));
+        radix.copied().unwrap_or_else(|| decl.usual_radix())
     }
 
-    /// What was given for fields of messages.
+    /// What was given for fields of messages and for parts of registers.
     pub(crate) fn field_radixes<'a>(
         &'a self,
         recording: &'a Recording,
     ) -> impl Iterator<Item = (&'a str, Radix)> {
+        let is_signal = |path: &str| {
+            let mut signals = recording.signals().iter();
+            signals.any(|decl| decl.path.as_str() == path)
+        };
         (self.radix.iter().map(|(path, radix)| (&**path, *radix)))
-            .filter(|(path, _)| recording.lookup(path).is_none())
+            .filter(move |(path, _)| !is_signal(path))
     }
 
-    /// The radix of the signal at `path`.
-    pub(crate) fn radix_of(&self, path: &str) -> Radix {
-        self.radix.get(path).copied().unwrap_or_default()
+    /// What was given for this signal.
+    pub(crate) fn chosen_radix(&self, path: &str) -> Option<Radix> {
+        self.radix.get(path).copied()
+    }
+
+    /// The radix of a signal.
+    pub(crate) fn radix_of(&self, decl: &SignalDecl) -> Radix {
+        let radix = self.radix.get(decl.path.as_str()).copied();
+        radix.unwrap_or_else(|| decl.usual_radix())
     }
 
     /// For two recordings with these names, see [`assert_agree`](crate::assert_agree). `not_compared`: what only the second
@@ -410,7 +420,8 @@ impl View {
         }
         let mut known: HashMap<&str, &str> = HashMap::new();
         for (name, short) in &self.abbreviations {
-            if !names.contains(&**name) {
+            // Such as a part of a register.
+            if !names.contains(&**name) && recording.lookup(name).is_none() {
                 return Err(format!("there is nothing named `{name}` to abbreviate"));
             }
             if names.contains(&**short) {
@@ -458,14 +469,18 @@ impl View {
     /// bug in the test. When drawing, it is tolerated, as an accepted recording may be older than
     /// the view.
     pub(crate) fn check(&self, recording: &Recording) -> Result<(), String> {
-        for path in self.radix.keys() {
+        // Of the fields with this path or name, or of the signal.
+        let kinds = |path: &str| {
             let fields = (recording.fields().iter())
-                .filter(|d| *d.path.as_str() == **path || *field_name(d) == **path);
+                .filter(|d| d.path.as_str() == path || field_name(d) == path);
             let mut kinds: Vec<&Kind> = fields.map(|d| &d.kind).collect();
             if kinds.is_empty() {
                 kinds.push(kind(recording, path)?);
             }
-            for kind in kinds {
+            Ok::<_, String>(kinds)
+        };
+        for path in self.radix.keys() {
+            for kind in kinds(path)? {
                 if !matches!(kind, Kind::Int { .. }) {
                     return Err(format!(
                         "radix needs an int signal, `{path}` is {}",
@@ -576,8 +591,6 @@ pub struct Plot {
     references: BTreeSet<(Box<str>, Box<str>)>,
     /// Signals and groups whose states are drawn as heights.
     levels: BTreeMap<Box<str>, Vec<Box<str>>>,
-    /// Registers with rows for some of their bits, and the names of those.
-    bits: BTreeMap<Box<str>, Vec<(u32, Box<str>)>>,
     annotations: Vec<Annotation>,
     /// Signals over each other, above the curves.
     paths: Vec<(Box<str>, Box<str>)>,
@@ -794,48 +807,6 @@ impl Plot {
         self
     }
 
-    /// Draws bits of a register below it, each in a row with its name. So you see what the number means:
-    ///
-    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__register.svg"))]
-    ///
-    /// ```
-    /// use std::time::Duration;
-    /// use wavesnap::{Plot, Radix, Recorder, Timebase, View, assert_snapshot};
-    ///
-    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
-    /// let statusword = rec.int::<u16>("statusword");
-    /// for (t, value) in [(0, 0x0210), (20, 0x0231), (30, 0x0233), (50, 0x0237), (90, 0x0218)] {
-    ///     rec.tick(t);
-    ///     rec.set(statusword, value);
-    /// }
-    /// rec.tick(110);
-    ///
-    /// let plot = Plot::all().bits("statusword", [(0, "ready"), (2, "operation"), (3, "fault")]);
-    /// let view = View::of(plot).radix("statusword", Radix::Hex);
-    /// assert_snapshot("register", &rec.finish(), &view);
-    /// ```
-    ///
-    /// Only the number itself is recorded and compared. The names are labels, so you can change them without making a test fail.
-    ///
-    /// A difference shows the number and the bits that differ. If a bit without a name differs, you see it in the number:
-    ///
-    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__register.svg"))]
-    ///
-    /// For a marker at a bit, see [`Edge::bit_rise`].
-    ///
-    /// # Panics
-    /// If there are no bits, one of them is greater than 63, or one is there twice.
-    #[must_use]
-    #[track_caller]
-    pub fn bits<S: AsRef<str>>(
-        mut self,
-        signal: &str,
-        bits: impl IntoIterator<Item = (u32, S)>,
-    ) -> Self {
-        self.bits.insert(signal.into(), valid_bits(bits));
-        self
-    }
-
     /// Draws another signal as a thin line in the plot of `signal`, so that you can compare the two. Use it for a setpoint or a
     /// limit. Both signals have to be numbers.
     ///
@@ -983,10 +954,9 @@ impl Plot {
     #[must_use]
     #[track_caller]
     pub fn marker(mut self, label: &str, at: Edge) -> Self {
-        self.annotations.push(Annotation {
-            label: one_line("label", label),
-            kind: AnnotationKind::Marker(at),
-        });
+        let label = one_line("label", label);
+        self.annotations
+            .push(Annotation::new(label, AnnotationKind::Marker(at)));
         self
     }
 
@@ -1028,10 +998,43 @@ impl Plot {
     #[must_use]
     #[track_caller]
     pub fn ruler(mut self, label: &str, from: Edge, to: Edge) -> Self {
-        self.annotations.push(Annotation {
-            label: one_line("label", label),
-            kind: AnnotationKind::Ruler(from, to),
-        });
+        let label = one_line("label", label);
+        self.annotations
+            .push(Annotation::new(label, AnnotationKind::Ruler(from, to)));
+        self
+    }
+
+    /// A [`ruler`](Self::ruler) that counts in the time that `signal` says, such as the preset time `pt` of a timer. If it is
+    /// exactly as long, it says `pt`. So you see what the system guarantees, whatever `pt` is:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__tp.svg"))]
+    ///
+    /// The code is in the example [TP](crate::examples::tp). The plot is:
+    ///
+    /// ```
+    /// use wavesnap::{Edge, Plot};
+    ///
+    /// let plot = Plot::all()
+    ///     .reference("et", "pt")
+    ///     .ruler_in("pt", "pulse", Edge::rise("q"), Edge::fall("q"));
+    /// ```
+    ///
+    /// Otherwise, it says how much more or less it is. Here, a [TON](crate::examples::ton) turns on one cycle too late:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__ruler_in.svg"))]
+    ///
+    /// The signal has to be recorded, as an int or real number with the unit `s`, `ms`, `us` or `ns`. A
+    /// [`Duration`](std::time::Duration) gets such a unit by itself. If the signal changes, its value at the end of the ruler counts.
+    /// A ruler that is open still says `at least 30 ms`.
+    ///
+    /// # Panics
+    /// If `label` contains a line break or another control character.
+    #[must_use]
+    #[track_caller]
+    pub fn ruler_in(mut self, signal: &str, label: &str, from: Edge, to: Edge) -> Self {
+        let label = one_line("label", label);
+        let ruler = Annotation::new(label, AnnotationKind::Ruler(from, to));
+        self.annotations.push(ruler.in_unit(signal));
         self
     }
 
@@ -1100,11 +1103,6 @@ impl Plot {
                 self.references
                     .iter()
                     .map(|(_, signal)| ("a reference", signal)),
-            )
-            .chain(
-                self.bits
-                    .keys()
-                    .map(|signal| ("a row for its bits", signal)),
             );
         for (what, signal) in options {
             if !shown.contains(&**signal) {
@@ -1189,9 +1187,6 @@ impl Representation for Plot {
             });
             if let Some(first) = first.filter(|first| *first != path) {
                 curve = curve.together_with(first);
-            }
-            if let Some(bits) = self.bits.get(path.as_str()) {
-                curve = curve.bits(bits.iter().map(|(bit, name)| (*bit, name)));
             }
             for (reference, _) in self
                 .references
@@ -1291,7 +1286,8 @@ pub(crate) fn check_names<'a>(
     names: impl IntoIterator<Item = &'a Box<str>>,
 ) -> Result<(), String> {
     for name in names {
-        if !(recording.signals().iter()).any(|d| selects(name, d.path.as_str())) {
+        let mut signals = recording.signals().iter();
+        if !signals.any(|d| selects(name, d.path.as_str())) && recording.lookup(name).is_none() {
             return Err(format!("there is no signal or group `{name}`"));
         }
     }
@@ -1416,38 +1412,6 @@ mod tests {
             stems("limit").unwrap_err(),
             "`limit` is a reference, so it can't have stems"
         );
-    }
-
-    #[test]
-    fn bits_need_an_int() {
-        let mut rec = Recorder::new(Timebase::ticks());
-        let (word, on) = (rec.int::<u8>("word"), rec.bool("on"));
-        rec.set(word, 1);
-        rec.set(on, true);
-        let recording = rec.finish();
-        let check = |plot: Plot| View::of(plot).check(&recording);
-        assert_eq!(
-            check(Plot::all().bits("word", [(7, "a"), (0, "b")])),
-            Ok(())
-        );
-        assert_eq!(
-            check(Plot::all().bits("word", [(8, "a")])).unwrap_err(),
-            "there is no bit 8, `word` has only 8 bits"
-        );
-        assert_eq!(
-            check(Plot::all().bits("on", [(0, "a")])).unwrap_err(),
-            "bits need an int signal, `on` is bool"
-        );
-        assert_eq!(
-            check(Plot::of(["on"]).bits("word", [(0, "a")])).unwrap_err(),
-            "`word` isn't in this plot, so it can't have a row for its bits"
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "wavesnap: bit 3 can't have two names")]
-    fn a_bit_with_two_names() {
-        let _ = Plot::all().bits("word", [(3, "a"), (3, "b")]);
     }
 
     #[test]

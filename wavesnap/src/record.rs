@@ -1,6 +1,6 @@
 //! What you need to record the fields of a struct, and the types behind [`Recorder`].
 
-mod sample;
+pub(crate) mod sample;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -16,6 +16,7 @@ use crate::annotation::{Edge, crossing, occurrences, resolve};
 use crate::recording::Recording;
 use crate::recording::builder::{BuildError, RecordingBuilder};
 use crate::recording::over;
+use crate::register::Register;
 use crate::signal::{Kind, MAX_PREC, SignalDecl, SignalId, SignalPath};
 use crate::time::{Tick, Timebase};
 use crate::value::{Value, quantize};
@@ -506,6 +507,8 @@ pub trait IntType: SignalType {
     const SIGNED: bool;
     #[doc(hidden)]
     const BITS: u8;
+    #[doc(hidden)]
+    fn to_i128(self) -> i128;
 }
 
 /// The types of signals that can have a [tolerance](Recorder::tolerance): whole numbers (see [`IntType`]) and [`Real`].
@@ -559,6 +562,9 @@ macro_rules! int_type {
             const SIGNED: bool = $signed;
             #[allow(clippy::cast_possible_truncation, reason = "BITS ≤ 128")]
             const BITS: u8 = <$t>::BITS as u8;
+            fn to_i128(self) -> i128 {
+                i128::from(self)
+            }
         }
     )*};
 }
@@ -580,11 +586,25 @@ macro_rules! size_type {
         impl IntType for $t {
             const SIGNED: bool = $signed;
             const BITS: u8 = 64;
+            fn to_i128(self) -> i128 {
+                i128::try_from(self).expect("at most 64 bits")
+            }
         }
     )*};
 }
 
 size_type!(usize: false, isize: true);
+
+/// The bits of a register can't be near the accepted ones.
+fn no_register(decl: &SignalDecl) -> Result<(), String> {
+    match decl.register {
+        None => Ok(()),
+        Some(_) => Err(format!(
+            "`{}` can't have a tolerance, as its bits have names",
+            decl.path
+        )),
+    }
+}
 
 /// Panics at the caller with a `wavesnap:` prefix.
 #[track_caller]
@@ -709,6 +729,7 @@ impl Recorder {
     /// Applies a tolerance of `percent` like [`apply_tolerance`](Self::apply_tolerance).
     fn apply_tolerance_percent(&mut self, id: SignalId, percent: f64) -> Result<(), String> {
         let decl = self.builder.decl(id).map_err(|e| e.to_string())?;
+        no_register(decl)?;
         let path = &decl.path;
         if decl.kind.decimals().is_none() {
             return Err(format!(
@@ -746,6 +767,7 @@ impl Recorder {
     /// Applies `tolerance` from the current tick on, or from the start if there is no value yet.
     fn apply_tolerance(&mut self, id: SignalId, tolerance: f64) -> Result<(), String> {
         let decl = self.builder.decl(id).map_err(|e| e.to_string())?;
+        no_register(decl)?;
         let Some(decimals) = decl.kind.decimals() else {
             return Err(format!(
                 "signal `{}` is a {}, only numbers have a tolerance",
@@ -944,6 +966,16 @@ impl Recorder {
         ok(one_line("unit", unit));
         let current = ok(self.builder.unit_mut(signal.id));
         *current = Some(unit.into());
+    }
+
+    /// Says what the bits of a whole number mean, see [`Register`]. Like a [tolerance](Self::tolerance), this comes from the test
+    /// and isn't compared.
+    ///
+    /// # Panics
+    /// If the signal has fewer bits than the register, if it has a tolerance, or if it is from another recorder.
+    #[track_caller]
+    pub fn bits<T: IntType>(&mut self, signal: Signal<T>, register: &Register) {
+        ok(self.builder.set_register(signal.id, register));
     }
 
     /// Allows a number to differ from the accepted one, by at most `tolerance` in both directions. Without a tolerance, the
