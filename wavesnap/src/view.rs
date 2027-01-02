@@ -501,6 +501,8 @@ pub(crate) struct Look {
     pub(crate) interpolation: Option<Interpolation>,
     /// Whether a whole number is a register: its values are states, and not more or less.
     pub(crate) is_word: bool,
+    /// Whether the states of a bool are heights, and not a curve.
+    pub(crate) has_levels: bool,
 }
 
 impl Look {
@@ -727,6 +729,8 @@ impl Plot {
     ///
     /// The first state is empty, and the last one has the full height. `signal` can also be a group, as here. A state that you don't name,
     /// such as an error, is still a box with its name.
+    ///
+    /// A bool has the states `"0"` and `"1"`. Without `levels`, it is a curve.
     ///
     /// The arrows are [messages](crate::Recorder::message) to a signal in the plot. If the sender isn't in the plot, such as the timer, the
     /// arrow is short.
@@ -1185,6 +1189,7 @@ mod tests {
     #[test]
     fn levels_need_states() {
         let mut rec = Recorder::new(Timebase::ticks());
+        rec.bool("pump");
         rec.enumeration("a.state", ["Off", "On", "Fault"]);
         rec.text("a.step");
         rec.int::<u8>("speed");
@@ -1199,7 +1204,14 @@ mod tests {
         );
         assert_eq!(
             check(all().levels("speed", ["Off", "On"])).unwrap_err(),
-            "levels need an enum or text signal, `speed` is int"
+            "levels need a bool, an enum or a text, `speed` is int"
+        );
+        // A signal that is on at 0 can have them the other way round.
+        assert_eq!(check(all().levels("pump", ["0", "1"])), Ok(()));
+        assert_eq!(check(all().levels("pump", ["1", "0"])), Ok(()));
+        assert_eq!(
+            check(all().levels("pump", ["false", "true"])).unwrap_err(),
+            "`pump` has no state `false`, a bool has `0` and `1`"
         );
         assert_eq!(
             check(Plot::of(["speed"]).levels("a", ["Off", "On"])).unwrap_err(),

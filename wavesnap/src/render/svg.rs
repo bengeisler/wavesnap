@@ -2895,7 +2895,9 @@ mod tests {
         });
         // The legend has such an area as well.
         let is_marked = widths.skip(1).any(|width| width >= MIN_VISIBLE - 0.1);
-        let is_apart = has_states || distance(svg) >= MIN_VISIBLE - 0.2;
+        // A bool can also have strips, and only these have a background for each recording.
+        let has_strips = svg.contains("class=\"differs gone\"");
+        let is_apart = has_states || has_strips || distance(svg) >= MIN_VISIBLE - 0.2;
         // One that stays at the same place is a ring.
         let classes = ["path gone-line", "path fresh-line"];
         let is_on_path = classes

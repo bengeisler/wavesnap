@@ -996,12 +996,18 @@ fn check_levels(recording: &Recording, path: &str, levels: &[Box<str>]) -> Resul
     }
     match kind(recording, path)? {
         Kind::Text => Ok(()),
+        Kind::Bool => match levels.iter().find(|state| !["0", "1"].contains(&&***state)) {
+            Some(state) => Err(format!(
+                "`{path}` has no state `{state}`, a bool has `0` and `1`"
+            )),
+            None => Ok(()),
+        },
         Kind::Enum { variants } => match levels.iter().find(|state| !variants.contains(state)) {
             Some(state) => Err(format!("`{path}` has no state `{state}`")),
             None => Ok(()),
         },
         other => Err(format!(
-            "levels need an enum or text signal, `{path}` is {}",
+            "levels need a bool, an enum or a text, `{path}` is {}",
             other.keyword()
         )),
     }

@@ -735,4 +735,53 @@ mod tests {
         }
         assert_eq!(texts(&svg, "fails").len(), 1);
     }
+
+    /// A bool is a curve, or has two heights. Which one is the lower one is up to the view.
+    #[test]
+    fn bools_with_heights() {
+        let run = |on: u64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let pump = rec.bool("pump");
+            for t in 0..30 {
+                rec.tick(t);
+                rec.set(pump, (5..on).contains(&t));
+            }
+            rec.finish()
+        };
+        let with = |states| View::of(Plot::all().levels("pump", states));
+        let areas = |svg: &str, class: &str| svg.matches(&format!("class=\"{class}\"")).count();
+        let (old, new) = (run(15), run(18));
+        let svg = document(&old, &View::default()).text;
+        assert_eq!(areas(&svg, "level"), 0);
+        // One in the legend, and one for all stretches.
+        let svg = document(&old, &with(["0", "1"])).text;
+        assert_eq!(areas(&svg, "level"), 2, "{svg}");
+        assert_ne!(svg, document(&old, &with(["1", "0"])).text);
+        let svg = diff_with(&old, &new, &with(["0", "1"]));
+        assert_eq!(
+            [areas(&svg, "level gone"), areas(&svg, "level fresh")],
+            [0, 1]
+        );
+        let svg = diff_with(&old, &new, &with(["1", "0"]));
+        assert_eq!(
+            [areas(&svg, "level gone"), areas(&svg, "level fresh")],
+            [1, 0]
+        );
+        let options = TermOptions::default().width(50);
+        let d = diff(&old, &new);
+        let text = terminal_diff(&old, &new, &d, &with(["0", "1"]), &options);
+        let lines: Vec<&str> = text.lines().take(4).collect();
+        assert_eq!(
+            lines,
+            [
+                "█ 1    0",
+                "pump accepted       ██████████",
+                "     new            █████████████",
+                "                              ━━━",
+            ]
+        );
+        let page = interactive(Some(&old), &new, &with(["0", "1"]));
+        assert!(page.contains(r#""heights":["0","1"]"#), "{page}");
+        assert!(page.contains(r#""heights":[0,1,0]"#), "{page}");
+    }
 }

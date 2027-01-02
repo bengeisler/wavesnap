@@ -431,6 +431,9 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
                         5 => plot.range(signal, -3.0, 200.0),
                         6 => plot.difference(signal),
                         7 => plot.xy(signal, path(other)),
+                        8 if w.decl(w.lookup(signal).unwrap()).kind == Kind::Bool => {
+                            plot.levels(signal, ["0", "1"])
+                        }
                         8 => plot.levels(signal, ["Idle", "x", "Run"]),
                         _ => {
                             radix =

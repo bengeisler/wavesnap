@@ -548,6 +548,7 @@ fn block(fields: &[&str]) -> Option<Block> {
                     _ => return None,
                 },
                 is_word: false,
+                has_levels: false,
             },
             has_difference: difference == "difference",
             levels: (names.get(..count.parse().ok()?)?.iter())

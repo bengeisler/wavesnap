@@ -62,6 +62,8 @@ const MAX_REFERENCE_LABELS: usize = 16;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Category {
     Bool,
+    /// A bool whose states are drawn as heights.
+    Switch,
     Number,
     /// A number whose bits matter, such as a controlword.
     Word,
@@ -70,9 +72,12 @@ pub(super) enum Category {
 }
 
 impl Category {
-    /// Whether values have names and no order.
+    /// Whether values are states, and not a curve.
     pub(super) fn has_states(self) -> bool {
-        matches!(self, Category::Word | Category::Enum | Category::Text)
+        matches!(
+            self,
+            Category::Switch | Category::Word | Category::Enum | Category::Text
+        )
     }
 }
 
@@ -176,6 +181,7 @@ impl<'v> Shown<'v> {
             radix: self.view.radix_of(path),
             interpolation: look.interpolation.or(Some(usual)),
             is_word: self.words.contains(path),
+            has_levels: !self.curves.levels(path).is_empty(),
             ..look
         }
     }
@@ -266,6 +272,7 @@ impl<'a> Side<'a> {
 
     pub(super) fn category(&self) -> Category {
         match self.decl().kind {
+            Kind::Bool if self.look.has_levels => Category::Switch,
             Kind::Bool => Category::Bool,
             Kind::Int { .. } if self.look.is_word => Category::Word,
             Kind::Int { .. } | Kind::Real { .. } => Category::Number,
@@ -1618,7 +1625,7 @@ impl YAxis {
         let last = sides.last().expect("at least one side");
         match last.category() {
             Category::Number => Self::numeric(sides, limits, *last, rounded),
-            Category::Bool => Self::discrete(&["0", "1"], false),
+            Category::Bool | Category::Switch => Self::discrete(&["0", "1"], false),
             Category::Enum => {
                 let mut known = HashSet::new();
                 let names: Vec<&str> = sides
