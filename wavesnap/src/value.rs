@@ -4,7 +4,9 @@
 //! uses floats again, for positions.
 
 use std::fmt;
+use std::time::Duration;
 
+use crate::amount::TIME_UNITS;
 use crate::signal::Kind;
 
 /// The value of a signal at some time. Which variant it has depends on the [`Kind`] of the signal.
@@ -42,6 +44,8 @@ pub enum Value {
     Enum(u32),
     /// Of a [`Kind::Real`]: the number in units of its last decimal place, such as 125 for 1.25.
     Real(i64),
+    /// Of a [`Kind::Duration`]. At most about 292 years.
+    Duration(Duration),
     /// Of a [`Kind::Text`].
     Text(Box<str>),
 }
@@ -57,6 +61,7 @@ impl Value {
             Value::Int(_) => "int",
             Value::Enum(_) => "enum",
             Value::Real(_) => "real",
+            Value::Duration(_) => "duration",
             Value::Text(_) => "text",
         }
     }
@@ -64,6 +69,27 @@ impl Value {
     /// Whether this is [`Value::Undefined`].
     pub(crate) fn is_undefined(&self) -> bool {
         matches!(self, Value::Undefined)
+    }
+
+    /// A number in units of its last decimal place, or a duration in nanoseconds.
+    pub(crate) fn units(&self) -> Option<i128> {
+        match self {
+            Value::Int(number) => Some(*number),
+            Value::Real(units) => Some(i128::from(*units)),
+            Value::Duration(time) => nanos(*time).map(i128::from),
+            _ => None,
+        }
+    }
+
+    /// The inverse of [`units`](Self::units) for a signal of this kind. Undefined if it is too large.
+    pub(crate) fn of_units(kind: &Kind, units: i128) -> Self {
+        match kind {
+            Kind::Real { .. } => i64::try_from(units).map_or(Value::Undefined, Value::Real),
+            Kind::Duration => u64::try_from(units).map_or(Value::Undefined, |nanos| {
+                Value::Duration(Duration::from_nanos(nanos))
+            }),
+            _ => Value::Int(units),
+        }
     }
 
     /// Checks that this value is valid for `kind`: matching variant, int within the width's
@@ -74,6 +100,10 @@ impl Value {
             | (Kind::Bool, Value::Bool(_))
             | (Kind::Real { .. }, Value::Real(_))
             | (Kind::Text, Value::Text(_)) => Ok(()),
+            (Kind::Duration, Value::Duration(time)) => match nanos(*time) {
+                Some(_) => Ok(()),
+                None => Err(ValueError::TooLong(*time)),
+            },
             (Kind::Int { signed, bits }, Value::Int(v)) => {
                 let (min, max) = int_range(*signed, *bits);
                 if (min..=max).contains(v) {
@@ -137,6 +167,7 @@ pub(crate) enum ValueError {
         index: u32,
         len: usize,
     },
+    TooLong(Duration),
 }
 
 impl fmt::Display for ValueError {
@@ -151,6 +182,7 @@ impl fmt::Display for ValueError {
             ValueError::EnumIndex { index, len } => {
                 write!(f, "enum index {index} out of range, {len} variants")
             }
+            ValueError::TooLong(time) => write!(f, "{} is too long", format_duration(*time)),
         }
     }
 }
@@ -267,8 +299,53 @@ pub(crate) fn value_from_text(kind: &Kind, text: &str) -> Option<Value> {
             .iter()
             .position(|v| **v == *text)
             .map(|i| Value::Enum(u32::try_from(i).expect("variant count fits u32"))),
+        Kind::Duration => parse_duration(text).map(Value::Duration),
         Kind::Text => Some(Value::Text(text.into())),
     }
+}
+
+/// `None` after about 292 years, as it doesn't fit.
+pub(crate) fn nanos(time: Duration) -> Option<i64> {
+    i64::try_from(time.as_nanos()).ok()
+}
+
+/// The unit that fits how long it is, with as many decimal places as it needs: `1s`, `1.99s`, `50.001ms`, `7ns`. Zero is `0s`.
+pub(crate) fn format_duration(time: Duration) -> String {
+    let nanos = time.as_nanos();
+    let fits = |(_, one): &&(&str, i64)| nanos >= u128::from(one.unsigned_abs());
+    let (unit, one) = TIME_UNITS.iter().find(fits).unwrap_or(&TIME_UNITS[0]);
+    let one = u128::from(one.unsigned_abs());
+    let (whole, rest) = (nanos / one, nanos % one);
+    if rest == 0 {
+        return format!("{whole}{unit}");
+    }
+    let digits = one.ilog10() as usize;
+    let rest = format!("{rest:0digits$}");
+    format!("{whole}.{}{unit}", rest.trim_end_matches('0'))
+}
+
+/// The inverse of [`format_duration`]. Also accepts other spellings, such as `1500ms`.
+pub(crate) fn parse_duration(text: &str) -> Option<Duration> {
+    let split = text.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+    let (number, unit) = text.split_at(split);
+    let (_, one) = TIME_UNITS.iter().find(|(name, _)| *name == unit)?;
+    let (whole, rest) = number.split_once('.').unwrap_or((number, "0"));
+    let digits = one.ilog10() as usize;
+    let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let rest = match rest.trim_end_matches('0') {
+        "" if all_digits(rest) => "0",
+        rest => rest,
+    };
+    if !all_digits(whole) || !all_digits(rest) || (rest != "0" && rest.len() > digits) {
+        return None;
+    }
+    let rest = format!("{rest:0<digits$}").parse::<u128>().ok()?;
+    let nanos = (whole.parse::<u128>().ok()?)
+        .checked_mul(one.unsigned_abs().into())?
+        .checked_add(if *one == 1 { 0 } else { rest })?;
+    let secs = u64::try_from(nanos / 1_000_000_000).ok()?;
+    let rest = u32::try_from(nanos % 1_000_000_000).ok()?;
+    Some(Duration::new(secs, rest))
 }
 
 /// Inverse of [`format_fixed`]: `("1.25", 2)` → `125`, `("-0.05", 2)` → `-5`, `("7", 0)` → `7`.

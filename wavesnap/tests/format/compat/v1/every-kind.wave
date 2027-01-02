@@ -2,7 +2,7 @@
 version: 1
 source: tests/corpus.rs:1
 time-unit: cycle
-period: 1500us
+period: 1.5ms
 ticket: GH-12
 empty: ""
 ---
@@ -15,6 +15,7 @@ signal mask int u16
 signal note text
 signal small int i8
 signal state enum
+signal time duration
 
 @0
   count=7
@@ -25,10 +26,12 @@ signal state enum
   note=""
   small=-128
   state=Idle
+  time=0s
 @1
   flag=1
   note="x"
   state="x"
+  time=50.001ms
 @1000000000000
   flag=x
   grp.inner.leaf=1
@@ -37,10 +40,13 @@ signal state enum
   note="tab\there \u{a0} \\"
   small=127
   state="a b"
+  time=1.99s
 @18446744073709551614
   note=Störung
   state=Störung
+  time=x
 end @18446744073709551615
 
 tolerance signal count 2
 tolerance signal level 0.05
+tolerance signal time 1ms

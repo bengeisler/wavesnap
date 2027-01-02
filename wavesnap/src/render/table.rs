@@ -921,8 +921,10 @@ impl<'a> Side<'a> {
             Block::Last(signal) => self.value(signal, ticks, last(ticks)),
             Block::Bar { signal, low, high } => {
                 let fraction = self.w.lookup(signal).and_then(|id| {
-                    let value = self.w.value_at(id, last(ticks));
-                    let x = way::number(&self.w.decl(id).kind, value)?;
+                    let (decl, value) = (self.w.decl(id), self.w.value_at(id, last(ticks)));
+                    let x = way::number(&decl.kind, value)?;
+                    let [low, high] = [low, high].map(|end| end.number_in(decl).ok());
+                    let (low, high) = (low?, high?);
                     Some((x - low) / (high - low))
                 });
                 let cell = self.value(signal, ticks, last(ticks));

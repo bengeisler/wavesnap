@@ -17,9 +17,9 @@ use std::time::Duration;
 
 use super::builder::RecordingBuilder;
 use super::{Event, LogEntry, Message, Place, Reader, Recording, Trace};
-use crate::signal::{Kind, SignalDecl, SignalId, SignalPath, Tolerance};
+use crate::signal::{SignalDecl, SignalId, SignalPath, Tolerance};
 use crate::time::{Tick, Timebase};
-use crate::value::Value;
+use crate::value::{Value, nanos};
 
 /// More points are a mistake, such as a distance in another unit.
 const MOST_POINTS: usize = 1_000_000;
@@ -31,6 +31,18 @@ pub(super) struct Alignment {
     original: Recording,
     /// How many points only the other one has, before this one ends.
     missing: usize,
+}
+
+impl Alignment {
+    pub(super) fn with_durations(
+        &self,
+        declare: &dyn Fn(&SignalDecl, bool) -> Option<SignalDecl>,
+    ) -> Self {
+        Self {
+            original: self.original.with_durations(declare),
+            missing: self.missing,
+        }
+    }
 }
 
 impl Recording {
@@ -60,9 +72,14 @@ impl Point {
 }
 
 fn units(value: &Value) -> Option<i128> {
+    value.units()
+}
+
+/// Of a value that can change steadily from one tick to the next.
+pub(super) fn steady_units(value: &Value) -> Option<i64> {
     match value {
-        Value::Int(i) => Some(*i),
-        Value::Real(units) => Some(i128::from(*units)),
+        Value::Real(units) => Some(*units),
+        Value::Duration(time) => nanos(*time),
         _ => None,
     }
 }
@@ -367,18 +384,21 @@ impl<'a> Placed<'a> {
             if id == self.over {
                 let scale = 10_i128.pow(u32::from(prec - decimals(decl)));
                 changes.extend(gap.positions.iter().map(|(tick, position)| {
-                    let value =
-                        position.map_or(Value::Undefined, |x| number(&decl.kind, x / scale));
+                    let value = position
+                        .map_or(Value::Undefined, |x| Value::of_units(&decl.kind, x / scale));
                     (*tick, value)
                 }));
             } else if let Some((from, to)) = self.neighbors(gap) {
-                if let (false, Value::Real(a), Value::Real(b)) =
-                    (jumps(decl, self.other), before, after)
-                {
+                let ends = if decl.kind.can_be_steady() && !jumps(decl, self.other) {
+                    steady_units(before).zip(steady_units(after))
+                } else {
+                    None
+                };
+                if let Some((a, b)) = ends {
                     changes.extend(gap.positions.iter().filter_map(|(tick, position)| {
                         let part = position.as_ref()?.checked_sub(from)?;
-                        let value = between(*a, *b, part, to.checked_sub(from)?)?;
-                        Some((*tick, Value::Real(value)))
+                        let value = between(a, b, part, to.checked_sub(from)?)?;
+                        Some((*tick, Value::of_units(&decl.kind, value.into())))
                     }));
                 }
             } else if gap
@@ -455,13 +475,6 @@ impl<'a> Placed<'a> {
         };
         debug_assert_eq!(recording.check_invariants(), Ok(()));
         recording
-    }
-}
-
-fn number(kind: &Kind, units: i128) -> Value {
-    match kind {
-        Kind::Real { .. } => i64::try_from(units).map_or(Value::Undefined, Value::Real),
-        _ => Value::Int(units),
     }
 }
 
@@ -690,10 +703,7 @@ impl<'a> Reach<'a> {
     pub(crate) fn extent(&self, id: SignalId, tick: Tick) -> Option<[i128; 2]> {
         let Window { ticks, edges } = self.window(tick)?;
         let trace = self.old.trace(id);
-        let real = |value: &Value| match value {
-            Value::Real(units) => Some(i128::from(*units)),
-            _ => None,
-        };
+        let real = |value: &Value| steady_units(value).map(i128::from);
         let mut ends: Option<[i128; 2]> = None;
         let mut add = |x: i128| {
             let [low, high] = ends.unwrap_or([x; 2]);
@@ -797,7 +807,7 @@ pub(crate) fn every(
     let positions = positions(w, over, step, exact, turn);
     let mut points = passed(&positions)?;
     if points.is_empty() {
-        let step = decl.format_value(&number(&decl.kind, step.into()));
+        let step = decl.format_value(&Value::of_units(&decl.kind, step.into()));
         return Err(format!("`{}` is never at a multiple of {step}", decl.path));
     }
     for point in &mut points {
@@ -826,9 +836,12 @@ fn value_of(decl: &SignalDecl, reader: &Reader, point: &Passed) -> Value {
     }
     // What is valid on the way to the tick.
     let held = reader.value_at(Tick(point.tick.0 - 1));
-    match (held, reader.value_at(point.tick)) {
-        (Value::Real(a), Value::Real(b)) if decl.steady != Some(false) => {
-            Value::Real(part_of(*a, *b, point.part))
+    match (
+        steady_units(held),
+        steady_units(reader.value_at(point.tick)),
+    ) {
+        (Some(a), Some(b)) if decl.steady != Some(false) => {
+            Value::of_units(&decl.kind, part_of(a, b, point.part).into())
         }
         _ => held.clone(),
     }
@@ -853,7 +866,7 @@ fn during<'a>(reader: &Reader<'a>, ticks: &Range<Tick>) -> Vec<(Tick, &'a Value)
 
 /// What a tolerance allows at least around `expected`: numbers are rounded, so the last decimal can always be off by one.
 fn least(decl: &SignalDecl, tick: Tick, expected: i128) -> i128 {
-    let rounding = i128::from(matches!(decl.kind, Kind::Real { .. }));
+    let rounding = i128::from(decl.kind.can_be_steady());
     decl.tolerance.at(tick).around(expected).max(rounding)
 }
 
@@ -880,7 +893,7 @@ fn missed(decl: &SignalDecl, values: &[(Tick, &Value)], from: &Value, to: &Value
         let mut missed = missed(decl, &values[..i], from, value);
         missed.push(tick);
         // One that holds its value goes straight back.
-        let holds = decl.steady == Some(false) || !matches!(decl.kind, Kind::Real { .. });
+        let holds = decl.steady == Some(false) || !decl.kind.can_be_steady();
         missed.extend(values.get(i + 1).filter(|_| holds).map(|(back, _)| *back));
         missed.extend(self::missed(decl, &values[i + 1..], value, to));
         return missed;
@@ -1104,7 +1117,7 @@ fn resampled(
                 .filter(|(over, _)| *over == old_id)
                 .map(|(_, step)| step);
             let value = match (step.zip(point.multiple), peaks.get(&(n, old_id))) {
-                (Some((step, multiple)), _) => number(
+                (Some((step, multiple)), _) => Value::of_units(
                     &w.decl(old_id).kind,
                     i128::from(multiple) * i128::from(step),
                 ),

@@ -59,6 +59,7 @@ depends on its input.
 | Module | What it does |
 |---|---|
 | `time`, `signal`, `value`, `recording` | the data |
+| `amount` | what a test compares it with: a limit or a tolerance, as a number or a duration |
 | `recording/builder` | the only place that makes recordings, and checks that they follow the rules |
 | `record` | `Recorder`, `Sampler` and `sample!` |
 | `recording/over` | recordings over a signal instead of time |
@@ -85,6 +86,11 @@ ten.
 
 **Numbers with decimals are rounded once**, when they are recorded. After that, wavesnap only calculates with whole numbers.
 So two values are either equal or not, and there are no surprises with the last digit.
+
+**How a signal is described comes from the test, and never from the values.** Otherwise one new value could change how all the
+others are written, and a diff would show them as changed. So a duration is stored exactly and has no unit. In the file, each
+value has its own one: if 2 s become 1.99 s, `2s` changes to `1.99s`, and the rest stays. In a picture, all values need the same
+unit. It is chosen when drawing, and both recordings get the same one.
 
 **A signal can have no value**, for example before its first one, or because a sensor is broken. This is a value of its own
 (`x`). `NaN` and infinity aren't accepted, because they are usually a mistake in the program.

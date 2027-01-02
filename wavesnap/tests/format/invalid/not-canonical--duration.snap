@@ -1,0 +1,9 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: not in canonical form (the way wavesnap writes it)
+ --> not-canonical--duration.wave:8:1
+  |
+8 |   t=1500ms
+  | ^^^^^^^^^^
+  = help: expected `  t=1.5s`

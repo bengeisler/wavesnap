@@ -883,7 +883,7 @@ fn one(decl: &SignalDecl, other: &SignalDecl) -> i128 {
 /// A real in units of the finer one of both.
 fn real(value: &Value, [decl, other]: [&SignalDecl; 2]) -> Option<i128> {
     match value {
-        Value::Real(units) => Some(i128::from(*units) * one(decl, other)),
+        Value::Real(_) | Value::Duration(_) => Some(value.units()? * one(decl, other)),
         _ => None,
     }
 }
@@ -896,9 +896,7 @@ fn extent(
     tick: Tick,
     [decl, other]: [&SignalDecl; 2],
 ) -> Option<[i128; 2]> {
-    let are_real = [decl, other]
-        .iter()
-        .all(|decl| matches!(decl.kind, Kind::Real { .. }));
+    let are_real = [decl, other].iter().all(|decl| decl.kind.can_be_steady());
     if !are_real || !reach.is_steady(id) {
         return None;
     }
@@ -918,6 +916,10 @@ pub(crate) fn same_value(
         (Value::Undefined, Value::Undefined) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
         (Value::Int(a), Value::Int(b)) => a.abs_diff(*b) <= tolerance.around(*a).unsigned_abs(),
+        (Value::Duration(_), Value::Duration(_)) => {
+            let [a, b] = [expected, actual].map(|time| time.units().unwrap_or(i128::MAX));
+            (a - b).abs() <= tolerance.around(a)
+        }
         (Value::Text(a), Value::Text(b)) => a == b,
         (Value::Enum(a), Value::Enum(b)) => label(od, *a) == label(nd, *b),
         (Value::Real(a), Value::Real(b)) => {
@@ -1168,7 +1170,8 @@ pub(crate) mod tests {
                 }
             }
             Tweak::Unit => {
-                for decl in signals.iter_mut().chain(&mut events.fields) {
+                let decls = signals.iter_mut().chain(&mut events.fields);
+                for decl in decls.filter(|decl| decl.kind != Kind::Duration) {
                     decl.unit = if decl.unit.is_some() {
                         None
                     } else {

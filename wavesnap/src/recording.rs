@@ -9,6 +9,7 @@ pub(crate) mod builder;
 pub(crate) mod over;
 
 use builder::BuildError;
+use over::steady_units;
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -17,6 +18,7 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
+use crate::amount::nanos_per;
 use crate::register::Register;
 use crate::signal::{Deviation, Kind, SignalDecl, SignalId, SignalPath, Tolerance};
 use crate::time::{Tick, Timebase};
@@ -93,6 +95,15 @@ pub struct Recording {
     /// Only in one that is drawn or compared with another one.
     alignment: Option<Arc<over::Alignment>>,
     parts: Parts,
+}
+
+/// How many nanoseconds the last digit of a duration is.
+fn nanos_of_last_digit(decl: &SignalDecl) -> i64 {
+    let unit = decl.unit.as_deref().and_then(nanos_per);
+    match (&decl.kind, unit) {
+        (Kind::Real { prec }, Some(unit)) => unit / 10_i64.pow((*prec).into()),
+        _ => 1,
+    }
 }
 
 /// The parts of its registers as signals. They are worked out when someone needs them, and a copy forgets them, as it may get
@@ -314,10 +325,7 @@ impl Recording {
     /// The distance of its points, see [`Over::every`](crate::record::Over::every), as it is in the file.
     pub(crate) fn step_text(&self) -> Option<String> {
         let decl = self.decl(self.over()?);
-        let step = match decl.kind {
-            Kind::Real { .. } => Value::Real(self.step?),
-            _ => Value::Int(self.step?.into()),
-        };
+        let step = Value::of_units(&decl.kind, self.step?.into());
         Some(decl.format_value(&step))
     }
 
@@ -329,6 +337,77 @@ impl Recording {
             }
         }
         self
+    }
+
+    /// Calls `f` for each signal and each field that is a duration, with all of its values in nanoseconds.
+    pub(crate) fn for_each_duration(&self, mut f: impl FnMut(bool, &SignalDecl, Vec<i64>)) {
+        let fields = self.fields.as_deref();
+        for (w, is_field) in [(Some(self), false), (fields, true)] {
+            for (decl, trace) in w.iter().flat_map(|w| w.signals.iter().zip(&w.traces)) {
+                if decl.kind == Kind::Duration {
+                    let values = trace
+                        .changes()
+                        .iter()
+                        .filter_map(|(_, value)| steady_units(value));
+                    f(is_field, decl, values.collect());
+                }
+            }
+        }
+    }
+
+    /// The same with other declarations of durations, where `declare` has one. It is told whether it is a field.
+    pub(crate) fn with_durations(
+        &self,
+        declare: &dyn Fn(&SignalDecl, bool) -> Option<SignalDecl>,
+    ) -> Self {
+        let mut w = self.clone();
+        w.declare_durations(declare, false);
+        w
+    }
+
+    fn declare_durations(
+        &mut self,
+        declare: &dyn Fn(&SignalDecl, bool) -> Option<SignalDecl>,
+        is_field: bool,
+    ) {
+        for (decl, trace) in self.signals.iter_mut().zip(&mut self.traces) {
+            let Some(new) = declare(decl, is_field) else {
+                continue;
+            };
+            let [from, to] = [&*decl, &new].map(nanos_of_last_digit);
+            let convert = |units: i64| units * from / to;
+            for (_, value) in &mut trace.changes {
+                if let Some(units) = steady_units(value) {
+                    *value = Value::of_units(&new.kind, convert(units).into());
+                }
+            }
+            if self.over.as_ref() == Some(&decl.path) {
+                self.step = self.step.map(convert);
+            }
+            *decl = new;
+            decl.tolerance.map_units(convert);
+        }
+        if let Some(fields) = &mut self.fields {
+            fields.declare_durations(declare, true);
+        }
+        if let Some(alignment) = &self.alignment {
+            self.alignment = Some(Arc::new(alignment.with_durations(declare)));
+        }
+    }
+
+    /// As the test has recorded it. In a picture, its durations are [numbers with a unit](crate::render).
+    pub(crate) fn recorded(&self) -> Cow<'_, Self> {
+        if !(self.signals.iter().chain(self.fields())).any(|decl| decl.was_duration) {
+            return Cow::Borrowed(self);
+        }
+        Cow::Owned(self.with_durations(&|decl, _| {
+            decl.was_duration.then(|| SignalDecl {
+                kind: Kind::Duration,
+                unit: None,
+                was_duration: false,
+                ..decl.clone()
+            })
+        }))
     }
 
     /// The bits of these fields and signals mean this.
@@ -449,7 +528,7 @@ impl Recording {
             return Err(BuildError::Over(path));
         }
         for decl in &mut self.signals {
-            if matches!(decl.kind, Kind::Real { .. }) && decl.steady.is_none() {
+            if decl.kind.can_be_steady() && decl.steady.is_none() {
                 decl.steady = Some(true);
             }
         }

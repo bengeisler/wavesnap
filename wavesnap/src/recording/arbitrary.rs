@@ -40,6 +40,7 @@ fn kind() -> impl Strategy<Value = Kind> {
         }),
         Just(Kind::Real { prec: 2 }),
         Just(Kind::Real { prec: 0 }),
+        Just(Kind::Duration),
         Just(Kind::Text),
     ]
 }
@@ -59,6 +60,11 @@ pub(crate) fn domain(kind: &Kind) -> Vec<Value> {
             values.extend((0..u32::try_from(variants.len()).unwrap()).map(Value::Enum));
         }
         Kind::Real { .. } => values.extend([-5, 0, 150, i64::MIN].map(Value::Real)),
+        // From nanoseconds to years.
+        Kind::Duration => values.extend(
+            [0, 7, 1_500_000, 2_000_000_000, i64::MAX.unsigned_abs()]
+                .map(|nanos| Value::Duration(Duration::from_nanos(nanos))),
+        ),
         Kind::Text => values.extend(
             ["", "x", "a b", "Störung", "q\"\\", "line\nbreak"].map(|s| Value::Text(s.into())),
         ),
@@ -82,7 +88,9 @@ fn decl(i: usize, kind: Kind, unit: Option<&str>, tolerance: &[(u64, Deviation)]
         format!("grp.sig{i}")
     };
     let mut decl = SignalDecl::new(SignalPath::new(&path).unwrap(), kind);
-    decl.unit = unit.map(Into::into);
+    if decl.kind != Kind::Duration {
+        decl.unit = unit.map(Into::into);
+    }
     if decl.kind.decimals().is_some() {
         for &(tick, deviation) in tolerance {
             decl.tolerance.set_from(Tick(tick), deviation);

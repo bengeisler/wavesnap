@@ -313,10 +313,10 @@ impl RecordingBuilder {
         Ok(())
     }
 
-    /// Reals change steadily if nothing else has been said.
+    /// Reals and durations change steadily if nothing else has been said.
     pub(crate) fn make_steady(&mut self) {
         for decl in &mut self.signals {
-            if matches!(decl.kind, Kind::Real { .. }) && decl.steady.is_none() {
+            if decl.kind.can_be_steady() && decl.steady.is_none() {
                 decl.steady = Some(true);
             }
         }
@@ -368,38 +368,6 @@ impl RecordingBuilder {
     pub(crate) fn has_past(&self, id: SignalId) -> bool {
         let trace = self.traces.get(id.index());
         trace.is_some_and(|t| t.first().is_some_and(|(tick, _)| *tick < self.cursor))
-    }
-
-    /// The values of a real signal that are compared exactly at some tick, as the tolerance is 0 there.
-    pub(crate) fn exact_reals(&self, id: SignalId) -> Vec<i64> {
-        let tolerance = &self.signals[id.index()].tolerance;
-        let trace = &self.traces[id.index()];
-        let ends = trace.iter().skip(1).map(|(tick, _)| *tick);
-        (trace.iter().zip(ends.chain([Tick(u64::MAX)])))
-            .filter_map(|((from, value), end)| match value {
-                Value::Real(x) if !tolerance.exact_in(&[*from..end]).is_empty() => Some(*x),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Changes a real signal to `prec` decimal places, dividing its values and tolerance by
-    /// `divisor`. The tolerance must be a multiple of it; values are rounded half to even, and
-    /// change points that end up without a change are dropped.
-    pub(crate) fn rescale_real(&mut self, id: SignalId, prec: u8, divisor: i64) {
-        let decl = &mut self.signals[id.index()];
-        debug_assert!(matches!(decl.kind, Kind::Real { .. }));
-        decl.kind = Kind::Real { prec };
-        decl.tolerance.divide(divisor);
-        let trace = &mut self.traces[id.index()];
-        for (_, value) in trace.iter_mut() {
-            if let Value::Real(x) = value {
-                let (q, r) = (x.div_euclid(divisor), x.rem_euclid(divisor));
-                let up = r > divisor - r || (r == divisor - r && q % 2 != 0);
-                *x = q + i64::from(up);
-            }
-        }
-        trace.dedup_by(|next, kept| next.1 == kept.1);
     }
 
     /// Declares a signal. Allowed at any time; a late signal is `Undefined` before.
@@ -639,27 +607,6 @@ mod tests {
                 path: path("a"),
                 other: path("a.b")
             })
-        );
-    }
-
-    #[test]
-    fn rescaling_rounds_and_drops_lost_changes() {
-        let mut b = builder();
-        let decl = SignalDecl::new(path("d"), Kind::Real { prec: 3 });
-        let d = b.declare(decl).unwrap();
-        for (t, v) in (0..).zip([1000, 1001, 2500, 3500, 3501]) {
-            b.advance(Tick(t)).unwrap();
-            b.set(d, Value::Real(v)).unwrap();
-        }
-        b.rescale_real(d, 0, 1000);
-        let w = b.finish(Tick(5)).unwrap();
-        assert_eq!(
-            w.trace(d).changes(),
-            [
-                (Tick(0), Value::Real(1)),
-                (Tick(2), Value::Real(2)),
-                (Tick(3), Value::Real(4)),
-            ]
         );
     }
 

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::amount::Amount;
 use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::diff::field_name;
 use crate::recording::Recording;
@@ -446,10 +447,11 @@ impl View {
 
     /// The rows for `recording`.
     pub(crate) fn lay_out(&self, recording: &Recording) -> Vec<Laid> {
-        match &self.replay {
-            Some(replay) => replay.rows(self.current(), recording),
-            None => representation::lay_out(&*self.pictures[self.current()].1, recording),
+        let recording = &recording.recorded();
+        if let Some(replay) = &self.replay {
+            return replay.rows(self.current(), recording);
         }
+        representation::lay_out(&*self.pictures[self.current()].1, recording)
     }
 
     /// The same for an accepted recording that is compared with `new`. Which signals have a tolerance decides where a table has
@@ -515,7 +517,7 @@ pub(crate) struct Look {
     pub(crate) radix: Radix,
     pub(crate) scale: Scale,
     /// The lowest and highest value of the y-axis, unless there are others beyond them.
-    pub(crate) range: Option<[f64; 2]>,
+    pub(crate) range: Option<[Amount; 2]>,
     /// `None`: as the recording says, see [`SignalDecl::steady`].
     pub(crate) interpolation: Option<Interpolation>,
     /// Whether a whole number is a register: its values are states, and not more or less.
@@ -583,7 +585,7 @@ pub struct Plot {
     /// Signals and groups, in order; `None`: all signals.
     signals: Option<Vec<Box<str>>>,
     scale: BTreeMap<Box<str>, Scale>,
-    range: BTreeMap<Box<str>, [f64; 2]>,
+    range: BTreeMap<Box<str>, [Amount; 2]>,
     interpolation: BTreeMap<Box<str>, Interpolation>,
     /// Those with a curve of their difference.
     differences: BTreeSet<Box<str>>,
@@ -673,12 +675,15 @@ impl Plot {
     ///
     /// Nothing is cut off: if a value is beyond the range, the axis goes further.
     ///
+    /// For a duration, both ends are a [`Duration`](std::time::Duration).
+    ///
     /// # Panics
     /// If `low` isn't smaller than `high`.
     #[must_use]
     #[track_caller]
-    pub fn range(mut self, signal: &str, low: f64, high: f64) -> Self {
-        self.range.insert(signal.into(), valid_range(low, high));
+    pub fn range(mut self, signal: &str, low: impl Into<Amount>, high: impl Into<Amount>) -> Self {
+        self.range
+            .insert(signal.into(), valid_range([low.into(), high.into()]));
         self
     }
 
@@ -1252,8 +1257,9 @@ impl Representation for Plot {
 }
 
 #[track_caller]
-pub(crate) fn valid_range(low: f64, high: f64) -> [f64; 2] {
-    let is_valid = low < high && low.is_finite() && high.is_finite();
+pub(crate) fn valid_range(ends: [impl Into<Amount>; 2]) -> [Amount; 2] {
+    let [low, high] = ends.map(Into::into);
+    let is_valid = low.is_less(high) == Some(true) && low.is_finite() && high.is_finite();
     assert!(
         is_valid,
         "wavesnap: a range goes from a smaller to a larger number, got {low} to {high}"
@@ -1265,17 +1271,22 @@ pub(crate) fn valid_range(low: f64, high: f64) -> [f64; 2] {
 pub(crate) fn check_range(
     recording: &Recording,
     path: &str,
-    range @ [low, high]: [f64; 2],
+    [low, high]: [Amount; 2],
 ) -> Result<(), String> {
     number(recording, "range", path)?;
-    let decimals = kind(recording, path)?.decimals().unwrap_or(0);
+    let Some(id) = recording.lookup(path) else {
+        return Ok(());
+    };
+    let decl = recording.decl(id);
+    let decimals = decl.kind.decimals().unwrap_or(0);
+    let range = [low.number_in(decl)?, high.number_in(decl)?];
     match range.map(|end| quantize(end, decimals)) {
         [Ok(low), Ok(high)] if low < high => Ok(()),
         [Ok(_), Ok(_)] => Err(format!(
             "the range from {low} to {high} is too small for `{path}`, which has {decimals} decimal places"
         )),
         _ => Err(format!(
-            "the range from {low:e} to {high:e} is too large for `{path}`"
+            "the range from {low} to {high} is too large for `{path}`"
         )),
     }
 }
@@ -1331,7 +1342,7 @@ mod tests {
         assert_eq!(check(0.0, 9.0), Ok(()));
         assert_eq!(
             check(0.0, 1e300).unwrap_err(),
-            "the range from 0e0 to 1e300 is too large for `pump.level`"
+            "the range from 0 to 1e300 is too large for `pump.level`"
         );
         assert_eq!(
             check(0.0, 0.1).unwrap_err(),
@@ -1502,7 +1513,7 @@ mod tests {
         );
         let error = |what: &str, path: &str, kind: &str| {
             Err(format!(
-                "{what} needs an int or real signal, `{path}` is {kind}"
+                "{what} needs a number or a duration, `{path}` is {kind}"
             ))
         };
         assert_eq!(
@@ -1652,7 +1663,7 @@ mod tests {
         );
         assert_eq!(
             error(View::of(plot().scale("state", Scale::SymLog))),
-            "scale needs an int or real signal, `state` is enum"
+            "scale needs a number or a duration, `state` is enum"
         );
         assert_eq!(
             error(View::of(
@@ -1662,7 +1673,7 @@ mod tests {
         );
         assert_eq!(
             error(View::of(plot().reference("pump.on", "pump.level"))),
-            "reference needs an int or real signal, `pump.on` is bool"
+            "reference needs a number or a duration, `pump.on` is bool"
         );
         assert_eq!(
             error(View::of(plot().marker("m", Edge::rise("state")))),

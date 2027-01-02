@@ -2,7 +2,7 @@
 
 pub(crate) mod sample;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
 use std::ops::Range;
@@ -12,6 +12,7 @@ use std::time::Duration;
 pub use sample::autoref;
 pub use sample::{Field, SampleValue, Sampler};
 
+use crate::amount::{Amount, is_exact};
 use crate::annotation::{Edge, crossing, occurrences, resolve};
 use crate::recording::Recording;
 use crate::recording::builder::{BuildError, RecordingBuilder};
@@ -88,9 +89,6 @@ pub struct Recorder {
     builder: RecordingBuilder,
     /// Sampler caches, per `sample_with` prefix.
     samplers: HashMap<String, sample::SamplerState>,
-    /// `Duration` signals without precision, recorded in nanoseconds, with their unit if given;
-    /// [`finish`](Self::finish) picks what is missing.
-    durations: BTreeMap<SignalId, Option<Box<str>>>,
     /// Records the fields of messages, with their positions as ticks.
     fields: Option<Box<Recorder>>,
     /// When recording fields: the tick of the message, for panic messages.
@@ -108,9 +106,9 @@ pub struct Recorder {
 struct Position {
     path: SignalPath,
     /// From one point to the next one; `None` if each tick is a point.
-    step: Option<f64>,
+    step: Option<Amount>,
     /// After how much it starts again at 0, if it does.
-    turn: Option<f64>,
+    turn: Option<Amount>,
     /// The values before they were rounded, as the other signals are calculated from them.
     exact: Vec<(Tick, f64)>,
 }
@@ -320,13 +318,13 @@ impl Trigger<'_> {
 /// How a recording over a signal gets its points, see [`Recorder::over`].
 #[derive(Debug)]
 pub struct Over<'a> {
-    step: &'a mut Option<f64>,
-    turn: &'a mut Option<f64>,
+    step: &'a mut Option<Amount>,
+    turn: &'a mut Option<Amount>,
 }
 
 impl Over<'_> {
-    /// Takes a point each time that the signal passes a multiple of `step`, in its unit. You go on recording every cycle as
-    /// before.
+    /// Takes a point each time that the signal passes a multiple of `step`, in its unit. For a duration, `step` is a
+    /// [`Duration`] as well. You go on recording every cycle as before.
     ///
     /// Such a point is usually between two cycles. Numbers with decimals are calculated for it, as if they changed steadily
     /// from one cycle to the next. If one of them jumps, say so with [`hold`](crate::record::Field::hold). Everything else
@@ -359,8 +357,9 @@ impl Over<'_> {
         clippy::must_use_candidate,
         reason = "it sets an option of the recorder"
     )]
-    pub fn every(self, step: f64) -> Self {
-        if !step.is_finite() || step <= 0.0 {
+    pub fn every(self, step: impl Into<Amount>) -> Self {
+        let step = step.into();
+        if !step.is_positive() {
             fail(format_args!("there can't be a point every {step}"));
         }
         *self.step = Some(step);
@@ -397,8 +396,9 @@ impl Over<'_> {
         clippy::must_use_candidate,
         reason = "it sets an option of the recorder"
     )]
-    pub fn modulo(self, turn: f64) -> Self {
-        if !turn.is_finite() || turn <= 0.0 {
+    pub fn modulo(self, turn: impl Into<Amount>) -> Self {
+        let turn = turn.into();
+        if !turn.is_positive() {
             fail(format_args!("a signal can't start again after {turn}"));
         }
         *self.turn = Some(turn);
@@ -482,6 +482,7 @@ mod sealed {
         Bool(bool),
         Int(i128),
         Real(f64),
+        Duration(std::time::Duration),
         Text(&'a str),
         Label(&'a str),
     }
@@ -489,7 +490,7 @@ mod sealed {
 
 use sealed::Raw;
 
-/// What a [`Signal`] can be: `bool`, a whole number (see [`IntType`]), [`Real`], [`Text`] or [`Enum`]. You can't implement
+/// What a [`Signal`] can be: `bool`, a whole number (see [`IntType`]), [`Real`], [`Duration`], [`Text`] or [`Enum`]. You can't implement
 /// this trait yourself.
 pub trait SignalType: sealed::Sealed {
     /// What [`Recorder::set`] accepts for this type.
@@ -511,10 +512,35 @@ pub trait IntType: SignalType {
     fn to_i128(self) -> i128;
 }
 
-/// The types of signals that can have a [tolerance](Recorder::tolerance): whole numbers (see [`IntType`]) and [`Real`].
-pub trait Numeric: SignalType {}
+/// The types of signals that can have a [tolerance](Recorder::tolerance): whole numbers (see [`IntType`]), [`Real`] and
+/// [`Duration`].
+pub trait Numeric: SignalType {
+    /// What its tolerance is: a number, or a [`Duration`] for a duration.
+    type Tolerance: Into<Amount>;
+}
 
-impl Numeric for Real {}
+impl Numeric for Real {
+    type Tolerance = f64;
+}
+
+impl Numeric for Duration {
+    type Tolerance = Self;
+}
+
+/// The types of signals that change steadily unless you say that they [hold](Recorder::hold) their value: [`Real`] and
+/// [`Duration`].
+pub trait CanHold: Numeric {}
+
+impl CanHold for Real {}
+impl CanHold for Duration {}
+
+impl sealed::Sealed for Duration {}
+impl SignalType for Duration {
+    type Arg<'a> = Self;
+    fn to_raw(arg: Self::Arg<'_>) -> Raw<'_> {
+        Raw::Duration(arg)
+    }
+}
 
 impl sealed::Sealed for bool {}
 impl SignalType for bool {
@@ -550,7 +576,9 @@ impl SignalType for Enum {
 
 macro_rules! int_type {
     ($($t:ty: $signed:expr),*) => {$(
-        impl Numeric for $t {}
+        impl Numeric for $t {
+            type Tolerance = f64;
+        }
         impl sealed::Sealed for $t {}
         impl SignalType for $t {
             type Arg<'a> = $t;
@@ -575,7 +603,9 @@ int_type!(u8: false, u16: false, u32: false, u64: false, i8: true, i16: true, i3
 /// it.
 macro_rules! size_type {
     ($($t:ty: $signed:expr),*) => {$(
-        impl Numeric for $t {}
+        impl Numeric for $t {
+            type Tolerance = f64;
+        }
         impl sealed::Sealed for $t {}
         impl SignalType for $t {
             type Arg<'a> = $t;
@@ -634,13 +664,6 @@ fn one_line(what: &str, text: &str) -> Result<(), String> {
     }
 }
 
-/// Whether `units` at `prec` decimal places are `value`, apart from what a calculation in floats is off by.
-#[allow(clippy::cast_precision_loss, reason = "compared with a margin")]
-fn is_exact(value: f64, units: i64, prec: u8) -> bool {
-    let rounded = units as f64 / 10_f64.powi(i32::from(prec));
-    (rounded - value).abs() <= value.abs() * 1e-12
-}
-
 /// How often `period` fits into `time`, if this is a whole number.
 fn periods(time: Duration, period: Duration) -> Result<u64, String> {
     let (time_ns, period_ns) = (time.as_nanos(), period.as_nanos());
@@ -654,26 +677,24 @@ fn periods(time: Duration, period: Duration) -> Result<u64, String> {
 
 /// What is left of `recording` if there is a point every `step`.
 #[track_caller]
-fn every(recording: &Recording, position: Position, step: f64) -> Recording {
+fn every(recording: &Recording, position: Position, step: Amount) -> Recording {
     let Position {
         path, turn, exact, ..
     } = position;
     let id = recording.lookup(path.as_str());
-    let Some((id, prec)) = id.and_then(|id| Some((id, recording.decl(id).kind.decimals()?))) else {
+    let Some(id) = id.filter(|id| recording.decl(*id).kind.decimals().is_some()) else {
         fail(BuildError::Over(path))
     };
-    let units = quantize(step, prec)
-        .ok()
-        .filter(|units| *units > 0 && is_exact(step, *units, prec));
+    let decl = recording.decl(id);
+    let units = ok(step.units_in(decl)).filter(|units| *units > 0);
     let Some(units) = units else {
+        let prec = decl.kind.decimals().unwrap_or(0);
         fail(format_args!(
             "`{path}` has {prec} decimal places, so it can't have a point every {step}"
         ))
     };
     let turn = turn.map(|turn| {
-        let all = quantize(turn, prec)
-            .ok()
-            .filter(|all| is_exact(turn, *all, prec) && all % units == 0);
+        let all = ok(turn.units_in(decl)).filter(|all| all % units == 0);
         all.map_or_else(
             || {
                 fail(format_args!(
@@ -703,7 +724,6 @@ impl Recorder {
         Self {
             builder: RecordingBuilder::new(timebase),
             samplers: HashMap::new(),
-            durations: BTreeMap::new(),
             fields: None,
             message_at: None,
             over: None,
@@ -765,7 +785,7 @@ impl Recorder {
     }
 
     /// Applies `tolerance` from the current tick on, or from the start if there is no value yet.
-    fn apply_tolerance(&mut self, id: SignalId, tolerance: f64) -> Result<(), String> {
+    fn apply_tolerance(&mut self, id: SignalId, tolerance: Amount) -> Result<(), String> {
         let decl = self.builder.decl(id).map_err(|e| e.to_string())?;
         no_register(decl)?;
         let Some(decimals) = decl.kind.decimals() else {
@@ -775,26 +795,23 @@ impl Recorder {
                 decl.kind.keyword()
             ));
         };
+        let units = tolerance
+            .units_in(decl)
+            .map_err(|e| format!("tolerance {tolerance}: {e}"))?;
         // Rounded, it would be another one than the test says, or none at all.
-        if matches!(decl.kind, Kind::Int { .. })
-            && tolerance.is_finite()
-            && tolerance.fract() != 0.0
-        {
-            return Err(format!(
-                "signal `{}` is an int, its tolerance must be a whole number, got {tolerance}",
-                decl.path
-            ));
-        }
-        let units =
-            quantize(tolerance, decimals).map_err(|e| format!("tolerance {tolerance}: {e}"))?;
-        if units < 0 {
-            return Err(format!("tolerance must not be negative, got {tolerance}"));
-        }
-        // Rounded, it would be another one than the test says, or none at all.
-        if !is_exact(tolerance, units, decimals) {
+        let Some(units) = units else {
             let path = &decl.path;
+            if matches!(decl.kind, Kind::Int { .. }) {
+                return Err(format!(
+                    "signal `{path}` is an int, its tolerance must be a whole number, got {tolerance}"
+                ));
+            }
             let enough = (decimals + 1..=MAX_PREC).find(|&prec| {
-                quantize(tolerance, prec).is_ok_and(|u| is_exact(tolerance, u, prec))
+                let finer = SignalDecl {
+                    kind: Kind::Real { prec },
+                    ..decl.clone()
+                };
+                matches!(tolerance.units_in(&finer), Ok(Some(_)))
             });
             return Err(match enough {
                 Some(prec) => format!(
@@ -804,6 +821,9 @@ impl Recorder {
                     format!("signal `{path}`: tolerance {tolerance} has too many decimal places")
                 }
             });
+        };
+        if units < 0 {
+            return Err(format!("tolerance must not be negative, got {tolerance}"));
         }
         let from = self.tolerance_from(id);
         (self.builder)
@@ -890,6 +910,41 @@ impl Recorder {
         self.declare(path, Kind::Real { prec })
     }
 
+    /// Declares a signal with durations, such as the elapsed time of a timer. It is exact, and needs no unit: a picture shows
+    /// the one that fits.
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__duration.svg"))]
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use wavesnap::{Edge, Plot, Recorder, Timebase, View, assert_snapshot};
+    ///
+    /// let ms = Duration::from_millis;
+    /// let mut rec = Recorder::new(Timebase::cycles(ms(10)));
+    /// let (start, elapsed) = (rec.bool("start"), rec.duration("elapsed"));
+    /// rec.tolerance(elapsed, ms(1));
+    /// for t in 0..14 {
+    ///     rec.tick(t);
+    ///     rec.set(start, t >= 2);
+    ///     rec.set(elapsed, ms(10 * t.saturating_sub(2)).min(ms(80)));
+    /// }
+    ///
+    /// let plot = Plot::all().marker("half", Edge::above("elapsed", ms(40)));
+    /// assert_snapshot("duration", &rec.finish(), &View::of(plot));
+    /// ```
+    ///
+    /// Everything that you compare it with is a [`Duration`] as well: a tolerance, a limit, the range of an axis.
+    ///
+    /// "No limit" is no duration. So don't record `Duration::MAX`, but [no value](Self::set_undefined). If you sample a struct,
+    /// this is an `Option` that is `None`.
+    ///
+    /// # Panics
+    /// Like [`real`](Self::real).
+    #[track_caller]
+    pub fn duration(&mut self, path: &str) -> Signal<Duration> {
+        self.declare(path, Kind::Duration)
+    }
+
     /// Declares a signal with texts, such as the line on a display. For something that happens only once, [`log`](Self::log) is
     /// a better choice, and for states, [`enumeration`](Self::enumeration).
     ///
@@ -964,6 +1019,13 @@ impl Recorder {
     #[track_caller]
     pub fn unit<T>(&mut self, signal: Signal<T>, unit: &str) {
         ok(one_line("unit", unit));
+        let decl = self.decl(signal.id);
+        if decl.kind == Kind::Duration {
+            fail(format_args!(
+                "`{}` is a duration. Don't give it a unit, as a picture shows the one that fits",
+                decl.path
+            ));
+        }
         let current = ok(self.builder.unit_mut(signal.id));
         *current = Some(unit.into());
     }
@@ -1021,8 +1083,8 @@ impl Recorder {
     /// If `tolerance` is negative or not a number, if it has more decimal places than the signal, or if `signal` is from another
     /// recorder.
     #[track_caller]
-    pub fn tolerance<T: Numeric>(&mut self, signal: Signal<T>, tolerance: impl Into<f64>) {
-        ok(self.apply_tolerance(signal.id, tolerance.into()));
+    pub fn tolerance<T: Numeric>(&mut self, signal: Signal<T>, tolerance: impl Into<T::Tolerance>) {
+        ok(self.apply_tolerance(signal.id, tolerance.into().into()));
     }
 
     /// Allows a number to differ by a percentage of the expected value. So the tolerance is larger where the values are larger.
@@ -1143,18 +1205,18 @@ impl Recorder {
     /// Says that a number jumps from one value to the next, such as a setpoint or a limit that a program sets.
     ///
     /// This matters where wavesnap calculates values between two cycles: for recordings [`over`](Self::over) a signal, and for
-    /// those with [time stamps](Self::at). There, numbers with decimals change steadily by default. For one that jumps, this
-    /// would give values that it never had.
+    /// those with [time stamps](Self::at). There, numbers with decimals and durations change steadily by default. For one that
+    /// jumps, this would give values that it never had.
     #[track_caller]
-    pub fn hold(&mut self, signal: Signal<Real>) {
+    pub fn hold<T: CanHold>(&mut self, signal: Signal<T>) {
         ok(self.hold_id(signal.id));
     }
 
     fn hold_id(&mut self, id: SignalId) -> Result<(), String> {
         let decl = self.builder.decl(id).map_err(|e| e.to_string())?;
-        if !matches!(decl.kind, Kind::Real { .. }) {
+        if !decl.kind.can_be_steady() {
             return Err(format!(
-                "signal `{}` is {}, and only numbers with decimals change steadily without `hold`",
+                "signal `{}` is {}, and only numbers with decimals and durations change steadily without `hold`",
                 decl.path,
                 decl.kind.keyword()
             ));
@@ -1383,6 +1445,7 @@ impl Recorder {
             Raw::Bool(b) => Value::Bool(b),
             Raw::Int(i) => Value::Int(i),
             Raw::Text(s) => Value::Text(s.into()),
+            Raw::Duration(time) => Value::Duration(time),
             Raw::Real(x) => {
                 let prec = self.real_prec(signal.id);
                 match quantize(x, prec) {
@@ -1505,7 +1568,7 @@ impl Recorder {
     /// let mut rec = Recorder::new(Timebase::ticks());
     /// let open = Open { position: 80, ramp: Duration::from_millis(500) };
     /// rec.message_with("plc", "valve", "open", &open, |s, open| {
-    ///     sample!(s, open => { position: unit("%").tolerance(2), ramp: unit("ms") });
+    ///     sample!(s, open => { position: unit("%").tolerance(2), ramp });
     /// });
     /// let recording = rec.finish();
     /// assert_eq!(recording.fields()[0].path.as_str(), "open.position");
@@ -1640,30 +1703,6 @@ impl Recorder {
     #[must_use]
     #[track_caller]
     pub fn finish(mut self) -> Recording {
-        for (id, unit) in std::mem::take(&mut self.durations) {
-            // Where there is a tolerance, the values don't matter: tiny differences must not change the
-            // file.
-            let tolerances = self
-                .decl(id)
-                .tolerance
-                .changes()
-                .iter()
-                .map(|(_, units)| *units);
-            let mut nanos: Vec<i64> = (tolerances.map(|deviation| deviation.units))
-                .filter(|units| *units != 0)
-                .collect();
-            nanos.extend(self.builder.exact_reals(id));
-            let (unit, prec, divisor) = if let Some(unit) = unit {
-                let (prec, divisor) = sample::duration_prec(&unit, nanos);
-                (unit, prec, divisor)
-            } else {
-                let (unit, divisor) = sample::duration_unit(nanos);
-                (unit.into(), 0, divisor)
-            };
-            self.builder.rescale_real(id, prec, divisor);
-            let current = ok(self.builder.unit_mut(id));
-            *current = Some(unit);
-        }
         if let Some(fields) = self.fields.take() {
             self.builder.set_fields(fields.finish());
         }
@@ -2303,7 +2342,7 @@ mod tests {
         let tolerance = |prec, tolerance: f64| {
             let mut r = Recorder::new(Timebase::ticks());
             let p = r.real("p", prec);
-            r.apply_tolerance(p.id, tolerance)?;
+            r.apply_tolerance(p.id, tolerance.into())?;
             Ok(r.finish().signals()[0].tolerance.at(Tick(0)).units)
         };
         let error = |text: &str| Err(text.to_owned());

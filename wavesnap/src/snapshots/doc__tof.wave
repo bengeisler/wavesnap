@@ -4,15 +4,15 @@ source: "a doctest"
 time-unit: cycle
 period: 10ms
 ---
-signal et real prec=0 unit=ms
+signal et duration
 signal in bool
-signal pt real prec=0 unit=ms
+signal pt duration
 signal q bool
 
 @0
-  et=0
+  et=0s
   in=0
-  pt=50
+  pt=50ms
   q=0
 @2
   in=1
@@ -20,23 +20,23 @@ signal q bool
 @6
   in=0
 @7
-  et=10
+  et=10ms
 @8
-  et=20
+  et=20ms
 @9
-  et=0
+  et=0s
   in=1
 @12
   in=0
 @13
-  et=10
+  et=10ms
 @14
-  et=20
+  et=20ms
 @15
-  et=30
+  et=30ms
 @16
-  et=40
+  et=40ms
 @17
-  et=50
+  et=50ms
   q=0
 end @24

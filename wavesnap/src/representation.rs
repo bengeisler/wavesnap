@@ -6,7 +6,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::ops::Range;
+use std::time::Duration;
 
+use crate::amount::Amount;
 use crate::annotation::{Annotation, AnnotationKind, Edge, check_unit, resolve};
 use crate::recording::{LogEntry, Message, Recording};
 use crate::render::value_text;
@@ -362,6 +364,15 @@ impl<'a> Section<'a> {
         }
     }
 
+    /// The same for a duration. `None` if it is something else.
+    #[must_use]
+    pub fn duration(&self, signal: &str) -> Option<Duration> {
+        match self.value(signal)? {
+            Value::Duration(time) => Some(*time),
+            _ => None,
+        }
+    }
+
     /// The same for a text or the name of a state. `None` if it is something else.
     #[must_use]
     pub fn text(&self, signal: &str) -> Option<&'a str> {
@@ -432,11 +443,11 @@ impl Row {
     }
 
     /// Like [`last`](Self::last), but with a bar next to the number. It is empty at `low` and full at `high`.
-    pub fn bar(&mut self, signal: &str, low: f64, high: f64) {
+    pub fn bar(&mut self, signal: &str, low: impl Into<Amount>, high: impl Into<Amount>) {
         self.blocks.push(Block::Bar {
             signal: signal.into(),
-            low,
-            high,
+            low: low.into(),
+            high: high.into(),
         });
     }
 
@@ -654,8 +665,8 @@ impl Xy<'_> {
     /// # Panics
     /// If the first number of an axis isn't smaller than the second one.
     #[track_caller]
-    pub fn window(self, x: [f64; 2], y: [f64; 2]) -> Self {
-        self.block.window = Some([x, y].map(|[low, high]| valid_range(low, high)));
+    pub fn window(self, x: [impl Into<Amount>; 2], y: [impl Into<Amount>; 2]) -> Self {
+        self.block.window = Some([valid_range(x), valid_range(y)]);
         self
     }
 
@@ -664,8 +675,8 @@ impl Xy<'_> {
     /// # Panics
     /// If `low` isn't smaller than `high`.
     #[track_caller]
-    pub fn range_x(self, low: f64, high: f64) -> Self {
-        self.block.ranges[0] = Some(valid_range(low, high));
+    pub fn range_x(self, low: impl Into<Amount>, high: impl Into<Amount>) -> Self {
+        self.block.ranges[0] = Some(valid_range([low.into(), high.into()]));
         self
     }
 
@@ -674,8 +685,8 @@ impl Xy<'_> {
     /// # Panics
     /// If `low` isn't smaller than `high`.
     #[track_caller]
-    pub fn range_y(self, low: f64, high: f64) -> Self {
-        self.block.ranges[1] = Some(valid_range(low, high));
+    pub fn range_y(self, low: impl Into<Amount>, high: impl Into<Amount>) -> Self {
+        self.block.ranges[1] = Some(valid_range([low.into(), high.into()]));
         self
     }
 }
@@ -703,8 +714,8 @@ impl Curve<'_> {
     /// # Panics
     /// If `low` isn't smaller than `high`.
     #[track_caller]
-    pub fn range(self, low: f64, high: f64) -> Self {
-        self.block.look.range = Some(valid_range(low, high));
+    pub fn range(self, low: impl Into<Amount>, high: impl Into<Amount>) -> Self {
+        self.block.look.range = Some(valid_range([low.into(), high.into()]));
         self
     }
 
@@ -761,8 +772,8 @@ pub(crate) enum Block {
     Last(Box<str>),
     Bar {
         signal: Box<str>,
-        low: f64,
-        high: f64,
+        low: Amount,
+        high: Amount,
     },
     Note {
         name: Box<str>,
@@ -872,9 +883,9 @@ pub(crate) struct XyBlock {
     /// At least one. The first one isn't a reference, and its signals decide how the axes look.
     pub(crate) lines: Vec<Line>,
     /// Of both axes.
-    pub(crate) ranges: [Option<[f64; 2]>; 2],
+    pub(crate) ranges: [Option<[Amount; 2]>; 2],
     /// The same, but what is beyond isn't drawn.
-    pub(crate) window: Option<[[f64; 2]; 2]>,
+    pub(crate) window: Option<[[Amount; 2]; 2]>,
     /// The first signal of each line is an angle, and the second one the distance from the center.
     pub(crate) is_polar: bool,
 }
@@ -983,7 +994,7 @@ pub(crate) fn check(
             Block::Value(signal) | Block::Last(signal) => {
                 kind(recording, signal)?;
             }
-            Block::Bar { signal, .. } => number(recording, "bar", signal)?,
+            Block::Bar { signal, low, high } => check_bar(recording, signal, [*low, *high])?,
             Block::Curve(curve) => {
                 kind(recording, &curve.signal)?;
                 for reference in &curve.references {
@@ -1024,6 +1035,15 @@ pub(crate) fn check(
                 }
             }
         }
+    }
+    Ok(())
+}
+
+fn check_bar(recording: &Recording, signal: &str, ends: [Amount; 2]) -> Result<(), String> {
+    number(recording, "bar", signal)?;
+    let decl = recording.lookup(signal).map(|id| recording.decl(id));
+    for (end, decl) in ends.into_iter().zip(decl.into_iter().cycle()) {
+        end.number_in(decl)?;
     }
     Ok(())
 }
@@ -1081,8 +1101,12 @@ fn check_shared_axes(recording: &Recording, rows: &[Laid]) -> Result<(), String>
         .iter()
         .flat_map(|curve| curve.references.iter().map(|path| &**path))
         .collect();
-    let unit =
-        |path: &str| (recording.lookup(path)).and_then(|id| recording.decl(id).unit.as_deref());
+    let unit = |path: &str| {
+        let decl = recording.decl(recording.lookup(path)?);
+        // A picture gives all of them the same one.
+        let is_duration = decl.kind == Kind::Duration;
+        (decl.unit.as_deref()).or(is_duration.then_some("of a duration"))
+    };
     for curve in &curves {
         let (signal, Some(with)) = (&curve.signal, &curve.shares_with) else {
             continue;
@@ -1191,7 +1215,7 @@ pub(crate) fn number(recording: &Recording, what: &str, path: &str) -> Result<()
     match kind.decimals() {
         Some(_) => Ok(()),
         None => Err(format!(
-            "{what} needs an int or real signal, `{path}` is {}",
+            "{what} needs a number or a duration, `{path}` is {}",
             kind.keyword()
         )),
     }
@@ -1265,8 +1289,19 @@ impl Curves {
             let scale = looks()
                 .map(|look| look.scale)
                 .find(|scale| *scale != Scale::default());
-            let range = (looks().filter_map(|look| look.range))
-                .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])]);
+            let range = (looks().filter_map(|look| look.range)).reduce(|a, b| {
+                let low = if b[0].is_less(a[0]) == Some(true) {
+                    b[0]
+                } else {
+                    a[0]
+                };
+                let high = if a[1].is_less(b[1]) == Some(true) {
+                    b[1]
+                } else {
+                    a[1]
+                };
+                [low, high]
+            });
             for signal in &signals {
                 if let Some(look) = self.looks.get_mut(signal) {
                     look.scale = scale.unwrap_or_default();

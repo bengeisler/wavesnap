@@ -180,6 +180,7 @@
 #![warn(missing_docs)]
 
 mod align;
+mod amount;
 mod annotation;
 pub mod diff;
 #[cfg(any(doc, doctest))]
@@ -204,6 +205,7 @@ mod xy;
 /// What a [`Recording`] consists of. You need it to read a recording yourself, for example in your own
 /// [representation].
 pub mod data {
+    pub use crate::amount::Amount;
     pub use crate::recording::{LogEntry, Message, Trace};
     pub use crate::signal::{
         Deviation, Kind, MAX_PREC, PathError, SignalDecl, SignalId, SignalPath, Tolerance,

@@ -5,14 +5,13 @@
 //! integer, so no float formatting is involved anywhere.
 
 use std::fmt::{self, Write};
-use std::time::Duration;
 
 use super::escape::write_escaped;
 use super::{FORMAT_VERSION, Snapshot};
 use crate::recording::{Event, Message, Recording};
 use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::Tick;
-use crate::value::{Value, format_fixed};
+use crate::value::{Value, format_duration, format_fixed};
 
 /// Writes the whole file.
 pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::Result {
@@ -84,15 +83,15 @@ pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::
     }
     let signals = ids.iter().map(|&id| ("signal", w.decl(id)));
     for (what, decl) in signals.chain(fields.into_iter().map(|decl| ("field", decl))) {
-        if let (Some(decimals), [(start, _), ..]) = (decl.kind.decimals(), decl.tolerance.changes())
-        {
+        if let [(start, _), ..] = decl.tolerance.changes() {
+            let text = |units: i64| decl.format_value(&Value::of_units(&decl.kind, units.into()));
             if first {
                 out.write_char('\n')?;
                 first = false;
             }
             write!(out, "tolerance {what} {}", decl.path)?;
             if *start > Tick(0) {
-                write!(out, " {}", format_fixed(0, decimals))?;
+                write!(out, " {}", text(0))?;
             }
             for (tick, deviation) in decl.tolerance.changes() {
                 match (tick, what) {
@@ -102,7 +101,7 @@ pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::
                 }
                 let percent = deviation.percent_text();
                 if deviation.units != 0 || percent.is_none() {
-                    write!(out, " {}", format_fixed(deviation.units, decimals))?;
+                    write!(out, " {}", text(deviation.units))?;
                 }
                 if let Some(percent) = percent {
                     write!(out, " {percent}")?;
@@ -182,7 +181,7 @@ fn write_decl(out: &mut impl Write, what: &str, decl: &SignalDecl) -> fmt::Resul
     match &decl.kind {
         Kind::Int { signed, bits } => write!(out, " {}{bits}", if *signed { 'i' } else { 'u' })?,
         Kind::Real { prec } => write!(out, " prec={prec}")?,
-        Kind::Bool | Kind::Enum { .. } | Kind::Text => {}
+        Kind::Bool | Kind::Enum { .. } | Kind::Duration | Kind::Text => {}
     }
     if let Some(unit) = &decl.unit {
         out.write_str(" unit=")?;
@@ -209,19 +208,9 @@ fn write_value(out: &mut impl Write, decl: &SignalDecl, value: &Value) -> fmt::R
             };
             out.write_str(&format_fixed(*v, prec))
         }
+        Value::Duration(time) => out.write_str(&format_duration(*time)),
         Value::Text(text) => write_escaped(out, text),
     }
-}
-
-/// The largest unit that represents `d` exactly: `10ms`, `1500us`, `7ns`; zero is `0s`.
-pub(crate) fn format_duration(d: Duration) -> String {
-    let ns = d.as_nanos();
-    for (unit, scale) in [("s", 1_000_000_000), ("ms", 1_000_000), ("us", 1_000)] {
-        if ns.is_multiple_of(scale) {
-            return format!("{}{unit}", ns / scale);
-        }
-    }
-    format!("{ns}ns")
 }
 
 #[cfg(test)]
@@ -233,6 +222,7 @@ mod tests {
     use super::*;
     use crate::format::Header;
     use crate::recording::arbitrary;
+    use crate::value::parse_duration;
     use crate::{Recorder, Recording, Timebase};
 
     #[test]
@@ -400,13 +390,15 @@ mod tests {
         let cases = [
             (Duration::from_millis(10), "10ms"),
             (Duration::from_secs(2), "2s"),
-            (Duration::from_micros(1500), "1500us"),
+            (Duration::from_micros(1500), "1.5ms"),
+            (Duration::from_millis(1990), "1.99s"),
             (Duration::from_nanos(7), "7ns"),
-            (Duration::from_nanos(1_000_001), "1000001ns"),
+            (Duration::from_nanos(1_000_001), "1.000001ms"),
             (Duration::ZERO, "0s"),
         ];
         for (d, want) in cases {
             assert_eq!(format_duration(d), want, "{d:?}");
+            assert_eq!(parse_duration(want), Some(d));
         }
         for period in [Duration::MAX, Duration::new(18_446_744_074, 1)] {
             let snapshot = Snapshot::new(Recorder::new(Timebase::cycles(period)).finish());
@@ -414,7 +406,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn what_is_no_duration() {
+        for text in [
+            "",
+            "5",
+            "ms",
+            ".5s",
+            "1.s",
+            "-1s",
+            "1 ms",
+            "1.5ns",
+            "0.0000000001s",
+            "1min",
+        ] {
+            assert_eq!(parse_duration(text), None, "{text}");
+        }
+        for (text, nanos) in [("1500ms", 1_500_000_000), ("0.50us", 500), ("7.0ns", 7)] {
+            assert_eq!(parse_duration(text), Some(Duration::from_nanos(nanos)));
+        }
+    }
+
     proptest! {
+        #[test]
+        fn durations_have_one_spelling(nanos in any::<u64>(), digits in 0_u32..20) {
+            let time = Duration::from_nanos(nanos / 10_u64.pow(digits));
+            prop_assert_eq!(parse_duration(&format_duration(time)), Some(time));
+        }
+
         /// Structural rules every written file follows.
         #[test]
         fn output_is_well_formed(snapshot in arbitrary::snapshot()) {

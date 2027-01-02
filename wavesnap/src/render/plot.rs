@@ -26,17 +26,18 @@ use super::summary::{Visible, not_in_picture, summary, within_tolerance};
 use super::together::{add_peers, share_axes};
 use super::traffic::Extras;
 use super::x_axis::XAxis;
+use crate::amount::Amount;
 use crate::annotation::{Annotation, LengthUnit, Stretch};
 use crate::diff::{Change, Diff, MessageDiff, deviates, deviations};
 use crate::format::escape::write_escaped;
-use crate::format::write::{format_duration, write_message};
+use crate::format::write::write_message;
 use crate::recording::over::{Reach, align};
 use crate::recording::{Message, Reader, Recording};
 use crate::register::{Register, bits};
 use crate::representation::{Block, Curves, Laid, Output, lay_out};
 use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::{Tick, Timebase, merged};
-use crate::value::{Value, format_fixed, quantize};
+use crate::value::{Value, format_duration, format_fixed, quantize};
 use crate::view::{Interpolation, Look, Plot, Radix, Scale, View};
 
 /// Widest y label; renderers cut longer enum and text labels. Longer decimal numbers switch to
@@ -272,10 +273,7 @@ impl<'a> Side<'a> {
 
     /// 0 as a value of this number.
     pub(super) fn zero(&self) -> Value {
-        match self.decl().kind {
-            Kind::Real { .. } => Value::Real(0),
-            _ => Value::Int(0),
-        }
+        Value::of_units(&self.decl().kind, 0)
     }
 
     /// Whether its values stand alone, each on a line from 0.
@@ -302,7 +300,7 @@ impl<'a> Side<'a> {
             Kind::Bool if self.look.has_levels => Category::Switch,
             Kind::Bool => Category::Bool,
             Kind::Int { .. } if self.look.is_word => Category::Word,
-            Kind::Int { .. } | Kind::Real { .. } => Category::Number,
+            Kind::Int { .. } | Kind::Real { .. } | Kind::Duration => Category::Number,
             Kind::Enum { .. } => Category::Enum,
             Kind::Text => Category::Text,
         }
@@ -826,8 +824,8 @@ impl<'a> Track<'a> {
     /// are.
     pub(super) fn axis_of_paths(
         all: &[&Self],
-        range: Option<[f64; 2]>,
-        window: Option<[f64; 2]>,
+        range: Option<[Amount; 2]>,
+        window: Option<[Amount; 2]>,
         has_zero: bool,
     ) -> Option<YAxis> {
         // The last one decides.
@@ -2144,6 +2142,7 @@ impl YAxis {
 /// Whether both are ints, both reals, and so on: values of different types are never equal.
 pub(super) fn same_type(a: &SignalDecl, b: &SignalDecl) -> bool {
     std::mem::discriminant(&a.kind) == std::mem::discriminant(&b.kind)
+        && a.was_duration == b.was_duration
 }
 
 /// The key of a bool, enum or text value on a discrete axis, or of a register: `0`/`1`, the label, the text, the number.
@@ -2268,12 +2267,10 @@ fn round_values(side: Side, low: Number, high: Number, near_ends: bool) -> Vec<V
 }
 
 /// The value of a signal that is next to `x`.
-fn value_near(side: Side, x: f64) -> Option<(Number, Value)> {
+fn value_near(side: Side, end: Amount) -> Option<(Number, Value)> {
+    let x = end.number_in(side.decl()).ok()?;
     let units = quantize(x, side.decl().kind.decimals()?).ok()?;
-    let value = match side.decl().kind {
-        Kind::Real { .. } => Value::Real(units),
-        _ => Value::Int(units.into()),
-    };
+    let value = Value::of_units(&side.decl().kind, units.into());
     Some((Number::of(side.decl(), &value)?, value))
 }
 
@@ -2505,6 +2502,7 @@ pub(crate) fn value_text(decl: &SignalDecl, radix: Radix, value: &Value) -> Stri
             Kind::Real { prec } => format_fixed(*v, prec),
             _ => unreachable!("recording invariant: real values only on real signals"),
         },
+        Value::Duration(time) => format_duration(*time),
         Value::Text(text) => quoted(text),
     }
 }
@@ -2526,7 +2524,7 @@ pub(super) fn message_text(labels: &TimeLabels, w: &Recording, index: usize) -> 
         ..message.clone()
     };
     let mut out = String::new();
-    write_message(&mut out, w, index, &at_once).expect("writing to a String");
+    write_message(&mut out, &w.recorded(), index, &at_once).expect("writing to a String");
     let arrival = if message.time_on_way() == Some(0) {
         String::new()
     } else {
@@ -3068,7 +3066,7 @@ mod tests {
         let us = TimeLabels::new(Timebase::cycles(Duration::from_nanos(2500)), Tick(10));
         assert_eq!(
             (us.label(Tick(3)), us.caption()),
-            ("7.5".into(), "us (2500ns/cycle)".into())
+            ("7.5".into(), "us (2.5us/cycle)".into())
         );
     }
 

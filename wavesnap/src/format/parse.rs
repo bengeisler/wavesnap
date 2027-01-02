@@ -13,7 +13,6 @@
 //! repeated values, wrong order within a tick, empty ticks.
 
 use std::collections::HashSet;
-use std::time::Duration;
 
 use super::error::{ErrorKind, ParseError};
 use super::lex::{LineError, Span, Token};
@@ -25,7 +24,7 @@ use super::{FORMAT_VERSION, Header, Snapshot};
 use crate::recording::builder::{BuildError, RecordingBuilder, SetOutcome};
 use crate::signal::{Deviation, Kind, SignalDecl, SignalId, SignalPath};
 use crate::time::{Tick, TimeUnit, Timebase};
-use crate::value::{Value, parse_fixed};
+use crate::value::{Value, nanos, parse_duration, parse_fixed};
 
 /// Parses a whole snapshot file. See the [module docs](self).
 pub(super) fn parse(text: &str) -> Result<Snapshot, ParseError> {
@@ -43,12 +42,15 @@ pub(super) fn parse(text: &str) -> Result<Snapshot, ParseError> {
     declarations(&mut lines, &mut builder, &mut fields)?;
     if let Some((line, span, path)) = over {
         let decl = builder.lookup(path.as_str()).map(|id| builder.decl(id));
-        let Some(decimals) = decl.and_then(|decl| decl.ok()?.kind.decimals()) else {
+        let Some(kind) = decl
+            .and_then(|decl| Some(decl.ok()?.kind.clone()))
+            .filter(|kind| kind.decimals().is_some())
+        else {
             return Err(line.error(span, ErrorKind::Build(BuildError::Over(path))));
         };
         builder.set_over(path);
         if let Some((line, span, text)) = step {
-            match parse_fixed(&text, decimals).filter(|units| *units > 0) {
+            match units_of(&kind, &text).filter(|units| *units > 0) {
                 Some(units) => builder.set_step(units),
                 None => return Err(line.error(span, ErrorKind::InvalidEvery(text))),
             }
@@ -200,23 +202,6 @@ fn header<'a>(
     }
 }
 
-/// `10ms` → 10 milliseconds. Units: `s`, `ms`, `us`, `ns`.
-fn parse_duration(text: &str) -> Option<Duration> {
-    let split = text.find(|c: char| !c.is_ascii_digit())?;
-    let (digits, unit) = text.split_at(split);
-    let nanos_per_unit: u128 = match unit {
-        "s" => 1_000_000_000,
-        "ms" => 1_000_000,
-        "us" => 1_000,
-        "ns" => 1,
-        _ => return None,
-    };
-    let nanos = digits.parse::<u128>().ok()?.checked_mul(nanos_per_unit)?;
-    let secs = u64::try_from(nanos / 1_000_000_000).ok()?;
-    let rest = u32::try_from(nanos % 1_000_000_000).ok()?;
-    Some(Duration::new(secs, rest))
-}
-
 /// `signal` and `field` lines up to and including the blank line.
 fn declarations(
     lines: &mut Lines,
@@ -297,6 +282,14 @@ fn parse_percent(text: &str) -> Option<u16> {
         .filter(|h| (1..=10_000).contains(h))
 }
 
+/// A number with exactly the decimal places of this kind, or a duration.
+fn units_of(kind: &Kind, text: &str) -> Option<i64> {
+    match kind {
+        Kind::Duration => parse_duration(text).and_then(nanos),
+        kind => parse_fixed(text, kind.decimals()?),
+    }
+}
+
 /// Applies a `tolerance` line.
 fn tolerance(
     parsed: &ToleranceLine,
@@ -317,6 +310,7 @@ fn tolerance(
             "only numbers have a tolerance".into(),
         ));
     };
+    let kind = decl.kind.clone();
     let only = parsed.sections.len() == 1;
     let mut after = None;
     for (from, span, tokens) in &parsed.sections {
@@ -335,7 +329,7 @@ fn tolerance(
                     deviation.hundredths = hundredths.unwrap_or_default();
                     hundredths.is_some()
                 }
-                None => match parse_fixed(&value.text, decimals) {
+                None => match units_of(&kind, &value.text) {
                     Some(units) if units > 0 || (units == 0 && may_be_zero) => {
                         deviation.units = units;
                         true
@@ -345,6 +339,7 @@ fn tolerance(
             };
             if !is_valid {
                 let expected = match decimals {
+                    _ if kind == Kind::Duration => "a duration like `50ms`".to_owned(),
                     0 => "a positive whole number".to_owned(),
                     n => format!("a positive number with {n} decimal places"),
                 };
@@ -423,6 +418,7 @@ fn kind(
     Ok(match signal.kind {
         "bool" => Kind::Bool,
         "text" => Kind::Text,
+        "duration" => Kind::Duration,
         "enum" => Kind::Enum {
             variants: Vec::new(),
         },
@@ -480,6 +476,12 @@ fn parameter(decl: &mut SignalDecl, (name, name_span, value): Param) -> Result<(
             return Err(invalid(
                 name_span,
                 "`prec` only applies to real signals".into(),
+            ));
+        }
+        ("unit", Kind::Duration) => {
+            return Err(invalid(
+                name_span,
+                "a duration has no unit of its own, each value has one".into(),
             ));
         }
         ("unit", _) => decl.unit = Some(value.text.as_str().into()),
@@ -701,6 +703,10 @@ fn value_for(
             _ => Err(invalid(format!(
                 "a decimal with exactly {prec} decimal places, or `x`"
             ))),
+        },
+        Kind::Duration => match parse_duration(text) {
+            Some(time) if !token.quoted => Ok(Value::Duration(time)),
+            _ => Err(invalid("a duration like `50ms` or `1.5s`, or `x`".into())),
         },
         Kind::Text => Ok(Value::Text(text.into())),
     }

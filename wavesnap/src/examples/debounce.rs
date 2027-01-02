@@ -43,7 +43,7 @@
 //!     let contact = changes.iter().filter(|change| **change <= t).count() % 2 == 1;
 //!     button.call(contact, ms);
 //!     rec.sample_with("", &button, |s, b| {
-//!         sample!(s, b => { contact, pressed, stable: unit("ms") });
+//!         sample!(s, b => { contact, pressed, stable });
 //!     });
 //! }
 //!

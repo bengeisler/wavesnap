@@ -72,9 +72,10 @@
 //! | int | `signal <path> int u8` (`u1`..`u127`, `i1`..`i128`) |
 //! | enum | `signal <path> enum` |
 //! | real | `signal <path> real prec=<n>` |
+//! | duration | `signal <path> duration` |
 //! | text | `signal <path> text` |
 //!
-//! With a unit, ` unit=<text>` follows.
+//! With a unit, ` unit=<text>` follows. A duration has none, as each of its values has one.
 //!
 //! # Messages
 //!
@@ -83,10 +84,10 @@
 //!
 //! ```text
 //! field open.position int u8 unit=%
-//! field open.ramp real prec=0 unit=ms
+//! field open.ramp duration
 //!
 //! @30
-//!   plc -> valve: open position=80 ramp=500
+//!   plc -> valve: open position=80 ramp=500ms
 //! @31
 //!   valve -> plc: ack
 //! end @40
@@ -119,6 +120,7 @@
 //! | int | decimal |
 //! | enum | the variant label |
 //! | real | fixed point with exactly `prec` decimals: `1.50`, `-0.05` |
+//! | duration | in the unit that fits how long it is, with the decimals it needs: `1.99s`, `50ms`, `0s` |
 //! | text | the text |
 //! | any | `x` = undefined |
 //!

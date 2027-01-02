@@ -401,7 +401,7 @@ impl fmt::Display for ErrorKind {
             ErrorKind::InvalidPath(e) => write!(f, "invalid signal path: {e}"),
             ErrorKind::UnknownKind(kind) => write!(
                 f,
-                "unknown signal kind `{kind}`, expected bool, int, enum, real or text"
+                "unknown signal kind `{kind}`, expected bool, int, enum, real, duration or text"
             ),
             ErrorKind::UnknownParam(name) => write!(f, "unknown parameter `{name}`"),
             ErrorKind::InvalidParam(message) => f.write_str(message),

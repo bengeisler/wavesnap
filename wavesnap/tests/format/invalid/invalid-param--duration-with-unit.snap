@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: a duration has no unit of its own, each value has one
+ --> invalid-param--duration-with-unit.wave:5:19
+  |
+5 | signal t duration unit=ms
+  |                   ^^^^

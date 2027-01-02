@@ -310,6 +310,7 @@ pub(crate) fn largest_difference(
     // Fits: i64 times at most 10⁹.
     let scaled = |value: &Value, prec: u8| match value {
         Value::Int(v) => Some(*v),
+        Value::Duration(_) => value.units(),
         Value::Real(v) => Some(i128::from(*v) * 10_i128.pow(u32::from(digits - prec))),
         _ => None,
     };
@@ -329,6 +330,12 @@ pub(crate) fn largest_difference(
             let b = scaled(new.value_at(n, t), new_prec)?;
             most = most.max(a.abs_diff(b));
         }
+    }
+    if new_decl.kind == Kind::Duration {
+        return Some(new_decl.format_value(&Value::of_units(
+            &Kind::Duration,
+            i128::try_from(most).ok()?,
+        )));
     }
     let number = match digits {
         0 => most.to_string(),

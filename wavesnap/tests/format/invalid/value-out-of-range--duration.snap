@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: signal `t`: 18446744074s is too long
+ --> value-out-of-range--duration.wave:8:5
+  |
+8 |   t=18446744074s
+  |     ^^^^^^^^^^^^

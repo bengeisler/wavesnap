@@ -204,7 +204,7 @@ fn text(decl: &SignalDecl, tick: Tick, with_unit: bool) -> String {
     }
     let value = match decl.kind {
         Kind::Real { .. } => Value::Real(units),
-        _ => Value::Int(units.into()),
+        _ => Value::of_units(&decl.kind, units.into()),
     };
     let unit = decl.unit.as_deref().filter(|_| with_unit);
     let unit = unit.map_or_else(String::new, |unit| format!(" {unit}"));

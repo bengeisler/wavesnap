@@ -6,10 +6,10 @@ period: 10ms
 ---
 field arrived.position int u8 unit=%
 field open.position int u8 unit=%
-field open.ramp real prec=0 unit=ms
+field open.ramp duration
 
 @30
-  plc -> valve: open position=80 ramp=500
+  plc -> valve: open position=80 ramp=500ms
 @31
   valve -> plc: ack
 @90

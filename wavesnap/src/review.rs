@@ -19,6 +19,7 @@ pub use files::{Pictures, picture_file, pictures_of, remove_file, remove_old_pic
 pub use less::checks_less;
 pub(crate) use less::{as_strict_as, with_tolerances_of};
 
+use crate::amount::Amount;
 use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::diff::diff;
 use crate::format::Snapshot;
@@ -79,7 +80,7 @@ fn fnv(text: &str) -> u64 {
 /// Six digits that identify the data of a recording. Images have them, so one can see that something changed
 /// that they don't show, and whether an image belongs to a snapshot.
 pub(crate) fn mark(recording: &Recording) -> String {
-    let text = Snapshot::new(recording.clone()).to_string();
+    let text = Snapshot::new(recording.recorded().into_owned()).to_string();
     // Tolerances aren't data.
     let data = text
         .split_once("\n\ntolerance ")
@@ -403,7 +404,7 @@ impl Lines {
                 self.line(&fields);
             }
             Block::Xy(path) => {
-                let ends = |range: Option<[f64; 2]>| {
+                let ends = |range: Option<[Amount; 2]>| {
                     range.map_or(String::new(), |[low, high]| format!("{low} {high}"))
                 };
                 let ranges = path.ranges.map(ends);
@@ -582,14 +583,14 @@ fn xy(fields: &[&str], is_polar: bool) -> Option<XyBlock> {
     let [range_x, range_y, window_x, window_y, lines @ ..] = fields else {
         return None;
     };
-    let [window_x, window_y] = [window_x, window_y].map(|ends| range_of(ends).ok());
+    let [window_x, window_y] = [window_x, window_y].map(|ends| range_of(ends));
     let (lines, []) = lines.as_chunks::<3>() else {
         return None;
     };
     let line = |&[form, x, y]: &[&str; 3]| Some(Line::new(x, y, form_of(form)?));
     let lines: Vec<Line> = lines.iter().map(line).collect::<Option<_>>()?;
     (!lines.is_empty()).then_some(XyBlock {
-        ranges: [range_of(range_x).ok()?, range_of(range_y).ok()?],
+        ranges: [range_of(range_x)?, range_of(range_y)?],
         window: window_x?.zip(window_y?).map(|(x, y)| [x, y]),
         lines,
         is_polar,
@@ -622,8 +623,8 @@ fn block(fields: &[&str]) -> Option<Block> {
         ["last", signal] => Block::Last(signal.into()),
         ["bar", signal, low, high] => Block::Bar {
             signal: signal.into(),
-            low: low.parse().ok()?,
-            high: high.parse().ok()?,
+            low: Amount::parse(low)?,
+            high: Amount::parse(high)?,
         },
         ["note", name, text] => Block::Note {
             name: name.into(),
@@ -646,7 +647,7 @@ fn block(fields: &[&str]) -> Option<Block> {
                 radix: Radix::default(),
                 range: match (low, high) {
                     ("", "") => None,
-                    (low, high) => Some([low.parse().ok()?, high.parse().ok()?]),
+                    (low, high) => Some([Amount::parse(low)?, Amount::parse(high)?]),
                 },
                 scale: match scale {
                     "linear" => Scale::Linear,
@@ -718,12 +719,16 @@ fn form_of(name: &str) -> Option<Form> {
     })
 }
 
-/// `0 10`, or nothing.
-fn range_of(field: &str) -> Result<Option<[f64; 2]>, std::num::ParseFloatError> {
+/// `0 10`, or nothing. The outer one is `None` if it is something else.
+#[allow(
+    clippy::option_option,
+    reason = "a broken file isn't one without a range"
+)]
+fn range_of(field: &str) -> Option<Option<[Amount; 2]>> {
     let Some((low, high)) = field.split_once(' ') else {
-        return Ok(None);
+        return Some(None);
     };
-    Ok(Some([low.parse()?, high.parse()?]))
+    Some(Some([Amount::parse(low)?, Amount::parse(high)?]))
 }
 
 fn unescape(field: &str) -> Option<String> {

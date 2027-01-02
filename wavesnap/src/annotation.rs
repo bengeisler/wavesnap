@@ -6,7 +6,7 @@
 use std::fmt;
 use std::ops::Range;
 
-use crate::record::sample::{duration_unit, nanos_per};
+use crate::amount::{Amount, TIME_UNITS, nanos_per};
 use crate::recording::Recording;
 use crate::signal::{Kind, SignalId};
 use crate::time::Tick;
@@ -90,8 +90,7 @@ impl Edge {
     ///     .marker("half full", Edge::becomes("level", 0.5));
     /// ```
     ///
-    /// The value can't have more decimal places than the signal. If you sample a [`Duration`](std::time::Duration) without a
-    /// unit, wavesnap chooses one. Look it up in the `.wave` file, and give the value in that unit.
+    /// The value can't have more decimal places than the signal. For a duration, write it with a unit, such as `"50ms"`.
     #[must_use]
     pub fn becomes(path: &str, value: impl fmt::Display) -> Self {
         Self::new(path, Condition::Becomes(value.to_string()))
@@ -108,16 +107,16 @@ impl Edge {
     /// let plot = Plot::all().ruler("too hot", Edge::above("temp", 83.0), Edge::below("temp", 79.0));
     /// ```
     ///
-    /// `limit` can't have more decimal places than the signal.
+    /// `limit` can't have more decimal places than the signal. For a duration, it is a [`Duration`](std::time::Duration).
     #[must_use]
-    pub fn above(path: &str, limit: impl fmt::Display) -> Self {
-        Self::new(path, Condition::Above(limit.to_string()))
+    pub fn above(path: &str, limit: impl Into<Amount>) -> Self {
+        Self::new(path, Condition::Above(limit.into().to_string()))
     }
 
     /// A number becomes less than `limit`, see [`above`](Self::above).
     #[must_use]
-    pub fn below(path: &str, limit: impl fmt::Display) -> Self {
-        Self::new(path, Condition::Below(limit.to_string()))
+    pub fn below(path: &str, limit: impl Into<Amount>) -> Self {
+        Self::new(path, Condition::Below(limit.into().to_string()))
     }
 
     /// A signal that had no value gets one, for example the position of an axis when it has found its zero.
@@ -181,8 +180,8 @@ impl Edge {
             "fall" => Self::fall(path),
             "change" => Self::change(path),
             "becomes" => Self::becomes(path, value),
-            "above" => Self::above(path, value),
-            "below" => Self::below(path, value),
+            "above" => Self::new(path, Condition::Above(value.to_owned())),
+            "below" => Self::new(path, Condition::Below(value.to_owned())),
             "defined" => Self::defined(path),
             "undefined" => Self::undefined(path),
             _ => return None,
@@ -284,8 +283,13 @@ fn time_at(w: &Recording, signal: &str, tick: Tick) -> Option<i128> {
     let id = w.lookup(signal)?;
     let decl = w.decl(id);
     let scale = 10_i128.pow(decl.kind.decimals()?.into());
-    let nanos =
-        number(w.value_at(id, tick))?.checked_mul(nanos_per(decl.unit.as_deref()?)?.into())?;
+    if decl.kind == Kind::Duration {
+        return w.value_at(id, tick).units();
+    }
+    let nanos = w
+        .value_at(id, tick)
+        .units()?
+        .checked_mul(nanos_per(decl.unit.as_deref()?)?.into())?;
     Some(nanos / scale)
 }
 
@@ -298,12 +302,12 @@ pub(crate) fn check_unit(w: &Recording, signal: &str) -> Result<(), String> {
     if decl.kind.decimals().is_none() {
         let kind = decl.kind.keyword();
         return Err(format!(
-            "a ruler needs an int or real signal to count in, `{signal}` is {kind}"
+            "a ruler needs a number or a duration to count in, `{signal}` is {kind}"
         ));
     }
-    if decl.unit.as_deref().and_then(nanos_per).is_none() {
+    if !decl.is_duration() && decl.unit.as_deref().and_then(nanos_per).is_none() {
         return Err(format!(
-            "a ruler can only count in a time, so `{signal}` needs the unit s, ms, us or ns"
+            "a ruler can only count in a time, so `{signal}` needs to be a duration, or the unit s, ms, us or ns"
         ));
     }
     if w.over().is_some() || w.timebase().period.is_none() {
@@ -328,7 +332,8 @@ pub(crate) fn resolve(w: &Recording, edge: &Edge) -> Result<Trigger, String> {
     let id = w
         .lookup(&edge.path)
         .ok_or_else(|| format!("there is no signal `{}`", edge.path))?;
-    let kind = &w.decl(id).kind;
+    let decl = w.decl(id);
+    let kind = &decl.kind;
     let value = |kind: &Kind, text: &str| match value_from_text(kind, text) {
         Some(value) => match value.check_fits(kind) {
             Ok(()) => Ok(Some(value)),
@@ -358,19 +363,40 @@ pub(crate) fn resolve(w: &Recording, edge: &Edge) -> Result<Trigger, String> {
         Condition::Change => On::Change,
         Condition::Defined => On::Defined,
         Condition::Undefined => On::Undefined,
+        // In a picture, a duration has a unit.
+        Condition::Becomes(text) if decl.was_duration => {
+            let ends = Amount::parse(text).and_then(|limit| limit.around(decl));
+            match ends {
+                Some([low, high]) if low == high => On::Becomes(Value::of_units(kind, low.into())),
+                _ => On::Never,
+            }
+        }
         Condition::Becomes(text) => match value(kind, text)? {
             Some(value) => On::Becomes(value),
             // Labels are known only once they have occurred.
             None => On::Never,
         },
+        Condition::Above(text) | Condition::Below(text)
+            if kind.decimals().is_some()
+                && (decl.is_duration() || Amount::parse(text).is_some_and(Amount::is_time)) =>
+        {
+            let limit = Amount::parse(text).ok_or_else(|| format!("`{text}` isn't a duration"))?;
+            limit.number_in(decl)?;
+            let too_long = || format!("signal `{}`: {text} is too long", edge.path);
+            let [low, high] = limit.around(decl).ok_or_else(too_long)?;
+            match edge.on {
+                Condition::Above(_) => On::Above(low.into()),
+                _ => On::Below(high.into()),
+            }
+        }
         Condition::Above(text) | Condition::Below(text) => {
-            let limit = value(kind, text)?.as_ref().and_then(number);
+            let limit = value(kind, text)?.as_ref().and_then(Value::units);
             match (limit, &edge.on) {
                 (Some(limit), Condition::Above(_)) => On::Above(limit),
                 (Some(limit), _) => On::Below(limit),
                 (None, _) => {
                     return Err(format!(
-                        "above and below need an int or real signal, `{}` is {}",
+                        "above and below need a number or a duration, `{}` is {}",
                         edge.path,
                         kind.keyword()
                     ));
@@ -428,15 +454,6 @@ fn values_of<'a>(
     messages.map(move |(i, _)| (i, fields.value_at(id, Tick(i as u64))))
 }
 
-/// An int or real in units of its last decimal.
-fn number(value: &Value) -> Option<i128> {
-    match value {
-        Value::Int(i) => Some(*i),
-        Value::Real(units) => Some(i128::from(*units)),
-        _ => None,
-    }
-}
-
 impl Trigger {
     /// Whether a signal that has always had this value could have got it by this edge.
     fn is_met_by(&self, value: &Value) -> bool {
@@ -444,8 +461,8 @@ impl Trigger {
             On::Rise => *value == Value::Bool(true),
             On::Fall => *value == Value::Bool(false),
             On::Becomes(target) => value == target,
-            On::Above(limit) => number(value).is_some_and(|x| x > *limit),
-            On::Below(limit) => number(value).is_some_and(|x| x < *limit),
+            On::Above(limit) => value.units().is_some_and(|x| x > *limit),
+            On::Below(limit) => value.units().is_some_and(|x| x < *limit),
             On::Defined => !value.is_undefined(),
             On::Undefined => value.is_undefined(),
             On::Change | On::Never => false,
@@ -486,10 +503,14 @@ pub(crate) fn crossing(w: &Recording, trigger: &Trigger, tick: Tick) -> f64 {
         .0
         .checked_sub(1)
         .map(|before| w.value_at(trigger.id, Tick(before)));
-    let (Some(Value::Real(a)), Value::Real(b)) = (before, w.value_at(trigger.id, tick)) else {
+    let units = |value: &Value| match value {
+        Value::Int(_) => None,
+        value => value.units(),
+    };
+    let (Some(a), Some(b)) = (before.and_then(units), units(w.value_at(trigger.id, tick))) else {
         return 1.0;
     };
-    let (a, b) = (*a as f64, *b as f64);
+    let (a, b) = (a as f64, b as f64);
     if w.decl(trigger.id).steady == Some(false) || a.total_cmp(&b).is_eq() {
         return 1.0;
     }
@@ -524,7 +545,9 @@ impl LengthUnit {
             1.. => '+',
             _ => '-',
         };
-        let (unit, scale) = duration_unit([rest]);
+        // The largest unit in which it is whole.
+        let units = TIME_UNITS.iter().find(|(_, one)| rest % one == 0);
+        let (unit, scale) = units.expect("nanoseconds are whole");
         let amount = rest.unsigned_abs() / scale.unsigned_abs();
         Some(format!("{} {sign} {amount} {unit}", self.name))
     }
@@ -871,7 +894,7 @@ mod tests {
         assert!(error(Edge::above("n", 256)).starts_with("signal `n`: "));
         assert_eq!(
             error(Edge::below("on", 1)),
-            "above and below need an int or real signal, `on` is bool"
+            "above and below need a number or a duration, `on` is bool"
         );
     }
 

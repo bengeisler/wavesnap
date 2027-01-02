@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::{Recorder, one_line};
+use crate::amount::Amount;
 use crate::register::Register;
 use crate::signal::{Kind, SignalDecl, SignalId, SignalPath};
 use crate::value::{Value, quantize};
@@ -96,7 +97,7 @@ struct Slot {
 pub struct Opts {
     prec: Option<u8>,
     unit: Option<Box<str>>,
-    tolerance: Option<f64>,
+    tolerance: Option<Amount>,
     percent: Option<f64>,
     hold: bool,
     register: Option<Register>,
@@ -501,10 +502,10 @@ impl<V: SampleValue> Field<'_, '_, V> {
         self
     }
 
-    /// Sets the unit. A [`Duration`] is converted to it.
+    /// Sets the unit. A [`Duration`] doesn't need one: a picture shows the one that fits.
     ///
     /// # Panics
-    /// If `unit` contains control characters, or if the unit of a [`Duration`] isn't `s`, `ms`, `us` or `ns`.
+    /// If `unit` contains control characters, or if the field is a [`Duration`].
     #[allow(
         clippy::return_self_not_must_use,
         reason = "dropping the guard writes the value; `s.field(..).prec(2);` must not warn"
@@ -582,12 +583,13 @@ impl<V: SampleValue> Field<'_, '_, V> {
     /// In this case, also record what the tolerance depends on, like `filling` here. Otherwise nobody notices if the tank is
     /// filling for too long, and the larger tolerance with it.
     ///
-    /// The tolerance can't have more decimal places than the value. For a whole number, it has to be a whole number too.
+    /// The tolerance can't have more decimal places than the value. For a whole number, it has to be a whole number too, and for a
+    /// [`Duration`] a duration.
     #[allow(
         clippy::return_self_not_must_use,
         reason = "dropping the guard writes the value; `s.field(..).prec(2);` must not warn"
     )]
-    pub fn tolerance(mut self, tolerance: impl Into<f64>) -> Self {
+    pub fn tolerance(mut self, tolerance: impl Into<Amount>) -> Self {
         self.opts.tolerance = Some(tolerance.into());
         self
     }
@@ -688,49 +690,25 @@ impl Writer<'_, '_> {
         }
     }
 
-    /// A duration as a real in the field's unit and precision. Without precision, it is recorded
-    /// in nanoseconds, and [`Recorder::finish`] picks the precision, and the unit if there is none.
-    /// Exact: computed from the nanoseconds, rounded half to even.
     fn duration(&mut self, v: Option<Duration>) {
-        let mut opts = self.opts.clone();
-        let unit = opts.unit.take();
-        let nanos_per_unit = unit.as_deref().map_or(Ok(NANOS_PER_SEC), |unit| {
-            nanos_per(unit).ok_or_else(|| no_time_unit(&self.sampler.path, unit))
-        });
-        let nanos_per_unit = nanos_per_unit.unwrap_or_else(|e| fail_at(self.location, e));
-        let deferred = opts.prec.is_none();
-        if deferred {
-            opts.prec = Some(9);
-            opts.unit = Some("s".into());
-            #[allow(
-                clippy::cast_precision_loss,
-                reason = "powers of ten up to 10^9 are exact"
-            )]
-            let units_per_sec = (NANOS_PER_SEC / nanos_per_unit) as f64;
-            opts.tolerance = opts.tolerance.map(|t| t / units_per_sec);
+        let no = if self.opts.unit.is_some() {
+            Some("a unit, as a picture shows the one that fits")
+        } else if self.opts.prec.is_some() {
+            Some("decimal places, as it is exact")
         } else {
-            opts.unit = Some(unit.clone().unwrap_or_else(|| "s".into()));
+            None
+        };
+        if let Some(no) = no {
+            let path = &self.sampler.path;
+            fail_at(
+                self.location,
+                format_args!("`{path}` is a duration. Don't give it {no}"),
+            );
         }
-        let id = self.fixed(
-            &opts,
-            v.map(|d| {
-                move |prec, decl: &SignalDecl| {
-                    // The declared unit: options count on the first sample only.
-                    let unit = decl.unit.as_deref().unwrap_or("s");
-                    let nanos = nanos_per(unit).ok_or_else(|| no_time_unit(&decl.path, unit))?;
-                    duration_fixed(d, nanos, prec)
-                        .ok_or_else(|| format!("signal `{}`: {d:?} is too long", decl.path))
-                }
-            }),
+        self.scalar(
+            || Ok(Kind::Duration),
+            v.map_or(Value::Undefined, Value::Duration),
         );
-        let rec = &mut *self.sampler.rec;
-        let in_nanos = rec
-            .builder
-            .decl(id)
-            .is_ok_and(|d| d.kind == Kind::Real { prec: 9 } && d.unit.as_deref() == Some("s"));
-        if deferred && in_nanos {
-            rec.durations.entry(id).or_insert(unit);
-        }
     }
 
     /// A real value: declares the signal with `opts.prec` if new, then stores what `convert`
@@ -828,7 +806,7 @@ mod sealed {
 /// | `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i64`, `i128`, `usize`, `isize` | a whole number |
 /// | `u128` | a whole number. The largest values don't fit and panic |
 /// | `f32`, `f64` | a number with decimals. It needs [`prec`](Field::prec) |
-/// | [`Duration`] | a time in the given [`unit`](Field::unit), or in one that fits all values |
+/// | [`Duration`] | a [duration](Recorder::duration) |
 /// | `str`, `String`, `char` | a text |
 /// | `Option<T>` | like `T`, and [undefined](Value::Undefined) if it is `None` |
 /// | `[T; N]`, `[T]`, `Vec<T>` | a signal for each element: `name.0`, `name.1` and so on. If the list gets shorter, the signals at its end become undefined |
@@ -960,93 +938,7 @@ impl SampleValue for str {
     }
 }
 
-const NANOS_PER_SEC: i64 = 1_000_000_000;
-
-/// The units of durations with their nanoseconds, largest first.
-const TIME_UNITS: [(&str, i64); 4] = [
-    ("s", NANOS_PER_SEC),
-    ("ms", 1_000_000),
-    ("us", 1_000),
-    ("ns", 1),
-];
-
-/// The nanoseconds of a time unit; `None` for any other unit. Accepts both characters for `µ`.
-pub(crate) fn nanos_per(unit: &str) -> Option<i64> {
-    let unit = match unit {
-        "\u{b5}s" | "\u{3bc}s" => "us",
-        unit => unit,
-    };
-    TIME_UNITS
-        .iter()
-        .find(|(name, _)| *name == unit)
-        .map(|(_, nanos)| *nanos)
-}
-
-fn no_time_unit(path: impl fmt::Display, unit: &str) -> String {
-    format!("signal `{path}`: a Duration can't be shown in {unit:?}; use s, ms, us or ns")
-}
-
-/// The largest of s, ms, us and ns in which all `nanos` are whole: `(unit, nanoseconds per
-/// unit)`.
-pub(crate) fn duration_unit(nanos: impl IntoIterator<Item = i64>) -> (&'static str, i64) {
-    let mut i = 0;
-    for x in nanos {
-        while x % TIME_UNITS[i].1 != 0 {
-            i += 1;
-        }
-    }
-    TIME_UNITS[i]
-}
-
-/// The decimals that all `nanos` need in `unit`: `(prec, nanoseconds per last decimal)`.
-pub(crate) fn duration_prec(unit: &str, nanos: impl IntoIterator<Item = i64>) -> (u8, i64) {
-    let mut last = nanos_per(unit).expect("checked when declared");
-    let mut prec = 0;
-    for x in nanos {
-        while x % last != 0 {
-            last /= 10;
-            prec += 1;
-        }
-    }
-    (prec, last)
-}
-
-/// `d` in units of `nanos_per_unit` × 10^prec, rounded half to even; `None` outside `i64`.
-fn duration_fixed(d: Duration, nanos_per_unit: i64, prec: u8) -> Option<i64> {
-    // At most 2^64 s × 10^9 × 10^9, which fits.
-    let scaled = d.as_nanos() * 10u128.pow(u32::from(prec));
-    let divisor = u128::try_from(nanos_per_unit).expect("units are positive");
-    let (q, r) = (scaled / divisor, scaled % divisor);
-    let up = r * 2 > divisor || (r * 2 == divisor && q % 2 == 1);
-    i64::try_from(q + u128::from(up)).ok()
-}
-
 impl sealed::Sealed for Duration {}
-/// Sampled as a real in the largest of `s`, `ms`, `us` and `ns` in which all recorded values
-/// are whole. With a [`tolerance`](Field::tolerance), in the largest unit in which that is whole,
-/// rounded half to even: then the unit doesn't depend on differences the tolerance allows.
-///
-/// [`unit`](Field::unit) sets the unit: `s`, `ms`, `us` (or `µs`) or `ns`. The value is converted, and
-/// a tolerance is in this unit as well. [`prec`](Field::prec) sets the decimals, in seconds without a
-/// unit; with a unit only, there are as many as the values, or else the tolerance, need.
-///
-/// ```
-/// use std::time::Duration;
-/// use wavesnap::data::Value;
-/// use wavesnap::{Recorder, Tick, Timebase};
-///
-/// let mut rec = Recorder::new(Timebase::ticks());
-/// for (tick, ms) in [(0, 1500), (1, 20)] {
-///     rec.tick(tick);
-///     rec.sample_with("timer", &Duration::from_millis(ms), |s, d| {
-///         s.field("elapsed", *d);
-///     });
-/// }
-/// let w = rec.finish();
-/// let id = w.lookup("timer.elapsed").unwrap();
-/// assert_eq!(w.decl(id).unit.as_deref(), Some("ms"));
-/// assert_eq!(w.value_at(id, Tick(0)), &Value::Real(1500));
-/// ```
 impl SampleValue for Duration {
     fn write(&self, w: &mut Writer<'_, '_>) {
         w.duration(Some(*self));
@@ -1289,7 +1181,7 @@ mod tests {
     use std::time::Duration;
 
     use crate::data::{Kind, Value};
-    use crate::record::Sampler;
+    use crate::record::{Field, Sampler};
     use crate::{Recorder, Recording, Tick, Timebase};
 
     #[test]
@@ -1316,25 +1208,36 @@ mod tests {
         rec.sample_with("", &(), |s, ()| s.label("state", ""));
     }
 
+    /// The unit doesn't depend on the values. So if one of them changes, the others stay the same.
     #[test]
-    fn the_unit_of_a_duration_with_tolerance_is_stable() {
-        let record = |last: Duration| {
+    fn a_duration_differs_only_where_it_changes() {
+        let (ms, us) = (Duration::from_millis, Duration::from_micros);
+        let record = |last: Duration, allow: &dyn Fn(Field<'_, '_, Duration>)| {
             let mut rec = Recorder::new(Timebase::ticks());
-            for (t, d) in (0..).zip([Duration::ZERO, last]) {
+            for (t, d) in (0..).zip([ms(1000), last]) {
                 rec.tick(t);
-                rec.sample_with("", &d, |s, d| {
-                    s.field("d", *d).tolerance(0.001);
-                });
+                rec.sample_with("", &d, |s, d| allow(s.field("d", *d)));
             }
             rec.finish()
         };
-        let ms = Duration::from_millis;
-        let old = record(ms(60));
-        assert_eq!(at(&old, "d", 1), Value::Real(60));
-        let close = record(ms(60) + Duration::from_micros(1));
-        assert!(crate::diff(&old, &close).is_empty());
-        assert!(crate::diff(&old, &record(ms(61))).is_empty());
-        assert!(!crate::diff(&old, &record(ms(62))).is_empty());
+        let spans = |new: Duration, allow: &dyn Fn(Field<'_, '_, Duration>)| {
+            let d = crate::diff(&record(ms(2000), allow), &record(new, allow));
+            d.spans_of("d").to_vec()
+        };
+        let last = [Tick(1)..Tick(2)];
+        assert_eq!(spans(ms(1990), &|d| drop(d)), last);
+        let fixed = |d: Field<'_, '_, Duration>| drop(d.tolerance(Duration::from_millis(1)));
+        assert_eq!(spans(us(2_001_000), &fixed), []);
+        assert_eq!(spans(us(2_001_001), &fixed), last);
+        let percent = |d: Field<'_, '_, Duration>| drop(d.tolerance_percent(5));
+        assert!(
+            crate::diff(
+                &record(ms(2000), &percent),
+                &record(us(2_000_001), &percent)
+            )
+            .is_empty()
+        );
+        assert_eq!(spans(ms(2101), &percent), last);
     }
 
     #[test]
@@ -1583,33 +1486,6 @@ mod tests {
         );
     }
 
-    /// Durations get the largest unit in which all that matters is whole: the tolerances, and the values
-    /// that are compared exactly.
-    #[test]
-    fn a_duration_keeps_what_is_compared_exactly() {
-        let unit = |tolerances: [f64; 2]| {
-            let mut rec = Recorder::new(Timebase::ticks());
-            for (t, tolerance) in (0..).zip(tolerances) {
-                rec.tick(t);
-                let d = Duration::from_micros(2_000_300 + 1_000_000 * t);
-                rec.sample_with("", &d, |s, d| drop(s.field("d", *d).tolerance(tolerance)));
-            }
-            let w = rec.finish();
-            let decl = &w.signals()[0];
-            (
-                decl.unit.as_deref().map(str::to_owned),
-                decl.tolerance.in_units(),
-            )
-        };
-        let (s, us) = (Some("s".to_owned()), Some("us".to_owned()));
-        assert_eq!(unit([1.0, 2.0]), (s, vec![(Tick(0), 1), (Tick(1), 2)]));
-        assert_eq!(
-            unit([1.0, 0.0]),
-            (us.clone(), vec![(Tick(0), 1_000_000), (Tick(1), 0)])
-        );
-        assert_eq!(unit([0.0, 1.0]), (us, vec![(Tick(1), 1_000_000)]));
-    }
-
     #[test]
     #[should_panic(expected = "signal `b` is a bool, only numbers have a tolerance")]
     fn chained_tolerance_on_a_bool_panics() {
@@ -1617,25 +1493,6 @@ mod tests {
         rec.sample_with("", &true, |s, v| {
             s.field("b", *v).tolerance(0.1);
         });
-    }
-
-    #[test]
-    fn durations_are_exact() {
-        use super::super::sample::duration_fixed;
-        let sec = |d, prec| duration_fixed(d, 1_000_000_000, prec);
-        assert_eq!(sec(Duration::from_millis(1500), 3), Some(1500));
-        assert_eq!(sec(Duration::from_micros(1500), 3), Some(2)); // tie → even
-        assert_eq!(sec(Duration::from_micros(2500), 3), Some(2)); // tie → even
-        assert_eq!(sec(Duration::from_nanos(2_500_001), 3), Some(3));
-        assert_eq!(sec(Duration::from_nanos(7), 9), Some(7));
-        assert_eq!(sec(Duration::from_secs(90), 0), Some(90));
-        assert_eq!(sec(Duration::MAX, 9), None);
-        assert_eq!(duration_fixed(Duration::MAX, 1, 9), None);
-        assert_eq!(
-            duration_fixed(Duration::from_micros(1250), 1_000_000, 1),
-            Some(12)
-        );
-        assert_eq!(duration_fixed(Duration::from_nanos(7), 1, 2), Some(700));
     }
 
     /// Records `ds` as `d`, one per tick, and returns the lines about it in the snapshot file.
@@ -1655,91 +1512,52 @@ mod tests {
     }
 
     #[test]
-    fn durations_are_converted_to_their_unit() {
+    fn each_duration_has_its_unit() {
         let us = Duration::from_micros;
-        let lines = |sample| duration_lines(&[us(50_000), us(1_500)], sample);
+        let lines = |sample| duration_lines(&[us(50_001), us(0), us(1_990_000)], sample);
         assert_eq!(
-            lines(|s, d| drop(s.field("d", d).unit("ms"))),
-            "signal d real prec=1 unit=ms | d=50.0 | d=1.5"
+            lines(|s, d| drop(s.field("d", d))),
+            "signal d duration | d=50.001ms | d=0s | d=1.99s"
         );
         assert_eq!(
-            lines(|s, d| drop(s.field("d", d).unit("s"))),
-            "signal d real prec=4 unit=s | d=0.0500 | d=0.0015"
+            lines(|s, d| drop(s.field("d", d).tolerance(Duration::from_millis(1)))),
+            "signal d duration | d=50.001ms | d=0s | d=1.99s | tolerance signal d 1ms"
         );
         assert_eq!(
-            lines(|s, d| drop(s.field("d", d).unit("µs"))),
-            "signal d real prec=0 unit=µs | d=50000 | d=1500"
-        );
-        assert_eq!(
-            lines(|s, d| drop(s.field("d", d).unit("ms").prec(0))),
-            "signal d real prec=0 unit=ms | d=50 | d=2"
-        );
-        assert_eq!(
-            lines(|s, d| drop(s.field("d", d).prec(3))),
-            "signal d real prec=3 unit=s | d=0.050 | d=0.002"
+            lines(|s, d| drop(s.field("d", (!d.is_zero()).then_some(d)))),
+            "signal d duration | d=50.001ms | d=x | d=1.99s"
         );
     }
 
     #[test]
-    fn a_duration_tolerance_is_in_its_unit() {
-        let lines = |sample| duration_lines(&[Duration::from_micros(50_260)], sample);
+    fn what_a_duration_does_not_have() {
+        let error = |d: Duration, sample: fn(&mut Sampler, Duration)| {
+            let result = std::panic::catch_unwind(|| duration_lines(&[d], sample));
+            let text = *result.unwrap_err().downcast::<String>().unwrap();
+            text.split(" (at ").next().unwrap().to_owned()
+        };
+        let ms = Duration::from_millis(1);
         assert_eq!(
-            lines(|s, d| drop(s.field("d", d).unit("ms").tolerance(0.5))),
-            "signal d real prec=1 unit=ms | d=50.3 | tolerance signal d 0.5"
+            error(ms, |s, d| drop(s.field("d", d).unit("ms"))),
+            "wavesnap: `d` is a duration. Don't give it a unit, as a picture shows the one that fits"
         );
         assert_eq!(
-            lines(|s, d| drop(s.field("d", d).unit("ms").prec(2).tolerance(0.5))),
-            "signal d real prec=2 unit=ms | d=50.26 | tolerance signal d 0.50"
+            error(ms, |s, d| drop(s.field("d", d).prec(1))),
+            "wavesnap: `d` is a duration. Don't give it decimal places, as it is exact"
         );
-    }
-
-    #[test]
-    #[should_panic(
-        expected = "signal `d`: a Duration can't be shown in \"bar\"; use s, ms, us or ns"
-    )]
-    fn durations_need_a_time_unit() {
-        duration_lines(&[Duration::ZERO], |s, d| drop(s.field("d", d).unit("bar")));
-    }
-
-    #[test]
-    fn duration_unit_is_the_largest_with_whole_values() {
-        use super::super::sample::duration_unit;
-        assert_eq!(duration_unit([0, 2_000_000_000]), ("s", 1_000_000_000));
         assert_eq!(
-            duration_unit([1_500_000_000, 50_000_000]),
-            ("ms", 1_000_000)
+            error(ms, |s, d| drop(s.field("d", d).tolerance(0.5))),
+            "wavesnap: tolerance 0.5: `d` is a duration, so it needs one here, such as `Duration::from_millis(50)`, not 0.5"
         );
-        assert_eq!(duration_unit([1_000, 0]), ("us", 1_000));
-        assert_eq!(duration_unit([7]), ("ns", 1));
-        assert_eq!(duration_unit([]), ("s", 1_000_000_000));
-    }
-
-    #[test]
-    fn duration_unit_follows_all_values_and_undefined_is_ignored() {
-        let mut rec = Recorder::new(Timebase::ticks());
-        for (tick, d) in [
-            (0, Some(Duration::from_secs(1))),
-            (1, None),
-            (2, Some(Duration::from_millis(50))),
-        ] {
-            rec.tick(tick);
-            rec.sample_with("", &d, |s, d| {
-                s.field("d", *d);
-            });
-        }
-        let w = rec.finish();
-        let id = w.lookup("d").unwrap();
-        assert_eq!(w.decl(id).kind, Kind::Real { prec: 0 });
-        assert_eq!(w.decl(id).unit.as_deref(), Some("ms"));
-        let values: Vec<_> = w
-            .trace(id)
-            .changes()
-            .iter()
-            .map(|(_, v)| v.clone())
-            .collect();
         assert_eq!(
-            values,
-            [Value::Real(1000), Value::Undefined, Value::Real(50)]
+            error(ms, |s, _| drop(
+                s.field("d", 1_u8).tolerance(Duration::from_millis(1))
+            )),
+            "wavesnap: tolerance 1ms: `d` isn't a duration, so it needs a number here, not 1ms"
+        );
+        assert_eq!(
+            error(Duration::MAX, |s, d| drop(s.field("d", d))),
+            "wavesnap: signal `d`: 18446744073709551615.999999999s is too long at @0"
         );
     }
 

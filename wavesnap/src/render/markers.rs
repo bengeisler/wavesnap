@@ -394,13 +394,13 @@ mod tests {
         rec.bool("pt");
         assert_eq!(
             error(rec),
-            "`r`: a ruler needs an int or real signal to count in, `pt` is bool"
+            "`r`: a ruler needs a number or a duration to count in, `pt` is bool"
         );
         let mut rec = cycles();
         rec.int::<u8>("pt");
         assert_eq!(
             error(rec),
-            "`r`: a ruler can only count in a time, so `pt` needs the unit s, ms, us or ns"
+            "`r`: a ruler can only count in a time, so `pt` needs to be a duration, or the unit s, ms, us or ns"
         );
         let mut rec = recorder(Timebase::ticks());
         let pt = rec.int::<u8>("pt");

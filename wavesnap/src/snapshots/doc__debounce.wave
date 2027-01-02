@@ -6,12 +6,12 @@ period: 1ms
 ---
 signal contact bool
 signal pressed bool
-signal stable real prec=0 unit=ms
+signal stable duration
 
 @0
   contact=0
   pressed=0
-  stable=0
+  stable=0s
 @10
   contact=1
 @11
@@ -23,42 +23,42 @@ signal stable real prec=0 unit=ms
 @15
   contact=1
 @16
-  stable=1
+  stable=1ms
 @17
-  stable=2
+  stable=2ms
 @18
   contact=0
-  stable=0
+  stable=0s
 @19
   contact=1
 @20
-  stable=1
+  stable=1ms
 @21
-  stable=2
+  stable=2ms
 @22
-  stable=3
+  stable=3ms
 @23
-  stable=4
+  stable=4ms
 @24
-  stable=5
+  stable=5ms
 @25
-  stable=6
+  stable=6ms
 @26
-  stable=7
+  stable=7ms
 @27
-  stable=8
+  stable=8ms
 @28
-  stable=9
+  stable=9ms
 @29
   pressed=1
-  stable=0
+  stable=0s
 @50
   contact=0
 @51
-  stable=1
+  stable=1ms
 @52
   contact=1
-  stable=0
+  stable=0s
 @53
   contact=0
 @54
@@ -66,24 +66,24 @@ signal stable real prec=0 unit=ms
 @55
   contact=0
 @56
-  stable=1
+  stable=1ms
 @57
-  stable=2
+  stable=2ms
 @58
-  stable=3
+  stable=3ms
 @59
-  stable=4
+  stable=4ms
 @60
-  stable=5
+  stable=5ms
 @61
-  stable=6
+  stable=6ms
 @62
-  stable=7
+  stable=7ms
 @63
-  stable=8
+  stable=8ms
 @64
-  stable=9
+  stable=9ms
 @65
   pressed=0
-  stable=0
+  stable=0s
 end @80

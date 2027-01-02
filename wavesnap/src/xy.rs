@@ -2,6 +2,7 @@
 
 use std::f64::consts::TAU;
 
+use crate::amount::Amount;
 use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::representation::{Form, Line, Output, Representation, Row, Section};
 use crate::view::{one_line, valid_range};
@@ -104,8 +105,8 @@ pub struct XyPlot {
     lines: Vec<Line>,
     annotations: Vec<Annotation>,
     /// Of both axes.
-    ranges: [Option<[f64; 2]>; 2],
-    window: Option<[[f64; 2]; 2]>,
+    ranges: [Option<[Amount; 2]>; 2],
+    window: Option<[[Amount; 2]; 2]>,
     is_polar: bool,
 }
 
@@ -279,8 +280,8 @@ impl XyPlot {
     /// If the first number of an axis isn't smaller than the second one.
     #[must_use]
     #[track_caller]
-    pub fn window(mut self, x: [f64; 2], y: [f64; 2]) -> Self {
-        self.window = Some([x, y].map(|[low, high]| valid_range(low, high)));
+    pub fn window(mut self, x: [impl Into<Amount>; 2], y: [impl Into<Amount>; 2]) -> Self {
+        self.window = Some([valid_range(x), valid_range(y)]);
         self
     }
 
@@ -293,8 +294,8 @@ impl XyPlot {
     /// If `low` isn't smaller than `high`.
     #[must_use]
     #[track_caller]
-    pub fn range_x(mut self, low: f64, high: f64) -> Self {
-        self.ranges[0] = Some(valid_range(low, high));
+    pub fn range_x(mut self, low: impl Into<Amount>, high: impl Into<Amount>) -> Self {
+        self.ranges[0] = Some(valid_range([low.into(), high.into()]));
         self
     }
 
@@ -304,8 +305,8 @@ impl XyPlot {
     /// If `low` isn't smaller than `high`.
     #[must_use]
     #[track_caller]
-    pub fn range_y(mut self, low: f64, high: f64) -> Self {
-        self.ranges[1] = Some(valid_range(low, high));
+    pub fn range_y(mut self, low: impl Into<Amount>, high: impl Into<Amount>) -> Self {
+        self.ranges[1] = Some(valid_range([low.into(), high.into()]));
         self
     }
 

@@ -296,7 +296,7 @@ mod tests {
         );
         assert_eq!(
             error("on"),
-            "a shared axis needs an int or real signal, `on` is bool"
+            "a shared axis needs a number or a duration, `on` is bool"
         );
     }
 }

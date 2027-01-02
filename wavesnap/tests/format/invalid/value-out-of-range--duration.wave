@@ -1,0 +1,9 @@
+---
+version: 1
+time-unit: tick
+---
+signal t duration
+
+@0
+  t=18446744074s
+end @1

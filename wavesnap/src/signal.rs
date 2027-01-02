@@ -3,7 +3,6 @@
 use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::fmt;
-use std::ops::Range;
 use std::str::FromStr;
 
 use crate::register::Register;
@@ -135,6 +134,7 @@ impl std::error::Error for PathError {}
 /// | `Int` | `Value::Int` | [`Recorder::int`](crate::Recorder::int) |
 /// | `Enum` | `Value::Enum` (index into `variants`) | [`Recorder::enumeration`](crate::Recorder::enumeration) |
 /// | `Real` | `Value::Real` (fixed point) | [`Recorder::real`](crate::Recorder::real) |
+/// | `Duration` | `Value::Duration` | [`Recorder::duration`](crate::Recorder::duration) |
 /// | `Text` | `Value::Text` | [`Recorder::text`](crate::Recorder::text) |
 ///
 /// Each of them can also be [undefined](crate::data::Value::Undefined).
@@ -171,12 +171,15 @@ pub enum Kind {
         /// The number of decimal places, at most [`MAX_PREC`].
         prec: u8,
     },
+    /// How long something takes, such as the preset time of a timer. It is exact to the nanosecond, and has no unit: in a file,
+    /// each value has its own one.
+    Duration,
     /// A text.
     Text,
 }
 
 impl Kind {
-    /// What it is called in a `.wave` file: `bool`, `int`, `enum`, `real` or `text`.
+    /// What it is called in a `.wave` file: `bool`, `int`, `enum`, `real`, `duration` or `text`.
     #[must_use]
     pub fn keyword(&self) -> &'static str {
         match self {
@@ -184,17 +187,24 @@ impl Kind {
             Kind::Int { .. } => "int",
             Kind::Enum { .. } => "enum",
             Kind::Real { .. } => "real",
+            Kind::Duration => "duration",
             Kind::Text => "text",
         }
     }
 
-    /// The decimal places of a number, 0 for ints; `None` if it isn't one.
+    /// The decimal places of a number, 0 for ints; `None` if it isn't one. A duration counts as seconds with nine of them.
     pub(crate) fn decimals(&self) -> Option<u8> {
         match self {
             Kind::Int { .. } => Some(0),
             Kind::Real { prec } => Some(*prec),
+            Kind::Duration => Some(MAX_PREC),
             Kind::Bool | Kind::Enum { .. } | Kind::Text => None,
         }
+    }
+
+    /// Whether its values lie on a scale without steps, so that they can change steadily from one to the next.
+    pub(crate) fn can_be_steady(&self) -> bool {
+        matches!(self, Kind::Real { .. } | Kind::Duration)
     }
 
     /// Checks the kind's limits: int widths, `prec ≤ MAX_PREC`, enum labels non-empty and unique.
@@ -221,7 +231,7 @@ impl Kind {
                     }
                 }
             }
-            Kind::Bool | Kind::Real { .. } | Kind::Text => {}
+            Kind::Bool | Kind::Real { .. } | Kind::Duration | Kind::Text => {}
         }
         Ok(())
     }
@@ -282,7 +292,8 @@ impl fmt::Display for KindError {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Deviation {
-    /// In units of the last decimal place. For a signal with 2 decimal places, 5 means 0.05.
+    /// In units of the last decimal place. For a signal with 2 decimal places, 5 means 0.05. For a
+    /// duration, they are nanoseconds.
     pub units: i64,
     /// Hundredths of a percent of the expected value.
     pub(crate) hundredths: u16,
@@ -399,29 +410,11 @@ impl Tolerance {
         self.changes.retain(|(tick, _)| *tick < end);
     }
 
-    /// Divides all numbers, which must be multiples of `divisor`.
-    pub(crate) fn divide(&mut self, divisor: i64) {
+    /// The same with other units.
+    pub(crate) fn map_units(&mut self, convert: impl Fn(i64) -> i64) {
         for (_, deviation) in &mut self.changes {
-            debug_assert_eq!(deviation.units % divisor, 0);
-            deviation.units /= divisor;
+            deviation.units = convert(deviation.units);
         }
-    }
-
-    /// The parts of `spans` where it is 0, apart from a percentage.
-    pub(crate) fn exact_in(&self, spans: &[Range<Tick>]) -> Vec<Range<Tick>> {
-        let mut out = Vec::new();
-        for span in spans {
-            let inside =
-                (self.changes.iter().map(|(t, _)| *t)).filter(|t| span.start < *t && *t < span.end);
-            let mut from = span.start;
-            for to in inside.chain([span.end]) {
-                if self.at(from).units == 0 {
-                    out.push(from..to);
-                }
-                from = to;
-            }
-        }
-        out
     }
 }
 
@@ -455,6 +448,8 @@ pub struct SignalDecl {
     pub(crate) steady: Option<bool>,
     /// What its bits mean, if the test says it. It isn't in the file either.
     pub(crate) register: Option<Register>,
+    /// Whether it is a duration that has got a unit for a picture, see [`crate::render`].
+    pub(crate) was_duration: bool,
 }
 
 impl SignalDecl {
@@ -468,7 +463,12 @@ impl SignalDecl {
             tolerance: Tolerance::default(),
             steady: None,
             register: None,
+            was_duration: false,
         }
+    }
+
+    pub(crate) fn is_duration(&self) -> bool {
+        self.was_duration || self.kind == Kind::Duration
     }
 
     /// Checks that only numbers have a tolerance. Snapshot files can't express others.
@@ -553,23 +553,6 @@ impl SignalId {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn where_a_tolerance_is_zero() {
-        let mut tolerance = Tolerance::default();
-        let exact = |tolerance: &Tolerance, from, to| -> Vec<(u64, u64)> {
-            let spans = tolerance.exact_in(&[Tick(from)..Tick(to)]);
-            spans.iter().map(|s| (s.start.0, s.end.0)).collect()
-        };
-        assert_eq!(exact(&tolerance, 1, 9), [(1, 9)]);
-        for (tick, units) in [(2, 5), (4, 0), (6, 1), (8, 0)] {
-            tolerance.set_from(Tick(tick), Deviation::of_units(units));
-        }
-        assert_eq!(exact(&tolerance, 0, 10), [(0, 2), (4, 6), (8, 10)]);
-        assert_eq!(exact(&tolerance, 4, 6), [(4, 6)], "changes at both ends");
-        assert_eq!(exact(&tolerance, 4, 8), [(4, 6)]);
-        assert_eq!(exact(&tolerance, 2, 4), []);
-    }
 
     #[test]
     fn whatever_is_more_counts() {

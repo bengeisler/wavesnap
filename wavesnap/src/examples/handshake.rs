@@ -33,7 +33,7 @@
 //!         30 => {
 //!             let open = Open { position: 80, ramp: ms(500) };
 //!             rec.message_with("plc", "valve", "open", &open, |s, o| {
-//!                 sample!(s, o => { position: unit("%"), ramp: unit("ms") });
+//!                 sample!(s, o => { position: unit("%"), ramp });
 //!             });
 //!             valve = Valve { target: open.position, arrives: Some(t + 60) };
 //!         }

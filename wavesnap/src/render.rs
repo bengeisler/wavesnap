@@ -103,6 +103,7 @@ mod beside;
 mod close_up;
 mod diagram;
 mod difference;
+mod durations;
 mod interactive;
 mod layout;
 mod log;
@@ -136,6 +137,7 @@ use crate::representation::{Block, Output};
 pub use crate::runtime::document_pair;
 use crate::time::Tick;
 use crate::view::View;
+use durations::in_units;
 use sides::Sides;
 use table::Grid;
 use traffic::Traffic;
@@ -524,6 +526,7 @@ impl std::fmt::Display for Drawing {
 /// [`terminal`] in parts, see [`Drawing`].
 #[must_use]
 pub fn draw(recording: &Recording, view: &View, opts: &TermOptions) -> Drawing {
+    let [recording] = &in_units([recording], view);
     if let Some(traffic) = Traffic::of(None, recording, view) {
         return traffic.terminal(opts);
     }
@@ -577,6 +580,7 @@ pub fn draw_diff(
         ..opts.clone()
     };
     let [expected, actual] = &expected.sharing_registers(actual);
+    let [expected, actual] = &in_units([expected, actual], view);
     let diff = &pictures::own(expected, actual, diff, view);
     if let Some(traffic) = Traffic::of(Some((expected, diff)), actual, view) {
         return traffic.terminal(opts);
@@ -630,6 +634,7 @@ impl Document {
 /// ```
 #[must_use]
 pub fn document(recording: &Recording, view: &View) -> Document {
+    let [recording] = &in_units([recording], view);
     if let Some(traffic) = Traffic::of(None, recording, view) {
         return traffic.image();
     }
@@ -689,6 +694,7 @@ pub fn document_diff(
     view: &View,
 ) -> Document {
     let [expected, actual] = &expected.sharing_registers(actual);
+    let [expected, actual] = &in_units([expected, actual], view);
     let diff = &pictures::own(expected, actual, diff, view);
     if let Some(traffic) = Traffic::of(Some((expected, diff)), actual, view) {
         return traffic.image();
@@ -722,13 +728,13 @@ pub fn document_diff(
 #[doc(hidden)]
 #[must_use]
 pub fn interactive(expected: Option<&Recording>, actual: &Recording, view: &View) -> String {
-    match expected {
-        Some(expected) => {
-            let [expected, actual] = &expected.sharing_registers(actual);
-            let diff = crate::diff(expected, actual);
-            let own = pictures::own(expected, actual, &diff, view);
-            interactive::diff(expected, actual, &own, view)
-        }
-        None => interactive::recording(actual, view),
-    }
+    let Some(expected) = expected else {
+        let [actual] = &in_units([actual], view);
+        return interactive::recording(actual, view);
+    };
+    let [expected, actual] = &expected.sharing_registers(actual);
+    let diff = crate::diff(expected, actual);
+    let [expected, actual] = &in_units([expected, actual], view);
+    let own = pictures::own(expected, actual, &diff, view);
+    interactive::diff(expected, actual, &own, view)
 }
