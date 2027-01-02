@@ -21,6 +21,7 @@ use crate::pending::{Opened, Pending};
 const TEMPLATE: &str = include_str!("report/page.html");
 const CSS: &str = include_str!("report/page.css");
 const PLOT: &str = include_str!("report/plot.js");
+const BITS: &str = include_str!("report/bits.js");
 const PAGE: &str = include_str!("report/page.js");
 
 /// The page for a comparison with a base.
@@ -89,6 +90,7 @@ fn page(title: &str, range: [&str; 2], mut entries: Vec<(String, String)>, remar
                 &in_script(&list(entries.into_iter().map(|(_, json)| json))),
             ),
             ("plot", PLOT),
+            ("bits", BITS),
             ("page", PAGE),
         ],
     )

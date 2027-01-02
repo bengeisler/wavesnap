@@ -414,6 +414,7 @@ class Rows {
       return step;
     };
     holder.addEventListener("click", open);
+    listenForBits(holder, this.registers);
     holder.addEventListener("keydown", (event) => {
       if (![" ", "Enter"].includes(event.key) || !open(event)) return;
       event.preventDefault();

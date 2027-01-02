@@ -945,6 +945,10 @@ fn plot(curves: &[Recording], flows: &[Flow], view: &View, recordings: &[&Record
             {
                 let path = format!("f{f}.{}", field_path(decl));
                 shown = shown.radix(&path, view.radix_of_field(decl));
+                let register = view.register_of_field(decl);
+                if let Some(names) = register.and_then(|i| view.registers().nth(i)) {
+                    shown.bit_names.insert(path.into(), names.to_vec());
+                }
             }
         }
     }

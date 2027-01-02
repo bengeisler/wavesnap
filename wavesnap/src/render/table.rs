@@ -13,6 +13,7 @@ use super::diagram::{self, Arrival, Arrow, Flight, Item, Layout, Tone, brackets}
 use super::markers::not_found;
 use super::names::{Columns, Names};
 use super::plot::{TimeLabels, last_lines, left_out, one_line, same_type, value_text};
+use super::registers::NamedBits;
 use super::sides::Sides;
 use super::spans::{Measured, Place, Span, in_lines, spans};
 use super::summary::{Visible, not_in_picture, summary, within_tolerance};
@@ -236,6 +237,14 @@ impl Cell {
         }
     }
 
+    /// What the bits of its value are, if they have names.
+    fn register(&self) -> Option<NamedBits> {
+        match self.data {
+            Data::Value(_, _, _, register) => register,
+            _ => None,
+        }
+    }
+
     /// Whether it says when a row starts, which is never compared.
     pub(super) fn is_start(&self) -> bool {
         matches!(self.data, Data::Start | Data::End)
@@ -254,8 +263,8 @@ enum Data {
     Unknown,
     /// When the end is. Compared, as nothing follows that would be later as well.
     End,
-    /// The value at this tick, and whether the signal has others in the section.
-    Value(SignalId, Tick, bool),
+    /// The value at this tick, whether the signal has others in the section, and what its bits are if they have names.
+    Value(SignalId, Tick, bool, Option<NamedBits>),
     /// How the value changes during these ticks.
     Way(SignalId, Range<Tick>),
     /// The log entries of a row that starts at this tick.
@@ -958,13 +967,11 @@ impl<'a> Side<'a> {
                 data: Data::Other,
             };
         };
+        let (decl, value) = (self.w.decl(id), self.w.value_at(id, tick));
+        let register = NamedBits::of_signal(self.view, decl, value);
         Cell {
-            text: value_text(
-                self.w.decl(id),
-                self.view.radix_of(signal),
-                self.w.value_at(id, tick),
-            ),
-            data: Data::Value(id, tick, self.moves(id, ticks)),
+            text: value_text(decl, self.view.radix_of(signal), value),
+            data: Data::Value(id, tick, self.moves(id, ticks), register),
         }
     }
 
@@ -984,7 +991,7 @@ impl<'a> Side<'a> {
             let timed = row.blocks.iter().any(|b| matches!(b, Block::Duration));
             let whole: HashSet<&str> = (cells.iter().flatten())
                 .filter_map(|c| match c.data {
-                    Data::Value(id, _, false) => Some(self.w.decl(id).path.as_str()),
+                    Data::Value(id, _, false, _) => Some(self.w.decl(id).path.as_str()),
                     _ => None,
                 })
                 .collect();
@@ -1001,7 +1008,7 @@ impl<'a> Side<'a> {
             .flat_map(|i| self.cells(i, &columns))
             .flatten()
             .filter_map(|c| match c.data {
-                Data::Value(id, _, true) => Some(id.index()),
+                Data::Value(id, _, true, _) => Some(id.index()),
                 _ => None,
             })
             .collect();
@@ -1081,6 +1088,7 @@ pub(super) enum Shown {
         tolerance: Option<String>,
         /// Whether it doesn't allow that.
         fails: bool,
+        register: Option<NamedBits>,
     },
     /// The way from the value at the start of the row to the one at its end. Of an accepted and a new one that look the same,
     /// it is only the new one.
@@ -1091,6 +1099,17 @@ pub(super) enum Shown {
     },
     /// What was logged during the row.
     Log(Vec<LogLine>),
+}
+
+impl Shown {
+    /// What the bits of its number are, if they have names.
+    pub(super) fn register(&self) -> Option<NamedBits> {
+        match self {
+            Shown::Same(cell) => cell.register(),
+            Shown::Differs { register, .. } => *register,
+            _ => None,
+        }
+    }
 }
 
 /// A log entry in a cell.
@@ -1307,16 +1326,18 @@ fn arrow(
         let (name, unit) = names.field(decl);
         let mut parts = vec![(name, Tone::Field)];
         let count = values.len();
+        let mut register = None;
         for (i, (decl, value, tone)) in values.into_iter().enumerate() {
             let mut text = value_text(decl, side.view.radix_of_field(decl), value);
             if let Some(unit) = unit.as_ref().filter(|_| i + 1 == count) {
                 text = format!("{text} {unit}");
             }
             parts.push((text, tone));
+            register = NamedBits::pair(register, NamedBits::of_field(side.view, decl, value));
         }
-        Item(parts)
+        Item { parts, register }
     };
-    let mut items = vec![Item(vec![(names.short(&m.name), Tone::Name)])];
+    let mut items = vec![Item::new(vec![(names.short(&m.name), Tone::Name)])];
     let (Some((_, before)), Some(_)) = (old, new) else {
         let only = message.fields.iter();
         items.extend(only.map(|&(decl, value)| field(decl, vec![(decl, value, Tone::Value)])));
@@ -1347,7 +1368,7 @@ fn arrow(
                     } else {
                         Tone::Exceeded
                     };
-                    item.0.push((text, tone));
+                    item.parts.push((text, tone));
                 }
                 items.push(item);
                 continue;
@@ -2038,6 +2059,10 @@ impl Grid {
             let _ = write!(out, " class=\"{}\"", classes.join(" "));
         }
         out.push('>');
+        let register = cell.register();
+        if let Some(register) = register {
+            let _ = write!(out, "<span{}>", register.attribute());
+        }
         let _ = match (cell, mark) {
             (Shown::Nothing, _) => Ok(()),
             (Shown::Same(cell), Mark::Same) => write!(out, "{}", html_value(&cell.text)),
@@ -2072,6 +2097,7 @@ impl Grid {
                     new,
                     tolerance,
                     fails,
+                    ..
                 },
                 _,
             ) => {
@@ -2087,6 +2113,9 @@ impl Grid {
                 }
             }
         };
+        if register.is_some() {
+            out.push_str("</span>");
+        }
         out.push_str("</td>");
     }
 
@@ -2465,6 +2494,7 @@ fn written(cell: &Shown, mark: Mark, opts: &TermOptions) -> (usize, String) {
                 new,
                 tolerance,
                 fails,
+                ..
             },
             _,
         ) => {
@@ -2622,7 +2652,7 @@ impl<'a> Compare<'a> {
         let fails = !self.same(x, y);
         let mut differs = fails;
         let mut tolerance = None;
-        if let (Some(Data::Value(old_id, from, _)), Some(Data::Value(new_id, to, _))) =
+        if let (Some(Data::Value(old_id, from, ..)), Some(Data::Value(new_id, to, ..))) =
             (x.map(|c| &c.data), y.map(|c| &c.data))
         {
             let (od, nd) = (self.old.decl(*old_id), self.new.decl(*new_id));
@@ -2648,6 +2678,7 @@ impl<'a> Compare<'a> {
                 new: text(y),
                 tolerance,
                 fails,
+                register: NamedBits::pair(x.and_then(Cell::register), y.and_then(Cell::register)),
             };
         }
         match y {
@@ -2795,7 +2826,7 @@ impl<'a> Compare<'a> {
             | (Data::Unknown, _)
             | (_, Data::Unknown)
             | (Data::Way(..), Data::Way(..)) => true,
-            (Data::Value(old, from, _), Data::Value(new, to, _)) => {
+            (Data::Value(old, from, ..), Data::Value(new, to, ..)) => {
                 self.same_values((*old, *from), (*new, *to))
             }
             (Data::Log(_, old), Data::Log(_, new)) => {

@@ -25,7 +25,7 @@ use super::svg::markers::Rect;
 use super::table::{Grid, Mark};
 use super::traffic::{Extras, Traffic};
 use super::x_axis::XAxis;
-use super::{Kind, plot};
+use super::{Kind, plot, registers};
 use crate::SequenceDiagram;
 use crate::diff::Diff;
 use crate::recording::Recording;
@@ -269,8 +269,8 @@ fn head(
 
 fn grid(grid: &Grid, kind: Kind, view: &View, elsewhere: Option<String>) -> String {
     let (name, content) = match kind {
-        Kind::Text => ("table", table(grid)),
-        _ => ("diagram", diagram(grid)),
+        Kind::Text => ("table", table(grid, view)),
+        _ => ("diagram", diagram(grid, view)),
     };
     head(
         grid.title.as_deref(),
@@ -292,7 +292,20 @@ fn folds(grid: &Grid) -> String {
     }))
 }
 
-fn table(grid: &Grid) -> String {
+/// The names of the bits of each register: `[[0, "ready"], [3, "fault"]]`.
+fn registers(view: &View) -> String {
+    list(view.registers().map(bit_names))
+}
+
+fn bit_names(names: &[(u32, Box<str>)]) -> String {
+    list(
+        names
+            .iter()
+            .map(|(bit, name)| format!("[{bit},{}]", string(name))),
+    )
+}
+
+fn table(grid: &Grid, view: &View) -> String {
     let beside = grid.beside.iter().map(|beside| {
         let [first, last] = beside.rows;
         let html = string(&beside.html());
@@ -307,12 +320,13 @@ fn table(grid: &Grid) -> String {
         .with("rows", list(grid.html_rows().iter().map(|row| string(row))))
         .with("folds", folds(grid))
         .with("levels", beside::levels(&grid.beside).to_string())
+        .with("registers", registers(view))
         .with("beside", list(beside))
         .end()
 }
 
 /// Each row starts at y = 0, and the page puts it where it belongs.
-fn diagram(grid: &Grid) -> String {
+fn diagram(grid: &Grid, view: &View) -> String {
     let pieces = diagram::pieces(grid);
     let rows = pieces.rows.iter().map(|row| {
         let (height, base) = (number(row.height), number(row.base));
@@ -359,6 +373,7 @@ fn diagram(grid: &Grid) -> String {
         .with("rows", list(rows))
         .with("flights", list(flights))
         .with("rulers", list(rulers))
+        .with("registers", registers(view))
         .with("folds", folds(grid))
         .end()
 }
@@ -438,7 +453,7 @@ fn curves(picture: &Picture, view: &View, elsewhere: Option<String>) -> String {
                 let labels = picture.log_labels();
                 Object::new()
                     .with("title", string(&labels.stretch(&part.ticks)))
-                    .with("content", diagram(&part.grid))
+                    .with("content", diagram(&part.grid, view))
                     .end()
             }))
         })),
@@ -564,8 +579,20 @@ fn track(track: &Track) -> String {
             list(track.levels.iter().map(|state| string(state))),
         );
     let last = axes.len() - 1;
+    // Only a number in a box is there as a text.
+    let is_register =
+        !track.bit_names.is_empty() && (sides.iter()).all(|(_, side)| side.category().has_states());
+    if is_register {
+        out = out.with("bitNames", bit_names(&track.bit_names));
+    }
     for (i, (name, side)) in sides.iter().enumerate() {
         let mut json = curve(*side, &axes[i.min(last)], i.min(last));
+        if is_register {
+            let changes = side.w.trace(side.id).changes().iter();
+            let bits = changes.map(|(_, value)| registers::bits(&side.decl().kind, value));
+            let bits = bits.map(|bits| optional(bits.map(|bits| format!("\"{bits}\""))));
+            json = json.with("bits", list(bits));
+        }
         if !track.levels.is_empty() {
             let changes = side.w.trace(side.id).changes().iter();
             let levels = changes.map(|(_, value)| Level::of(*side, value, &track.levels));
@@ -798,6 +825,7 @@ mod tests {
     use serde_json::{Value as Json, json};
 
     use crate::diff::tests::pair;
+    use crate::render::document_diff;
     use crate::render::interactive;
     use crate::{
         Edge, Plot, Radix, Recorder, Recording, Scale, SequenceDiagram, Table, Timebase, View,
@@ -893,6 +921,52 @@ mod tests {
         let text = |view| parse(None, &w, view)["tracks"][0]["both"]["text"].clone();
         assert_eq!(text(&with_bits), json!(["1", "2"]));
         assert_eq!(text(&View::default()), Json::Null);
+    }
+
+    /// The page gets the names of bits, and next to each number what its bits are. Images only have the number.
+    #[test]
+    fn bits_with_names() {
+        let run = |value: u16| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let (on, word) = (rec.bool("on"), rec.int::<u16>("word"));
+            for (tick, value) in [(0, 1), (5, value)] {
+                rec.tick(tick);
+                // So the rows of the table belong to each other.
+                rec.set(on, tick > 0);
+                rec.set(word, value);
+                rec.message_with("drive", "plc", "status", &value, |s, value| {
+                    s.field("word", *value);
+                });
+            }
+            rec.finish()
+        };
+        let (old, new) = (run(0x0237), run(0x0218));
+        let show = |view: View| {
+            let view = view.name_bits("word", [(3, "fault"), (0, "ready")]);
+            let image = document_diff(&old, &new, &crate::diff(&old, &new), &view).text;
+            assert!(!image.contains("data-bits"));
+            parse(Some(&old), &new, &view)
+        };
+        let names = json!([[3, "fault"], [0, "ready"]]);
+
+        let track = show(View::of(
+            Plot::all().bits("word", [(0, "row"), (9, "remote")]),
+        ));
+        let track = &track["tracks"][1];
+        // Those of the rows below as well, in order.
+        let all = json!([[0, "ready"], [3, "fault"], [9, "remote"]]);
+        assert_eq!(track["bitNames"], all);
+        assert_eq!(track["old"]["bits"], json!(["1", "567"]));
+        assert_eq!(track["new"]["bits"], json!(["1", "536"]));
+
+        let pictures = [View::of(Table::all()), View::of(SequenceDiagram::all())];
+        for content in pictures.map(|view| show(view)["content"].clone()) {
+            assert_eq!(content["registers"], json!([names]));
+            let rows = content["rows"].to_string();
+            for both in [r#"data-bits=\"0 1\""#, r#"data-bits=\"0 567 536\""#] {
+                assert!(rows.contains(both), "{both} is not in {rows}");
+            }
+        }
     }
 
     #[test]

@@ -234,6 +234,11 @@ stays a curve.
 whole number is recorded and compared. The register itself is always there, as a bit without a name can differ as well. The rows
 have recordings of their own, made in `bits`, so they are drawn like any bool.
 
+**With `name_bits`, the web page decodes a register under the mouse.** A table with 16 bits for each number can't be read anymore, so
+the picture has the number only. The box always has all bits with a name, in the same order, and not only those that are 1 or differ:
+so you know where to look, and you also see that there is no warning. A bit without a name is there if it is 1 or differs, as
+nothing may be hidden.
+
 **A reference is drawn in the plot of another signal**, for example a setpoint. It is thin, and the signal itself is thicker,
 so you always know which one the plot is about.
 

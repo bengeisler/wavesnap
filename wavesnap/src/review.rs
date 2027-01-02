@@ -130,6 +130,13 @@ pub fn write(view: &View, old: Option<&Recording>, new: &Recording) -> String {
         }
         names
     };
+    for (path, bits) in &view.bit_names {
+        let names = (bits.iter()).flat_map(|(bit, name)| [bit.to_string(), name.to_string()]);
+        let fields: Vec<String> = names.collect();
+        let fields = fields.iter().map(String::as_str);
+        let fields: Vec<&str> = ["register", path].into_iter().chain(fields).collect();
+        out.line(&fields);
+    }
     for (path, radix) in view.field_radixes(new) {
         out.line(&["radix", path, radix_name(radix)]);
     }
@@ -439,6 +446,14 @@ pub fn read(text: &str, old: Option<&Recording>, new: &Recording) -> Option<Revi
             ["legend", term, text] => view.legend.push((term.into(), text.into())),
             ["abbreviate", name, short] => {
                 view.abbreviations.push((name.into(), short.into()));
+            }
+            ["register", path, ref names @ ..] => {
+                let bit = |pair: &[&str]| match pair {
+                    [bit, name] => Some((bit.parse().ok()?, (*name).into())),
+                    _ => None,
+                };
+                let names = names.chunks(2).map(bit).collect::<Option<_>>()?;
+                view.bit_names.insert(path.into(), names);
             }
             ["radix", path, radix] => view = view.radix(path, radix_named(radix)?),
             ["signal", path, radix, ref labels @ ..] => {

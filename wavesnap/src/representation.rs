@@ -1002,7 +1002,7 @@ pub(crate) fn check(
                     number(recording, "difference", &curve.signal)?;
                 }
                 check_levels(recording, &curve.signal, &curve.levels)?;
-                check_bits(recording, &curve.signal, &curve.bits)?;
+                check_bits(kind(recording, &curve.signal)?, &curve.signal, &curve.bits)?;
                 if curve.look.interpolation.is_some() {
                     number(recording, "interpolation", &curve.signal)?;
                 }
@@ -1143,12 +1143,12 @@ pub(crate) fn valid_bits<S: AsRef<str>>(
     bits
 }
 
-/// Checks that a signal has these bits.
-fn check_bits(recording: &Recording, path: &str, bits: &[(u32, Box<str>)]) -> Result<(), String> {
+/// Checks that a number has these bits.
+pub(crate) fn check_bits(kind: &Kind, path: &str, bits: &[(u32, Box<str>)]) -> Result<(), String> {
     let Some(highest) = bits.iter().map(|(bit, _)| *bit).max() else {
         return Ok(());
     };
-    match kind(recording, path)? {
+    match kind {
         Kind::Int { bits, .. } if highest < u32::from(*bits) => Ok(()),
         Kind::Int { bits, .. } => Err(format!(
             "there is no bit {highest}, `{path}` has only {bits} bits"

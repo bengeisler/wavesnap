@@ -112,6 +112,7 @@ mod names;
 mod path;
 mod pictures;
 mod plot;
+mod registers;
 mod sides;
 pub(crate) use plot::{TimeLabels, value_text};
 mod spans;

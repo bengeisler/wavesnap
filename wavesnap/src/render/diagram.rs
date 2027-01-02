@@ -11,6 +11,7 @@ use std::ops::Range;
 use super::TermOptions;
 use super::log::{RADIUS, number};
 use super::names::Columns;
+use super::registers::NamedBits;
 use super::sides::Sides;
 use super::spans::{Place, Span, levels};
 use super::svg::markers::Rect;
@@ -83,7 +84,7 @@ impl Arrow {
     }
 
     pub(super) fn deviates(&self) -> bool {
-        let parts = self.items.iter().flat_map(|item| &item.0);
+        let parts = self.items.iter().flat_map(|item| &item.parts);
         parts.into_iter().any(|(_, tone)| *tone == Tone::Allowed)
     }
 
@@ -101,7 +102,11 @@ impl Arrow {
 
 /// The name of a message, or a field with its value. Never broken into two lines.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Item(pub(super) Vec<(String, Tone)>);
+pub(super) struct Item {
+    pub(super) parts: Vec<(String, Tone)>,
+    /// If it is a number whose bits have names.
+    pub(super) register: Option<NamedBits>,
+}
 
 /// What a part of an [`Item`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,35 +132,46 @@ enum Medium {
 }
 
 impl Item {
+    pub(super) fn new(parts: Vec<(String, Tone)>) -> Self {
+        Self {
+            parts,
+            register: None,
+        }
+    }
+
     fn differs(&self) -> bool {
-        let has = |tone| self.0.iter().any(|(_, t)| *t == tone);
+        let has = |tone| self.parts.iter().any(|(_, t)| *t == tone);
         (has(Tone::Old) || has(Tone::New)) && !has(Tone::Allowed)
     }
 
     /// Whether two recordings with names have values that the tolerance allows.
     fn agrees(&self, sides: &Sides) -> bool {
-        sides.are_named() && self.0.iter().any(|(_, tone)| *tone == Tone::Allowed)
+        sides.are_named() && self.parts.iter().any(|(_, tone)| *tone == Tone::Allowed)
     }
 
     fn has_both(&self) -> bool {
-        let has = |tone| self.0.iter().any(|(_, t)| *t == tone);
+        let has = |tone| self.parts.iter().any(|(_, t)| *t == tone);
         has(Tone::Old) && has(Tone::New)
     }
 
     fn width(&self, medium: Medium) -> usize {
-        let parts: usize = self.0.iter().map(|(text, _)| text.chars().count()).sum();
+        let parts: usize = self
+            .parts
+            .iter()
+            .map(|(text, _)| text.chars().count())
+            .sum();
         let arrow = if medium == Medium::Terminal && self.has_both() {
             2
         } else {
             0
         };
-        let sign = if medium == Medium::Terminal && self.0.iter().any(|(_, t)| *t == Tone::Exceeded)
-        {
-            EXCEEDED.chars().count()
-        } else {
-            0
-        };
-        parts + self.0.len() - 1 + arrow + sign
+        let sign =
+            if medium == Medium::Terminal && self.parts.iter().any(|(_, t)| *t == Tone::Exceeded) {
+                EXCEEDED.chars().count()
+            } else {
+                0
+            };
+        parts + self.parts.len() - 1 + arrow + sign
     }
 }
 
@@ -631,7 +647,7 @@ impl Layout {
                     canvas.put(x, &" ".repeat(FIELD_GAP), "");
                     x += FIELD_GAP;
                 }
-                for (k, (text, tone)) in item.0.iter().enumerate() {
+                for (k, (text, tone)) in item.parts.iter().enumerate() {
                     if k > 0 {
                         let between = match (tone, item.has_both()) {
                             (Tone::New, true) if opts.sides.are_named() => " / ",
@@ -879,6 +895,8 @@ struct Places {
     levels: Vec<usize>,
     /// The rows that are left out.
     folds: Vec<Range<usize>>,
+    /// Whether numbers say what their bits are, for the web page.
+    with_bits: bool,
 }
 
 impl Places {
@@ -920,6 +938,7 @@ impl Places {
             layout,
             levels,
             folds,
+            with_bits: false,
         }
     }
 
@@ -1016,7 +1035,10 @@ pub(super) struct Ruler {
 /// All rows of a diagram, without what the page writes itself.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 pub(super) fn pieces(grid: &Grid) -> Pieces {
-    let places = Places::new(grid, 0, SVG_CHARS, Vec::new());
+    let places = Places {
+        with_bits: true,
+        ..Places::new(grid, 0, SVG_CHARS, Vec::new())
+    };
     let width = 2.0 * MARGIN + places.width() as f64 * CHAR;
     let mut body = String::new();
     let lane_x = headings(&mut body, grid, &places, 22.0);
@@ -1743,7 +1765,7 @@ fn label_svg(
     body: &mut String,
     labels: &[(usize, Vec<&Item>)],
     all: Option<&'static str>,
-    sides: &Sides,
+    (sides, with_bits): (&Sides, bool),
     (lane_x, drawn): (&[f64], &mut [f64]),
     [left, mut baseline]: [f64; 2],
 ) {
@@ -1756,9 +1778,14 @@ fn label_svg(
             if i > 0 {
                 x += FIELD_GAP as f64 * CHAR;
             }
-            for (k, (part, tone)) in item.0.iter().enumerate() {
+            let register = item.register.filter(|_| with_bits);
+            for (k, (part, tone)) in item.parts.iter().enumerate() {
                 if k > 0 {
                     x += CHAR;
+                }
+                // After the name of the field.
+                if k == 1 {
+                    open_register(body, register);
                 }
                 let class = match (tone, all) {
                     (Tone::Old | Tone::New, None) if item.agrees(sides) => "blue",
@@ -1777,6 +1804,7 @@ fn label_svg(
                 text(body, x, baseline, class, part);
                 x += part.chars().count() as f64 * CHAR;
             }
+            close_register(body, register);
         }
         // Lines that the label covers end above it.
         for (lane_at, from) in lane_x.iter().zip(drawn.iter_mut()) {
@@ -1788,6 +1816,19 @@ fn label_svg(
                 *from = baseline + 4.0;
             }
         }
+    }
+}
+
+/// A group around a number whose bits have names.
+fn open_register(body: &mut String, register: Option<NamedBits>) {
+    if let Some(register) = register {
+        let _ = write!(body, "<g{}>", register.attribute());
+    }
+}
+
+fn close_register(body: &mut String, register: Option<NamedBits>) {
+    if register.is_some() {
+        body.push_str("</g>");
     }
 }
 
@@ -1925,6 +1966,8 @@ fn row(
     }
     for (cell, x) in line.cells.iter().zip(columns) {
         let x = x_of(*x);
+        let register = cell.register().filter(|_| places.with_bits);
+        open_register(body, register);
         match cell {
             Shown::Nothing | Shown::Log(_) => {}
             Shown::Way { old, new, .. } => {
@@ -1950,6 +1993,7 @@ fn row(
                 new,
                 tolerance,
                 fails,
+                ..
             } => pair(
                 body,
                 [x, base + 4.0],
@@ -1958,6 +2002,7 @@ fn row(
                 Pair::of(*fails, &grid.sides),
             ),
         }
+        close_register(body, register);
     }
     let left = left_of(places, lane_x);
     if let Some(lines) = log {
@@ -1968,7 +2013,8 @@ fn row(
         return (base, base);
     };
     let at = [left, y + ABOVE];
-    label_svg(body, &labels, all, &grid.sides, (lane_x, drawn), at);
+    let how = (&grid.sides, places.with_bits);
+    label_svg(body, &labels, all, how, (lane_x, drawn), at);
     // One that arrives in another row is drawn when that one has its place.
     if arrow.flights.is_empty() {
         let [from, to] = [arrow.from, arrow.to].map(|lane| lane_x[lane]);
@@ -2248,7 +2294,7 @@ mod tests {
     /// Widths are shared as evenly as possible, and what is left goes to those with longer labels.
     #[test]
     fn participants_are_as_far_apart_as_needed() {
-        let item = |width: usize| Item(vec![("x".repeat(width), Tone::Value)]);
+        let item = |width: usize| Item::new(vec![("x".repeat(width), Tone::Value)]);
         let arrow = |from, to, widths: &[usize]| Arrow {
             explanations: Vec::new(),
             from,
@@ -2308,7 +2354,8 @@ mod tests {
     /// Only a value that differs has both, and an arrow between them in the terminal.
     #[test]
     fn values_that_differ_have_an_arrow_in_the_terminal() {
-        let item = |tones: &[Tone]| Item(tones.iter().map(|t| ("ab".to_owned(), *t)).collect());
+        let item =
+            |tones: &[Tone]| Item::new(tones.iter().map(|t| ("ab".to_owned(), *t)).collect());
         let widths = |item: Item| (item.width(Medium::Svg), item.width(Medium::Terminal));
         assert_eq!(widths(item(&[Tone::Field, Tone::Old, Tone::New])), (8, 10));
         let exceeded = [Tone::Field, Tone::Old, Tone::New, Tone::Exceeded];

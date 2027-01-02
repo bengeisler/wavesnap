@@ -511,10 +511,14 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
                 .iter()
                 .any(|d| d.path.as_str() == "open.position")
             {
-                view = view.radix("position", Radix::Hex);
+                view = view
+                    .radix("position", Radix::Hex)
+                    .name_bits("position", [(1, "open")]);
             }
             if let Some((signal, radix)) = radix {
-                view = view.radix(signal, radix);
+                view = view
+                    .radix(signal, radix)
+                    .name_bits(signal, [(0, "ready"), (3, "fault")]);
             }
             if let Some(title) = title {
                 view = view.title(title);

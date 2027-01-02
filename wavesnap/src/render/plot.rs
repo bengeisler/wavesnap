@@ -171,6 +171,19 @@ impl<'v> Shown<'v> {
         self.curves.bits()
     }
 
+    /// The names of the bits of a signal, in order: those of the view, and of the rows below it.
+    fn bit_names(&self, path: &str) -> Vec<(u32, Box<str>)> {
+        let of_view = self.view.register_of(path);
+        let of_view = of_view.and_then(|i| self.view.registers().nth(i));
+        let of_rows = self.bits().find(|(register, _)| *register == path);
+        let all = (of_view.into_iter()).chain(of_rows.map(|(_, names)| names));
+        let mut names: Vec<(u32, Box<str>)> = all.flatten().cloned().collect();
+        // Of two names, that of the view is the first one.
+        names.sort_by_key(|(bit, _)| *bit);
+        names.dedup_by_key(|(bit, _)| *bit);
+        names
+    }
+
     /// The states of a signal from the lowest to the highest one, if they are drawn as heights.
     fn levels(&self, path: &str) -> Vec<Box<str>> {
         self.curves.levels(path).to_vec()
@@ -228,7 +241,8 @@ fn words<'v>(
         let sides = || recordings().filter_map(|w| Some((w, w.lookup(path)?)));
         let values = sides().flat_map(|(w, id)| w.trace(id).changes());
         let values: HashSet<&Value> = values.map(|(_, value)| value).take(100_000).collect();
-        let has_bits = curves.bits().any(|(register, _)| register == path);
+        let has_bits =
+            view.register_of(path).is_some() || curves.bits().any(|(register, _)| register == path);
         (view.radix_of(path) != Radix::Dec || has_bits)
             && !has_look
             && sides().all(|(w, id)| w.decl(id).tolerance.is_zero())
@@ -525,6 +539,8 @@ pub(super) struct Track<'a> {
     pub(super) difference: Option<Difference<'a>>,
     /// Its states from the lowest to the highest one, if they are drawn as heights.
     pub(super) levels: Vec<Box<str>>,
+    /// The names of its bits, which the web page shows.
+    pub(super) bit_names: Vec<(u32, Box<str>)>,
     /// Where only one of the recordings goes on, if the test fails because of that.
     pub(super) rest: Option<Range<Tick>>,
     /// Those of its [`band`](Self::band). Both the axis and the drawing need them.
@@ -551,6 +567,7 @@ impl<'a> Track<'a> {
             names,
             difference: None,
             levels: Vec::new(),
+            bit_names: Vec::new(),
             rest: None,
             allowed: OnceCell::new(),
         }
@@ -561,6 +578,7 @@ impl<'a> Track<'a> {
         let decl = side.decl();
         Track {
             levels: view.levels(decl.path.as_str()),
+            bit_names: view.bit_names(decl.path.as_str()),
             sides: vec![(side, role)],
             ..Self::new(
                 decl.path.to_string(),
@@ -592,6 +610,7 @@ impl<'a> Track<'a> {
     ) -> Track<'b> {
         Track {
             levels: self.levels.clone(),
+            bit_names: self.bit_names.clone(),
             sides,
             changed,
             ..Track::new(self.path.clone(), self.label.clone(), self.names.clone())
@@ -603,6 +622,7 @@ impl<'a> Track<'a> {
         let decl = new.decl();
         Track {
             levels: view.levels(decl.path.as_str()),
+            bit_names: view.bit_names(decl.path.as_str()),
             changed: Some((old, new, spans)),
             rest: view.rest.clone(),
             ..Self::new(
