@@ -795,9 +795,16 @@ fn window_of(
     }
     Some((window, edges))
 }
+/// A place on the way: at this tick, or for a part of the way to it from the one before.
+pub(crate) type Moment = (Tick, Part);
+
+/// Where a recording starts, and where it ends if it doesn't go on to the last tick.
+pub(crate) type Piece = (Moment, Option<Moment>);
+
 /// The values of `w` at each multiple of `step` of the signal `over`, in the order in which it passes them, and in between
 /// where something would be missing otherwise. `step` is in units of its last decimal. `exact` has its values before they
-/// were rounded, if they are known. `turn` is after how many steps it starts again at 0, if it does.
+/// were rounded, if they are known. `turn` is after how many steps it starts again at 0, if it does. Without a `piece`, it is the
+/// whole recording.
 ///
 /// Between two ticks, reals change steadily, except for those that jump. Everything else stays as it is until the next tick.
 pub(crate) fn every(
@@ -806,20 +813,26 @@ pub(crate) fn every(
     step: i64,
     exact: &[(Tick, f64)],
     turn: Option<i64>,
+    piece: Option<Piece>,
 ) -> Result<Recording, String> {
     let decl = w.decl(over);
-    let (positions, whole) = positions(w, over, step, exact, turn);
+    let (positions, whole) = positions(w, over, step, exact, turn, piece);
     let mut points = passed(&positions, whole)?;
-    if points.is_empty() {
-        let step = decl.format_value(&Value::of_units(&decl.kind, step.into()));
-        return Err(format!("`{}` is never at a multiple of {step}", decl.path));
-    }
     for point in &mut points {
         if let (Some(multiple), Some(turn)) = (&mut point.multiple, turn) {
             *multiple = multiple.rem_euclid(turn);
         }
     }
-    let needed = needed(w, over, &points, &positions);
+    let ends = piece.map(|piece| cut(w, over, step, turn, piece, &mut points));
+    if points.iter().all(|point| point.multiple.is_none()) {
+        let step = decl.format_value(&Value::of_units(&decl.kind, step.into()));
+        return Err(format!("`{}` is never at a multiple of {step}", decl.path));
+    }
+    let mut needed = needed(w, over, &points, &positions);
+    if let Some((start, end)) = piece {
+        let is_later = |tick: Tick| tick > start.0 || tick == start.0 && !start.1.is_all();
+        needed.retain(|tick| is_later(*tick) && end.is_none_or(|(end, _)| *tick < end));
+    }
     if points.len() + needed.len() > MOST_POINTS {
         return Err(format!("it would have more than {MOST_POINTS} points"));
     }
@@ -828,9 +841,71 @@ pub(crate) fn every(
         tick,
         part: Part::ALL,
     }));
-    // On the way to a tick comes before the tick itself.
-    points.sort_by_key(|point| (point.tick, point.multiple.is_none()));
-    resampled(w, &points, Some((over, step)), &BTreeMap::new())
+    // On the way to a tick comes before the tick itself. The others are in order.
+    points.sort_by_key(|point| (point.tick, point.part.is_all()));
+    let mut known = BTreeMap::new();
+    for (i, position) in [0, points.len() - 1]
+        .into_iter()
+        .zip(ends.into_iter().flatten())
+    {
+        if let Some(position) = position.filter(|_| points[i].multiple.is_none()) {
+            known.insert((i, over), position);
+        }
+    }
+    resampled(w, &points, Some((over, step)), &known)
+}
+
+/// Leaves only the `points` of this piece, with one at its start and one at its end. Returns the positions of these two.
+fn cut(
+    w: &Recording,
+    over: SignalId,
+    step: i64,
+    turn: Option<i64>,
+    (start, end): Piece,
+    points: &mut Vec<Passed>,
+) -> [Option<Value>; 2] {
+    let compare = |point: &Passed, (tick, part): Moment| {
+        (point.tick.cmp(&tick)).then_with(|| point.part.compare(part))
+    };
+    points.retain(|point| {
+        compare(point, start).is_ge() && end.is_none_or(|end| compare(point, end).is_le())
+    });
+    let step = i128::from(step);
+    // As shown, so a trigger at 5.5 is at 5.5.
+    let position = |(tick, part): Moment| {
+        let before = Tick(tick.0 - u64::from(!part.is_all()));
+        let of = |tick| Some((tick, units(w.value_at(over, tick))));
+        let ends = unwound(of(before).into_iter().chain(of(tick)).collect(), step, turn);
+        let position = part.between(ends[0].1?, ends[1].1?);
+        Some(turn.map_or(position, |turn| {
+            position.rem_euclid(step * i128::from(turn))
+        }))
+    };
+    let mut add = |moment: Moment, is_start: bool| {
+        let position = position(moment)?;
+        let multiple = (position % step == 0)
+            .then(|| i64::try_from(position / step).ok())
+            .flatten();
+        let next = if is_start {
+            points.first()
+        } else {
+            points.last()
+        };
+        if multiple.is_none() || next.is_none_or(|next| next.multiple != multiple) {
+            let (tick, part) = moment;
+            let place = if is_start { 0 } else { points.len() };
+            points.insert(
+                place,
+                Passed {
+                    multiple,
+                    tick,
+                    part,
+                },
+            );
+        }
+        Some(Value::of_units(&w.decl(over).kind, position))
+    };
+    [add(start, true), end.and_then(|end| add(end, false))]
 }
 
 /// The value that a signal has at a point.
@@ -1174,6 +1249,7 @@ fn positions(
     step: i64,
     exact: &[(Tick, f64)],
     turn: Option<i64>,
+    piece: Option<Piece>,
 ) -> (Vec<(Tick, Option<i128>)>, i128) {
     let changes = w.trace(over).changes();
     let step = i128::from(step);
@@ -1205,8 +1281,16 @@ fn positions(
         .collect();
     positions.sort_by_key(|(tick, _)| *tick);
     positions.dedup_by(|next, before| next.1 == before.1);
-    // Where it starts and ends, it is at a point if it is shown there: 0.04 is 0.0.
-    for i in 0..positions.len() {
+    // Where it starts and ends, it is at a point if it is shown there: 0.04 is 0.0. A tick before the start isn't shown.
+    let is_shown = |tick: Tick| {
+        piece.is_none_or(|(start, end)| {
+            tick >= start.0 && end.is_none_or(|(end, part)| tick < end || part.is_all())
+        })
+    };
+    for i in (0..positions.len())
+        .filter(|i| is_shown(positions[*i].0))
+        .collect::<Vec<_>>()
+    {
         let is_inside = |j: Option<usize>| {
             j.and_then(|j| positions.get(j))
                 .is_some_and(|(_, x)| x.is_some())

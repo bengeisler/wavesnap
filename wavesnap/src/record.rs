@@ -17,6 +17,7 @@ use crate::annotation::{Edge, crossing, occurrences, resolve};
 use crate::recording::Recording;
 use crate::recording::builder::{BuildError, RecordingBuilder};
 use crate::recording::over;
+use crate::recording::over::Moment;
 use crate::recording::part::Part;
 use crate::register::Register;
 use crate::signal::{Kind, MAX_PREC, SignalDecl, SignalId, SignalPath};
@@ -126,11 +127,11 @@ impl Position {
         }
     }
 
-    /// The recording over this signal.
+    /// The recording over this signal, or this piece of it.
     #[track_caller]
-    fn points(self, recording: Recording) -> Recording {
+    fn points(self, recording: Recording, piece: Option<over::Piece>) -> Recording {
         match self.step {
-            Some(step) => every(&recording, self, step),
+            Some(step) => every(&recording, self, step, piece),
             None => ok(recording.with_points_of(self.path)),
         }
     }
@@ -150,23 +151,37 @@ struct Start {
 impl Start {
     /// The tick at which it starts, and the one that `after` counts from. This is `None` if the recording goes on to the last
     /// tick. Both with the part of the way from the tick before for which it hadn't occurred yet.
-    fn find(&self, w: &Recording) -> Result<(Event, Option<Event>), String> {
+    /// Between two time stamps, both can occur one after the other.
+    fn find(&self, w: &Recording, has_times: bool) -> Result<(Event, Option<Event>), String> {
         let trigger = resolve(w, &self.edge).map_err(|e| format!("trigger: {e}"))?;
         let start = (occurrences(w, &trigger).first().copied())
             .ok_or_else(|| format!("the trigger never occurs: {}", self.edge))?;
         let start = (start, crossing(w, &trigger, start));
+        // Nothing of the way to a tick is the tick before.
+        let place = |(tick, part): Event| {
+            if part.is_nothing() {
+                (Tick(tick.0 - 1), Part::ALL)
+            } else {
+                (tick, part)
+            }
+        };
         let Some(until) = &self.until else {
-            return Ok((start, self.after.map(|_| start)));
+            return Ok((place(start), self.after.map(|_| place(start))));
         };
         let trigger = resolve(w, until).map_err(|e| format!("until: {e}"))?;
         // If it never comes, the picture shows what happens instead.
-        let end = (occurrences(w, &trigger).into_iter()).find(|tick| *tick > start.0);
-        Ok((start, end.map(|tick| (tick, crossing(w, &trigger, tick)))))
+        let end = (occurrences(w, &trigger).into_iter())
+            .map(|tick| (tick, crossing(w, &trigger, tick)))
+            .find(|(tick, part)| {
+                let is_later = has_times && part.compare(start.1).is_gt();
+                *tick > start.0 || *tick == start.0 && is_later
+            });
+        Ok((place(start), end.map(place)))
     }
 
     /// The ticks that belong to the recording.
     fn ticks(&self, w: &Recording) -> Result<Range<Tick>, String> {
-        let ((tick, _), end) = self.find(w)?;
+        let ((tick, _), end) = self.find(w, false)?;
         let start = tick.0.checked_sub(self.before.unwrap_or(0));
         let start = start.ok_or_else(|| self.too_short(true, tick.0))?;
         let end = match end {
@@ -187,7 +202,7 @@ impl Start {
         period: Duration,
         is_over: bool,
     ) -> Result<Piece, String> {
-        let (start, end) = self.find(w)?;
+        let (trigger, until) = self.find(w, true)?;
         let time_of = |(tick, part): Event| {
             let i = usize::try_from(tick.0).expect("has a time");
             let nanos = |i: usize| i128::try_from(times[i].as_nanos()).expect("below 2^94");
@@ -203,15 +218,27 @@ impl Start {
             |time: Duration| u64::try_from(time.as_nanos() / period.as_nanos()).unwrap_or(u64::MAX);
         let (first, last) = (times[0], times[times.len() - 1]);
         let (before, after) = (self.before.unwrap_or(0), self.after.unwrap_or(0));
-        let at = time_of(start);
+        let at = time_of(trigger);
         let start = (at.checked_sub(long(before)))
             .filter(|start| *start >= first)
             .ok_or_else(|| self.too_short(true, fits(at.saturating_sub(first))))?;
-        let from = times
-            .partition_point(|time| *time <= start)
-            .saturating_sub(1);
-        let (mut to, mut count) = (times.len(), None);
-        if let Some(end) = end.map(time_of) {
+        // The other way round. Without cycles in between, it is known exactly.
+        let moment = |event: Event, cycles: u64, time: Duration| {
+            if cycles == 0 {
+                return event;
+            }
+            let i = times.partition_point(|other| *other < time);
+            let nanos = |time: Duration| i128::try_from(time.as_nanos()).expect("below 2^94");
+            let earlier = nanos(times[i.saturating_sub(1)]);
+            (
+                Tick(i as u64),
+                Part::of(earlier, nanos(times[i]), nanos(time)),
+            )
+        };
+        let first_event = moment(trigger, before, start);
+        let (mut last_event, mut count) = (None, None);
+        let (mut to, mut events_to) = (times.len(), times.len());
+        if let Some((event, end)) = until.map(|event| (event, time_of(event))) {
             if end.saturating_add(long(after)) > last {
                 return Err(self.too_short(false, fits(last.saturating_sub(end))));
             }
@@ -224,17 +251,31 @@ impl Start {
                     .saturating_add(after)
                     .saturating_add(1),
             );
-            let end = if is_over {
-                end
+            let last = end.saturating_add(long(after));
+            last_event = Some(moment(event, after, last));
+            let last = if is_over {
+                last
             } else {
-                at.saturating_add(long(periods))
+                at.saturating_add(long(periods)).saturating_add(long(after))
             };
-            let end = end.saturating_add(long(after));
             // One after the end as well, for the values up to there.
-            to = (times.partition_point(|time| *time < end) + 1).min(times.len());
+            to = (times.partition_point(|time| *time < last) + 1).min(times.len());
+            events_to = times.partition_point(|time| *time <= last);
         }
+        // The time stamp before the start, as its values are still valid.
+        let is_between = |(_, part): Event| u64::from(!part.is_all());
+        let from = first_event.0.0 - is_between(first_event);
+        let mut ticks = Tick(from)..Tick(to as u64);
+        let mut events = first_event.0..Tick(events_to as u64);
+        if let Some(last) = last_event.filter(|_| is_over) {
+            ticks.end = Tick(last.0.0 + 1);
+            events.end = Tick(last.0.0 + 1 - is_between(last));
+        }
+        let place = |(tick, part): Event| (Tick(tick.0 - from), part);
         Ok(Piece {
-            ticks: Tick(from as u64)..Tick(to as u64),
+            ticks,
+            events,
+            ends: (place(first_event), last_event.map(place)),
             start,
             count,
         })
@@ -252,11 +293,15 @@ impl Start {
 }
 
 /// A tick at which something occurs, and for which part of the way from the tick before it hadn't.
-type Event = (Tick, Part);
+type Event = Moment;
 
 /// The piece of data with time stamps that belongs to a recording.
 struct Piece {
     ticks: Range<Tick>,
+    /// When the log entries and messages that belong to it happen.
+    events: Range<Tick>,
+    /// Its start and its end, counted from the first of `ticks`.
+    ends: over::Piece,
     /// The first even time.
     start: Duration,
     /// How many even times there are, if it doesn't go on to the end.
@@ -687,7 +732,12 @@ fn periods(time: Duration, period: Duration) -> Result<u64, String> {
 
 /// What is left of `recording` if there is a point every `step`.
 #[track_caller]
-fn every(recording: &Recording, position: Position, step: Amount) -> Recording {
+fn every(
+    recording: &Recording,
+    position: Position,
+    step: Amount,
+    piece: Option<over::Piece>,
+) -> Recording {
     let Position {
         path, turn, exact, ..
     } = position;
@@ -714,7 +764,7 @@ fn every(recording: &Recording, position: Position, step: Amount) -> Recording {
             |all| all / units,
         )
     });
-    match over::every(recording, id, units, &exact, turn) {
+    match over::every(recording, id, units, &exact, turn, piece) {
         Ok(recording) => recording,
         Err(e) => fail(format_args!("a point every {step} of `{path}`: {e}")),
     }
@@ -1304,6 +1354,9 @@ impl Recorder {
     /// somewhere between two time stamps, and nobody knows where. But wavesnap can calculate when the ramp was at the limit. The
     /// [example with a simulation](https://github.com/bengeisler/wavesnap/tree/main/examples/simulation) explains it in detail.
     ///
+    /// Recorded [over a signal](Self::over), it starts exactly there as well, and not at the next multiple. The same is true for
+    /// [`until`](Trigger::until). So it makes no difference at which positions something was measured.
+    ///
     /// When the recording is finished, the test panics if the trigger never occurs.
     pub fn trigger(&mut self, edge: Edge) -> Trigger<'_> {
         let start = self.trigger.insert(Start {
@@ -1740,29 +1793,27 @@ impl Recorder {
             if let Some(trigger) = self.trigger.take() {
                 let ticks = ok(trigger.ticks(&recording));
                 let zero = Tick(trigger.before.unwrap_or(0));
-                recording = recording.cut(&ticks, ticks.start);
+                recording = recording.cut(&ticks, &ticks);
                 match &mut over {
                     Some(position) => position.cut(&ticks),
                     None => recording = recording.with_zero(zero),
                 }
             }
             return match over {
-                Some(position) => position.points(recording),
+                Some(position) => position.points(recording, None),
                 None => recording,
             };
         };
         let (Some(period), false) = (period, period.is_some_and(|p| p.is_zero())) else {
             fail("recorded at times, so the `Timebase` has to say how long a cycle is")
         };
-        let mut count = None;
+        let (mut count, mut ends) = (None, None);
         if let Some(trigger) = self.trigger.take() {
             let piece = ok(trigger.times(&recording, &self.times, period, over.is_some()));
             let ticks = piece.ticks;
             let first = usize::try_from(ticks.start.0).unwrap_or(usize::MAX);
             let last = usize::try_from(ticks.end.0).unwrap_or(usize::MAX);
-            // What happens at the time stamp before the start isn't part of it.
-            let is_before = u64::from(self.times[first] < piece.start);
-            recording = recording.cut(&ticks, Tick(ticks.start.0 + is_before));
+            recording = recording.cut(&ticks, &piece.events);
             if over.is_none() {
                 recording = recording.with_zero(Tick(trigger.before.unwrap_or(0)));
             }
@@ -1770,7 +1821,7 @@ impl Recorder {
                 position.cut(&ticks);
             }
             self.times = self.times[first..last].to_vec();
-            (start, count) = (piece.start, piece.count);
+            (start, count, ends) = (piece.start, piece.count, Some(piece.ends));
         }
         match over {
             Some(Position {
@@ -1778,7 +1829,7 @@ impl Recorder {
             }) => fail(format_args!(
                 "recorded at times, so `{path}` needs a distance between its points: use `every`"
             )),
-            Some(position) => position.points(recording),
+            Some(position) => position.points(recording, ends),
             None => ok(over::even(&recording, &self.times, period, start, count)),
         }
     }
@@ -1901,6 +1952,69 @@ mod tests {
         let w = rec.finish();
         assert_eq!(reals(&w, "y"), [10, 20, 30, 40]);
         assert_eq!((w.zero(), w.end()), (Tick(1), Tick(4)));
+    }
+
+    /// The same stroke of a press, measured at other times. It starts and ends between two of them.
+    #[test]
+    fn a_piece_over_a_signal() {
+        let record = |positions: &[u32], start: f64, is_log: bool| {
+            let mut rec = Recorder::new(Timebase::cycles(MS));
+            rec.over("x").every(1.0);
+            let trigger = rec.trigger(Edge::above("x", start));
+            trigger.until(Edge::above("x", 8.5));
+            let (x, y, stroke) = (rec.real("x", 1), rec.real("y", 1), rec.int::<u8>("stroke"));
+            rec.set(stroke, 1);
+            for position in positions {
+                rec.at(MS * *position);
+                let position = f64::from(*position) / 10.0;
+                rec.set(x, position);
+                rec.set(y, (position * 2.0).max(position * 8.0 - 36.0));
+                if is_log {
+                    rec.log(&format!("at {position}"));
+                }
+            }
+            rec.finish()
+        };
+        let all: Vec<u32> = (0..=120).collect();
+        let w = record(&all, 5.5, false);
+        assert_eq!(reals(&w, "x"), [55, 60, 70, 80, 85]);
+        assert_eq!(reals(&w, "y"), [110, 120, 200, 280, 320]);
+        for some in [
+            &[0, 30, 60, 90, 120][..],
+            &[0, 54, 60, 87, 110],
+            &[55, 60, 85, 90],
+        ] {
+            assert_eq!(record(some, 5.5, false), w, "{some:?}");
+        }
+        // Both are between the same two.
+        let w = record(&[0, 60, 120], 6.5, false);
+        assert_eq!(reals(&w, "x"), [65, 70, 80, 85]);
+        // The start is at a point.
+        for some in [&all[..], &[0, 60, 90], &[0, 50, 60, 85, 100]] {
+            assert_eq!(reals(&record(some, 5.0, false), "x"), [50, 60, 70, 80, 85]);
+        }
+        // Only what happens in this piece.
+        let w = record(&[0, 50, 60, 80, 90, 100], 5.0, true);
+        let log: Vec<&str> = w.log().iter().map(|entry| &*entry.text).collect();
+        assert_eq!(log, ["at 5", "at 6", "at 8"]);
+    }
+
+    /// What happens after the end isn't part of the recording either.
+    #[test]
+    fn nothing_happens_after_the_end() {
+        let w = ramp(&[0, 10, 20, 40], 0, |rec| {
+            rec.trigger(Edge::above("y", 50))
+                .until(Edge::above("y", 250));
+        });
+        let log: Vec<&str> = w.log().iter().map(|entry| &*entry.text).collect();
+        assert_eq!(log, ["at 10", "at 20"]);
+        // The start and the end are between the same two time stamps, and a cycle is 2 ms.
+        let w = ramp(&[0, 10, 20, 40], 0, |rec| {
+            rec.trigger(Edge::above("y", 220))
+                .until(Edge::above("y", 300));
+        });
+        assert_eq!(reals(&w, "y"), [220, 240, 260, 280, 300]);
+        assert_eq!(w.log(), []);
     }
 
     /// The end is between two time stamps as well.

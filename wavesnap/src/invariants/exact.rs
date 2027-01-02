@@ -119,21 +119,46 @@ pub(super) fn time_stamps(path: &Path, period: u64, trigger: Option<i128>) {
     }
 }
 
-/// Over the `x` of the path, in tenths, with a point every `step`. It can also go back from the largest to the smallest one.
-pub(super) fn over_a_signal(path: &Path, step: u32, is_back: bool, is_duration: bool) {
+/// Over the `x` of the path, in tenths, with a point every `step`. It can also go back from the largest to the smallest one. With a
+/// `piece`, it has time stamps, and only this part of the way is recorded, in the order of the two numbers on the way.
+pub(super) fn over_a_signal(
+    path: &Path,
+    step: u32,
+    is_back: bool,
+    is_duration: bool,
+    piece: Option<[u32; 2]>,
+) {
     let Path(points) = path;
     let step = i128::from(step) + 1;
     // Somewhere between two multiples.
     let offset = step / 3;
     let last = points[points.len() - 1].0;
+    // A limit is crossed inside of the way.
+    let piece = piece.filter(|_| last > 2).map(|piece| {
+        let [a, b] = piece.map(|x| 1 + i128::from(x) % (last - 1));
+        (a.min(b), a.max(b))
+    });
+    let ends = piece.unwrap_or((0, last));
+    if piece.is_some() && ends.0 == ends.1 {
+        return;
+    }
     let multiples: Vec<i128> = (0..=(last + offset) / step)
         .map(|n| n * step - offset)
-        .filter(|x| (0..=last).contains(x))
+        .filter(|x| (ends.0..=ends.1).contains(x))
         .collect();
     if multiples.is_empty() {
         return;
     }
-    let mut rec = Recorder::new(Timebase::ticks());
+    let mut rec = Recorder::new(if piece.is_some() {
+        Timebase::cycles(Duration::from_millis(1))
+    } else {
+        Timebase::ticks()
+    });
+    if piece.is_some() {
+        let limit = |x: i128| crosses(x + offset, is_back, is_duration);
+        let (from, to) = if is_back { (ends.1, ends.0) } else { ends };
+        rec.trigger(limit(from)).until(limit(to));
+    }
     let over = rec.over("x");
     let (time, x) = if is_duration {
         over.every(duration(step));
@@ -148,7 +173,11 @@ pub(super) fn over_a_signal(path: &Path, step: u32, is_back: bool, is_duration: 
         way.reverse();
     }
     for (t, point) in (0..).zip(&way) {
-        rec.tick(t);
+        if piece.is_some() {
+            rec.at(Duration::from_micros(t * t * 700));
+        } else {
+            rec.tick(t);
+        }
         let position = point.0 + offset;
         match (time, x) {
             (Some(time), _) => rec.set(time, duration(position)),
@@ -180,9 +209,29 @@ pub(super) fn over_a_signal(path: &Path, step: u32, is_back: bool, is_duration: 
     for x in &multiples {
         assert!(there.contains(x), "no point at {x}");
     }
+    if piece.is_some() {
+        assert!(
+            there.iter().all(|x| (ends.0..=ends.1).contains(x)),
+            "{there:?} {ends:?}"
+        );
+        assert!(
+            there.contains(&ends.0) && there.contains(&ends.1),
+            "{there:?} {ends:?}"
+        );
+    }
     // Something else needs a point where it changes, and nowhere else.
-    for x in there.iter().filter(|x| !multiples.contains(x)) {
+    let inside = |x: &&i128| !multiples.contains(x) && ![ends.0, ends.1].contains(x);
+    for x in there.iter().filter(inside) {
         assert!(way.iter().any(|point| point.0 == *x), "a point at {x}");
+    }
+}
+
+fn crosses(x: i128, falls: bool, is_duration: bool) -> Edge {
+    match (is_duration, falls) {
+        (true, false) => Edge::above("x", duration(x)),
+        (true, true) => Edge::below("x", duration(x)),
+        (false, false) => Edge::above("x", real(x, 10)),
+        (false, true) => Edge::below("x", real(x, 10)),
     }
 }
 

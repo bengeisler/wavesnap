@@ -109,7 +109,9 @@ pub fn check(data: &[u8]) {
         9 => {
             let path = bytes.path();
             let step = path.least_step() + bytes.number();
-            exact::over_a_signal(&path, step, bytes.is(), bytes.is());
+            let (is_back, is_duration) = (bytes.is(), bytes.is());
+            let piece = bytes.is().then(|| [bytes.number(), bytes.number()]);
+            exact::over_a_signal(&path, step, is_back, is_duration, piece);
         }
         10 => {
             let sign = if bytes.is() { 1 } else { -1 };

@@ -24,6 +24,10 @@ impl Part {
         }
     }
 
+    pub(crate) fn is_nothing(self) -> bool {
+        self.part == 0
+    }
+
     pub(crate) fn is_all(self) -> bool {
         self.part == self.whole
     }
@@ -33,23 +37,34 @@ impl Part {
     ///
     /// One of both can be a time, which is below 2^94 ns. The values of a signal are always less than 2^64 apart.
     pub(crate) fn between(self, a: i128, b: i128) -> i128 {
-        let (way, part, whole) = (b.abs_diff(a), self.part, self.whole);
-        // In two steps, as the product can be too large for one.
-        let (high, low) = (way >> 32, way & 0xffff_ffff);
-        let (first, rest) = (high * part / whole, high * part % whole);
-        let rest = (rest << 32) + low * part;
-        let (way, rest) = ((first << 32) + rest / whole, rest % whole);
+        let (way, rest) = self.share(b.abs_diff(a));
         let way = i128::try_from(way).expect("it is a part of it");
         let (value, next) = if a < b {
             (a + way, a + way + 1)
         } else {
             (a - way, a - way - 1)
         };
-        match (rest * 2).cmp(&whole) {
+        match (rest * 2).cmp(&self.whole) {
             Ordering::Less => value,
             Ordering::Equal if value % 2 == 0 => value,
             _ => next,
         }
+    }
+
+    /// Whether this comes before or after another part of the same way.
+    pub(crate) fn compare(self, other: Self) -> Ordering {
+        let (share, rest) = self.share(other.whole);
+        share.cmp(&other.part).then(rest.cmp(&0))
+    }
+
+    /// This part of a `way`, and what is left of it, in parts of `whole`.
+    fn share(self, way: u128) -> (u128, u128) {
+        let Self { part, whole } = self;
+        // In two steps, as the product can be too large for one.
+        let (high, low) = (way >> 32, way & 0xffff_ffff);
+        let (first, rest) = (high * part / whole, high * part % whole);
+        let rest = (rest << 32) + low * part;
+        ((first << 32) + rest / whole, rest % whole)
     }
 }
 

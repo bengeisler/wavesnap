@@ -139,8 +139,9 @@ proptest! {
         step in prop_oneof![0..9_u32, 0..400_u32],
         is_back in any::<bool>(),
         is_duration in any::<bool>(),
+        piece in prop::option::of(any::<[u32; 2]>()),
     ) {
-        exact::over_a_signal(&path, step, is_back, is_duration);
+        exact::over_a_signal(&path, step, is_back, is_duration, piece);
     }
 
     #[test]

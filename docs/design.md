@@ -174,7 +174,8 @@ distances to the first one. So the date isn't in the file, and two clocks don't 
 
 **A trigger gives two recordings a common start.** A machine never needs exactly the same time to get ready, so the time before
 an event often says nothing. The test names this event, and wavesnap doesn't look for the best match itself: it would also
-match a reaction that comes too late, and hide the mistake. A second event can end the recording. If it never comes, this isn't
+match a reaction that comes too late, and hide the mistake. Between two time stamps, it calculates when the event was, so the start
+doesn't depend on when something was measured. A second event can end the recording. If it never comes, this isn't
 an error: the recording goes on, and the picture shows what happened instead.
 
 **wavesnap doesn't read other formats.** It takes an iterator of rows and a function that records one of them. Names and units

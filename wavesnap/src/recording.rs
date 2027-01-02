@@ -444,8 +444,8 @@ impl Recording {
         self.zero
     }
 
-    /// Only the ticks of `ticks`, counted from the first of them, and only what happens from the tick `events` on.
-    pub(crate) fn cut(&self, ticks: &Range<Tick>, events: Tick) -> Recording {
+    /// Only the ticks of `ticks`, counted from the first of them, and only what happens during `events`.
+    pub(crate) fn cut(&self, ticks: &Range<Tick>, events: &Range<Tick>) -> Recording {
         let place = |tick: Tick| Tick(tick.0 - ticks.start.0);
         let moved = |changes: Vec<(Tick, Value)>, start: &Value| -> Vec<(Tick, Value)> {
             let first = (*start != Value::Undefined).then(|| (Tick(0), start.clone()));
@@ -472,21 +472,21 @@ impl Recording {
                 changes: moved(trace.changes.clone(), trace.value_at(ticks.start)),
             })
             .collect();
-        let gone = self.log.partition_point(|entry| entry.tick < events);
+        let gone = self.log.partition_point(|entry| entry.tick < events.start);
         let log = (self.log[gone..]
             .iter()
-            .filter(|entry| entry.tick < ticks.end))
+            .filter(|entry| entry.tick < events.end))
         .map(|entry| LogEntry {
             tick: place(entry.tick),
             text: entry.text.clone(),
         })
         .collect();
-        let first = self.messages.partition_point(|m| m.tick < events);
-        let last = self.messages.partition_point(|m| m.tick < ticks.end);
+        let first = self.messages.partition_point(|m| m.tick < events.start);
+        let last = self.messages.partition_point(|m| m.tick < events.end);
         let messages = (self.messages[first..last].iter())
             .map(|message| Message {
                 tick: place(message.tick),
-                arrived: (message.arrived.filter(|tick| *tick < ticks.end)).map(place),
+                arrived: (message.arrived.filter(|tick| *tick < events.end)).map(place),
                 log_before: message.log_before.saturating_sub(gone),
                 ..message.clone()
             })
@@ -496,7 +496,7 @@ impl Recording {
             .filter(|_| first < last)
             .map(|fields| {
                 let positions = Tick(first as u64)..Tick(last as u64);
-                Box::new(fields.cut(&positions, positions.start))
+                Box::new(fields.cut(&positions, &positions))
             });
         let cut = Recording {
             timebase: self.timebase,
