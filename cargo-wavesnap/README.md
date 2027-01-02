@@ -46,7 +46,7 @@ There are four ways to look at a difference. You can switch with these keys:
 | `3` | Split | both side by side |
 | `4` | Data | the changed lines of the `.wave` file, as in `git diff` |
 
-If a test names the bits of a status word with `View::name_bits`, you see what they mean when you point at the number.
+If a test says what the bits of a status word mean, with `Recorder::bits`, you see it when you point at the number.
 
 In a long diagram or table, a gray band stands for the rows without a difference. `↑ 10` shows the last ten of them, and `↓ 10` the
 first ten.
