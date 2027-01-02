@@ -1999,6 +1999,25 @@ mod tests {
         assert_eq!(log, ["at 5", "at 6", "at 8"]);
     }
 
+    /// It was at 0.0 just before the start, and passes it once more afterwards.
+    #[test]
+    fn a_point_that_was_passed_before_the_start() {
+        let record = |start: f64| {
+            let mut rec = Recorder::new(Timebase::cycles(MS));
+            rec.over("x").every(1.0);
+            rec.trigger(Edge::below("x", start));
+            let x = rec.real("x", 1);
+            for (time, position) in [(0, 0.5), (10, -0.5), (20, 2.5)] {
+                rec.at(MS * time);
+                rec.set(x, position);
+            }
+            rec.finish()
+        };
+        assert_eq!(reals(&record(-0.2), "x"), [-2, 0, 10, 20]);
+        // Here the first time belongs to it as well, and one isn't shown twice.
+        assert_eq!(reals(&record(0.0), "x"), [0, 10, 20]);
+    }
+
     /// Without time stamps, it starts at the cycle that is above the limit, even if the one before is exactly at it.
     #[test]
     fn a_trigger_without_time_stamps() {

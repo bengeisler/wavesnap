@@ -9,6 +9,7 @@
 //! - [`even`] works out the values at even times from those at uneven ones.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 use std::ops::Range;
@@ -368,8 +369,7 @@ impl<'a> Placed<'a> {
                 .windows(2)
                 .all(|pair| pair[0].cmp(&pair[1]) == ordering)
         };
-        (goes(std::cmp::Ordering::Less) || goes(std::cmp::Ordering::Greater))
-            .then_some((before, after))
+        (goes(Ordering::Less) || goes(Ordering::Greater)).then_some((before, after))
     }
 
     fn trace(&self, id: SignalId, prec: u8) -> Trace {
@@ -817,7 +817,7 @@ pub(crate) fn every(
 ) -> Result<Recording, String> {
     let decl = w.decl(over);
     let (positions, whole) = positions(w, over, step, exact, turn, piece);
-    let mut points = passed(&positions, whole)?;
+    let mut points = passed(&positions, whole, piece.map(|(start, _)| start))?;
     for point in &mut points {
         if let (Some(multiple), Some(turn)) = (&mut point.multiple, turn) {
             *multiple = multiple.rem_euclid(turn);
@@ -864,11 +864,8 @@ fn cut(
     (start, end): Piece,
     points: &mut Vec<Passed>,
 ) -> [Option<Value>; 2] {
-    let compare = |point: &Passed, (tick, part): Moment| {
-        (point.tick.cmp(&tick)).then_with(|| point.part.compare(part))
-    };
     points.retain(|point| {
-        compare(point, start).is_ge() && end.is_none_or(|end| compare(point, end).is_le())
+        point.compare(start).is_ge() && end.is_none_or(|end| point.compare(end).is_le())
     });
     let step = i128::from(step);
     // As shown, so a trigger at 5.5 is at 5.5.
@@ -881,31 +878,32 @@ fn cut(
             position.rem_euclid(step * i128::from(turn))
         }))
     };
-    let mut add = |moment: Moment, is_start: bool| {
-        let position = position(moment)?;
-        let multiple = (position % step == 0)
-            .then(|| i64::try_from(position / step).ok())
-            .flatten();
-        let next = if is_start {
-            points.first()
-        } else {
-            points.last()
+    let at = |(tick, part): Moment| {
+        let position = position((tick, part))?;
+        let multiple = (position % step == 0).then(|| i64::try_from(position / step).ok());
+        let point = Passed {
+            multiple: multiple.flatten(),
+            tick,
+            part,
         };
-        if multiple.is_none() || next.is_none_or(|next| next.multiple != multiple) {
-            let (tick, part) = moment;
-            let place = if is_start { 0 } else { points.len() };
-            points.insert(
-                place,
-                Passed {
-                    multiple,
-                    tick,
-                    part,
-                },
-            );
-        }
-        Some(Value::of_units(&w.decl(over).kind, position))
+        Some((point, Value::of_units(&w.decl(over).kind, position)))
     };
-    [add(start, true), end.and_then(|end| add(end, false))]
+    let is_same = |a: &Passed, b: &Passed| a.multiple.is_some() && a.multiple == b.multiple;
+    // Of two that are the same, the first one counts, as everywhere on the way.
+    let (start, end) = (at(start), end.and_then(at));
+    let [start, end] = [start, end].map(Option::unzip);
+    if let Some(start) = start.0 {
+        if points.first().is_some_and(|point| is_same(point, &start)) {
+            points.remove(0);
+        }
+        points.insert(0, start);
+    }
+    if let Some(end) = end.0
+        && !points.last().is_some_and(|point| is_same(point, &end))
+    {
+        points.push(end);
+    }
+    [start.1, end.1]
 }
 
 /// The value that a signal has at a point.
@@ -1089,7 +1087,7 @@ pub(crate) fn even(
         .zip(times.iter().map(|t| Some(since_start(*t))))
         .collect();
     let whole = since_start(start.saturating_add(period));
-    let mut points = passed(&positions, whole)?;
+    let mut points = passed(&positions, whole, None)?;
     // The first time can be many periods before the start.
     points.retain(|point| point.multiple.is_none_or(|multiple| multiple >= 0));
     // The last values are valid at the next even time, or nobody would see them.
@@ -1344,8 +1342,19 @@ struct Passed {
     part: Part,
 }
 
-/// The points that the position passes. They are `whole` apart.
-fn passed(positions: &[(Tick, Option<i128>)], whole: i128) -> Result<Vec<Passed>, String> {
+impl Passed {
+    /// Whether it is before or after this moment.
+    fn compare(&self, (tick, part): Moment) -> Ordering {
+        (self.tick.cmp(&tick)).then_with(|| self.part.compare(part))
+    }
+}
+
+/// The points that the position passes. They are `whole` apart. What happens before the `start` isn't part of the recording.
+fn passed(
+    positions: &[(Tick, Option<i128>)],
+    whole: i128,
+    start: Option<Moment>,
+) -> Result<Vec<Passed>, String> {
     let mut passed: Vec<Passed> = Vec::new();
     let mut before: Option<i128> = None;
     for &(tick, position) in positions {
@@ -1377,7 +1386,10 @@ fn passed(positions: &[(Tick, Option<i128>)], whole: i128) -> Result<Vec<Passed>
             let multiple = i64::try_from(next)
                 .map_err(|_| "it is too large for such small steps".to_owned())?;
             // It trembles, or turned around before the next one.
-            if passed.last().is_none_or(|p| p.multiple != Some(multiple)) {
+            let is_again = passed.last().is_some_and(|p| {
+                p.multiple == Some(multiple) && start.is_none_or(|start| p.compare(start).is_ge())
+            });
+            if !is_again {
                 passed.push(Passed {
                     multiple: Some(multiple),
                     tick,
