@@ -1,6 +1,7 @@
 //! Markers and rulers on a path: a marker is a place, and a ruler the stretch between two events, with its time.
 
-use super::{Detail, Path, Point, distance, to_line};
+use super::geometry::{clipped, distance, is_inside, simplified, to_line};
+use super::{Detail, Path, Point, Series};
 use crate::render::markers::{Marker, Measure, Tone};
 
 /// Two stretches this close to each other, in pixels, are in the same place.
@@ -22,6 +23,8 @@ pub(in crate::render) struct Mark {
     /// The first and the last place of each measurement.
     pub(in crate::render) ends: Vec<(Tone, Point)>,
     pub(in crate::render) texts: Vec<Text>,
+    /// It happens, but only outside of the window.
+    is_outside: bool,
 }
 
 /// What is next to a mark.
@@ -86,7 +89,7 @@ impl Path<'_> {
     pub(in crate::render) fn marks(&self, markers: &[Marker]) -> Vec<Mark> {
         let marks = markers.iter().map(|marker| self.mark(marker));
         marks
-            .filter(|mark| !(mark.places.is_empty() && mark.ends.is_empty()))
+            .filter(|mark| !(mark.places.is_empty() && mark.ends.is_empty()) || mark.is_outside)
             .collect()
     }
 
@@ -104,14 +107,29 @@ impl Path<'_> {
             stretches: Vec::new(),
             ends: Vec::new(),
             texts: Vec::new(),
+            is_outside: false,
         };
+        let paths = self.marked();
         if marker.is_point {
-            let places = all.iter().flat_map(|each| each.iter().rev());
-            let places = places.filter_map(|(tone, measure, is_old)| {
-                Some((*tone, self.at(measure.stretch.ticks.start, *is_old)?))
-            });
-            mark.places = places.collect();
-            if !mark.places.is_empty() {
+            for (tone, measure, is_old) in all.iter().flat_map(|each| each.iter().rev()) {
+                let tick = measure.stretch.ticks.start;
+                for one in &paths {
+                    let own = one.course.at(tick, *is_old);
+                    let old = one.course.at(tick, true).filter(|_| *tone == Tone::Same);
+                    let both = match (old, own) {
+                        // At the same time, but in another place.
+                        (Some(old), Some(new)) if distance(old, new) > NEAR => {
+                            vec![(Tone::Gone, old), (Tone::Fresh, new)]
+                        }
+                        _ => own.map(|place| (*tone, place)).into_iter().collect(),
+                    };
+                    mark.places.extend(both);
+                }
+            }
+            let has_places = !mark.places.is_empty();
+            mark.places.retain(|(_, at)| is_inside(*at, self.size));
+            mark.is_outside = has_places && mark.places.is_empty();
+            if has_places {
                 mark.texts.push(Text {
                     near: mark.places.clone(),
                     parts: vec![name],
@@ -123,12 +141,19 @@ impl Path<'_> {
         for (i, each) in all.iter().enumerate() {
             let (mut near, mut parts) = (Vec::new(), Vec::new());
             for (tone, measure, is_old) in each {
-                let stretch = self.stretch(&measure.stretch.ticks, *is_old);
-                let ends = [stretch.first(), stretch.last()].into_iter().flatten();
+                let of_path = |one: &&Series| one.course.stretch(&measure.stretch.ticks, *is_old);
+                let all: Vec<Vec<Point>> = paths.iter().map(of_path).collect();
+                let ends = (all.iter()).flat_map(|line| [line.first(), line.last()]);
+                let ends = ends.flatten().filter(|end| is_inside(**end, self.size));
                 mark.ends.extend(ends.map(|end| (*tone, *end)));
+                mark.is_outside |= all.iter().any(|line| !line.is_empty());
+                let all: Vec<Vec<Point>> = all
+                    .into_iter()
+                    .flat_map(|line| clipped(simple(&line), self.size))
+                    .collect();
                 // Next to the new one, if there is one.
-                let own = middle(&stretch).into_iter().map(|place| (*tone, place));
-                near.splice(0..0, own);
+                let own = all.iter().flat_map(|line| middle(line));
+                near.splice(0..0, own.map(|place| (*tone, place)));
                 // The unit is written once.
                 let is_first = *is_old && each.len() == 2;
                 parts.push(Part {
@@ -142,7 +167,7 @@ impl Path<'_> {
                         },
                     )
                 });
-                stretches.push((*tone, stretch));
+                stretches.extend(all.into_iter().map(|line| (*tone, line)));
             }
             if let [old, new] = &mut parts[..]
                 && old.alone == new.alone
@@ -154,21 +179,15 @@ impl Path<'_> {
             mark.texts.push(Text { near, parts });
         }
         mark.stretches = parted(&stretches);
+        mark.is_outside &= mark.stretches.is_empty();
         mark
     }
+}
 
-    /// The points between two events.
-    fn stretch(&self, ticks: &std::ops::Range<crate::Tick>, is_old: bool) -> Vec<Point> {
-        let course = &self.main;
-        let points = if is_old { &course.old } else { &course.new };
-        let from = course.ticks.partition_point(|t| *t <= ticks.start).max(1) - 1;
-        let to = course.ticks.partition_point(|t| *t <= ticks.end);
-        // There are none if its signals never have a value.
-        let points = points.get(from..to.max(from + 1)).unwrap_or_default();
-        let points: Vec<Point> = points.iter().flatten().copied().collect();
-        let kept = super::simplified(&points, Detail::IMAGE.thin).into_iter();
-        kept.map(|i| points[i]).collect()
-    }
+/// Without the points that a line doesn't need.
+fn simple(points: &[Point]) -> Vec<Point> {
+    let kept = simplified(points, Detail::IMAGE.thin).into_iter();
+    kept.map(|i| points[i]).collect()
 }
 
 impl Mark {
@@ -199,6 +218,7 @@ impl Mark {
         }
         match (count, shown.is_empty()) {
             (0, _) => None,
+            (_, true) if self.is_outside => Some(format!("{}: outside", self.label)),
             (_, true) => Some(self.label.clone()),
             _ => Some(format!("{}: {}", self.label, shown.join(", "))),
         }

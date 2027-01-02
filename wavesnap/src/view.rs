@@ -946,7 +946,7 @@ impl Representation for Plot {
         for (x, y) in &self.paths {
             let mut path = row.xy(x, y);
             for (reference, _) in self.references.iter().filter(|(_, target)| target == y) {
-                path = path.reference(reference);
+                path = path.reference(x, reference);
             }
             if let Some([low, high]) = self.range.get(x) {
                 path = path.range_x(*low, *high);

@@ -224,6 +224,16 @@ two points are apart at the same time with how far the two paths are apart. If t
 wherever the test fails, the curves over time are below it. We also tried dots at equal times. But if the delay is a multiple of
 their distance, they are in the same places again.
 
+**Several things can share the plane of an XY plot:** the branches of a root locus, its poles and zeros, and the circle that
+says what is stable. Each of them has signals for both axes. So nothing in it is only drawn: the circle is recorded as well.
+
+**A window is the only thing that cuts something off.** With an integrator in the loop, a Nyquist plot starts far away, and then
+almost nothing is left of the part that matters. So that nothing is hidden, a line says how far the signals go outside, and if the
+test fails there, the curves are below.
+
+**A line connects a moved point with its old place.** With several poles, one sees which one went where. With more than 20 of them,
+the lines are left out, as nobody can follow them.
+
 **A ruler on a path is a stretch of it.** So it says where something takes time, and in a difference, one sees which part is
 missing. A line next to the path, as in a technical drawing, would run through other lines as soon as the path crosses itself.
 

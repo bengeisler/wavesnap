@@ -366,11 +366,14 @@ function extent(sides, from, to) {
  * zooms, but what is in a group `.at` only moves, such as a name.
  */
 class Path {
-  constructor({ image, place, axes, isRound }, recording, onZoom) {
-    Object.assign(this, { image, place, isRound, recording, onZoom });
-    const axis = ({ track, ends: [low, high] }) => ({ low, high, track: new Track(track, recording.ends, recording.names) });
-    this.axes = axes.map(axis);
-    this.courses = this.axes[1].track.both && this.axes[0].track.both ? ["new"] : ["new", "old"];
+  constructor({ image, place, ends, series, isRound }, recording, onZoom) {
+    Object.assign(this, { image, place, ends, isRound, recording, onZoom });
+    const make = (track) => new Track(track, recording.ends, recording.names);
+    // All paths, and all that is only points.
+    this.series = series.map(({ x, y, isPath }) => {
+      const tracks = [make(x), make(y)];
+      return { tracks, isPath, courses: tracks.every((track) => track.both) ? ["new"] : ["new", "old"] };
+    });
     this.holders = [];
     this.all = [0, 0, place[2], place[3]];
     this.part = this.all; // the left, top, right and bottom end of what is shown, in the image
@@ -415,8 +418,7 @@ class Path {
 
   // --- where things are
 
-  side(axis, name) {
-    const { track } = this.axes[axis];
+  side(track, name) {
     return track.both ?? track[name];
   }
 
@@ -439,54 +441,65 @@ class Path {
     return x > -1 && y > -1 && x < width + 1 && y < height + 1;
   }
 
-  /** Where the accepted or the new one is at `tick`, in the whole image. */
-  at(tick, name) {
+  /** Where the accepted or the new one of a series is at `tick`, in the whole image. */
+  at(series, tick, name) {
     const [, , width, height] = this.place;
-    const [x, y] = [0, 1].map((axis) => {
-      const side = this.side(axis, name);
+    const [x, y] = series.tracks.map((track, axis) => {
+      const side = this.side(track, name);
       const position = side && tick < side.end ? side.at(tick) : null;
-      const { low, high } = this.axes[axis];
+      const [low, high] = this.ends[axis];
       return position === null ? null : high > low ? (position + side.origin - low) / (high - low) : 0.5;
     });
     return x === null || y === null ? null : [x * width, (1 - y) * height];
   }
 
-  /** The time at which one of them is closest to this place, unless it is far away. */
+  /** The series that is closest to this place, and the time at which it is, unless all are far away. */
   nearest([x, y]) {
-    this.points ??= this.courses.flatMap((name) => {
-      const ticks = [0, 1].flatMap((axis) => [...(this.side(axis, name)?.t ?? [])]);
-      const all = [...new Set(ticks)].sort((a, b) => a - b);
-      return all.map((tick) => [tick, this.at(tick, name)]).filter(([, place]) => place);
-    });
-    let [best, least] = [null, 30 ** 2];
-    for (const [tick, place] of this.points) {
-      const [px, py] = this.shown(place);
-      const distance = (px - x) ** 2 + (py - y) ** 2;
-      if (distance < least) [best, least] = [tick, distance];
+    this.points ??= this.series.flatMap((series) =>
+      series.courses.flatMap((name) => {
+        const ticks = series.tracks.flatMap((track) => [...(this.side(track, name)?.t ?? [])]);
+        const all = [...new Set(ticks)].sort((a, b) => a - b);
+        return all.map((tick) => [series, tick, this.at(series, tick, name)]).filter(([, , place]) => place);
+      }),
+    );
+    let [best, least] = [[null, null], 30 ** 2];
+    for (const [series, tick, place] of this.points) {
+      const at = this.shown(place);
+      const distance = (at[0] - x) ** 2 + (at[1] - y) ** 2;
+      if (distance < least && this.isInside(at)) [best, least] = [[series, tick], distance];
     }
     return best;
   }
 
-  /** Marks where both are at `tick`, with their values. */
-  show(tick) {
+  /** Marks where the accepted and the new one of a series are at `tick`. */
+  mark(series, tick, out) {
+    const [left, top] = this.place;
+    const places = ["new", "old"].map((name) => (series.courses.includes(name) ? this.at(series, tick, name) : null));
+    const [now, old] = places.map((place) => place && this.shown(place));
+    const isSame = !old || (now && now[0] === old[0] && now[1] === old[1]);
+    const dot = ([x, y], name) => this.isInside([x, y]) && out.push(`<circle class="point ${name}" cx="${left + x}" cy="${top + y}" r="4"/>`);
+    const isHere = now && old && this.isInside(now) && this.isInside(old);
+    if (!isSame && isHere) out.push(`<path class="between" d="M${left + old[0]} ${top + old[1]}L${left + now[0]} ${top + now[1]}"/>`);
+    if (!isSame) dot(old, "gone");
+    if (now) dot(now, isSame ? "" : "fresh");
+  }
+
+  /** Marks where all paths are at `tick`, with their values, and the same for single points if the mouse is at them. */
+  show(tick, nearest = null) {
     this.tick = tick;
     const out = [];
     const lines = [];
     const [left, top, width, height] = this.place;
     if (tick !== null) {
-      const places = ["new", "old"].map((name) => (this.courses.includes(name) ? this.at(tick, name) : null));
-      const [now, old] = places.map((place) => place && this.shown(place));
-      const isSame = !old || (now && now[0] === old[0] && now[1] === old[1]);
-      const dot = ([x, y], name) => this.isInside([x, y]) && out.push(`<circle class="point ${name}" cx="${left + x}" cy="${top + y}" r="4"/>`);
-      const isHere = now && old && this.isInside(now) && this.isInside(old);
-      if (!isSame && isHere) out.push(`<path class="between" d="M${left + old[0]} ${top + old[1]}L${left + now[0]} ${top + now[1]}"/>`);
-      if (!isSame) dot(old, "gone");
-      if (now) dot(now, isSame ? "" : "fresh");
       const { recording } = this;
       lines.push(element("div", "", `${recording.time(tick)} ${recording.axis ? "" : recording.unit}`));
-      for (const { track } of this.axes) {
+      const shown = this.series.filter((series) => series.isPath || series === nearest);
+      for (const series of shown) if (series.isPath) this.mark(series, tick, out);
+      // Two paths can have the same signal along an axis.
+      const tracks = new Map(shown.flatMap(({ tracks }) => tracks.map((track) => [track.name, track])));
+      for (const track of tracks.values()) {
         const line = element("div", "", `${track.name} `);
-        const [b, a] = ["new", "old"].map((name) => (track.both ?? track[name])?.text(tick) ?? "");
+        const [b, a] = ["new", "old"].map((name) => this.side(track, name)?.text(tick) ?? "");
         if (a && a !== b) line.append(element("span", "gone", a), " ");
         line.append(element("span", a && a !== b ? "fresh" : "", b));
         lines.push(line);
@@ -575,7 +588,7 @@ class Path {
   grid() {
     const [left, top, width, height] = this.place;
     const out = [];
-    for (const [i, { low, high }] of this.axes.entries()) {
+    for (const [i, [low, high]] of this.ends.entries()) {
       const size = this.place[2 + i];
       const value = (at) => low + (i ? 1 - at / size : at / size) * (high - low);
       const [from, to] = [value(this.part[i]), value(this.part[i + 2])].sort((a, b) => a - b);
@@ -610,7 +623,8 @@ class Path {
       this.mouse = placeOf(event);
       const isFar = start && Math.hypot(this.mouse[0] - start[0], this.mouse[1] - start[1]) > 6;
       this.selected = isFar ? [...start, ...this.mouse] : null;
-      this.show(this.nearest(this.mouse));
+      const [series, tick] = this.nearest(this.mouse);
+      this.show(tick, series);
       this.recording.point(this.tick, this);
     });
     const stop = () => {

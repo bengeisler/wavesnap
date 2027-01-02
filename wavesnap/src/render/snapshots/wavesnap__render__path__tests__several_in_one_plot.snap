@@ -1,0 +1,23 @@
+---
+source: wavesnap/src/render/path.rs
+expression: "terminal(&w, &View::of(marked), &plain())"
+---
+im  2.00 ┤⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁
+         │limit
+         │
+         │
+         │          p0
+    1.00 ┤          ⠐⢄
+         │            ⠑⢄ half
+         │              ⠑●
+         │                ⠑⢄
+         │     z            ⠑⢄
+    0.00 ┤     ○              ⢑⠄
+         │                  ⢀⠔⠁
+         │                ⢀⠔⠁
+         │              ⢀●⠁
+         │         p1 ⢀⠔⠁
+   -1.00 ┤          ⢀⠔⠁
+         └┬─────────┬──────────┬
+re        -2.00   -1.00     0.00
+not shown: time

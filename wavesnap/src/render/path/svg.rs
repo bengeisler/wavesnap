@@ -5,13 +5,16 @@
 
 use std::fmt::Write as _;
 
+use super::geometry::{distance, is_inside};
 use super::marks::{Mark, Part};
-use super::{Detail, Path, Point, distance};
+use super::{Detail, Dot, Path, Point};
 use crate::render::diagram::COLORS;
 use crate::render::log::{Entry, number as circle};
 use crate::render::markers::Tone;
 use crate::render::sides::Sides;
 use crate::render::svg::{CHAR, FONT, MARGIN, n, page, text, wrapped};
+use crate::representation::Form;
+use crate::xy::Symbol;
 
 /// What an image shows in addition to the path itself.
 pub(in crate::render) struct Around<'m> {
@@ -92,19 +95,22 @@ impl Path<'_> {
             let _ = write!(body, r#"<path class="{class}" d="{d}"/>"#);
         }
         self.draw_lines(body, detail);
+        let dots = self.dots(detail.thin);
+        self.draw_dots(body, &dots, detail);
         let rest = self.texts(body, around, detail);
         body.push_str("</g>");
         let below = top + height + FONT + 6.0;
         let x = (left + width - chars(x_name)).max(MARGIN);
         text(body, x, below + FONT + 4.0, "", x_name);
-        rest.iter().fold(below + FONT + 16.0, |y, line| {
-            wrapped(body, MARGIN, y, whole, 4.0, line)
+        let rest = self.outside().into_iter().chain(rest);
+        rest.fold(below + FONT + 16.0, |y, line| {
+            wrapped(body, MARGIN, y, whole, 4.0, &line)
         })
     }
 
     fn draw_lines(&self, body: &mut String, detail: Detail) {
         for line in self.lines(detail.thin) {
-            let class = match (line.tone, line.reference.is_some()) {
+            let class = match (line.tone, line.is_reference) {
                 (Tone::Same, true) => "reference",
                 (Tone::Same, false) => "new",
                 (Tone::Gone, _) => "gone-line gone",
@@ -127,6 +133,42 @@ impl Path<'_> {
                 n(angle)
             );
             detail.at(body, place, &arrow);
+        }
+    }
+
+    /// The single points: first how they moved, then where the test fails, then the symbols.
+    fn draw_dots(&self, body: &mut String, dots: &[Dot], detail: Detail) {
+        /// From the middle of a symbol to the line.
+        const GAP: f64 = 8.0;
+        for [a, b] in self.moves() {
+            let length = distance(a, b);
+            if length > 2.0 * GAP {
+                let part = GAP / length;
+                let at = |from: Point, to: Point| {
+                    (
+                        from.0 + part * (to.0 - from.0),
+                        from.1 + part * (to.1 - from.1),
+                    )
+                };
+                let d = detail.open(&[at(a, b), at(b, a)]);
+                let _ = write!(body, r#"<path class="move" d="{d}"/>"#);
+            }
+        }
+        for dot in dots.iter().filter(|dot| dot.fails) {
+            let class = with_tone("differs", dot.tone).replace(" fresh", "");
+            let rect = format!(r#"<rect class="{class}" x="-9" y="-9" width="18" height="18"/>"#);
+            detail.at(body, dot.place, &rect);
+        }
+        for dot in dots {
+            let class = with_tone("symbol", dot.tone);
+            let symbol = match dot.symbol {
+                Symbol::Cross => {
+                    format!(r#"<path class="{class}" d="M-4.5 -4.5L4.5 4.5M-4.5 4.5L4.5 -4.5"/>"#)
+                }
+                Symbol::Circle => format!(r#"<circle class="{class}" r="4.5"/>"#),
+                Symbol::Dot => format!(r#"<circle class="{class} full" r="2"/>"#),
+            };
+            detail.at(body, dot.place, &symbol);
         }
     }
 
@@ -176,10 +218,22 @@ impl Path<'_> {
         }
     }
 
-    /// The directions, in two places of the path. They aren't the same ones if it comes back the same way.
+    /// The directions: in two places if there is only one path, which aren't the same ones if it comes back the same way. Otherwise
+    /// in one place of each.
     fn arrows(&self) -> Vec<(Tone, Point, f64)> {
+        let paths = self.all_with(|form| form == Form::Path);
+        let parts: &[f64] = if paths.len() == 1 {
+            &[0.3, 0.65]
+        } else {
+            &[0.6]
+        };
+        let arrows = paths.iter().flat_map(|(i, _)| self.arrows_of(*i, parts));
+        arrows.collect()
+    }
+
+    fn arrows_of(&self, series: usize, parts: &[f64]) -> Vec<(Tone, Point, f64)> {
         let own = || {
-            let lines = self.lines.iter().filter(|line| line.reference.is_none());
+            let lines = self.lines.iter().filter(|line| line.series == series);
             let lines = lines.filter(|line| line.tone != Tone::Gone);
             lines.flat_map(|line| line.points.windows(2).map(|ends| (line.tone, ends)))
         };
@@ -192,7 +246,7 @@ impl Path<'_> {
         for (tone, ends) in own() {
             let (a, b) = (ends[0], ends[1]);
             let after = before + distance(a, b);
-            for place in [0.3 * length, 0.65 * length] {
+            for place in parts.iter().map(|part| part * length) {
                 if before <= place && place < after {
                     let part = (place - before) / (after - before);
                     let at = (a.0 + part * (b.0 - a.0), a.1 + part * (b.1 - a.1));
@@ -204,25 +258,46 @@ impl Path<'_> {
         arrows
     }
 
-    /// The names of the references, where it starts, and markers, rulers and log entries. Returns lines about what has no room.
+    /// Where there could be room for the name of a line or of points, the best place first.
+    fn places_of_name(&self, series: usize, only: Option<Tone>) -> Vec<Point> {
+        let is_here = |tone: Tone| tone == Tone::Same || only.is_none_or(|only| only == tone);
+        let mut lines = self.lines.iter().filter(|line| is_here(line.tone));
+        if let Some(line) = lines.rfind(|line| line.series == series) {
+            let last = line.points.len().saturating_sub(1);
+            // At its end, or where there is more room.
+            let places = [4, 0, 3, 1, 2].map(|k| line.points.get(last * k / 4).copied());
+            return places.into_iter().flatten().collect();
+        }
+        let mut dots = self.dots.iter().filter(|dot| is_here(dot.tone));
+        let dot = dots.rfind(|dot| dot.series == series);
+        dot.map(|dot| dot.place).into_iter().collect()
+    }
+
+    /// The names of all lines and points that one sees, and whether it is a line. `only`: if only one of the recordings is there.
+    pub(in crate::render) fn named(
+        &self,
+        only: Option<Tone>,
+    ) -> impl Iterator<Item = (&str, Vec<Point>, bool)> {
+        let all = self.series.iter().enumerate();
+        all.filter_map(move |(i, series)| {
+            let places = self.places_of_name(i, only);
+            let is_line = !matches!(series.form, Form::Points(_));
+            (!places.is_empty()).then_some((series.name.as_deref()?, places, is_line))
+        })
+    }
+
+    /// The names of all lines, where the path starts, and markers, rulers and log entries. Returns lines about what has no room.
     fn texts(&self, body: &mut String, around: &Around, detail: Detail) -> Vec<String> {
         let mut room = Room::new(self);
-        for (i, reference) in self.y.references.iter().enumerate() {
-            let mut lines = self.lines.iter().filter(|line| line.reference == Some(i));
-            if let Some(line) = lines.next_back() {
-                let last = line.points.len().saturating_sub(1);
-                // At its end, or where there is more room.
-                let places = [4, 0, 3, 1, 2].map(|k| line.points.get(last * k / 4).copied());
-                let places: Vec<Point> = places.into_iter().flatten().collect();
-                room.write(body, &places, reference.name_for(&self.y), detail);
-            }
+        for (name, places, is_line) in self.named(None) {
+            room.write(body, &places, name, is_line, detail);
         }
         let start = self.start();
         for place in around.marks.iter().flat_map(|mark| &mark.places) {
             room.dots.push(place.1);
         }
         if let Some(start) = start {
-            room.write(body, &[start], "start", detail);
+            room.write(body, &[start], "start", true, detail);
             detail.at(body, start, r#"<circle class="start" r="3.5"/>"#);
         }
         let mut rest = Vec::new();
@@ -246,13 +321,16 @@ impl Path<'_> {
                 .collect();
             rest.extend(mark.rest(|i| !has_room[i]).filter(|_| !around.has_rows));
         }
+        // One of the paths is enough.
+        let first = self.marked().into_iter().next();
         for (i, entry) in around.log.iter().enumerate() {
             let both = match (entry.old, entry.new) {
                 (old, new) if !entry.differs() => [(None, ""), (new.or(old), "blue")],
                 (old, new) => [(old, "gone"), (new, "fresh")],
             };
             for (k, (tick, class)) in both.into_iter().enumerate() {
-                if let Some(place) = tick.and_then(|tick| self.at(tick, k == 0)) {
+                let place = tick.and_then(|tick| first?.course.at(tick, k == 0));
+                if let Some(place) = place.filter(|at| is_inside(*at, self.size)) {
                     let mut number = String::new();
                     circle(&mut number, class, 0.0, 0.0, i + 1);
                     detail.at(body, place, &number);
@@ -273,8 +351,9 @@ struct Room {
 impl Room {
     fn new(path: &Path) -> Self {
         let mut dots: Vec<Point> = Vec::new();
-        for ends in path.lines.iter().flat_map(|line| line.points.windows(2)) {
-            let (a, b) = (ends[0], ends[1]);
+        let lines = path.lines.iter().flat_map(|line| line.points.windows(2));
+        let lines = lines.map(|ends| [ends[0], ends[1]]);
+        for [a, b] in lines.chain(path.moves()) {
             let steps = (distance(a, b) / 6.0).ceil().clamp(1.0, 200.0);
             let mut step = 0.0;
             while step <= steps {
@@ -282,6 +361,10 @@ impl Room {
                 dots.push((a.0 + part * (b.0 - a.0), a.1 + part * (b.1 - a.1)));
                 step += 1.0;
             }
+        }
+        for dot in &path.dots {
+            let (x, y) = dot.place;
+            dots.extend([(x - 4.0, y), (x, y), (x + 4.0, y)]);
         }
         Self {
             dots,
@@ -308,8 +391,16 @@ impl Room {
         self.dots.push((left + width, base - 4.0));
     }
 
-    /// Writes a text next to the first of these places where it covers the least.
-    fn write(&mut self, body: &mut String, places: &[Point], label: &str, detail: Detail) {
+    /// Writes a text next to the first of these places where it covers the least. If it isn't `needed`, only where it covers
+    /// nothing.
+    fn write(
+        &mut self,
+        body: &mut String,
+        places: &[Point],
+        label: &str,
+        is_needed: bool,
+        detail: Detail,
+    ) {
         let width = chars(label);
         let corners = |&(x, y): &Point| {
             [
@@ -322,12 +413,14 @@ impl Room {
         };
         let best =
             (places.iter().flat_map(corners)).min_by_key(|(_, corner)| self.hits(*corner, width));
+        let best = best.filter(|(_, corner)| is_needed || self.hits(*corner, width) == 0);
         if let Some((place, corner)) = best {
             let (x, y) = place;
             let mut own = String::new();
             text(&mut own, corner.0 - x, corner.1 - y, "muted", label);
             detail.at(body, place, &own);
-            self.take(corner, width);
+            // So that two names don't look like one.
+            self.take((corner.0 - CHAR, corner.1), width + 2.0 * CHAR);
         }
     }
 
@@ -425,6 +518,10 @@ fn with_tone(class: &str, tone: Tone) -> String {
 
 /// The styles of a path.
 pub(in crate::render) const CSS: &str = "\
+.wavesnap .symbol{fill:none;stroke:var(--ws-data);stroke-width:1.7}.wavesnap .symbol.gone{fill:none;stroke:var(--ws-gone)}\
+.wavesnap .symbol.fresh{fill:none;stroke:var(--ws-fresh)}.wavesnap .symbol.full{fill:var(--ws-data);stroke:none}\
+.wavesnap .symbol.full.gone{fill:var(--ws-gone)}.wavesnap .symbol.full.fresh{fill:var(--ws-fresh)}\
+.wavesnap .move{fill:none;stroke:var(--ws-muted);stroke-width:1}\
 .wavesnap .path{stroke-width:1.5;stroke-linejoin:round}.wavesnap path.path.gone-line{stroke-dasharray:4 3}.wavesnap .path.reference,.wavesnap .reference{fill:none;stroke:var(--ws-muted);stroke-width:1;stroke-opacity:.7}\
 .wavesnap .path.gone,.wavesnap .path.fresh{fill:none}.wavesnap .zero{stroke-opacity:.5}\
 .wavesnap path.way{fill:var(--ws-data)}.wavesnap path.way.fresh{fill:var(--ws-fresh)}.wavesnap .start{fill:var(--ws-fg)}\

@@ -3,36 +3,30 @@
 //! A path doesn't say when something happened. So it can look the same although the test fails, and then the signals need curves
 //! over time as well: see [`Path::tells`].
 
+mod course;
+mod geometry;
 mod marks;
+mod names;
 mod svg;
-
-use std::ops::Range;
 
 pub(super) use marks::{Mark, Part};
 pub(super) use svg::{Around, CSS};
 
 use super::markers::Tone;
 use super::plot::{Shown, Side, Track, YAxis};
-use crate::recording::{Reader, Recording};
-use crate::representation::XyBlock;
-use crate::time::{Tick, merged};
+use crate::recording::Recording;
+use crate::representation::{Form, XyBlock};
+use crate::xy::Symbol;
+use course::{Course, Plane, Seen, allowed};
+use geometry::is_inside;
 
 pub(super) type Point = (f64, f64);
 
 /// The largest plot, in pixels.
 const WIDTH: f64 = 480.0;
 const HEIGHT: f64 = 320.0;
-/// With the same unit, both axes have the same scale, unless one of them is so many times longer.
+/// With the same unit, or if both have none, both axes have the same scale, unless one of them is so many times longer.
 const LONGEST: f64 = 6.0;
-/// So far are two paths apart if one can see it.
-const VISIBLE: f64 = 4.0;
-/// A tolerance goes so far beyond the plot.
-const AROUND: f64 = 5.0;
-/// A path tells a difference if it shows at least this part of it.
-const PART: f64 = 0.5;
-/// For how many ticks at most the distance to the other path is calculated.
-const SAMPLES: usize = 1_000;
-
 /// How exact an image is.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Detail {
@@ -58,38 +52,49 @@ impl Detail {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Line {
     pub(super) tone: Tone,
-    /// The position of the reference that it is.
-    pub(super) reference: Option<usize>,
+    /// The position of what it belongs to.
+    pub(super) series: usize,
+    pub(super) is_reference: bool,
     pub(super) points: Vec<Point>,
 }
 
-/// Where both are at the same ticks.
-struct Course {
-    ticks: Vec<Tick>,
-    old: Vec<Option<Point>>,
-    new: Vec<Option<Point>>,
-    /// Where the accepted one has its own color, and where the test fails.
-    is_apart: Vec<bool>,
-    fails: Vec<Range<usize>>,
+/// A single point.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Dot {
+    pub(super) tone: Tone,
+    pub(super) series: usize,
+    pub(super) symbol: Symbol,
+    pub(super) place: Point,
+    /// Whether the test fails because of it.
+    fails: bool,
+}
+
+/// One signal over another.
+struct Series<'a> {
+    x: Track<'a>,
+    y: Track<'a>,
+    form: Form,
+    course: Course,
+    seen: Seen,
+    /// What stands next to it.
+    name: Option<String>,
 }
 
 /// One plot.
 pub(super) struct Path<'a> {
-    x: Track<'a>,
-    /// With its references.
-    y: Track<'a>,
+    /// At least one that isn't a reference.
+    series: Vec<Series<'a>>,
     axes: [YAxis; 2],
+    /// What stands at both axes.
+    names: [String; 2],
     pub(super) size: [f64; 2],
     /// Whether both axes have the same scale.
     pub(super) is_round: bool,
-    main: Course,
-    references: Vec<Course>,
+    /// Whether what is beyond the axes is cut off.
+    has_window: bool,
     /// As exact as in an image.
     pub(super) lines: Vec<Line>,
-    /// How far the two paths are apart where the test fails, in the place where they are closest. Infinite if it doesn't fail.
-    apart: f64,
-    /// Whether the path shows all differences of its signals.
-    pub(super) tells: bool,
+    pub(super) dots: Vec<Dot>,
 }
 
 impl<'a> Path<'a> {
@@ -101,100 +106,186 @@ impl<'a> Path<'a> {
         view: &Shown,
         track_of: impl Fn(&str) -> Option<Track<'a>>,
     ) -> Option<Self> {
-        let (x, mut y) = (track_of(&block.x)?, track_of(&block.y)?);
-        y.references = (block.references.iter())
-            .filter_map(|signal| track_of(signal))
+        let lines = block.lines.iter();
+        let tracks: Vec<([Track; 2], Form)> = lines
+            .filter_map(|line| Some(([track_of(&line.x)?, track_of(&line.y)?], line.form)))
             .collect();
-        let axes = [
-            x.axis_of_path(block.ranges[0])?,
-            y.axis_of_path(block.ranges[1])?,
-        ];
-        let has_same_unit = match (x.all_sides().last(), y.all_sides().last()) {
-            (Some(x), Some(y)) => x.decl().unit.is_some() && x.decl().unit == y.decl().unit,
-            _ => false,
+        // What isn't a reference decides how the axes look.
+        let (own, references): (Vec<_>, Vec<_>) =
+            (tracks.iter()).partition(|(_, form)| *form != Form::Reference);
+        let all = || own.iter().chain(&references);
+        let axis_of = |i: usize| {
+            let tracks: Vec<&Track> = all().map(|(both, _)| &both[i]).collect();
+            let window = block.window.map(|ends| ends[i]);
+            Track::axis_of_paths(&tracks, block.ranges[i], window)
         };
-        let (size, is_round) = size_of(&axes, has_same_unit);
-        let course = |track: &Track<'a>| {
+        let (first, _) = own.first()?;
+        let axes = [axis_of(0)?, axis_of(1)?];
+        let unit = |track: &Track| Some(track.all_sides().last()?.decl().unit.clone());
+        let (size, is_round) = size_of(&axes, unit(&first[0]) == unit(&first[1]));
+        let (names, names_of_series) = names::of(&tracks);
+        let series = tracks.into_iter().zip(names_of_series);
+        let series = series.map(|(([x, y], form), name)| {
             let sides = |path: &str| {
                 let old = old.and_then(|old| Side::find(old, path, view));
                 (old, Side::find(new, path, view))
             };
-            let both = [sides(&x.path), sides(&track.path)];
-            Course::new([&x, track], both, &axes, size)
-        };
-        let main = course(&y);
-        let references: Vec<Course> = y.references.iter().map(course).collect();
-        // If only one recording has a signal, there is nothing to compare.
-        let is_in_both = |track: &Track| track.changed.is_some() || track.is_same();
-        let mut tells = is_in_both(&x) && y.signals().all(is_in_both);
-        let mut apart = f64::INFINITY;
-        for course in references.iter().chain([&main]) {
-            let (distance, is_told) = course.distance();
-            apart = apart.min(distance);
-            tells &= is_told;
-        }
+            let both = [sides(&x.path), sides(&y.path)];
+            let course = Course::new([&x, &y], both, &axes, size);
+            // If only one recording has a signal, there is nothing to compare.
+            let is_in_both = |track: &Track| track.changed.is_some() || track.is_same();
+            let mut seen = course.seen(matches!(form, Form::Points(_)), size);
+            seen.is_told &= is_in_both(&x) && is_in_both(&y);
+            Series {
+                x,
+                y,
+                form,
+                course,
+                seen,
+                name,
+            }
+        });
         let mut path = Self {
-            x,
-            y,
+            series: series.collect(),
             axes,
+            names,
             size,
             is_round,
-            main,
-            references,
+            has_window: block.window.is_some(),
             lines: Vec::new(),
-            apart,
-            tells,
+            dots: Vec::new(),
         };
         path.lines = path.lines(Detail::IMAGE.thin);
+        path.dots = path.dots(Detail::IMAGE.thin);
         Some(path)
     }
 
-    /// All lines, from back to front.
+    /// Those with a line or with points, and their positions.
+    fn all_with(&self, is_wanted: impl Fn(Form) -> bool) -> Vec<(usize, &Series<'a>)> {
+        let all = self.series.iter().enumerate();
+        all.filter(|(_, series)| is_wanted(series.form)).collect()
+    }
+
+    /// All lines, from back to front. The first path is in front of the others.
     fn lines(&self, thin: f64) -> Vec<Line> {
-        let references = self.references.iter().enumerate();
-        let mut lines: Vec<Line> = references
-            .flat_map(|(i, course)| course.lines(Some(i), thin))
-            .collect();
-        lines.extend(self.main.lines(None, thin));
-        lines
+        let references = self.all_with(|form| form == Form::Reference);
+        let paths = self.all_with(|form| form == Form::Path);
+        let all = references.into_iter().chain(paths.into_iter().rev());
+        all.flat_map(|(i, series)| {
+            let lines = series.course.lines(thin, self.size);
+            lines.into_iter().map(move |(tone, points)| Line {
+                tone,
+                series: i,
+                is_reference: series.form == Form::Reference,
+                points,
+            })
+        })
+        .collect()
+    }
+
+    /// All single points, from back to front.
+    fn dots(&self, thin: f64) -> Vec<Dot> {
+        let mut dots: Vec<Dot> = Vec::new();
+        for (i, series) in self.all_with(|form| matches!(form, Form::Points(_))) {
+            let Form::Points(symbol) = series.form else {
+                continue;
+            };
+            let places = series.course.dots(thin, self.size);
+            dots.extend(places.into_iter().map(|(tone, place, fails)| Dot {
+                tone,
+                series: i,
+                symbol,
+                place,
+                fails: fails && series.seen.is_told,
+            }));
+        }
+        dots.sort_by_key(|dot| match dot.tone {
+            Tone::Same => 0,
+            Tone::Gone => 1,
+            Tone::Fresh => 2,
+        });
+        dots
+    }
+
+    /// From where a point was to where it is now. None if there are so many that one can't follow them.
+    fn moves(&self) -> Vec<[Point; 2]> {
+        const MOST: usize = 20;
+        let points = self.all_with(|form| matches!(form, Form::Points(_)));
+        let mut moves: Vec<[Point; 2]> = Vec::new();
+        for (_, series) in points {
+            for both in series.course.moves(self.size) {
+                if !moves.contains(&both) {
+                    moves.push(both);
+                }
+                if moves.len() > MOST {
+                    return Vec::new();
+                }
+            }
+        }
+        moves
     }
 
     /// Between both paths, where the test fails and one sees it.
     fn areas(&self, thin: f64) -> Vec<Vec<Point>> {
-        if self.tells {
-            self.main.areas(thin)
-        } else {
-            Vec::new()
-        }
+        let told = self.all_with(|form| form == Form::Path).into_iter();
+        told.filter(|(_, series)| series.seen.is_told)
+            .flat_map(|(_, series)| series.course.areas(thin, self.size))
+            .collect()
     }
 
     /// What the tolerances allow, as convex pieces.
     fn allowed(&self, thin: f64) -> Vec<Vec<Point>> {
-        allowed(&self.main, [&self.x, &self.y], &self.axes, self.size, thin)
+        let own = self.all_with(|form| form != Form::Reference).into_iter();
+        own.flat_map(|(_, series)| {
+            let plane = Plane {
+                axes: &self.axes,
+                size: self.size,
+                has_window: self.has_window,
+            };
+            let is_line = series.form == Form::Path;
+            allowed(
+                &series.course,
+                [&series.x, &series.y],
+                &plane,
+                is_line,
+                thin,
+            )
+        })
+        .collect()
     }
 
-    /// The signals in it.
+    /// The signals in it. One can be there several times.
     pub(super) fn signals(&self) -> impl Iterator<Item = &str> {
-        let y = self.y.signals().map(|track| track.path.as_str());
-        y.chain([self.x.path.as_str()])
+        let all = self.series.iter();
+        all.flat_map(|series| [series.x.path.as_str(), series.y.path.as_str()])
     }
 
-    /// Whether one sees the differences if `least` pixels are visible.
-    pub(super) fn is_clear(&self, least: f64) -> bool {
-        self.tells && self.apart >= least
+    /// The signals whose differences one sees if `least` pixels are visible.
+    pub(super) fn told(&self, least: f64) -> impl Iterator<Item = &str> {
+        let clear = (self.series.iter()).filter(move |series| series.seen.is_clear(least));
+        clear.flat_map(|series| [series.x.path.as_str(), series.y.path.as_str()])
+    }
+
+    /// Whether one sees all differences of a signal in it.
+    pub(super) fn tells(&self, signal: &str) -> bool {
+        let mut own = (self.series.iter())
+            .filter(|series| series.x.path == signal || series.y.path == signal);
+        own.all(|series| series.seen.is_clear(0.0))
     }
 
     pub(super) fn has_failures(&self) -> bool {
-        self.tells && !self.main.fails.is_empty()
+        let mut own = self.all_with(|form| form != Form::Reference).into_iter();
+        own.any(|(_, series)| series.seen.is_told && series.course.fails_inside(self.size))
     }
 
     pub(super) fn has_tolerance(&self) -> bool {
-        self.x.band().is_some() || self.y.band().is_some()
+        let mut own = self.all_with(|form| form != Form::Reference).into_iter();
+        own.any(|(_, series)| series.x.band().is_some() || series.y.band().is_some())
     }
 
-    /// `x` and `y` with their units.
+    /// What stands at both axes, with the units.
     pub(super) fn names(&self) -> [&str; 2] {
-        [&self.x.label, &self.y.label]
+        [&self.names[0], &self.names[1]]
     }
 
     /// The labels of an axis in the order in which they are placed, with their distance from the left or from the top.
@@ -209,31 +300,55 @@ impl<'a> Path<'a> {
             .collect()
     }
 
-    /// Where the accepted or the new one is at `tick`.
-    fn at(&self, tick: Tick, is_old: bool) -> Option<Point> {
-        let i = self.main.ticks.partition_point(|t| *t <= tick);
-        let points = if is_old {
-            &self.main.old
-        } else {
-            &self.main.new
-        };
-        // There are none if its signals never have a value.
-        *points.get(i.checked_sub(1)?)?
+    /// What one doesn't see because of the window: how far each signal goes, as a line.
+    pub(super) fn outside(&self) -> Option<String> {
+        if !self.has_window {
+            return None;
+        }
+        let mut all: Vec<String> = Vec::new();
+        for series in &self.series {
+            for (i, track) in [&series.x, &series.y].into_iter().enumerate() {
+                let text = match self.axes[i].beyond(track) {
+                    [None, None] => continue,
+                    [Some(end), None] | [None, Some(end)] => format!("{} to {end}", track.path),
+                    [Some(low), Some(high)] => format!("{} from {low} to {high}", track.path),
+                };
+                if !all.contains(&text) {
+                    all.push(text);
+                }
+            }
+        }
+        (!all.is_empty()).then(|| format!("outside: {}", all.join(", ")))
     }
 
-    /// Where the new one starts, or if there is none, the accepted one.
+    /// Those with markers, rulers and log entries: all paths, or if there are none, the points.
+    fn marked(&self) -> Vec<&Series<'a>> {
+        let mut all = self.all_with(|form| form == Form::Path);
+        if all.is_empty() {
+            all = self.all_with(|form| form != Form::Reference);
+        }
+        all.into_iter().map(|(_, series)| series).collect()
+    }
+
+    /// Where the only path starts, if one sees it.
     fn start(&self) -> Option<Point> {
-        let all = self.main.new.iter().chain(&self.main.old);
-        all.flatten().next().copied()
+        let [(_, only)] = self.all_with(|form| form == Form::Path)[..] else {
+            return None;
+        };
+        only.course.start().filter(|at| is_inside(*at, self.size))
     }
 
-    /// The signals along both axes, with the lowest and the highest number there.
-    pub(super) fn along(&self) -> [(&Track<'a>, [f64; 2]); 2] {
+    /// The lowest and the highest number of both axes.
+    pub(super) fn ends(&self) -> [[f64; 2]; 2] {
         let ends = |axis: &YAxis| [axis.low, axis.high].map(|end| end + axis.origin());
-        [
-            (&self.x, ends(&self.axes[0])),
-            (&self.y, ends(&self.axes[1])),
-        ]
+        [ends(&self.axes[0]), ends(&self.axes[1])]
+    }
+
+    /// Both signals of each path and of all points, and whether it is a path.
+    pub(super) fn along(&self) -> Vec<([&Track<'a>; 2], bool)> {
+        let own = self.all_with(|form| form != Form::Reference).into_iter();
+        own.map(|(_, series)| ([&series.x, &series.y], series.form == Form::Path))
+            .collect()
     }
 }
 
@@ -249,314 +364,6 @@ fn size_of([x, y]: &[YAxis; 2], has_same_unit: bool) -> ([f64; 2], bool) {
     ([width * scale, height * scale], true)
 }
 
-impl Course {
-    fn new(
-        [x, y]: [&Track; 2],
-        [xs, ys]: [(Option<Side>, Option<Side>); 2],
-        axes: &[YAxis; 2],
-        size: [f64; 2],
-    ) -> Self {
-        let fails = union([x.own_fails(), y.own_fails()].concat());
-        let apart = union([x.apart(), y.apart()].concat());
-        let sides = [xs.0, xs.1, ys.0, ys.1];
-        let mut lists: Vec<Vec<Tick>> = sides.iter().flatten().map(Side::ticks).collect();
-        let edges = fails
-            .iter()
-            .chain(&apart)
-            .flat_map(|span| [span.start, span.end]);
-        let mut edges: Vec<Tick> = edges.collect();
-        edges.sort_unstable();
-        lists.push(edges);
-        let end = sides.iter().flatten().map(|side| side.w.end()).max();
-        let ticks: Vec<Tick> = (merged(lists).into_iter())
-            .filter(|tick| end.is_some_and(|end| *tick < end))
-            .collect();
-        let points = |x: Option<Side>, y: Option<Side>| -> Vec<Option<Point>> {
-            let (Some(x), Some(y)) = (x, y) else {
-                return vec![None; ticks.len()];
-            };
-            let readers = [x, y].map(|side| Reader::new(side.w.trace(side.id)));
-            let at = |tick: &Tick| {
-                let of = |i: usize, side: Side| {
-                    let value = (*tick < side.w.end()).then(|| readers[i].value_at(*tick))?;
-                    Some(axes[i].fraction(axes[i].position(side.decl(), value)?))
-                };
-                Some((of(0, x)? * size[0], (1.0 - of(1, y)?) * size[1]))
-            };
-            ticks.iter().map(at).collect()
-        };
-        let (old, new) = (points(xs.0, ys.0), points(xs.1, ys.1));
-        let is_diff = xs.0.is_some() || ys.0.is_some() || !x.is_same() || !y.is_same();
-        let mut spans = apart.iter().peekable();
-        let is_apart = (ticks.iter().zip(old.iter().zip(&new)))
-            .map(|(tick, (old, new))| {
-                while spans.next_if(|span| span.end <= *tick).is_some() {}
-                let is_in = spans.peek().is_some_and(|span| span.contains(tick));
-                is_diff && (is_in || old.is_some() != new.is_some())
-            })
-            .collect();
-        let place = |tick: Tick| ticks.partition_point(|t| *t < tick);
-        let fails = fails.iter().map(|span| place(span.start)..place(span.end));
-        let fails = fails.filter(|span| !span.is_empty()).collect();
-        Self {
-            ticks,
-            old,
-            new,
-            is_apart,
-            fails,
-        }
-    }
-
-    /// How far the two paths are apart where it's the least, of all places where the test fails. And whether this is most of
-    /// how far they are apart at the same time: otherwise, one of them is only later.
-    fn distance(&self) -> (f64, bool) {
-        let paths = [&self.old, &self.new].map(|points| pieces(points, Detail::IMAGE.thin));
-        let to = |path: &[Vec<Point>], point: Point| {
-            let ends = path.iter().flat_map(|line| line.windows(2));
-            ends.fold(f64::INFINITY, |least, ends| {
-                let (a, b) = (ends[0], ends[1]);
-                // Most are far away.
-                let is_far = |p: f64, a: f64, b: f64| p < a.min(b) - least || p > a.max(b) + least;
-                if is_far(point.0, a.0, b.0) || is_far(point.1, a.1, b.1) {
-                    return least;
-                }
-                least.min(to_line(point, a, b))
-            })
-        };
-        let (mut least, mut tells) = (f64::INFINITY, true);
-        let count = (SAMPLES / self.fails.len().max(1)).clamp(4, 40);
-        for span in &self.fails {
-            let both = span.clone().map(|i| self.old[i].zip(self.new[i]));
-            let Some(both) = both.collect::<Option<Vec<(Point, Point)>>>() else {
-                // Something isn't there at all.
-                return (0.0, false);
-            };
-            let farthest = (0..both.len())
-                .max_by(|a, b| {
-                    let far = |i: usize| distance(both[i].0, both[i].1);
-                    far(*a).total_cmp(&far(*b))
-                })
-                .unwrap_or(0);
-            let samples = (0..both.len()).step_by(both.len().div_ceil(count));
-            let off = samples.chain([farthest]).map(|i| {
-                let (old, new) = both[i];
-                to(&paths[0], new).max(to(&paths[1], old))
-            });
-            let off = off.fold(0.0, f64::max);
-            least = least.min(off);
-            tells &= off >= VISIBLE && off >= PART * distance(both[farthest].0, both[farthest].1);
-        }
-        (least, tells)
-    }
-
-    /// What is drawn, from back to front.
-    fn lines(&self, reference: Option<usize>, thin: f64) -> Vec<Line> {
-        let mut lines = Vec::new();
-        let mut add =
-            |points: &[Option<Point>], is_wanted: bool, tone: Tone| {
-                // A line to or from a point that is apart has its color as well.
-                let mut apart: Vec<bool> = (self.is_apart.windows(2))
-                    .map(|ends| ends[0] || ends[1])
-                    .collect();
-                if let [only] = self.is_apart[..] {
-                    apart.push(only);
-                }
-                let mut start = 0;
-                for run in apart.chunk_by(|a, b| a == b) {
-                    let end = (start + run.len()).min(points.len() - 1);
-                    if run[0] == is_wanted {
-                        lines.extend(pieces(&points[start..=end], thin).into_iter().map(
-                            |points| Line {
-                                tone,
-                                reference,
-                                points,
-                            },
-                        ));
-                    }
-                    start = end;
-                }
-            };
-        add(&self.new, false, Tone::Same);
-        add(&self.new, true, Tone::Fresh);
-        // If both are in the same place, one sees the new one between the dashes.
-        add(&self.old, true, Tone::Gone);
-        lines
-    }
-
-    /// Between both paths where the test fails.
-    fn areas(&self, thin: f64) -> Vec<Vec<Point>> {
-        let area = |span: &Range<usize>| {
-            let span = span.start.saturating_sub(1)..(span.end + 1).min(self.ticks.len());
-            let side = |points: &[Option<Point>]| -> Vec<Point> {
-                let points: Vec<Point> = points[span.clone()].iter().flatten().copied().collect();
-                simplified(&points, thin)
-                    .into_iter()
-                    .map(|i| points[i])
-                    .collect()
-            };
-            let (mut all, new) = (side(&self.old), side(&self.new));
-            all.extend(new.into_iter().rev());
-            all
-        };
-        self.fails.iter().map(area).collect()
-    }
-}
-
-/// The lines of a path, without points that aren't needed. Each has at least two points, but they can be the same if nothing
-/// moves.
-fn pieces(points: &[Option<Point>], thin: f64) -> Vec<Vec<Point>> {
-    let mut out = Vec::new();
-    for run in points.chunk_by(|a, b| a.is_some() == b.is_some()) {
-        let line: Vec<Point> = run.iter().flatten().copied().collect();
-        let line: Vec<Point> = simplified(&line, thin)
-            .into_iter()
-            .map(|i| line[i])
-            .collect();
-        match line[..] {
-            [] => {}
-            [only] => out.push(vec![only, only]),
-            _ => out.push(line),
-        }
-    }
-    out
-}
-
-/// The positions of the points that a line needs so that it looks the same.
-fn simplified(points: &[Point], thin: f64) -> Vec<usize> {
-    /// So that it doesn't take longer for a long straight line.
-    const MOST: usize = 64;
-    let Some(end) = points.len().checked_sub(1) else {
-        return Vec::new();
-    };
-    // Most points of a long recording are in the same place as the one before.
-    let mut near = vec![0];
-    for i in 1..end {
-        if distance(points[near[near.len() - 1]], points[i]) >= thin {
-            near.push(i);
-        }
-    }
-    if end > 0 {
-        near.push(end);
-    }
-    let mut kept = vec![0];
-    let mut last = 0;
-    for i in 2..near.len() {
-        let is_near =
-            |k: usize| to_line(points[near[k]], points[near[last]], points[near[i]]) < thin;
-        if i - last > MOST || !(last + 1..i).all(is_near) {
-            last = i - 1;
-            kept.push(near[last]);
-        }
-    }
-    if end > 0 {
-        kept.push(end);
-    }
-    kept
-}
-
-/// What the tolerances allow around the accepted path: a box around each point, and what is between two boxes.
-fn allowed(
-    course: &Course,
-    tracks: [&Track; 2],
-    axes: &[YAxis; 2],
-    size: [f64; 2],
-    thin: f64,
-) -> Vec<Vec<Point>> {
-    let bands = tracks.map(Track::band);
-    if bands.iter().all(Option::is_none) {
-        return Vec::new();
-    }
-    let corners = |i: usize| -> Option<[Point; 4]> {
-        let (x, y) = course.old[i]?;
-        let ends = |axis: usize, at: f64| {
-            let band = bands[axis].as_ref();
-            let ends = band.and_then(|band| axes[axis].tolerated(band, course.ticks[i]));
-            ends.map_or([at, at], |(low, high)| {
-                let of = |position| {
-                    let fraction = axes[axis].fraction(position);
-                    let at = size[axis] * if axis == 0 { fraction } else { 1.0 - fraction };
-                    // The axis has no room for the tolerance.
-                    at.clamp(-AROUND, size[axis] + AROUND)
-                };
-                [of(low), of(high)]
-            })
-        };
-        let ([left, right], [bottom, top]) = (ends(0, x), ends(1, y));
-        Some([(left, top), (right, top), (right, bottom), (left, bottom)])
-    };
-    let mut out = Vec::new();
-    let mut start = 0;
-    for run in course.old.chunk_by(|a, b| a.is_some() == b.is_some()) {
-        let line: Vec<Point> = run.iter().flatten().copied().collect();
-        let kept: Vec<usize> = simplified(&line, thin)
-            .into_iter()
-            .map(|i| start + i)
-            .collect();
-        let boxes: Vec<[Point; 4]> = (kept.into_iter().take(line.len()))
-            .filter_map(corners)
-            .collect();
-        match boxes.as_slice() {
-            [only] => out.push(hull(only.to_vec())),
-            _ => out.extend(boxes.windows(2).map(|ends| hull(ends.concat()))),
-        }
-        start += run.len();
-    }
-    out
-}
-
-/// The corners of the smallest convex area around these points, always the same way around.
-fn hull(mut points: Vec<Point>) -> Vec<Point> {
-    points.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    points.dedup();
-    let turns =
-        |a: Point, b: Point, c: Point| (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0) > 0.0;
-    let half = |points: &mut dyn Iterator<Item = Point>| {
-        let mut half: Vec<Point> = Vec::new();
-        for point in points {
-            while let [.., a, b] = half[..]
-                && !turns(a, b, point)
-            {
-                half.pop();
-            }
-            half.push(point);
-        }
-        half.pop();
-        half
-    };
-    let mut out = half(&mut points.iter().copied());
-    out.extend(half(&mut points.iter().rev().copied()));
-    out
-}
-
-fn distance(a: Point, b: Point) -> f64 {
-    (a.0 - b.0).hypot(a.1 - b.1)
-}
-
-/// How far a point is from the line between two others.
-fn to_line(point: Point, a: Point, b: Point) -> f64 {
-    let (x, y) = (b.0 - a.0, b.1 - a.1);
-    let length = x * x + y * y;
-    if length <= 0.0 {
-        return distance(point, a);
-    }
-    let part = ((point.0 - a.0) * x + (point.1 - a.1) * y) / length;
-    let part = part.clamp(0.0, 1.0);
-    distance(point, (a.0 + part * x, a.1 + part * y))
-}
-
-/// All of these, in order and joined.
-fn union(mut spans: Vec<Range<Tick>>) -> Vec<Range<Tick>> {
-    spans.sort_by_key(|span| span.start);
-    let mut out: Vec<Range<Tick>> = Vec::new();
-    for span in spans {
-        match out.last_mut() {
-            Some(last) if span.start <= last.end => last.end = last.end.max(span.end),
-            _ => out.push(span),
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use std::f64::consts::TAU;
@@ -564,11 +371,13 @@ mod tests {
 
     use proptest::prelude::*;
 
+    use super::geometry::{distance, simplified};
     use super::*;
     use crate::render::{
         TermOptions, document, document_diff, interactive, terminal, terminal_diff,
     };
     use crate::representation::{Cut, Output, Representation, Row, Section};
+    use crate::time::Tick;
     use crate::{Edge, Plot, Recorder, Timebase, View, XyPlot, diff};
 
     /// A path, one point per ms. Both signals may be off by 0.5 mm.
@@ -626,7 +435,7 @@ mod tests {
             rec.set(limit, 140.0 - now * 0.12);
         }
         let plot = XyPlot::of("speed", "torque")
-            .reference("torque_limit")
+            .reference("speed", "torque_limit")
             .range_x(-50.0, 450.0)
             .range_y(-20.0, 150.0);
         let svg = document(&rec.finish(), &View::of(plot)).text;
@@ -652,6 +461,233 @@ mod tests {
                 assert!(!is_in, "{x} {base}: {} {}", at(0), at(1));
             }
         }
+    }
+
+    /// Both parts of several complex numbers, one row per tick.
+    fn complex(names: &[&str], rows: &[Vec<(f64, f64)>]) -> Recording {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let mut signal = |path: String| {
+            let signal = rec.real(&path, 2);
+            rec.tolerance(signal, 0.05);
+            signal
+        };
+        let signals: Vec<_> = (names.iter())
+            .map(|name| (signal(format!("{name}.re")), signal(format!("{name}.im"))))
+            .collect();
+        for (t, row) in (0..).zip(rows) {
+            rec.tick(t);
+            for (signal, value) in signals.iter().zip(row) {
+                rec.set(signal.0, value.0);
+                rec.set(signal.1, value.1);
+            }
+        }
+        rec.finish()
+    }
+
+    fn count(svg: &str, class: &str) -> usize {
+        svg.matches(&format!("class=\"{class}\"")).count()
+    }
+
+    /// Two paths that start together, a zero, and a limit.
+    fn branches(to: f64) -> Recording {
+        let rows = (0..=50).map(|t| {
+            let part = f64::from(t) / 50.0;
+            vec![
+                (-part, to * part),
+                (-part, -to * part),
+                (-1.5, 0.0),
+                (-2.0 * part, 2.0),
+            ]
+        });
+        complex(&["p0", "p1", "z", "limit"], &rows.collect::<Vec<_>>())
+    }
+
+    fn of_branches() -> XyPlot {
+        XyPlot::of("p0.re", "p0.im")
+            .path("p1.re", "p1.im")
+            .points("z.re", "z.im", Symbol::Circle)
+            .reference("limit.re", "limit.im")
+    }
+
+    #[test]
+    fn several_in_one_plot() {
+        let w = branches(1.0);
+        let marked = of_branches().marker("half", Edge::above("p0.im", 0.5));
+        let svg = document(&w, &View::of(marked.clone())).text;
+        let counts = ["path new", "path reference", "symbol", "way", "ring"];
+        assert_eq!(
+            counts.map(|class| count(&svg, class)),
+            [2, 1, 1, 2, 2],
+            "{svg}"
+        );
+        // The axes have the common part of the names.
+        for text in [">re<", ">im<", ">p0<", ">p1<", ">z<", ">limit<", ">half<"] {
+            assert!(svg.contains(text), "{text}: {svg}");
+        }
+        assert!(
+            !svg.contains(">start<") && !svg.contains("outside"),
+            "{svg}"
+        );
+        insta::assert_snapshot!(terminal(&w, &View::of(marked), &plain()));
+        // Only one of the paths goes elsewhere.
+        let mut rows = Vec::new();
+        for t in 0..=50 {
+            let part = f64::from(t) / 50.0;
+            rows.push(vec![
+                (-part, part),
+                (-part, -1.5 * part),
+                (-1.5, 0.0),
+                (-2.0 * part, 2.0),
+            ]);
+        }
+        let new = complex(&["p0", "p1", "z", "limit"], &rows);
+        let svg = document_diff(&w, &new, &diff(&w, &new), &View::of(of_branches())).text;
+        assert_eq!(count(&svg, "path fresh-line fresh"), 1, "{svg}");
+        assert!(svg.contains("class=\"differs\" d="), "{svg}");
+        assert!(!svg.contains("p0.im: differs"), "{svg}");
+        // The marker is at the same time, but only on one of them in the same place.
+        let marked = View::of(of_branches().marker("half", Edge::above("p0.im", 0.5)));
+        let svg = document_diff(&w, &new, &diff(&w, &new), &marked).text;
+        let rings = ["ring", "ring gone", "ring fresh"];
+        assert_eq!(rings.map(|class| count(&svg, class)), [1, 1, 1], "{svg}");
+    }
+
+    #[test]
+    fn names_of_the_axes() {
+        let w = complex(
+            &["a", "b"],
+            &[vec![(0.0, 1.0), (2.0, 3.0)], vec![(1.0, 2.0), (4.0, 4.0)]],
+        );
+        let of = |plot: XyPlot| {
+            let svg = document(&w, &View::of(plot)).text;
+            let texts = svg
+                .split("</text>")
+                .filter_map(|part| part.rsplit_once('>'));
+            let texts = texts.map(|(_, text)| text.to_owned());
+            let is_name = |text: &String| text.starts_with(|c: char| c.is_ascii_lowercase());
+            let texts = texts
+                .filter(|text| is_name(text) && !text.contains("shown") && !text.contains("data"));
+            texts.collect::<Vec<String>>()
+        };
+        assert_eq!(of(XyPlot::of("a.re", "a.im")), ["a.im", "start", "a.re"]);
+        assert_eq!(
+            of(XyPlot::of("a.re", "a.im").path("b.re", "b.im")),
+            ["im", "a", "b", "re"]
+        );
+        // They have the same x.
+        assert_eq!(
+            of(XyPlot::of("a.re", "a.im").path("a.re", "b.im")),
+            ["a.im, b.im", "a.im", "b.im", "a.re"]
+        );
+        assert_eq!(
+            of(XyPlot::of("a.re", "a.im").reference("a.re", "b.im")),
+            ["a.im", "b.im", "start", "a.re"]
+        );
+    }
+
+    /// In a difference, one sees from where to where a point moved.
+    #[test]
+    fn points() {
+        let of = |p: (f64, f64), z: (f64, f64)| complex(&["p", "z"], &[vec![p, z]]);
+        let view = View::of(XyPlot::points_of("p.re", "p.im", Symbol::Cross).points(
+            "z.re",
+            "z.im",
+            Symbol::Circle,
+        ));
+        let old = of((0.5, 0.5), (-0.5, -0.5));
+        let svg = document(&old, &view).text;
+        let counts = |svg: &str| {
+            let classes = ["symbol", "symbol gone", "symbol fresh", "differs", "move"];
+            classes.map(|class| {
+                count(svg, class) - usize::from(class == "differs" && svg.contains(">fails<"))
+            })
+        };
+        assert_eq!(counts(&svg), [2, 0, 0, 0, 0], "{svg}");
+        let new = of((0.9, 0.5), (-0.5, -0.5));
+        let changed = |new: &Recording| document_diff(&old, new, &diff(&old, new), &view).text;
+        let svg = changed(&new);
+        assert_eq!(counts(&svg), [1, 1, 1, 1, 1], "{svg}");
+        assert!(!svg.contains("p.re: differs"), "{svg}");
+        let text = terminal_diff(&old, &new, &diff(&old, &new), &view, &plain());
+        insta::assert_snapshot!(text);
+        // Within the tolerance, the test doesn't fail.
+        let svg = changed(&of((0.54, 0.5), (-0.5, -0.5)));
+        assert_eq!(counts(&svg), [1, 1, 1, 0, 0], "{svg}");
+        // If one hardly sees it, a curve shows it.
+        let far = |y: f64| complex(&["p", "z"], &[vec![(0.0, y), (900.0, 900.0)]]);
+        let svg = document_diff(&far(0.0), &far(1.0), &diff(&far(0.0), &far(1.0)), &view).text;
+        assert!(svg.contains("p.im"), "{svg}");
+    }
+
+    /// From far away to 0, and so far beside the way.
+    fn from_far(aside: impl Fn(f64) -> f64) -> Recording {
+        let rows = (0..=100).map(|t| {
+            let y = -f64::from(100 - t) / 10.0;
+            vec![(aside(y), y), (-1.0, 0.0)]
+        });
+        complex(&["l", "critical"], &rows.collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_window() {
+        let plot = || {
+            XyPlot::of("l.re", "l.im")
+                .points("critical.re", "critical.im", Symbol::Cross)
+                .window([-2.0, 2.0], [-2.0, 2.0])
+        };
+        let view = || View::of(plot());
+        let old = from_far(|_| 0.0);
+        let svg = document(&old, &view()).text;
+        assert!(svg.contains(">outside: l.im to -10.00<"), "{svg}");
+        // The plot is 320 pixels high, and the path comes from its lower end.
+        assert!(
+            svg.contains("class=\"path new\" d=\"M160 320L160 160\""),
+            "{svg}"
+        );
+        assert!(terminal(&old, &view(), &plain()).contains("outside: l.im to -10.00"));
+        let changed = |new: &Recording| {
+            let d = diff(&old, new);
+            let text = terminal_diff(&old, new, &d, &view(), &plain());
+            (document_diff(&old, new, &d, &view()).text, text)
+        };
+        // One sees all of it.
+        let (svg, text) = changed(&from_far(|y| if y > -1.5 { 1.0 } else { 0.0 }));
+        assert!(svg.contains("class=\"differs\" d="), "{svg}");
+        assert!(
+            !svg.contains("l.re: differs") && !text.contains("l.re: differs"),
+            "{text}"
+        );
+        assert!(count(&svg, "fresh-line") < 2, "no curves: {svg}");
+        // One sees a part, or nothing of it. Then there are curves.
+        for from in [-5.0, -3.0] {
+            let is_off = move |y: f64| y > -6.0 && y < from + 2.0;
+            let (svg, text) = changed(&from_far(|y| if is_off(y) { 1.0 } else { 0.0 }));
+            assert!(
+                svg.contains(">l.re<") && text.contains('━'),
+                "{from}: {text}"
+            );
+        }
+        // What happens outside has a line.
+        let marked = |label: &str, at: f64| {
+            let plot = plot().marker(label, Edge::above("l.im", at));
+            document(&old, &View::of(plot)).text
+        };
+        assert!(marked("far", -5.0).contains(">far: outside<"));
+        assert!(!marked("near", -1.0).contains("near: outside"));
+        let ruler = plot().ruler("way", Edge::above("l.im", -5.0), Edge::above("l.im", -1.0));
+        let svg = document(&old, &View::of(ruler)).text;
+        assert!(svg.contains("class=\"stretch\" d=\"M160 320"), "{svg}");
+    }
+
+    #[test]
+    fn what_does_not_fit_in_a_plot() {
+        let w = from_far(|_| 0.0);
+        let check = |plot: XyPlot| View::of(plot).check(&w).unwrap_err();
+        let plot = || XyPlot::of("l.re", "l.im").window([0.0, 1.0], [0.0, 1.0]);
+        assert!(check(plot().range_x(0.0, 1.0)).contains("window"));
+        assert!(check(plot().path("l.re", "nothing")).contains("`nothing`"));
+        let same = || drop(plot().window([1.0, 1.0], [0.0, 1.0]));
+        assert!(std::panic::catch_unwind(same).is_err());
     }
 
     #[test]
@@ -796,7 +832,7 @@ mod tests {
             }
             rec.finish()
         };
-        let view = View::of(XyPlot::of("speed", "torque").reference("most"));
+        let view = View::of(XyPlot::of("speed", "torque").reference("speed", "most"));
         let (old, new) = (motor(100.0), motor(80.0));
         let svg = document(&old, &view).text;
         assert!(
@@ -1071,6 +1107,7 @@ mod tests {
             old in prop::collection::vec((-9..9_i32, -9..9_i32), 1..30),
             changes in prop::collection::vec((0..30_usize, -9..9_i32, -9..9_i32), 0..4),
             late in 0..4_usize,
+            form in 0..5,
         ) {
             let mut new = old.clone();
             for (i, x, y) in changes {
@@ -1091,6 +1128,28 @@ mod tests {
                     prop_assert!(signs.iter().any(|sign| text.contains(sign)), "{text}");
                 }
             }
+            // The same with other forms, and if a part is cut off.
+            let paths = || XyPlot::of("x", "y").path("y", "x").reference("x", "x");
+            let dots = || XyPlot::points_of("x", "y", Symbol::Dot);
+            let window = |plot: XyPlot| plot.window([-4.0, 3.5], [-6.0, 2.0]);
+            let plot = match form {
+                0 => paths(),
+                1 => dots(),
+                2 => window(paths()),
+                3 => window(dots()),
+                _ => window(XyPlot::of("x", "y")),
+            };
+            let marked = plot.marker("m", Edge::change("y")).ruler("r", Edge::change("x"), Edge::change("y"));
+            let own = View::of(marked);
+            let drawn = document_diff(&old, &new, &d, &own).text;
+            prop_assert!(!drawn.contains("NaN"), "{drawn}");
+            let is_shown = drawn.contains("class=\"differs\" d=")
+                || drawn.contains("class=\"differs\" x=\"-9\"")
+                || drawn.contains("<line class=\"axis\"");
+            prop_assert!(is_shown || d.signals.is_empty(), "{drawn}");
+            let text = terminal_diff(&old, &new, &d, &own, &plain());
+            prop_assert!(d.signals.is_empty() || text.contains("accepted"), "{text}");
+            let _ = interactive(Some(&old), &new, &own);
             let has_path = interactive(Some(&old), &new, &view()).contains("\"paths\":[{");
             prop_assert!(has_path);
             // Anything can have a marker and a ruler.

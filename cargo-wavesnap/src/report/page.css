@@ -211,6 +211,8 @@ section.as-data > :is(.body, .terms, .line, .error, .name) { display: none; }
 .still svg .mark { display: none; }
 .still svg .gone { opacity: var(--is-old); }
 .still svg .fresh { opacity: var(--is-new); }
+/* From an accepted point to the new one. */
+.split .can-differ .still .move { display: none; }
 .still svg .without-gone { opacity: calc(1 - var(--is-old)); }
 .still svg .without-fresh { opacity: calc(1 - var(--is-new)); }
 .still .alone { display: none; }

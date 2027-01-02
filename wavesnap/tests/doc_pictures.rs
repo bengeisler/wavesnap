@@ -1,12 +1,15 @@
 //! Draws the pictures of differences in the documentation, as a doctest can only draw a recording. On CI, it checks
 //! that they are up to date.
 
+use std::f64::consts::TAU;
 use std::time::Duration;
 use std::{env, fs};
 
 use wavesnap::render::document_pair;
 use wavesnap::render::{Document, document_diff};
-use wavesnap::{Plot, Recorder, Recording, SequenceDiagram, Timebase, View, diff, sample};
+use wavesnap::{
+    Plot, Recorder, Recording, SequenceDiagram, Symbol, Timebase, View, XyPlot, diff, sample,
+};
 
 fn draw(name: &str, accepted: &Recording, new: &Recording, view: &View) {
     let diff = diff(accepted, new);
@@ -185,4 +188,41 @@ fn sequence() {
         &run(80, true),
         &View::of(SequenceDiagram::all()),
     );
+}
+
+/// The poles and the zero of a controller in the z-plane. Its cycle is 100 ms, and then 200 ms.
+#[test]
+fn poles() {
+    let run = |cycle: f64, zero: f64| {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let mut signals = |name: &str| {
+            let both = [format!("{name}.re"), format!("{name}.im")];
+            both.map(|path| {
+                let signal = rec.real(&path, 3);
+                rec.tolerance(signal, 0.02);
+                signal
+            })
+        };
+        let all = ["p0", "p1", "z0"].map(&mut signals);
+        let unit = signals("unit");
+        // Where a pole at -2.2 ± 2.7i is then.
+        let (length, angle) = ((-2.2 * cycle).exp(), 2.7 * cycle);
+        let (re, im) = (length * angle.cos(), length * angle.sin());
+        for t in 0..=90_u32 {
+            rec.tick(t.into());
+            for ([x, y], place) in all.into_iter().zip([(re, im), (re, -im), (zero, 0.0)]) {
+                rec.set(x, place.0);
+                rec.set(y, place.1);
+            }
+            let around = TAU * f64::from(t) / 90.0;
+            rec.set(unit[0], around.cos());
+            rec.set(unit[1], around.sin());
+        }
+        rec.finish()
+    };
+    let plot = XyPlot::points_of("p0.re", "p0.im", Symbol::Cross)
+        .points("p1.re", "p1.im", Symbol::Cross)
+        .points("z0.re", "z0.im", Symbol::Circle)
+        .reference("unit.re", "unit.im");
+    draw("poles", &run(0.1, -0.35), &run(0.2, -0.62), &View::of(plot));
 }

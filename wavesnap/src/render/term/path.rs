@@ -5,6 +5,7 @@ use crate::render::TermOptions;
 use crate::render::markers::Tone;
 use crate::render::path::{Mark, Part, Path, Point};
 use crate::render::plot::truncate;
+use crate::xy::Symbol;
 
 /// The most characters and rows.
 const CELLS: usize = 60;
@@ -84,6 +85,7 @@ pub(super) fn lines(
 ) -> Vec<String> {
     let glyphs = if opts.ascii { &ASCII } else { &UNICODE };
     let lines = path.lines.iter().map(|line| line.tone);
+    let lines = lines.chain(path.dots.iter().map(|dot| dot.tone));
     let is_diff = lines
         .chain(marks.iter().flat_map(Mark::tones))
         .any(|tone| tone != Tone::Same);
@@ -98,6 +100,7 @@ pub(super) fn lines(
     let (mut out, mut rest) = (Vec::new(), Vec::new());
     for (k, (tag, only)) in plots.into_iter().enumerate() {
         let mut cells = plot(path, &size, glyphs, only);
+        draw_dots(&mut cells, path, &size, glyphs, only);
         for mark in marks {
             let line = draw_mark(&mut cells, mark, &size, glyphs, only, opts);
             rest.extend(line.filter(|line| !has_rows && !rest.contains(line)));
@@ -127,6 +130,7 @@ pub(super) fn lines(
     ];
     let frame = Frame::without_time(size.cells, glyphs, opts);
     let format = |line: &Line| format_line(line, widths[0], widths[1], widths[2], &frame);
+    let rest = path.outside().into_iter().chain(rest);
     out.iter().map(format).chain(rest).collect()
 }
 
@@ -139,7 +143,7 @@ fn plot(path: &Path, size: &Size, glyphs: &Glyphs, only: Option<Tone>) -> Vec<Ve
             continue;
         }
         let layer = match line.tone {
-            Tone::Same if line.reference.is_some() => 3,
+            Tone::Same if line.is_reference => 3,
             Tone::Same => 0,
             Tone::Gone => 1,
             Tone::Fresh => 2,
@@ -167,6 +171,47 @@ fn plot(path: &Path, size: &Size, glyphs: &Glyphs, only: Option<Tone>) -> Vec<Ve
     (dots.into_iter())
         .map(|row| row.into_iter().map(cell).collect())
         .collect()
+}
+
+/// The single points, and the names of all lines and points that have room.
+fn draw_dots(
+    cells: &mut [Vec<Cell>],
+    path: &Path,
+    size: &Size,
+    glyphs: &Glyphs,
+    only: Option<Tone>,
+) {
+    let cell_of = |point: Point| {
+        let (x, y) = size.dots_of(point);
+        (x / 2, y / 4)
+    };
+    for dot in &path.dots {
+        if only.is_some_and(|only| dot.tone != only && dot.tone != Tone::Same) {
+            continue;
+        }
+        let (x, y) = cell_of(dot.place);
+        cells[y][x] = Cell {
+            ch: match dot.symbol {
+                Symbol::Cross => glyphs.symbols[0],
+                Symbol::Circle => glyphs.symbols[1],
+                Symbol::Dot => glyphs.symbols[2],
+            },
+            paint: match dot.tone {
+                Tone::Same => Paint::Plain,
+                Tone::Gone => Paint::Red,
+                Tone::Fresh => Paint::Green,
+            },
+        };
+    }
+    for (name, places, _) in path.named(only) {
+        let name: Vec<Cell> = (name.chars())
+            .map(|ch| Cell {
+                ch,
+                paint: Paint::Dim,
+            })
+            .collect();
+        write_near(cells, places.into_iter().map(cell_of), &name);
+    }
 }
 
 /// Draws a marker or a ruler, and returns a line about what has no room. `only`: if the plot has only one of the recordings.
