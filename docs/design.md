@@ -203,7 +203,8 @@ show what it lacks.
 The terminal, the images and the web page all show the same. They get it from one place, called `Picture`, which
 says what there is to draw. `term` and `svg` draw it, and `interactive` hands it to the web page as data. `layout` decides
 about the time axis, `markers` about rulers, `traffic` about very many messages, and `table` and `diagram` about everything with
-rows. `beside` is about the rulers and markers next to a table, and `path` about XY plots. `arrows` finds the places for messages in a plot.
+rows. `beside` is about the rulers and markers next to a table, and `path` about XY plots. `arrows` finds the places for messages in a
+plot, and `bits` makes the rows for the bits of a register.
 
 **States are boxes with their names.** A curve would suggest that one state is higher than another. A name is never
 cut off without saying so: if there isn't enough room, it is next to its box. If there are too many short states, they are
@@ -224,8 +225,17 @@ in it, but boxes with names aren't.
 hexadecimal or binary wants to see its bits, so it is a box. Only if something says that it is a quantity, such as a tolerance, it
 stays a curve.
 
+**The bits of a register have names only in the picture.** With `Plot::bits`, each of them has a row below its register, but only the
+whole number is recorded and compared. The register itself is always there, as a bit without a name can differ as well. The rows
+have recordings of their own, made in `bits`, so they are drawn like any bool.
+
 **A reference is drawn in the plot of another signal**, for example a setpoint. It is thin, and the signal itself is thicker,
 so you always know which one the plot is about.
+
+**Values that stand alone aren't connected.** A line between the 5th and the 7th harmonic would show values that don't exist. So
+with `Interpolation::Stem`, each value is a line from 0 to a point. In a diff, both are at the same place: if the new one were next to
+the accepted one, it would seem to have moved. The line is gray up to where both are equal, and only the rest is red or green.
+The 0 is always on the axis, or else the lengths would mean nothing.
 
 **An XY plot only changes the picture, not what is compared.** What two recordings have in common, the time or another signal,
 puts their points in order. Usually, this is also the x-axis, but on the path of a gantry, you don't see it.

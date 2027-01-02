@@ -7,7 +7,8 @@ use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::diff::field_name;
 use crate::recording::Recording;
 use crate::representation::{
-    self, Laid, Output, Representation, Row, Section, kind, number, selects, valid_levels,
+    self, Laid, Output, Representation, Row, Section, kind, number, selects, valid_bits,
+    valid_levels,
 };
 use crate::review::{Replay, with_tolerances_of};
 use crate::signal::{Kind, SignalDecl};
@@ -48,6 +49,9 @@ pub enum Interpolation {
     Step,
     /// Straight lines between the values. For samples of a continuous signal, e.g. a sensor.
     Linear,
+    /// Nothing connects the values: each is a line from 0 to a point. For values that stand alone, such as the harmonics of
+    /// a spectrum or the bars of a histogram.
+    Stem,
 }
 
 /// How a recording is shown: as curves, as a table or as a sequence diagram, and with which title.
@@ -501,11 +505,17 @@ pub(crate) struct Look {
     pub(crate) interpolation: Option<Interpolation>,
     /// Whether a whole number is a register: its values are states, and not more or less.
     pub(crate) is_word: bool,
+    /// Whether the states of a bool are heights, and not a curve.
+    pub(crate) has_levels: bool,
 }
 
 impl Look {
     pub(crate) fn is_linear(self) -> bool {
         self.interpolation == Some(Interpolation::Linear)
+    }
+
+    pub(crate) fn has_stems(self) -> bool {
+        self.interpolation == Some(Interpolation::Stem)
     }
 }
 
@@ -566,6 +576,8 @@ pub struct Plot {
     references: BTreeSet<(Box<str>, Box<str>)>,
     /// Signals and groups whose states are drawn as heights.
     levels: BTreeMap<Box<str>, Vec<Box<str>>>,
+    /// Registers with rows for some of their bits, and the names of those.
+    bits: BTreeMap<Box<str>, Vec<(u32, Box<str>)>>,
     annotations: Vec<Annotation>,
     /// Signals over each other, above the curves.
     paths: Vec<(Box<str>, Box<str>)>,
@@ -677,6 +689,35 @@ impl Plot {
     /// let plot = Plot::all().interpolation("linear", Interpolation::Linear);
     /// assert_snapshot("interpolation", &rec.finish(), &View::of(plot));
     /// ```
+    ///
+    /// Some values stand alone, such as the harmonics in the current of a drive. There is nothing between the 5th and the 7th one.
+    /// [`Interpolation::Stem`] doesn't connect them:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__stems.svg"))]
+    ///
+    /// ```
+    /// use wavesnap::{Interpolation, Plot, Recorder, Timebase, View, assert_snapshot};
+    ///
+    /// let mut rec = Recorder::new(Timebase::ticks());
+    /// let order = rec.int::<u8>("order");
+    /// rec.over("order");
+    /// let current = rec.real("current", 1);
+    /// rec.unit(current, "%");
+    /// let harmonics = [(1, 100.0), (5, 31.0), (7, 18.5), (11, 8.0), (13, 6.5), (17, 4.0), (19, 3.0)];
+    /// for (tick, number) in (0..=20).enumerate() {
+    ///     rec.tick(tick as u64);
+    ///     rec.set(order, number);
+    ///     let found = harmonics.iter().find(|(order, _)| *order == number);
+    ///     rec.set(current, found.map_or(0.0, |(_, percent)| *percent));
+    /// }
+    ///
+    /// let plot = Plot::all().interpolation("current", Interpolation::Stem);
+    /// assert_snapshot("stems", &rec.finish(), &View::of(plot));
+    /// ```
+    ///
+    /// In a difference, the line is gray up to where both values are equal. The box is the tolerance:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__stems.svg"))]
     #[must_use]
     pub fn interpolation(mut self, signal: &str, interpolation: Interpolation) -> Self {
         self.interpolation.insert(signal.into(), interpolation);
@@ -728,6 +769,8 @@ impl Plot {
     /// The first state is empty, and the last one has the full height. `signal` can also be a group, as here. A state that you don't name,
     /// such as an error, is still a box with its name.
     ///
+    /// A bool has the states `"0"` and `"1"`. Without `levels`, it is a curve.
+    ///
     /// The arrows are [messages](crate::Recorder::message) to a signal in the plot. If the sender isn't in the plot, such as the timer, the
     /// arrow is short.
     ///
@@ -746,6 +789,48 @@ impl Plot {
         states: impl IntoIterator<Item = S>,
     ) -> Self {
         self.levels.insert(signal.into(), valid_levels(states));
+        self
+    }
+
+    /// Draws bits of a register below it, each in a row with its name. So you see what the number means:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__register.svg"))]
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use wavesnap::{Plot, Radix, Recorder, Timebase, View, assert_snapshot};
+    ///
+    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
+    /// let statusword = rec.int::<u16>("statusword");
+    /// for (t, value) in [(0, 0x0210), (20, 0x0231), (30, 0x0233), (50, 0x0237), (90, 0x0218)] {
+    ///     rec.tick(t);
+    ///     rec.set(statusword, value);
+    /// }
+    /// rec.tick(110);
+    ///
+    /// let plot = Plot::all().bits("statusword", [(0, "ready"), (2, "operation"), (3, "fault")]);
+    /// let view = View::of(plot).radix("statusword", Radix::Hex);
+    /// assert_snapshot("register", &rec.finish(), &view);
+    /// ```
+    ///
+    /// Only the number itself is recorded and compared. The names are labels, so you can change them without making a test fail.
+    ///
+    /// A difference shows the number and the bits that differ. If a bit without a name differs, you see it in the number:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__register.svg"))]
+    ///
+    /// For a marker at a bit, see [`Edge::bit_rise`].
+    ///
+    /// # Panics
+    /// If there are no bits, one of them is greater than 63, or one is there twice.
+    #[must_use]
+    #[track_caller]
+    pub fn bits<S: AsRef<str>>(
+        mut self,
+        signal: &str,
+        bits: impl IntoIterator<Item = (u32, S)>,
+    ) -> Self {
+        self.bits.insert(signal.into(), valid_bits(bits));
         self
     }
 
@@ -940,23 +1025,32 @@ impl Plot {
         let shown = self.paths(recording);
         let on_paths = self.paths.iter().flat_map(|(x, y)| [&**x, &**y]);
         let shown: HashSet<&str> = shown.iter().map(String::as_str).chain(on_paths).collect();
-        let options = (self.scale.keys().map(|signal| ("scale", signal)))
-            .chain(self.range.keys().map(|signal| ("range", signal)))
+        let options = (self.scale.keys().map(|signal| ("a scale", signal)))
+            .chain(self.range.keys().map(|signal| ("a range", signal)))
             .chain(
                 self.interpolation
                     .keys()
-                    .map(|signal| ("interpolation", signal)),
+                    .map(|signal| ("an interpolation", signal)),
             )
-            .chain(self.differences.iter().map(|signal| ("difference", signal)))
+            .chain(
+                self.differences
+                    .iter()
+                    .map(|signal| ("a difference", signal)),
+            )
             .chain(
                 self.references
                     .iter()
-                    .map(|(_, signal)| ("reference", signal)),
+                    .map(|(_, signal)| ("a reference", signal)),
+            )
+            .chain(
+                self.bits
+                    .keys()
+                    .map(|signal| ("a row for its bits", signal)),
             );
         for (what, signal) in options {
             if !shown.contains(&**signal) {
                 return Err(format!(
-                    "`{signal}` isn't in this plot, so it can't have a {what}"
+                    "`{signal}` isn't in this plot, so it can't have {what}"
                 ));
             }
         }
@@ -1007,6 +1101,9 @@ impl Representation for Plot {
             let levels = self.levels.iter().filter(|(name, _)| selects(name, path));
             if let Some((_, states)) = levels.max_by_key(|(name, _)| name.len()) {
                 curve = curve.levels(states);
+            }
+            if let Some(bits) = self.bits.get(path.as_str()) {
+                curve = curve.bits(bits.iter().map(|(bit, name)| (*bit, name)));
             }
             for (reference, _) in self
                 .references
@@ -1185,6 +1282,7 @@ mod tests {
     #[test]
     fn levels_need_states() {
         let mut rec = Recorder::new(Timebase::ticks());
+        rec.bool("pump");
         rec.enumeration("a.state", ["Off", "On", "Fault"]);
         rec.text("a.step");
         rec.int::<u8>("speed");
@@ -1199,12 +1297,69 @@ mod tests {
         );
         assert_eq!(
             check(all().levels("speed", ["Off", "On"])).unwrap_err(),
-            "levels need an enum or text signal, `speed` is int"
+            "levels need a bool, an enum or a text, `speed` is int"
+        );
+        // A signal that is on at 0 can have them the other way round.
+        assert_eq!(check(all().levels("pump", ["0", "1"])), Ok(()));
+        assert_eq!(check(all().levels("pump", ["1", "0"])), Ok(()));
+        assert_eq!(
+            check(all().levels("pump", ["false", "true"])).unwrap_err(),
+            "`pump` has no state `false`, a bool has `0` and `1`"
         );
         assert_eq!(
             check(Plot::of(["speed"]).levels("a", ["Off", "On"])).unwrap_err(),
             "`a` isn't in this plot, so it can't have levels"
         );
+    }
+
+    #[test]
+    fn a_reference_has_no_stems() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let (a, limit) = (rec.int::<u8>("a"), rec.int::<u8>("limit"));
+        rec.set(a, 1);
+        rec.set(limit, 2);
+        let recording = rec.finish();
+        let stems = |signal| {
+            let plot = Plot::all().reference("a", "limit");
+            View::of(plot.interpolation(signal, Interpolation::Stem)).check(&recording)
+        };
+        assert_eq!(stems("a"), Ok(()));
+        assert_eq!(
+            stems("limit").unwrap_err(),
+            "`limit` is a reference, so it can't have stems"
+        );
+    }
+
+    #[test]
+    fn bits_need_an_int() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let (word, on) = (rec.int::<u8>("word"), rec.bool("on"));
+        rec.set(word, 1);
+        rec.set(on, true);
+        let recording = rec.finish();
+        let check = |plot: Plot| View::of(plot).check(&recording);
+        assert_eq!(
+            check(Plot::all().bits("word", [(7, "a"), (0, "b")])),
+            Ok(())
+        );
+        assert_eq!(
+            check(Plot::all().bits("word", [(8, "a")])).unwrap_err(),
+            "there is no bit 8, `word` has only 8 bits"
+        );
+        assert_eq!(
+            check(Plot::all().bits("on", [(0, "a")])).unwrap_err(),
+            "bits need an int signal, `on` is bool"
+        );
+        assert_eq!(
+            check(Plot::of(["on"]).bits("word", [(0, "a")])).unwrap_err(),
+            "`word` isn't in this plot, so it can't have a row for its bits"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "wavesnap: bit 3 can't have two names")]
+    fn a_bit_with_two_names() {
+        let _ = Plot::all().bits("word", [(3, "a"), (3, "b")]);
     }
 
     #[test]

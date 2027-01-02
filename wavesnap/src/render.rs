@@ -100,6 +100,7 @@
 
 mod arrows;
 mod beside;
+mod bits;
 mod close_up;
 mod diagram;
 mod difference;
