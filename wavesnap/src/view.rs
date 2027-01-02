@@ -218,6 +218,14 @@ impl View {
         (all.collect(), self.current())
     }
 
+    /// Adds the first picture of another view.
+    #[cfg(test)]
+    pub(crate) fn also_first_of(mut self, name: &str, other: &Self) -> Self {
+        let picture = Arc::clone(&other.pictures[0].1);
+        self.pictures.push((name.into(), picture));
+        self
+    }
+
     /// The position of the picture that is drawn.
     fn current(&self) -> usize {
         self.picked.unwrap_or(0)
@@ -857,6 +865,34 @@ impl Plot {
         self
     }
 
+    /// Checks that each option is for a signal that it shows. Otherwise, nothing would happen, and nobody would know why.
+    fn check_shown(&self, recording: &Recording) -> Result<(), String> {
+        let shown = self.paths(recording);
+        let on_paths = self.paths.iter().flat_map(|(x, y)| [&**x, &**y]);
+        let shown: HashSet<&str> = shown.iter().map(String::as_str).chain(on_paths).collect();
+        let options = (self.scale.keys().map(|signal| ("scale", signal)))
+            .chain(self.range.keys().map(|signal| ("range", signal)))
+            .chain(
+                self.interpolation
+                    .keys()
+                    .map(|signal| ("interpolation", signal)),
+            )
+            .chain(self.differences.iter().map(|signal| ("difference", signal)))
+            .chain(
+                self.references
+                    .iter()
+                    .map(|(_, signal)| ("reference", signal)),
+            );
+        for (what, signal) in options {
+            if !shown.contains(&**signal) {
+                return Err(format!(
+                    "`{signal}` isn't in this plot, so it can't have a {what}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The paths of the signals it shows, in its order, each once.
     fn paths(&self, recording: &Recording) -> Vec<String> {
         match &self.signals {
@@ -939,8 +975,11 @@ impl Representation for Plot {
         for (reference, target) in &self.references {
             number(recording, "reference", reference)?;
             number(recording, "reference", target)?;
+            if reference == target {
+                return Err(format!("`{target}` can't be a reference for itself"));
+            }
         }
-        Ok(())
+        self.check_shown(recording)
     }
 }
 
@@ -1029,6 +1068,30 @@ mod tests {
             check(0.0, 0.1).unwrap_err(),
             "the range from 0 to 0.1 is too small for `pump.level`, which has 0 decimal places"
         );
+    }
+
+    #[test]
+    fn options_are_for_signals_in_the_plot() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        for path in ["speed", "setpoint", "torque"] {
+            rec.int::<u8>(path);
+        }
+        let recording = rec.finish();
+        let check = |plot: Plot| View::of(plot).check(&recording);
+        let speed = || Plot::of(["speed"]);
+        assert_eq!(check(speed().reference("setpoint", "speed")), Ok(()));
+        // The other way round, one would see nothing of it.
+        assert_eq!(
+            check(speed().reference("speed", "setpoint")).unwrap_err(),
+            "`setpoint` isn't in this plot, so it can't have a reference"
+        );
+        assert_eq!(
+            check(speed().reference("speed", "speed")).unwrap_err(),
+            "`speed` can't be a reference for itself"
+        );
+        assert!(check(speed().range("torque", 0.0, 9.0)).is_err());
+        let path = speed().xy("speed", "torque");
+        assert_eq!(check(path.range("torque", 0.0, 9.0)), Ok(()));
     }
 
     #[test]
@@ -1282,7 +1345,7 @@ mod tests {
             "`r`: `high` is not a value of `pump.level`, which is int"
         );
         let fits = plot()
-            .reference("pump.level", "pump.level")
+            .range("pump.level", 0.0, 9.0)
             .marker("m", Edge::becomes("state", "never seen"));
         assert_eq!(View::of(fits).check(&recording()), Ok(()));
     }
