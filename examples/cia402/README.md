@@ -8,7 +8,7 @@ The system under test is a simulated vertical servo axis in [`src`](src) with a 
 
 | # | Chapter | CiA 402 | wavesnap |
 |---:|---|---|---|
-| 1 | [The PDS state machine](chapters/01-state-machine.md) | `0x6040` / `0x6041`, boot sequence `0x0006` -> `0x0007` -> `0x000F` | `Recorder`, `sample!`, groups, `Table`, `Radix::Hex` & `Bin`, `abbreviate`, table diff SVG |
+| 1 | [The PDS state machine](chapters/01-state-machine.md) | `0x6040` / `0x6041`, boot sequence `0x0006` -> `0x0007` -> `0x000F` | `Recorder`, `sample!`, groups, `Table`, `Radix::Hex` & `Bin`, `abbreviate` |
 | 2 | [The master–drive handshake](chapters/02-handshake.md) | PDO latency, statusword masks, DC-bus voltage check | `SequenceDiagram`, `explain`, `explain_bits`, `ruler`, `Table::all`, `View::also` |
 | 3 | [Faults, reset and the holding brake](chapters/03-faults-and-brake.md) | `FaultReactionActive`, `0x603F`, bit-7 rising-edge reset, vertical brake hold | `log`, `Plot` register boxes, `Edge::bit_rise`, `Edge::bits_become`, `trigger`, close-ups |
 | 4 | [Quick Stop and `0x605A`](chapters/04-quick-stop.md) | Active-low bit 2, option codes `0`, `2` and `6` (coast, ramp, stay and resume) | `Plot::of`, `reference`, `range`, `Interpolation::Linear`, `Edge::bit_fall` |

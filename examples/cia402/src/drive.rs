@@ -103,7 +103,7 @@ enum HomingPhase {
 /// The drive starts in `NotReadyToSwitchOn` and reaches `OperationEnabled` through the
 /// standard `CiA` 402 sequence (`0x0006` -> `0x0007` -> `0x000F`):
 ///
-#[cfg_attr(doc, doc = include_str!("../tests/snapshots/ch01_state_machine__power_on.md"))]
+#[cfg_attr(doc, doc = include_str!("../tests/snapshots/ch01_state_machine__power_on.svg"))]
 ///
 /// When a mechanical obstacle blocks the axis, the drive reacts to the following error and
 /// requires a rising edge on bit 7 of `0x6040` to leave `Fault`:

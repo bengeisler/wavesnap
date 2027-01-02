@@ -19,7 +19,7 @@ Object `0x605A` defines what the drive does in `QuickStopActive`:
 
 ## Record Quick Stop with a velocity reference
 
-The test lowers the vertical axis towards -200 mm at -400 mm/s and clears bit 2 at 260 ms. `Plot::reference("demand_velocity", "velocity")` draws the drive's planned ramp as a thin line inside the actual velocity plot, and `Plot::range` locks the y-axis from -650 to 50 mm/s:
+The test lowers the vertical axis towards -200 mm at -400 mm/s and clears bit 2 at 260 ms. `Plot::reference("velocity", "demand_velocity")` draws the drive's planned ramp as a thin line inside the actual velocity plot, and `Plot::range` locks the y-axis from -650 to 50 mm/s:
 
 ```rust
 fn quick_stop_view() -> View {
@@ -31,7 +31,7 @@ fn quick_stop_view() -> View {
         "torque",
         "position",
     ])
-    .reference("demand_velocity", "velocity")
+    .reference("velocity", "demand_velocity")
     .range("velocity", -650.0, 50.0)
     .interpolation("velocity", Interpolation::Linear)
     .interpolation("position", Interpolation::Linear)

@@ -25,7 +25,7 @@ fn torque_speed_envelope() {
             Edge::above("velocity", 395.0),
         );
     let combined = Plot::of(["velocity", "torque"])
-        .reference("torque_limit", "torque")
+        .reference("torque", "torque_limit")
         .interpolation("velocity", Interpolation::Linear)
         .interpolation("torque", Interpolation::Linear)
         .xy("velocity", "torque");

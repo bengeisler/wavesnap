@@ -83,20 +83,9 @@ fn boot_view() -> View {
 }
 ```
 
-This is the accepted Markdown table from [`tests/snapshots/ch01_state_machine__power_on.md`](../tests/snapshots/ch01_state_machine__power_on.md):
+This is the accepted table (`ch01_state_machine__power_on.svg`):
 
-| @ \[ms\] | for \[ms\] | 0x6040 | 0x6041 | drive.state | drive.brake_opens |  |  |
-|---:|---:|---:|---:|---|---|---|---|
-| 0 | 19 | 0x0000 | 0x0210 | NotReadyToSwitchOn | 0 |  |  |
-| 19 | 1 |  | 0x0250 | SwitchOnDisabled |  |  |  |
-| 20 | 1 | 0x0006 |  |  |  |  |  |
-| 21 | 1 |  | 0x0231 | ReadyToSwitchOn |  |  | ┐ power on 72 ms |
-| 22 | 9 | 0x0007 |  |  |  |  | │ |
-| 31 | 1 |  | 0x0233 | SwitchedOn |  |  | │ |
-| 32 | 41 | 0x000f |  |  |  |  | │ |
-| 73 | 20 |  |  |  | 1 | ◂ brake opens | ┘ |
-| 93 | 27 |  | 0x0637 | OperationEnabled |  |  |  |
-| 120 | ■ |  |  |  |  |  |  |
+![](../tests/snapshots/ch01_state_machine__power_on.svg)
 
 The accepted data lives next to it as plain text in [`ch01_state_machine__power_on.wave`](../tests/snapshots/ch01_state_machine__power_on.wave). Only changes are stored, and formatting options like `Hex` stay out of the file:
 
@@ -137,14 +126,7 @@ fn statusword_bits() {
 }
 ```
 
-| @ \[ms\] | for \[ms\] | 0x6041 | drive.state |
-|---:|---:|---:|---|
-| 0 | 19 | 0b0000_0010_0001_0000 | NotReadyToSwitchOn |
-| 19 | 2 | 0b0000_0010_0101_0000 | SwitchOnDisabled |
-| 21 | 10 | 0b0000_0010_0011_0001 | ReadyToSwitchOn |
-| 31 | 62 | 0b0000_0010_0011_0011 | SwitchedOn |
-| 93 | 27 | 0b0000_0110_0011_0111 | OperationEnabled |
-| 120 | ■ |  |  |
+![](../tests/snapshots/ch01_state_machine__statusword_bits.svg)
 
 Bit 9 (`Remote`) and bit 4 (`Voltage enabled`) are always 1 here. Bit 6 (`Switch on disabled`) clears on T2, while bits 0, 1 and 2 (`Ready to switch on`, `Switched on`, `Operation enabled`) turn on one by one.
 

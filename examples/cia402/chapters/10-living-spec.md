@@ -43,7 +43,7 @@ cargo wavesnap report --base origin/main --strict
 
 ## Embed verified pictures in `cargo doc`
 
-Because every accepted snapshot has a `.md` table or `.svg` image next to it—and every `.svg` carries a data mark verified by the test—you can include them straight in rustdoc. In [`src/drive.rs`](../src/drive.rs):
+Because every accepted snapshot has an `.svg` image next to it—and every `.svg` carries a data mark verified by the test—you can include tables, diagrams and plots straight in rustdoc. In [`src/drive.rs`](../src/drive.rs):
 
 ```rust
 /// A simulated `CiA` 402 drive with PDS state machine, HM, PP, CSP and holding brake.
@@ -51,7 +51,7 @@ Because every accepted snapshot has a `.md` table or `.svg` image next to it—a
 /// The drive starts in `NotReadyToSwitchOn` and reaches `OperationEnabled` through the
 /// standard `CiA` 402 sequence (`0x0006` -> `0x0007` -> `0x000F`):
 ///
-#[cfg_attr(doc, doc = include_str!("../tests/snapshots/ch01_state_machine__power_on.md"))]
+#[cfg_attr(doc, doc = include_str!("../tests/snapshots/ch01_state_machine__power_on.svg"))]
 ///
 /// When a mechanical obstacle blocks the axis, the drive reacts to the following error and
 /// requires a rising edge on bit 7 of `0x6040` to leave `Fault`:
@@ -67,7 +67,7 @@ cargo doc -p cia402 --no-deps --open
 
 ## Verify the tutorial itself
 
-Every Rust snippet, `.wave` excerpt, `.agree` excerpt, Markdown table and image link across all ten chapters is checked by [`tests/ch10_docs.rs`](../tests/ch10_docs.rs). If the drive model or a snapshot changes, the documentation test fails until the prose and pictures match again.
+Every Rust snippet, `.wave` excerpt, `.agree` excerpt and image link across all ten chapters is checked by [`tests/ch10_docs.rs`](../tests/ch10_docs.rs). If the drive model or a snapshot changes, the documentation test fails until the prose and pictures match again.
 
 ---
 

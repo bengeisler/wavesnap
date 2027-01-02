@@ -63,7 +63,7 @@ fn torque_speed_envelope() {
             Edge::above("velocity", 395.0),
         );
     let combined = Plot::of(["velocity", "torque"])
-        .reference("torque_limit", "torque")
+        .reference("torque", "torque_limit")
         .interpolation("velocity", Interpolation::Linear)
         .interpolation("torque", Interpolation::Linear)
         .xy("velocity", "torque");
@@ -124,7 +124,7 @@ fn mechanical_bind_over_position() {
     let clean = move_over_position(400.0, None);
     let view = View::of(
         Plot::of(["torque"])
-            .reference("zone_limit", "torque")
+            .reference("torque", "zone_limit")
             .interpolation("torque", Interpolation::Linear),
     )
     .title("Torque over position: a bind at 80..110 mm stands out even at another speed");

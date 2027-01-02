@@ -67,7 +67,7 @@ fn all_chapters_match_code_and_snapshots() {
         let path = entry.unwrap().path();
         if path
             .extension()
-            .is_some_and(|e| e == "wave" || e == "agree" || e == "md")
+            .is_some_and(|e| e == "wave" || e == "agree")
         {
             snapshots.push_str(&fs::read_to_string(&path).unwrap());
             snapshots.push('\n');
@@ -84,38 +84,5 @@ fn all_chapters_match_code_and_snapshots() {
     assert_eq!(chapters.len(), 10, "expected 10 chapter files");
     for chapter in &chapters {
         check_markdown(chapter, &sources, &snapshots);
-    }
-
-    // Also check that every accepted `.md` snapshot table quoted in chapters matches verbatim.
-    for (chapter_file, snap_file) in [
-        (
-            "chapters/01-state-machine.md",
-            "ch01_state_machine__power_on.md",
-        ),
-        (
-            "chapters/01-state-machine.md",
-            "ch01_state_machine__statusword_bits.md",
-        ),
-        ("chapters/02-handshake.md", "ch02_handshake__boot.md"),
-        (
-            "chapters/07-profile-position.md",
-            "ch07_profile_position__pp_buffered.md",
-        ),
-    ] {
-        let chapter = fs::read_to_string(root.join(chapter_file)).unwrap();
-        let snap = fs::read_to_string(root.join("tests/snapshots").join(snap_file)).unwrap();
-        let (_, table) = snap.split_once("| @").unwrap();
-        let table = table
-            .split("\n\nnot shown:")
-            .next()
-            .unwrap()
-            .split("\n\nshown in part:")
-            .next()
-            .unwrap()
-            .trim_end();
-        assert!(
-            chapter.contains(&format!("| @{table}")),
-            "{chapter_file} does not contain up-to-date table from {snap_file}"
-        );
     }
 }

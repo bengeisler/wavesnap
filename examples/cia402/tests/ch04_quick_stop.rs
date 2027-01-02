@@ -74,7 +74,7 @@ fn quick_stop_view() -> View {
         "torque",
         "position",
     ])
-    .reference("demand_velocity", "velocity")
+    .reference("velocity", "demand_velocity")
     .range("velocity", -650.0, 50.0)
     .interpolation("velocity", Interpolation::Linear)
     .interpolation("position", Interpolation::Linear)

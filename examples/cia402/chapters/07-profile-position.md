@@ -76,7 +76,7 @@ impl Representation for PpHandshakeTable {
 ```rust
 fn pp_view() -> View {
     let curves = Plot::of(["controlword", "statusword", "velocity", "position"])
-        .reference("demand_position", "position")
+        .reference("position", "demand_position")
         .interpolation("velocity", Interpolation::Linear)
         .interpolation("position", Interpolation::Linear)
         .marker("bit 4: new set-point", Edge::bit_rise("controlword", 4))
@@ -90,21 +90,9 @@ fn pp_view() -> View {
 }
 ```
 
-1. The decoded handshake table ([`ch07_profile_position__pp_buffered.md`](../tests/snapshots/ch07_profile_position__pp_buffered.md)):
+1. The decoded handshake table (`ch07_profile_position__pp_buffered.svg`):
 
-| @ \[ms\] | for \[ms\] | controlword | 0x6040 bits | statusword | 0x6041 bits | target \[mm\] | position \[mm\] | velocity \[mm/s\] |
-|---:|---:|---:|---|---:|---|---:|---:|---|
-| 0 | 10 | 0x000f |  | 0x0637 | Reached | 0 | 0.0 | ░░░░░░░░░░ 0 |
-| 10 | 1 | 0x001f | NewSP |  |  | 80 |  | ░░░░░░░░░░ 0 |
-| 11 | 19 |  |  | 0x1237 | Ack |  | 0.0 ⣀⣀⣀⣀⣀⣀⣀⣀ 0.3 | █░░░░░░░░░ 37 |
-| 30 | 1 | 0x000f |  |  |  |  | 0.4 | █░░░░░░░░░ 39 |
-| 31 | 169 |  |  | 0x0237 |  |  | 0.4 ⣀⣀⣀⣀⣀⣀⣠⠤ 36.0 | █████████░ 379 |
-| 200 | 1 | 0x001f | NewSP |  |  | 160 | 36.3 | ██████████ 381 |
-| 201 | 19 |  |  | 0x1237 | Ack |  | 36.7 ⠤⠤⠤⠤⠤⠤⠤⠤ 43.8 | ██████████ 390 |
-| 220 | 1 | 0x000f |  |  |  |  | 44.2 | ██████████ 388 |
-| 221 | 589 |  |  | 0x0237 |  |  | 44.6 ⠤⠤⠖⠒⠒⠚⠉⠉ 160.1 | ░░░░░░░░░░ 1 |
-| 810 | 40 |  |  | 0x0637 | Reached |  | 160.1 ⠉⠉⠉⠉⠉⠉⠉⠉ 160.0 | ░░░░░░░░░░ 0 |
-| 850 | ■ |  |  |  |  |  |  |  |
+![](../tests/snapshots/ch07_profile_position__pp_buffered.svg)
 
 2. The motion curves (`ch07_profile_position__pp_buffered.curves.svg`):
 

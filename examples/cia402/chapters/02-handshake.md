@@ -83,20 +83,9 @@ fn handshake_view() -> View {
 
 `assert_snapshot("boot", &recording, &handshake_view())` writes one data file (`ch02_handshake__boot.wave`) and two pictures:
 
-1. The state table (`Table::all()`, [`ch02_handshake__boot.md`](../tests/snapshots/ch02_handshake__boot.md)):
+1. The state table (`Table::all()`, `ch02_handshake__boot.svg`):
 
-| @ \[ms\] | for \[ms\] | controlword | statusword | state | brake_opens |
-|---:|---:|---:|---:|---|---|
-| 0 | 19 | 0x0000 | 0x0210 | NotReadyToSwitchOn | 0 |
-| 19 | 1 |  | 0x0250 | SwitchOnDisabled |  |
-| 20 | 1 | 0x0006 |  |  |  |
-| 21 | 1 |  | 0x0231 | ReadyToSwitchOn |  |
-| 22 | 9 | 0x0007 |  |  |  |
-| 31 | 1 |  | 0x0233 | SwitchedOn |  |
-| 32 | 41 | 0x000f |  |  |  |
-| 73 | 20 |  |  |  | 1 |
-| 93 | 27 |  | 0x0637 | OperationEnabled |  |
-| 120 | ■ |  |  |  |  |
+![](../tests/snapshots/ch02_handshake__boot.svg)
 
 2. The sequence diagram (`ch02_handshake__boot.telegrams.svg`):
 
