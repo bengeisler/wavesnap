@@ -241,9 +241,9 @@ is in the file and compared, so a new name for a bit is no difference. And a bit
 **Parts are only shown if the test names them.** A status word has 16 bits, and a picture with all of them is hard to read. If the
 parts in a picture don't tell everything that differs, the number is added.
 
-**The web page shows all parts of a number under the mouse.** They always have the same order, and not only those that are 1 or differ
-are there. So you know where to look, and you also see that there is no warning. A bit without a name is there if it is 1 or
-differs, as nothing may be hidden.
+**The web page shows all bits of a number under the mouse.** On top is the whole number, in hexadecimal and in binary. So you see the order
+of the bits, and also those without a name, as nothing may be hidden. Below it are all parts with a name, and not only those that are
+1 or differ. They always have the same order, so you know where to look, and you also see that there is no warning.
 
 **A reference is drawn in the plot of another signal**, for example a setpoint. It is thin, and the signal itself is thicker,
 so you always know which one the plot is about.

@@ -334,21 +334,33 @@ html:not(.data) .legend.named :is(.key-old, .key-new) b { display: none; }
 .still :is(.pair del, tr.gone) { opacity: var(--is-old); }
 .still :is(.pair ins, tr.fresh) { opacity: var(--is-new); }
 
+/* It is at the mouse, and would take it away from a number below. */
+svg .cursor { pointer-events: none; }
+
 /* What the bits of a number mean. */
 .still [data-bits] { cursor: help; }
 .bits {
   position: fixed; z-index: 4; pointer-events: none; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px;
   background: var(--bg); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15); font: 12px/18px var(--mono); white-space: pre;
-  display: grid; grid: repeat(var(--lines), auto) / auto-flow; column-gap: 32px;
 }
-.bits div { display: grid; grid-template-columns: var(--width) 1fr auto; column-gap: 12px; }
-.bits div > :is(:first-child, :last-child) { text-align: right; }
-.bits div > :first-child, .bits :is(.muted, i) { color: var(--muted); }
-.bits i { font-style: normal; }
+.bits table { border-collapse: collapse; }
+.bits td { padding: 0 0 0 8px; }
+.bits td:first-child { padding: 0 8px 0 0; }
+.bits .places td:not(:first-child) { color: var(--muted); font-size: 10px; }
+.bits .old { color: var(--old); }
+.bits .new { color: var(--new); }
+.bits .parts {
+  display: grid; grid: repeat(var(--lines), auto) / auto-flow; column-gap: 32px; margin-top: 6px; padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.bits .parts div { display: grid; grid-template-columns: var(--width) 1fr auto; column-gap: 12px; }
+.bits .parts div > :is(:first-child, :last-child) { text-align: right; }
+.bits .parts div > :first-child, .bits .muted { color: var(--muted); }
 .bits :is(del, ins) { padding: 0 4px; border-radius: 3px; }
 .bits del { color: var(--old); background: var(--del); }
 .bits ins { color: var(--new); background: var(--add); font-weight: 600; text-decoration: none; }
 .named .bits del { text-decoration: none; }
+.bits td :is(del, ins) { padding: 0; border-radius: 2px; text-decoration: none; font-weight: 600; }
 
 /* If only one side is shown, or one is faint, both values have the same place. */
 :is(.one-side, .split) .can-differ .still svg .fresh { transform: translateX(var(--back, 0)); }

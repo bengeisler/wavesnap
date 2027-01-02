@@ -61,7 +61,7 @@ const HIGHEST: u32 = 127;
 ///
 #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__register.svg"))]
 ///
-/// On the web page of `cargo wavesnap report`, you see all parts if you point at the number. It is shown in hexadecimal, unless
+/// On the web page of `cargo wavesnap report`, you see all bits and parts if you point at the number. It is shown in hexadecimal, unless
 /// you choose another [`radix`](crate::View::radix).
 ///
 /// Sometimes, a bit means something else in another mode. Then add it only in the tests with this mode:
@@ -382,7 +382,7 @@ impl Others {
 }
 
 /// How many digits a register has in hexadecimal.
-pub(crate) fn hex_digits(kind: &Kind) -> usize {
+fn hex_digits(kind: &Kind) -> usize {
     match kind {
         Kind::Int { bits, .. } => usize::from(*bits).div_ceil(4),
         _ => 0,

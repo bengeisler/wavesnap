@@ -2012,16 +2012,21 @@ class Plot {
   }
 
   /** What the bits of a number in a box mean, at the time of the cursor. */
-  showBits(target) {
-    const node = target.closest?.("[data-bits]");
-    if (!node) return bitBox.hide();
+  showBits(event) {
+    const node = event.target.closest?.("[data-bits]");
+    if (!node) return bitBox.leave(event);
     const [row, start, end] = node.dataset.bits.split(" ").map(Number);
     const { track } = this.rows[row];
     // A name next to its box is at another time.
     const tick = Math.max(start, Math.min(end - 1, Math.floor(this.cursor)));
     const bitsOf = (side) => (side && tick < side.end ? side.bits[side.index(tick)] : undefined);
     const [old, now] = track.both ? [undefined, track.both] : [track.old, track.new];
-    bitBox.show(node, track.register, bitsOf(old) ?? undefined, bitsOf(now) ?? undefined);
+    // The box is below both strips, so that it doesn't cover one of them, and stays if the mouse goes from one to the other.
+    const [text, plot] = [node, this.svg].map((element) => element.getBoundingClientRect());
+    const strips = this.edges(this.recording.tracks.indexOf(track), " ").row;
+    const area = { top: Math.min(text.top, plot.top + strips.top), bottom: Math.max(text.bottom, plot.top + strips.bottom) };
+    const group = `${this.rows.findIndex((row) => row.track === track)} ${this.mouseSide}`;
+    bitBox.show(node, track.register, bitsOf(old) ?? undefined, bitsOf(now) ?? undefined, area, group);
   }
 
   /** The text of an entry that had no room for it. */
@@ -2096,7 +2101,7 @@ class Plot {
       this.cursor = Math.min(this.recording.full - 1, this.tickAt(x) + ahead);
       this.drawCursor();
       this.recording.point(Math.floor(this.cursor), this);
-      if (start === null) this.showBits(event.target);
+      if (start === null) this.showBits(event);
     });
     svg.addEventListener("pointerup", () => {
       const { selected } = this;

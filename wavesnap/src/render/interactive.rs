@@ -29,7 +29,7 @@ use crate::SequenceDiagram;
 use crate::diff::Diff;
 use crate::recording::Recording;
 use crate::recording::over::align;
-use crate::register::{Part, Register, What, bits, hex_digits};
+use crate::register::{Part, Register, What, bits};
 use crate::signal::Kind as SignalKind;
 use crate::signal::SignalDecl;
 use crate::table::LogTable;
@@ -39,13 +39,13 @@ use crate::view::{Plot, Radix, Scale, View};
 
 pub(super) fn recording(w: &Recording, view: &View) -> String {
     if let Some(traffic) = Traffic::of(None, w, view) {
-        return curves((&traffic.picture(true), &registers(&[w])), view, None);
+        return curves((&traffic.picture(true), &registers(&[w], view)), view, None);
     }
     match Kind::of(view, &[w]) {
         Kind::Curves => curves((&Picture::of_recording(w, view), NONE), view, None),
         kind => {
             let all = Grid::of_recording(w, view);
-            grid((&all, &registers(&[w])), kind, view, None)
+            grid((&all, &registers(&[w], view)), kind, view, None)
         }
     }
 }
@@ -54,7 +54,7 @@ pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -
     let elsewhere = |paths: Vec<&str>, others| elsewhere((old, new, diff), view, &paths, others);
     if let Some(traffic) = Traffic::of(Some((old, diff)), new, view) {
         let hidden = elsewhere(not_in_picture(new, diff, &HashSet::new()), [false; 2]);
-        let registers = registers(&[old, new]);
+        let registers = registers(&[old, new], view);
         return curves((&traffic.picture(true), &registers), view, hidden);
     }
     match Kind::of(view, &[old, new]) {
@@ -75,7 +75,7 @@ pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -
                 let paths = all.elsewhere.iter().map(String::as_str).collect();
                 elsewhere(paths, [all.has_messages_elsewhere, all.has_log_elsewhere])
             };
-            grid((&all, &registers(&[old, new])), kind, view, hidden)
+            grid((&all, &registers(&[old, new], view)), kind, view, hidden)
         }
     }
 }
@@ -298,13 +298,19 @@ fn folds(grid: &Grid) -> String {
 const NONE: &str = "{}";
 
 /// What the bits of the signals and fields mean, by the keys that the numbers have.
-fn registers(recordings: &[&Recording]) -> String {
+fn registers(recordings: &[&Recording], view: &View) -> String {
     let mut all: BTreeMap<String, String> = BTreeMap::new();
     for w in recordings {
         let signals = w.signals().iter().map(|decl| (decl, false));
         for (decl, is_field) in signals.chain(w.fields().iter().map(|decl| (decl, true))) {
             if let Some(register) = &decl.register {
-                all.insert(registers::key(&decl.path, is_field), parts(decl, register));
+                let radix = if is_field {
+                    view.radix_of_field(decl)
+                } else {
+                    view.radix_of(decl)
+                };
+                let key = registers::key(&decl.path, is_field);
+                all.insert(key, register_of(decl, register, radix));
             }
         }
     }
@@ -315,16 +321,20 @@ fn registers(recordings: &[&Recording]) -> String {
     .end()
 }
 
-/// The states come first, as they tell the most: `["state", [["111", "39", "Operation enabled"]], 4]`, with the mask and the value,
-/// and how many digits a number has if it fits none of them. Then `[3, "fault"]` or `[8, 9, "mode"]`, in the order of the bits.
-fn parts(decl: &SignalDecl, register: &Register) -> String {
+/// What the page needs to write a number with all of its bits, and its parts.
+///
+/// The states come first, as they tell the most: `["state", [["111", "39", "Operation enabled"]]]`, with the mask and the value. Then
+/// `[3, "fault"]` or `[8, 9, "mode"]`, in the order of the bits.
+fn register_of(decl: &SignalDecl, register: &Register, radix: Radix) -> String {
+    let SignalKind::Int { bits, signed } = decl.kind else {
+        unreachable!("only whole numbers have bits")
+    };
     let mut parts: Vec<&Part> = register.parts().iter().collect();
     parts.sort_by_key(|part| match part.what {
         What::States(_) => None,
         What::Bit(bit) => Some(bit),
         What::Field(first, _) => Some(first),
     });
-    let digits = hex_digits(&decl.kind);
     let json = parts.into_iter().map(|part| {
         let name = string(&part.name);
         match &part.what {
@@ -335,11 +345,19 @@ fn parts(decl: &SignalDecl, register: &Register) -> String {
                     let (mask, value, name) = (state.mask, state.value, string(&state.name));
                     format!("[\"{mask}\",\"{value}\",{name}]")
                 });
-                format!("[{name},{},{digits}]", list(states))
+                format!("[{name},{}]", list(states))
             }
         }
     });
-    list(json)
+    // A number in binary already has all of its bits in the box.
+    let radix = if radix == Radix::Dec { "dec" } else { "hex" };
+    Object::new()
+        .with("name", string(decl.path.as_str()))
+        .with("bits", bits.to_string())
+        .with("isSigned", signed.to_string())
+        .with("radix", string(radix))
+        .with("parts", list(json))
+        .end()
 }
 
 fn table(grid: &Grid, registers: &str) -> String {
@@ -625,7 +643,11 @@ fn track(track: &Track) -> String {
     let is_word = (sides.iter()).all(|(_, side)| side.category().has_states());
     let register = track.register.as_ref().filter(|_| is_word);
     if let Some(register) = register {
-        out = out.with("register", parts(sides[0].1.decl(), register));
+        let side = sides[sides.len() - 1].1;
+        out = out.with(
+            "register",
+            register_of(side.decl(), register, side.look.radix),
+        );
     }
     for (i, (name, side)) in sides.iter().enumerate() {
         let mut json = curve(*side, &axes[i.min(last)], i.min(last));
@@ -996,11 +1018,12 @@ mod tests {
             assert!(!image.contains("data-bits"));
             parse(Some(&old), &new, &view)
         };
-        let modes = json!(["state", [["111", "39", "On"]], 4]);
+        let modes = json!(["state", [["111", "39", "On"]]]);
         let parts = json!([modes, [0, "ready"], [3, "fault"], [8, 9, "mode"]]);
+        let register = |name: &str| json!({"name": name, "bits": 16, "isSigned": false, "radix": "hex", "parts": parts});
 
         let track = &show(View::default())["tracks"][1];
-        assert_eq!(track["register"], parts);
+        assert_eq!(track["register"], register("word"));
         assert_eq!(track["old"]["bits"], json!(["1", "567"]));
         assert_eq!(track["new"]["bits"], json!(["1", "536"]));
 
@@ -1010,7 +1033,8 @@ mod tests {
         ];
         for (view, key) in pictures {
             let content = show(view)["content"].clone();
-            let registers = json!({"s:word": parts, "f:status.word": parts});
+            let registers =
+                json!({"s:word": register("word"), "f:status.word": register("status.word")});
             assert_eq!(content["registers"], registers);
             let rows = content["rows"].to_string();
             for values in ["1", "567 536"] {
