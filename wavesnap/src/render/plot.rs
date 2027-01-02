@@ -13,6 +13,7 @@ use std::iter;
 use std::ops::Range;
 use std::rc::Rc;
 
+use super::arrows::{self, Arrow};
 use super::difference::{Difference, Differences};
 use super::layout::Column;
 use super::log::{Entry, entries, that_fit};
@@ -25,7 +26,7 @@ use super::summary::{Visible, not_in_picture, summary, within_tolerance};
 use super::traffic::Extras;
 use super::x_axis::XAxis;
 use crate::annotation::Annotation;
-use crate::diff::{Change, Diff, deviates, deviations};
+use crate::diff::{Change, Diff, MessageDiff, deviates, deviations};
 use crate::format::escape::write_escaped;
 use crate::format::write::{format_duration, write_message};
 use crate::recording::over::{Reach, align};
@@ -86,6 +87,8 @@ pub(super) struct Shown<'v> {
     words: HashSet<&'v str>,
     names: Names<'v>,
     sides: Sides,
+    /// The positions of messages between curves, in the accepted recording and in the new one.
+    arrows: [Vec<usize>; 2],
 }
 
 impl<'v> Shown<'v> {
@@ -105,8 +108,20 @@ impl<'v> Shown<'v> {
             curves
         };
         let words = words(view, &curves, &[Some(w), old]);
+        let of_old = old.map_or_else(Vec::new, |old| {
+            if view.output() != Output::Drawing {
+                return Vec::new();
+            }
+            let rows = view.lay_out_accepted(old, w);
+            if has_curves(&rows) {
+                Curves::of(rows).arrows
+            } else {
+                Curves::of(lay_out(&Plot::all(), old)).arrows
+            }
+        });
         Self {
             title: view.title.as_deref(),
+            arrows: [of_old, curves.arrows.clone()],
             view,
             curves,
             words,
@@ -132,6 +147,11 @@ impl<'v> Shown<'v> {
     /// The signals with a curve of their difference.
     pub(super) fn differences(&self) -> impl Iterator<Item = &str> {
         self.curves.differences.iter().map(|path| &**path)
+    }
+
+    /// The states of a signal from the lowest to the highest one, if they are drawn as heights.
+    fn levels(&self, path: &str) -> Vec<Box<str>> {
+        self.curves.levels(path).to_vec()
     }
 
     /// What the two recordings are called.
@@ -434,6 +454,8 @@ pub(super) struct Track<'a> {
     pub(super) names: Sides,
     /// It is the difference of a signal.
     pub(super) difference: Option<Difference<'a>>,
+    /// Its states from the lowest to the highest one, if they are drawn as heights.
+    pub(super) levels: Vec<Box<str>>,
     /// Those of its [`band`](Self::band). Both the axis and the drawing need them.
     allowed: OnceCell<Option<Steps>>,
 }
@@ -442,6 +464,7 @@ impl<'a> Track<'a> {
     /// A track with one side.
     fn of(side: Side<'a>, role: Role, view: &Shown) -> Self {
         Track {
+            levels: view.levels(side.decl().path.as_str()),
             path: side.decl().path.to_string(),
             label: view.names.signal(side.decl()),
             sides: vec![(side, role)],
@@ -465,6 +488,7 @@ impl<'a> Track<'a> {
         spans: &'a [Range<Tick>],
     ) -> Self {
         Track {
+            levels: Vec::new(),
             path: name.to_owned(),
             label: name.to_owned(),
             sides: Vec::new(),
@@ -486,6 +510,7 @@ impl<'a> Track<'a> {
         changed: Option<(Side<'b>, Side<'b>, &'b [Range<Tick>])>,
     ) -> Track<'b> {
         Track {
+            levels: self.levels.clone(),
             path: self.path.clone(),
             label: self.label.clone(),
             sides,
@@ -503,6 +528,7 @@ impl<'a> Track<'a> {
     /// A track with both sides, which differ in `spans`.
     fn changed(old: Side<'a>, new: Side<'a>, spans: &'a [Range<Tick>], view: &Shown) -> Self {
         Track {
+            levels: view.levels(new.decl().path.as_str()),
             path: new.decl().path.to_string(),
             label: view.names.signal(new.decl()),
             sides: Vec::new(),
@@ -539,6 +565,7 @@ impl<'a> Track<'a> {
     /// How far `target` is apart in two recordings.
     fn difference_of(target: &Self, curve: Side<'a>, difference: Difference<'a>) -> Self {
         Track {
+            levels: Vec::new(),
             path: format!("Δ {}", target.path),
             label: format!("Δ {}", target.label),
             sides: vec![(curve, Role::Same)],
@@ -823,6 +850,8 @@ pub(super) struct Picture<'a> {
     pub(super) short: Vec<(String, String)>,
     pub(super) markers: Vec<Marker>,
     pub(super) tracks: Vec<Track<'a>>,
+    /// Messages between them.
+    pub(super) arrows: Vec<Arrow>,
     /// All differing spans (diffs only).
     pub(super) spans: Vec<Range<Tick>>,
     /// The ticks that could be shown.
@@ -958,6 +987,7 @@ impl<'a> Picture<'a> {
             }
         }
         self.details = notes;
+        self.arrows = Vec::new();
         self.differences = None;
         self.extras = Some(extras);
     }
@@ -996,7 +1026,17 @@ impl<'a> Picture<'a> {
             .chain(w.over().filter(|_| has_time))
             .collect();
         let has_time = has_time || w.over().is_some();
-        let mut details = left_out(w, view.view, &shown, [w.messages().len(), 0], has_time);
+        let arrows = arrows::of_recording(w, &view.arrows[1]);
+        let arrows = between(arrows, &tracks);
+        let others = w.messages().len() - arrows.len();
+        let mut details = left_out(w, view.view, &shown, [others, 0], has_time);
+        let positions = view.arrows[1].iter();
+        if positions
+            .into_iter()
+            .any(|i| !w.message_fields(*i).is_empty())
+        {
+            details.push("not shown: the fields of the messages".to_owned());
+        }
         let markers = Marker::all(view, None, w, &tracks, &labels);
         // Next to curves, they have a row that says so.
         let missing = (markers.iter())
@@ -1011,6 +1051,7 @@ impl<'a> Picture<'a> {
             short: view.names.legend(),
             markers,
             tracks,
+            arrows,
             spans: Vec::new(),
             full: Tick(0)..w.end(),
             focus: Tick(0),
@@ -1082,8 +1123,15 @@ impl<'a> Picture<'a> {
                     && target.category() == Category::Number
             })
         };
+        // An arrow needs the rows at its ends.
+        let positions = &view.arrows;
+        let arrows = arrows::of_diff((old, &positions[0]), (new, &positions[1]), diff, are_named);
+        let has_arrow = |id: &SignalId| {
+            let path = new.decl(*id).path.as_str();
+            arrows.iter().any(|arrow| arrow.is_at(path))
+        };
         let others: Vec<SignalId> = (shown.iter().copied())
-            .filter(|id| context || has_reference(id))
+            .filter(|id| context || has_reference(id) || has_arrow(id))
             .collect();
         if are_named {
             let agreeing = agreeing(old, new, view, &all, |id, path| {
@@ -1097,13 +1145,8 @@ impl<'a> Picture<'a> {
             tracks.extend(agreeing);
         }
         let mut tracks = in_order(old, new, view, &others, tracks);
-        let rank: HashMap<&str, usize> = shown
-            .iter()
-            .map(|id| new.decl(*id).path.as_str())
-            .zip(0..)
-            .collect();
         if shown.len() < new.signals().len() {
-            tracks.sort_by_key(|t| rank.get(t.path.as_str()).copied().unwrap_or(usize::MAX));
+            sort_like(&mut tracks, new, &shown);
         }
         let tracks = attach_references(Some(old), new, view, tracks);
         let axis = XAxis::of(Some(old), new, |decl| view.heading(decl)).map(Rc::new);
@@ -1111,13 +1154,14 @@ impl<'a> Picture<'a> {
             .with_zero(new.zero())
             .along(axis.clone());
         let (log, more_log) = that_fit(entries(Some((old, diff)), new, &view.sides));
-        let focus = first_difference(&spans, &log, diff);
+        let focus = first_difference(&spans, &log, &arrows, diff);
         let full = Tick(0)..old.end().max(new.end());
         Picture {
             paths,
             title: view.title.map(str::to_owned),
             short: view.names.legend(),
             markers: Marker::all(view, Some(old), new, &tracks, &labels),
+            arrows: between(arrows, &tracks),
             tracks,
             spans,
             full,
@@ -1150,6 +1194,11 @@ impl<'a> Picture<'a> {
         self
     }
 
+    /// The position of a signal's track. Its difference has one of its own.
+    pub(super) fn row_of(&self, path: &str) -> Option<usize> {
+        (self.tracks.iter()).position(|track| track.path == path && track.difference.is_none())
+    }
+
     /// The signals that differ, but aren't in the picture.
     pub(super) fn elsewhere(&self) -> Vec<&str> {
         let Some(d) = &self.differences else {
@@ -1161,6 +1210,25 @@ impl<'a> Picture<'a> {
             .chain(self.paths.iter().flat_map(Path::signals))
             .collect();
         not_in_picture(d.new, d.diff, &paths)
+    }
+
+    /// The messages that differ, but have no arrow. Those with an arrow that doesn't say what differs have a line of their own.
+    pub(super) fn messages_elsewhere(&self, visible: &Visible) -> HashSet<usize> {
+        let Some(d) = &self.differences else {
+            return HashSet::new();
+        };
+        let has_row = |path: &str| self.arrows.iter().any(|arrow| arrow.to == path);
+        let messages = d.diff.messages.iter().enumerate();
+        let others = messages.filter(|(i, message)| {
+            let to = match message {
+                MessageDiff::Missing(i) => &d.old.messages()[*i].to,
+                MessageDiff::Extra(j) | MessageDiff::Changed { actual: j, .. } => {
+                    &d.new.messages()[*j].to
+                }
+            };
+            !visible.messages.contains(i) && !has_row(to)
+        });
+        others.map(|(i, _)| i).collect()
     }
 
     /// Whether there are only paths, and so no axis of the time.
@@ -1180,7 +1248,7 @@ impl<'a> Picture<'a> {
         if let Some(d) = &self.differences {
             let all = Visible {
                 elsewhere: self.elsewhere(),
-                messages_elsewhere: (0..d.diff.messages.len()).collect(),
+                messages_elsewhere: self.messages_elsewhere(visible),
                 ..visible.clone()
             };
             notes.extend(summary(
@@ -1213,12 +1281,23 @@ impl<'a> Picture<'a> {
             .flat_map(|s| [s.start, s.end])
             .chain(self.log.iter().flat_map(|e| [e.old, e.new]).flatten())
             .chain(self.markers.iter().flat_map(Marker::ticks))
+            .chain(self.arrows.iter().map(|arrow| arrow.tick))
             .chain((self.axis.iter()).flat_map(|axis| axis.values.iter().map(|(tick, _)| *tick)))
             .collect();
         others.sort_unstable();
         lists.push(others);
         merged(lists)
     }
+}
+
+/// Those of the arrows that end at a row.
+fn between(mut arrows: Vec<Arrow>, tracks: &[Track]) -> Vec<Arrow> {
+    let rows: HashSet<&str> = tracks.iter().map(|track| &*track.path).collect();
+    arrows.retain(|arrow| rows.contains(&*arrow.to));
+    for arrow in &mut arrows {
+        arrow.from = arrow.from.take().filter(|from| rows.contains(&**from));
+    }
+    arrows
 }
 
 /// The paths of a view. `known`: the signals that aren't the same in both recordings.
@@ -1245,6 +1324,13 @@ fn paths_of<'a>(
         .collect()
 }
 
+/// In the order of `shown`, and then the others.
+fn sort_like(tracks: &mut [Track], w: &Recording, shown: &[SignalId]) {
+    let paths = shown.iter().map(|id| w.decl(*id).path.as_str());
+    let rank: HashMap<&str, usize> = paths.zip(0..).collect();
+    tracks.sort_by_key(|t| rank.get(t.path.as_str()).copied().unwrap_or(usize::MAX));
+}
+
 /// What the paths tell needs no curve, unless the view wants one.
 fn drop_told(tracks: &mut Vec<(String, Track)>, paths: &[Path], view: &Shown) {
     tracks.retain(|(signal, _)| {
@@ -1256,13 +1342,20 @@ fn drop_told(tracks: &mut Vec<(String, Track)>, paths: &[Path], view: &Shown) {
     });
 }
 
-/// The first tick where a shown signal or the log differs, or where one of the recordings ends.
-fn first_difference(spans: &[Range<Tick>], log: &[Entry], diff: &Diff) -> Tick {
+/// The first tick where a shown signal, the log or a message differs, or where one of the recordings ends.
+fn first_difference(spans: &[Range<Tick>], log: &[Entry], arrows: &[Arrow], diff: &Diff) -> Tick {
     let logged = log.iter().filter(|e| e.differs());
     let logged = logged.flat_map(|e| [e.old, e.new]).flatten();
-    (spans.iter().map(|s| s.start).chain(logged).min())
-        .or(diff.end.map(|(a, b)| a.min(b)))
-        .unwrap_or(Tick(0))
+    let sent = (arrows.iter()).filter(|arrow| arrow.difference.is_some());
+    let sent = sent.map(|arrow| arrow.tick);
+    (spans
+        .iter()
+        .map(|s| s.start)
+        .chain(logged)
+        .chain(sent)
+        .min())
+    .or(diff.end.map(|(a, b)| a.min(b)))
+    .unwrap_or(Tick(0))
 }
 
 /// The signals that differ with their paths, and where they do.

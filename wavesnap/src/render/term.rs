@@ -7,6 +7,7 @@
 //! - **gutter:** y-axis labels (`320 ┤`, `Run ┤`), the corner of the time axis, else blank.
 //! - **cells:** one char and color per column.
 
+mod arrows;
 mod lanes;
 mod markers;
 mod path;
@@ -16,9 +17,11 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::ops::Range;
 
+use arrows::Arrows;
 use markers::Rows;
 use states::Band;
 
+use super::arrows::no_room;
 use super::difference::Differences;
 use super::layout::{Axis, Column, Piece};
 use super::log::{Entry, Listed, listed};
@@ -29,6 +32,7 @@ use super::plot::{
     start_of, starts_sample, ticks_of, truncate,
 };
 use super::sides::Sides;
+use super::states::Level;
 use super::summary::Visible;
 use super::svg::{CHAR, Label, MOST_COLUMNS, time_labels};
 use super::traffic::Lane;
@@ -83,6 +87,11 @@ struct Glyphs {
     symbols: [char; 3],
     /// The border of a box with a state, and what it is filled with.
     state: [char; 2],
+    /// States as heights, from the lowest to the highest one, and where there is none.
+    heights: [char; 8],
+    no_value: char,
+    /// Arrows up, down and the line between.
+    events: [char; 3],
 }
 
 const UNICODE: Glyphs = Glyphs {
@@ -103,6 +112,9 @@ const UNICODE: Glyphs = Glyphs {
     line: '┊',
     symbols: ['×', '○', '•'],
     state: ['│', '░'],
+    heights: ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'],
+    no_value: '·',
+    events: ['↑', '↓', '│'],
 };
 
 const ASCII: Glyphs = Glyphs {
@@ -123,6 +135,9 @@ const ASCII: Glyphs = Glyphs {
     line: ':',
     symbols: ['x', 'o', '.'],
     state: ['|', '.'],
+    heights: ['_', '_', '-', '-', '=', '=', '#', '#'],
+    no_value: '.',
+    events: ['^', 'v', '|'],
 };
 
 /// Color of a cell.
@@ -497,7 +512,7 @@ fn empty(picture: &Picture, opts: &TermOptions) -> Drawing {
     };
     Drawing {
         title: picture.title.clone(),
-        legend: legend(picture, opts),
+        legend: legend(picture, Vec::new(), opts),
         paths: paths(picture, opts),
         lanes: Vec::new(),
         plots: Vec::new(),
@@ -514,15 +529,69 @@ fn empty(picture: &Picture, opts: &TermOptions) -> Drawing {
     }
 }
 
-/// Which color is which, and the abbreviations.
-fn legend(picture: &Picture, opts: &TermOptions) -> Vec<String> {
+/// Which color is which, what `signs` mean, and the abbreviations.
+fn legend(picture: &Picture, signs: Vec<String>, opts: &TermOptions) -> Vec<String> {
     let has_curves = !picture.tracks.is_empty() || !picture.paths.is_empty();
     // With colors, both are in the same plot.
     let is_one = opts.color && opts.overlay && has_curves;
     let key = opts.sides.key(true).filter(|_| is_one);
     (key.into_iter())
+        .chain(signs)
         .chain(Columns::new(&picture.short, opts.width).text())
         .collect()
+}
+
+/// What heights and short arrows mean: a line for each list of states, with the names of its signals if there are several.
+fn signs(
+    picture: &Picture,
+    y_axes: &[Vec<TermAxis>],
+    frame: &Frame,
+    arrows: &Arrows,
+) -> Vec<String> {
+    type List<'a> = (&'a [Box<str>], Vec<&'a str>, Vec<Level>, bool);
+    let mut lists: Vec<List> = Vec::new();
+    for (track, axes) in picture.tracks.iter().zip(y_axes) {
+        let bands = bands(frame, track, axes);
+        let states = || bands.iter().flatten().flat_map(Band::states);
+        let levels: Vec<Level> = states().filter_map(|state| state.level).collect();
+        if levels.is_empty() {
+            continue;
+        }
+        let i =
+            (lists.iter().position(|(names, ..)| *names == track.levels)).unwrap_or_else(|| {
+                lists.push((&track.levels, Vec::new(), Vec::new(), false));
+                lists.len() - 1
+            });
+        lists[i].1.push(&track.label);
+        lists[i].2.extend(levels);
+        lists[i].3 |= bands.iter().flatten().any(|band| band.has_gaps(frame));
+    }
+    let has_names = lists.len() > 1;
+    let mut lines: Vec<String> = (lists.into_iter())
+        .map(|(names, signals, mut levels, has_gaps)| {
+            levels.sort_by_key(|level| std::cmp::Reverse(level.index));
+            levels.dedup();
+            let heading = has_names.then(|| format!("{}:", signals.join(", ")));
+            let entries = levels.into_iter().map(|level| {
+                let sign = states::height(level, frame.glyphs);
+                format!("{sign} {}", names[level.index])
+            });
+            let none = has_gaps.then(|| format!("{} no value", frame.glyphs.no_value));
+            let entries = heading.into_iter().chain(entries).chain(none);
+            entries.collect::<Vec<_>>().join("  ")
+        })
+        .collect();
+    if let Some(name) = arrows.common_name(picture) {
+        let entry = format!("{} {name}", frame.glyphs.events[0]);
+        match &mut lines[..] {
+            [line] => {
+                line.push_str("  ");
+                line.push_str(&entry);
+            }
+            _ => lines.push(entry),
+        }
+    }
+    lines
 }
 
 /// Each path with an empty line between two of them.
@@ -585,11 +654,13 @@ pub(super) fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
     let format = |line: &Line| format_line(line, label_width, tag_width, gutter_width, &frame);
 
     let close_ups = close_ups(picture, &frame, &axis, opts);
-    let (mut rows, signals) = all_tracks(picture, &y_axes, &frame, &close_ups);
+    let arrows = Arrows::new(picture, &frame);
+    let (mut rows, signals) = all_tracks(picture, &y_axes, &frame, &close_ups, &arrows);
     let mut signals_seen = visible(picture, &y_axes, &frame, &axis.shown(), &close_ups);
     signals_seen.extend(told(picture, opts));
     let visible = Visible {
         signals: signals_seen,
+        messages: super::arrows::seen(&arrows.placed, &picture.arrows),
         ..Visible::default()
     };
     let mut above = Vec::new();
@@ -626,11 +697,12 @@ pub(super) fn draw(picture: &Picture, opts: &TermOptions) -> Drawing {
     let notes = window_note(&axis, &picture.spans, &picture.time_labels())
         .into_iter()
         .chain(log_notes(picture, opts, true))
+        .chain(no_room(arrows.hidden))
         .chain(picture.notes(&visible, true))
         .collect();
     Drawing {
         title: picture.title.clone(),
-        legend: legend(picture, opts),
+        legend: legend(picture, signs(picture, &y_axes, &frame, &arrows), opts),
         paths: {
             let mut paths = paths(picture, opts);
             // Before the curves.
@@ -787,7 +859,7 @@ fn bands(frame: &Frame, track: &Track, y_axes: &[TermAxis]) -> Vec<Option<Band>>
         return y_axes.iter().map(|_| None).collect();
     }
     let band = |axis: &TermAxis, sides: &[(Side, Paint)], apart: &dyn Fn(&Column) -> bool| {
-        (axis.has_strips).then(|| Band::new(frame, &axis.y, sides, apart))
+        (axis.has_strips).then(|| Band::new(frame, &axis.y, &track.levels, sides, apart))
     };
     let mut out = Vec::new();
     for ((side, role), axis) in track.sides.iter().zip(y_axes) {
@@ -825,6 +897,7 @@ fn all_tracks<'a>(
     y_axes: &'a [Vec<TermAxis>],
     frame: &Frame,
     close_ups: &[CloseUp],
+    arrows: &Arrows,
 ) -> (Rows<'a>, Vec<(String, Range<usize>)>) {
     let tracks = &picture.tracks;
     // Blank lines separate tracks, except between small ones in a plain frame.
@@ -853,13 +926,16 @@ fn all_tracks<'a>(
         }
         let tall = of_track.lines.len() > 2;
         let is_apart = separate_all || tall || previous_tall;
-        if i > 0 && is_apart && track.usual.is_none() {
-            rows.lines.push(Line::empty());
+        match arrows.line(frame, i) {
+            Some(line) => rows.lines.push(line),
+            None if i > 0 && is_apart && track.usual.is_none() => rows.lines.push(Line::empty()),
+            None => {}
         }
         previous_tall = tall;
         let start = rows.lines.len();
         rows.lines.extend(letter);
         let first = rows.lines.len();
+        arrows.go_through(frame, i, &mut of_track.lines);
         rows.lines.append(&mut of_track.lines);
         rows.plots
             .extend(of_track.plots.into_iter().map(|mut plot| {
@@ -880,6 +956,7 @@ fn all_tracks<'a>(
     {
         add_lanes(&mut rows, frame, &extras.lanes);
     }
+    rows.lines.extend(arrows.line(frame, tracks.len()));
     (rows, signals)
 }
 

@@ -7,7 +7,9 @@
 //! `prefers-color-scheme: dark` variant; the SVG can be inlined into rustdoc and then follows
 //! its theme.
 
+mod arrows;
 mod lanes;
+mod legend;
 mod markers;
 mod states;
 
@@ -16,11 +18,14 @@ use std::fmt::Write as _;
 use std::iter;
 use std::ops::Range;
 
+use arrows::{Arrows, Edges};
+use legend::Legend;
 pub(super) use markers::Markers;
 use markers::{Rect, STYLES, line_around};
 use states::Band as Strips;
 pub(super) use states::plots_on;
 
+use super::arrows::no_room;
 use super::close_up::{self, CloseUp};
 use super::diagram::COLORS;
 use super::diagram::{self, legend_svg};
@@ -411,8 +416,10 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
     let mut width = width.max(2.0 * MARGIN + abbreviations.width as f64 * CHAR);
 
     let mut body = String::new();
+    let arrows = Arrows::new(picture, &columns, column_width, [plot_x, width]);
+    let legend = Legend::new(picture, &tracks, &arrows, mark.is_none());
     let head = (plot_x, width, &abbreviations);
-    let mut y = write_head(&mut body, picture, &tracks, head, mark.is_none());
+    let mut y = write_head(&mut body, picture, &legend, head);
     let frame = Frame {
         columns: &columns,
         column_width,
@@ -441,8 +448,10 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
     // On top of all lines.
     let mut letters = String::new();
     let close_ups = close_ups_of(picture, &tracks, wide, &frame, &axis);
+    let mut edges = Vec::new();
     for (k, (track, specs)) in tracks.iter().enumerate() {
-        y = draw_lanes(&mut plots, picture, &frame, k, y);
+        y = draw_lanes(&mut plots, picture, &frame, k, y) + arrows.gap(k);
+        let mut tops = Vec::new();
         // The letters stand above the plot.
         y += (close_ups
             .iter()
@@ -452,12 +461,14 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
         for (i, spec) in specs.iter().enumerate() {
             let label = (i == 0).then_some(track.label.as_str());
             let top = y;
+            tops.push(y);
             y = draw_plot(&mut plots, &frame, spec, label, y);
             markers.add_plot(track, spec, &frame, top, y);
             if i == 0 {
                 draw_sub(&mut plots, track, top + PAD + spec.first_line());
             }
         }
+        edges.push(Edges::of(specs, &tops));
         for marker in picture.markers.iter().filter(|m| m.is_below(track)) {
             y = markers.place(marker, &frame, y);
         }
@@ -465,6 +476,9 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
     }
     y = draw_lanes(&mut plots, picture, &frame, tracks.len(), y);
     body.push_str(&plots);
+    let mut lines = String::new();
+    let names = arrows.draw(&mut lines, &edges, &markers.taken);
+    markers.taken.extend(names);
     draw_numbers(
         &mut body,
         &picture.log,
@@ -473,6 +487,7 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
         y,
         &markers.taken,
     );
+    body.push_str(&lines);
     markers.draw(&mut body, &frame, y);
     let labels = picture.time_labels();
     body.push_str(&letters);
@@ -481,25 +496,39 @@ pub(super) fn draw(picture: &Picture, mark: Option<&str>) -> String {
     }
     y = write_log(&mut body, picture, y, width);
     let part = (has_time && axis.is_windowed()).then(|| labels.part(&axis.shown(), &axis.full));
-    let mut signals = if picture.is_dense() {
-        HashSet::new()
-    } else {
-        visible(&tracks, &frame, &axis.shown())
-    };
-    signals.extend(close_ups.iter().filter_map(CloseUp::says_it_all));
-    signals.extend(picture.told(0.0));
-    let visible = Visible {
-        signals,
-        ..Visible::default()
-    };
-    for note in part.into_iter().chain(picture.notes(&visible, false)) {
+    let seen = seen(picture, &tracks, &frame, &axis.shown(), &close_ups, &arrows);
+    let no_room = no_room(arrows.hidden);
+    for note in (part.into_iter().chain(no_room)).chain(picture.notes(&seen, false)) {
         y = wrapped(&mut body, MARGIN, y, width, 4.0, &note);
     }
     (y, width) = close_up::draw(&mut body, &close_ups, &labels, y, width);
     let grids = parts.map(|part| (part.letter, &part.grid));
     (y, width) = diagram::parts(&mut body, grids, y, width);
-    let styles = styles_of(picture, &tracks, !close_ups.is_empty());
+    let styles = styles_of(picture, &tracks, !close_ups.is_empty()) + &legend.styles();
     page([width, y + MARGIN], &body, &styles, mark, &picture.sides)
+}
+
+/// The differences that one sees in an image.
+fn seen<'a>(
+    picture: &'a Picture,
+    tracks: &'a [Plots],
+    frame: &Frame,
+    shown: &Range<Tick>,
+    close_ups: &'a [CloseUp],
+    arrows: &Arrows,
+) -> Visible<'a> {
+    let mut signals = if picture.is_dense() {
+        HashSet::new()
+    } else {
+        visible(tracks, frame, shown)
+    };
+    signals.extend(close_ups.iter().filter_map(CloseUp::says_it_all));
+    signals.extend(picture.told(0.0));
+    Visible {
+        signals,
+        messages: super::arrows::seen(&arrows.placed, &picture.arrows),
+        ..Visible::default()
+    }
 }
 
 /// How wide an image has to be for its plots and paths. `has_time`: whether there are plots over time.
@@ -521,24 +550,21 @@ fn least_width(
     paths.fold(plots.max(least), f64::max)
 }
 
-/// What is above all plots over time. `has_two`: recordings. Returns the y below it.
+/// What is above all plots over time. Returns the y below it.
 fn write_head(
     body: &mut String,
     picture: &Picture,
-    tracks: &[Plots],
+    legend: &Legend,
     (plot_x, width, abbreviations): (f64, f64, &Columns),
-    has_two: bool,
 ) -> f64 {
     let mut y = write_title(body, picture.title.as_deref(), MARGIN, width);
     y = legend_svg(body, abbreviations, y);
-    if has_two {
-        let start = if picture.has_only_paths() {
-            MARGIN
-        } else {
-            plot_x
-        };
-        y = write_legend(body, [start, y], width, tracks, picture);
-    }
+    let start = if picture.has_only_paths() {
+        MARGIN
+    } else {
+        plot_x
+    };
+    y = legend.draw(body, [start, y], width);
     for path in &picture.paths {
         let marks = path.marks(&picture.markers);
         let around = Around {
@@ -566,7 +592,9 @@ fn styles_of(picture: &Picture, tracks: &[Plots], has_close_ups: bool) -> String
         let has_markers = parts.map(|part| &part.grid).any(Grid::has_markers);
         return format!("{markers}{}{states}", diagram::styles(has_markers));
     }
-    let has_colors = has_markers || !picture.log.is_empty() || has_close_ups || has_states;
+    let has_arrows = !picture.arrows.is_empty();
+    let has_colors =
+        has_markers || !picture.log.is_empty() || has_close_ups || has_states || has_arrows;
     let states = if has_states || has_markers {
         states::STYLES
     } else {
@@ -750,22 +778,6 @@ pub(super) fn page(
     }
     out.push_str("</svg>\n");
     out
-}
-
-/// The kinds of areas in a picture of differences, for its legend.
-fn areas_drawn(
-    tracks: &[(&Track, Vec<PlotSpec>)],
-    picture: &Picture,
-) -> impl Iterator<Item = &'static str> {
-    let specs = || tracks.iter().flat_map(|(_, specs)| specs);
-    let fails = specs().any(|s| {
-        let mut all = iter::once(s).chain(&s.references);
-        all.any(|s| !s.fails.is_empty() || s.is_alone())
-    }) || picture.log.iter().any(Entry::differs)
-        || picture.paths.iter().any(Path::has_failures);
-    let tolerance =
-        specs().any(PlotSpec::has_tolerance) || picture.paths.iter().any(Path::has_tolerance);
-    (fails.then_some("differs").into_iter()).chain(tolerance.then_some("tolerance"))
 }
 
 /// The texts of log entries with their numbers. Returns the y below them.
@@ -1585,61 +1597,6 @@ pub(super) fn time_axis(
     }
     text(body, MARGIN, y + FONT + 4.0, "muted", caption);
     y + FONT + 4.0
-}
-
-/// What the colors mean, above a diff. Only the areas that are drawn are explained. Returns the y below it.
-fn write_legend(
-    body: &mut String,
-    [start, y]: [f64; 2],
-    width: f64,
-    tracks: &[Plots],
-    picture: &Picture,
-) -> f64 {
-    let sides = &picture.sides;
-    let [old, new] = sides.names();
-    let (same, tolerance) = if sides.are_named() {
-        ("both agree", "tolerance")
-    } else {
-        ("unchanged", "accepted ± tolerance")
-    };
-    let areas: Vec<&str> = areas_drawn(tracks, picture).collect();
-    let both = format!("{old} and {new} agree");
-    let lines = if sides.are_named() && !areas.contains(&"differs") {
-        vec![("new", both.as_str())]
-    } else {
-        vec![("gone-line", old), ("fresh-line", new), ("new", same)]
-    };
-    let lines = lines.into_iter().map(|entry| (entry, true));
-    let areas = areas.into_iter().map(|class| {
-        let meaning = match class {
-            "differs" => sides.fails(),
-            _ => tolerance,
-        };
-        ((class, meaning), false)
-    });
-    let (mut x, mut y) = (start, y);
-    for ((class, meaning), is_line) in lines.chain(areas) {
-        #[allow(clippy::cast_precision_loss, reason = "short words")]
-        let end = x + 26.0 + meaning.chars().count() as f64 * CHAR;
-        if end > width - MARGIN && x > start {
-            (x, y) = (start, y + FONT + PAD);
-        }
-        let _ = if is_line {
-            let (mid, to) = (n(y + FONT * 0.45), n(x + 20.0));
-            write!(body, r#"<path class="{class}" d="M{} {mid}H{to}"/>"#, n(x))
-        } else {
-            let (x, y, height) = (n(x), n(y), n(FONT));
-            write!(
-                body,
-                r#"<rect class="{class}" x="{x}" y="{y}" width="20" height="{height}"/>"#
-            )
-        };
-        text(body, x + 26.0, y + FONT * 0.8, "muted", meaning);
-        #[allow(clippy::cast_precision_loss, reason = "short words")]
-        let width = (meaning.chars().count() + 1) as f64 * CHAR;
-        x += 26.0 + width + 12.0;
-    }
-    y + FONT + PAD
 }
 
 /// A possible label of the time axis: from its mark to the end of the space after it.

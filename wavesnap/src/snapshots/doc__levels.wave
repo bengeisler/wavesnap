@@ -1,0 +1,41 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 100us
+---
+signal task.hmi enum
+signal task.motion enum
+signal task.plc enum
+
+@0
+  task.hmi=runs
+  task.motion=waits
+  task.plc=waits
+  timer -> task.hmi: released
+@4
+  * hmi takes the bus
+@6
+  task.hmi=ready
+  task.motion=runs
+  timer -> task.motion: released
+@8
+  task.hmi=runs
+  task.motion=waits
+  * motion needs the bus
+@10
+  task.plc=ready
+  timer -> task.plc: released
+@14
+  task.hmi=ready
+  task.motion=runs
+  task.hmi -> task.motion: bus
+@20
+  task.motion=waits
+  task.plc=runs
+@35
+  task.hmi=runs
+  task.plc=waits
+@41
+  task.hmi=waits
+end @44
