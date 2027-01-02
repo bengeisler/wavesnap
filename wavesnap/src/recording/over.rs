@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::builder::RecordingBuilder;
+use super::part::Part;
 use super::{Event, LogEntry, Message, Place, Reader, Recording, Trace};
 use crate::signal::{SignalDecl, SignalId, SignalPath, Tolerance};
 use crate::time::{Tick, Timebase};
@@ -23,6 +24,9 @@ use crate::value::{Value, nanos};
 
 /// More points are a mistake, such as a distance in another unit.
 const MOST_POINTS: usize = 1_000_000;
+
+/// A position before it was rounded counts in such parts of its last decimal.
+const FINE: i128 = 1_000_000;
 
 /// What [`align`] did to a recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +80,7 @@ fn units(value: &Value) -> Option<i128> {
 }
 
 /// Of a value that can change steadily from one tick to the next.
-pub(super) fn steady_units(value: &Value) -> Option<i64> {
+pub(crate) fn steady_units(value: &Value) -> Option<i64> {
     match value {
         Value::Real(units) => Some(*units),
         Value::Duration(time) => nanos(*time),
@@ -804,8 +808,8 @@ pub(crate) fn every(
     turn: Option<i64>,
 ) -> Result<Recording, String> {
     let decl = w.decl(over);
-    let positions = positions(w, over, step, exact, turn);
-    let mut points = passed(&positions)?;
+    let (positions, whole) = positions(w, over, step, exact, turn);
+    let mut points = passed(&positions, whole)?;
     if points.is_empty() {
         let step = decl.format_value(&Value::of_units(&decl.kind, step.into()));
         return Err(format!("`{}` is never at a multiple of {step}", decl.path));
@@ -822,7 +826,7 @@ pub(crate) fn every(
     points.extend(needed.into_iter().map(|tick| Passed {
         multiple: None,
         tick,
-        part: 1.0,
+        part: Part::ALL,
     }));
     // On the way to a tick comes before the tick itself.
     points.sort_by_key(|point| (point.tick, point.multiple.is_none()));
@@ -831,7 +835,7 @@ pub(crate) fn every(
 
 /// The value that a signal has at a point.
 fn value_of(decl: &SignalDecl, reader: &Reader, point: &Passed) -> Value {
-    if point.part >= 1.0 {
+    if point.part.is_all() {
         return reader.value_at(point.tick).clone();
     }
     // What is valid on the way to the tick.
@@ -841,7 +845,7 @@ fn value_of(decl: &SignalDecl, reader: &Reader, point: &Passed) -> Value {
         steady_units(reader.value_at(point.tick)),
     ) {
         (Some(a), Some(b)) if decl.steady != Some(false) => {
-            Value::of_units(&decl.kind, part_of(a, b, point.part).into())
+            Value::of_units(&decl.kind, point.part.between(a.into(), b.into()))
         }
         _ => held.clone(),
     }
@@ -916,15 +920,15 @@ fn needed(
     w: &Recording,
     over: SignalId,
     points: &[Passed],
-    positions: &[(Tick, Option<f64>)],
+    positions: &[(Tick, Option<i128>)],
 ) -> BTreeSet<Tick> {
     let mut needed = BTreeSet::new();
     let readers = readers(w);
     let after = |point: &Passed| {
-        if point.part < 1.0 {
-            point.tick
-        } else {
+        if point.part.is_all() {
             Tick(point.tick.0 + 1)
+        } else {
+            point.tick
         }
     };
     // It has to be somewhere.
@@ -1001,35 +1005,34 @@ pub(crate) fn even(
     start: Duration,
     count: Option<u64>,
 ) -> Result<Recording, String> {
-    #[allow(
-        clippy::cast_precision_loss,
-        reason = "a float has enough digits for years in ns"
-    )]
-    let periods = |time: Duration| {
-        let (after, before) = (time.saturating_sub(start), start.saturating_sub(time));
-        let nanos = after.as_nanos() as f64 - before.as_nanos() as f64;
-        snapped(nanos / period.as_nanos() as f64)
+    let since_start = |time: Duration| {
+        let nanos = |time: Duration| i128::try_from(time.as_nanos()).expect("below 2^94");
+        nanos(time) - nanos(start)
     };
-    let positions: Vec<(Tick, Option<f64>)> = (0..)
+    let positions: Vec<(Tick, Option<i128>)> = (0..)
         .map(Tick)
-        .zip(times.iter().map(|t| Some(periods(*t))))
+        .zip(times.iter().map(|t| Some(since_start(*t))))
         .collect();
-    let mut points = passed(&positions)?;
+    let whole = since_start(start.saturating_add(period));
+    let mut points = passed(&positions, whole)?;
+    // The first time can be many periods before the start.
+    points.retain(|point| point.multiple.is_none_or(|multiple| multiple >= 0));
     // The last values are valid at the next even time, or nobody would see them.
     if let Some(&(tick, Some(last))) = positions.last()
-        && last.fract() > 0.0
+        && last > 0
+        && last % whole != 0
     {
         points.push(Passed {
             multiple: None,
             tick,
-            part: 1.0,
+            part: Part::ALL,
         });
     }
     let is_cut = count.is_some_and(|count| points.len() as u64 > count);
     if let Some(count) = count.and_then(|count| usize::try_from(count).ok()) {
         points.truncate(count);
     }
-    let peaks = peaks(w, &points, &positions, is_cut);
+    let peaks = peaks(w, &points, &positions, whole, is_cut);
     resampled(w, &points, None, &peaks)
 }
 
@@ -1037,7 +1040,8 @@ pub(crate) fn even(
 fn peaks(
     w: &Recording,
     points: &[Passed],
-    positions: &[(Tick, Option<f64>)],
+    positions: &[(Tick, Option<i128>)],
+    whole: i128,
     is_cut: bool,
 ) -> BTreeMap<(usize, SignalId), Value> {
     let mut peaks: BTreeMap<(usize, SignalId), (i128, Value)> = BTreeMap::new();
@@ -1048,10 +1052,10 @@ fn peaks(
             // What comes then isn't part of the recording.
             break;
         }
-        let start = if point.part < 1.0 {
-            point.tick
-        } else {
+        let start = if point.part.is_all() {
             Tick(point.tick.0 + 1)
+        } else {
+            point.tick
         };
         let ticks = start..next.map_or(w.end(), |p| p.tick);
         for id in w.ids() {
@@ -1065,7 +1069,7 @@ fn peaks(
                 let at = usize::try_from(tick.0)
                     .ok()
                     .and_then(|i| positions.get(i)?.1);
-                let is_later = at.is_some_and(|at| at.fract() >= 0.5) && next.is_some();
+                let is_later = at.is_some_and(|at| at % whole * 2 >= whole) && next.is_some();
                 let far = match (units(value), units(&from), units(&to)) {
                     (Some(x), Some(a), Some(b)) => {
                         a.min(b).saturating_sub(x).max(x.saturating_sub(a.max(b)))
@@ -1111,7 +1115,7 @@ fn resampled(
     let readers = readers(w);
     for (n, point) in passed.iter().enumerate() {
         b.advance(Tick(n as u64)).map_err(text)?;
-        let held = Tick(point.tick.0 - u64::from(point.part < 1.0));
+        let held = Tick(point.tick.0 - u64::from(!point.part.is_all()));
         for (id, old_id) in ids.iter().copied().zip(w.ids()) {
             let step = over
                 .filter(|(over, _)| *over == old_id)
@@ -1158,41 +1162,44 @@ fn resampled(
     b.finish(Tick(passed.len() as u64)).map_err(text)
 }
 
+/// The position from each tick on at which it changes, or `None` if it has no value, and how much one `step` is.
 #[allow(
-    clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
-    reason = "it is between both"
+    clippy::cast_precision_loss,
+    reason = "the units fit into an i64, and the rest is small"
 )]
-fn part_of(a: i64, b: i64, part: f64) -> i64 {
-    let way = (i128::from(b) - i128::from(a)) as f64 * part;
-    let value = i128::from(a) + way.round() as i128;
-    i64::try_from(value.clamp(i128::from(a.min(b)), i128::from(a.max(b))))
-        .expect("it is between both")
-}
-
-/// The position as a multiple of `step`, from each tick on at which it changes; `None` if it has no value.
-#[allow(clippy::cast_precision_loss, reason = "a position needs fewer digits")]
 fn positions(
     w: &Recording,
     over: SignalId,
     step: i64,
     exact: &[(Tick, f64)],
     turn: Option<i64>,
-) -> Vec<(Tick, Option<f64>)> {
+) -> (Vec<(Tick, Option<i128>)>, i128) {
     let changes = w.trace(over).changes();
-    let scale = 10_f64.powi(i32::from(decimals(w.decl(over))));
-    let multiple = |x: f64| snapped(x / step as f64);
+    let step = i128::from(step);
     if exact.is_empty() {
         let positions = (changes.iter())
-            .map(|(tick, value)| (*tick, units(value).map(|x| multiple(x as f64))))
+            .map(|(tick, value)| (*tick, units(value)))
             .collect();
-        return unwound(positions, turn);
+        return (unwound(positions, step, turn), step);
     }
+    let whole = step * FINE;
+    let scale = 10_f64.powi(i32::from(decimals(w.decl(over))));
+    let fine = |x: f64| {
+        // The whole units first, or a large number would lose digits.
+        let units = (x * scale).round();
+        let rest = (x * scale - units) * FINE as f64;
+        let fine = units as i128 * FINE + rest.round() as i128;
+        // So a sum like 0.1 + 0.2 isn't next to the point that it should be at.
+        let nearest = (fine + whole / 2).div_euclid(whole) * whole;
+        let is_near = fine.abs_diff(nearest) < (step.min(FINE / 2)).unsigned_abs();
+        if is_near { nearest } else { fine }
+    };
     let lost = changes
         .iter()
         .filter(|(_, value)| *value == Value::Undefined);
-    let mut positions: Vec<(Tick, Option<f64>)> = (exact.iter())
-        .map(|(tick, x)| (*tick, Some(multiple(x * scale))))
+    let mut positions: Vec<(Tick, Option<i128>)> = (exact.iter())
+        .map(|(tick, x)| (*tick, Some(fine(*x))))
         .filter(|(tick, _)| *w.value_at(over, *tick) != Value::Undefined)
         .chain(lost.map(|(tick, _)| (*tick, None)))
         .collect();
@@ -1207,41 +1214,40 @@ fn positions(
         if is_inside(i.checked_sub(1)) && is_inside(Some(i + 1)) {
             continue;
         }
-        let shown = units(w.value_at(over, positions[i].0)).filter(|x| x % i128::from(step) == 0);
+        let shown = units(w.value_at(over, positions[i].0)).filter(|x| x % step == 0);
         if let (Some(x), (_, Some(position))) = (shown, &mut positions[i]) {
-            *position = multiple(x as f64);
+            *position = x * FINE;
         }
     }
     // It can be at the same point as the one next to it now.
     positions.dedup_by(|next, before| next.1 == before.1);
-    unwound(positions, turn)
+    (unwound(positions, whole, turn), whole)
 }
 
-/// A position that starts again at 0 after each `turn`, as if it went on. Between two ticks, it goes the shorter way.
-#[allow(clippy::cast_precision_loss, reason = "a turn has few steps")]
-fn unwound(mut positions: Vec<(Tick, Option<f64>)>, turn: Option<i64>) -> Vec<(Tick, Option<f64>)> {
-    let Some(turn) = turn.map(|turn| turn as f64) else {
+/// A position that starts again at 0 after each `turn`, as if it went on. Between two ticks, it goes the shorter way. `whole` is
+/// one step, and a turn has many of them.
+fn unwound(
+    mut positions: Vec<(Tick, Option<i128>)>,
+    whole: i128,
+    turn: Option<i64>,
+) -> Vec<(Tick, Option<i128>)> {
+    let Some(turn) = turn.map(|turn| i128::from(turn) * whole) else {
         return positions;
     };
-    let (mut offset, mut before) = (0.0, None);
+    let (mut offset, mut before) = (0, None);
     for (_, position) in &mut positions {
         let Some(now) = position else {
             continue;
         };
         if let Some(before) = before {
-            let way: f64 = *now - before;
-            offset -= (way / turn).round() * turn;
+            let way: i128 = *now - before;
+            let turns = (way.abs() * 2 + turn) / (turn * 2);
+            offset -= way.signum() * turns * turn;
         }
         before = Some(*now);
-        *now = snapped(*now + offset);
+        *now += offset;
     }
     positions
-}
-
-/// So a sum like 0.1 + 0.2 isn't next to the whole number that it should be.
-fn snapped(x: f64) -> f64 {
-    let whole = x.round();
-    if (x - whole).abs() < 1e-6 { whole } else { x }
 }
 
 /// A point of the new recording.
@@ -1250,61 +1256,54 @@ struct Passed {
     multiple: Option<i64>,
     /// It is there at this tick, or on the way to it from the one before.
     tick: Tick,
-    /// For which part of this way, up to 1.
-    part: f64,
+    /// For which part of this way.
+    part: Part,
 }
 
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    reason = "checked before"
-)]
-fn passed(positions: &[(Tick, Option<f64>)]) -> Result<Vec<Passed>, String> {
+/// The points that the position passes. They are `whole` apart.
+fn passed(positions: &[(Tick, Option<i128>)], whole: i128) -> Result<Vec<Passed>, String> {
     let mut passed: Vec<Passed> = Vec::new();
-    let mut before: Option<f64> = None;
+    let mut before: Option<i128> = None;
     for &(tick, position) in positions {
         let Some(now) = position else {
             before = None;
             continue;
         };
-        if now.abs() > 1e15 {
-            return Err("it is too large for such small steps".to_owned());
-        }
         let from = before.replace(now);
+        let (below, above) = (
+            |x: i128| x.div_euclid(whole),
+            |x: i128| -(-x).div_euclid(whole),
+        );
         let (first, last) = match from {
-            None if now.fract() == 0.0 => (now, now),
+            None if now % whole == 0 => (below(now), below(now)),
             None => continue,
-            Some(from) if from < now => (from.floor() + 1.0, now.floor()),
-            Some(from) => (from.ceil() - 1.0, now.ceil()),
+            Some(from) if from < now => (below(from) + 1, below(now)),
+            Some(from) => (above(from) - 1, above(now)),
         };
         let from = from.unwrap_or(now);
         let is_up = from <= now;
         if (is_up && first > last) || (!is_up && first < last) {
             continue;
         }
-        if passed.len() as f64 + (last - first).abs() > MOST_POINTS as f64 {
+        if passed.len() as u128 + last.abs_diff(first) > MOST_POINTS as u128 {
             return Err(format!("it would have more than {MOST_POINTS} points"));
         }
-        let mut multiple = first as i64;
+        let mut next = first;
         loop {
-            let way = now - from;
-            let part = if way.abs() > 0.0 {
-                (multiple as f64 - from) / way
-            } else {
-                1.0
-            };
+            let multiple = i64::try_from(next)
+                .map_err(|_| "it is too large for such small steps".to_owned())?;
             // It trembles, or turned around before the next one.
             if passed.last().is_none_or(|p| p.multiple != Some(multiple)) {
                 passed.push(Passed {
                     multiple: Some(multiple),
                     tick,
-                    part,
+                    part: Part::of(from, now, next * whole),
                 });
             }
-            if multiple == last as i64 {
+            if next == last {
                 break;
             }
-            multiple += if is_up { 1 } else { -1 };
+            next += if is_up { 1 } else { -1 };
         }
     }
     Ok(passed)

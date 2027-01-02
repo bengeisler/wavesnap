@@ -7,6 +7,7 @@
 pub(crate) mod arbitrary;
 pub(crate) mod builder;
 pub(crate) mod over;
+pub(crate) mod part;
 
 use builder::BuildError;
 use over::steady_units;

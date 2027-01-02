@@ -17,6 +17,7 @@ use crate::annotation::{Edge, crossing, occurrences, resolve};
 use crate::recording::Recording;
 use crate::recording::builder::{BuildError, RecordingBuilder};
 use crate::recording::over;
+use crate::recording::part::Part;
 use crate::register::Register;
 use crate::signal::{Kind, MAX_PREC, SignalDecl, SignalId, SignalPath};
 use crate::time::{Tick, Timebase};
@@ -189,8 +190,13 @@ impl Start {
         let (start, end) = self.find(w)?;
         let time_of = |(tick, part): Event| {
             let i = usize::try_from(tick.0).expect("has a time");
-            let earlier = times[i.saturating_sub(1)];
-            earlier + times[i].saturating_sub(earlier).mul_f64(part)
+            let nanos = |i: usize| i128::try_from(times[i].as_nanos()).expect("below 2^94");
+            let time = part.between(nanos(i.saturating_sub(1)), nanos(i));
+            let (secs, nanos) = (time / 1_000_000_000, time % 1_000_000_000);
+            Duration::new(
+                u64::try_from(secs).expect("between two times"),
+                u32::try_from(nanos).expect("less than a second"),
+            )
         };
         let long = |periods: u64| period.saturating_mul(u32::try_from(periods).unwrap_or(u32::MAX));
         let fits =
@@ -246,7 +252,7 @@ impl Start {
 }
 
 /// A tick at which something occurs, and for which part of the way from the tick before it hadn't.
-type Event = (Tick, f64);
+type Event = (Tick, Part);
 
 /// The piece of data with time stamps that belongs to a recording.
 struct Piece {
@@ -1880,6 +1886,21 @@ mod tests {
         });
         let d = crate::diff(&a, &late);
         assert!(!d.notes.is_empty(), "{d:?}");
+    }
+
+    /// Then there are also cycles between the time stamp before and the start.
+    #[test]
+    fn a_trigger_between_two_time_stamps_that_are_far_apart() {
+        let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
+        rec.trigger(Edge::above("y", 20)).before(1).after(2);
+        let y = rec.real("y", 0);
+        for (time, value) in [(0, 0.0), (10, 100.0), (20, 100.0)] {
+            rec.at(Duration::from_millis(time));
+            rec.set(y, value);
+        }
+        let w = rec.finish();
+        assert_eq!(reals(&w, "y"), [10, 20, 30, 40]);
+        assert_eq!((w.zero(), w.end()), (Tick(1), Tick(4)));
     }
 
     /// The end is between two time stamps as well.

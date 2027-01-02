@@ -8,6 +8,8 @@ use std::ops::Range;
 
 use crate::amount::{Amount, TIME_UNITS, nanos_per};
 use crate::recording::Recording;
+use crate::recording::over::steady_units;
+use crate::recording::part::Part;
 use crate::signal::{Kind, SignalId};
 use crate::time::Tick;
 use crate::value::{Value, value_from_text};
@@ -494,27 +496,22 @@ pub(crate) fn occurrences(w: &Recording, trigger: &Trigger) -> Vec<Tick> {
 }
 
 /// For which part of the way from the tick before to `tick` the trigger hasn't occurred yet, if the signal changes steadily.
-#[allow(clippy::cast_precision_loss, reason = "a part of a way")]
-pub(crate) fn crossing(w: &Recording, trigger: &Trigger, tick: Tick) -> f64 {
+pub(crate) fn crossing(w: &Recording, trigger: &Trigger, tick: Tick) -> Part {
     let (On::Above(limit) | On::Below(limit)) = trigger.on else {
-        return 1.0;
+        return Part::ALL;
     };
     let before = tick
         .0
         .checked_sub(1)
         .map(|before| w.value_at(trigger.id, Tick(before)));
-    let units = |value: &Value| match value {
-        Value::Int(_) => None,
-        value => value.units(),
+    let after = steady_units(w.value_at(trigger.id, tick));
+    let (Some(a), Some(b)) = (before.and_then(steady_units), after) else {
+        return Part::ALL;
     };
-    let (Some(a), Some(b)) = (before.and_then(units), units(w.value_at(trigger.id, tick))) else {
-        return 1.0;
-    };
-    let (a, b) = (a as f64, b as f64);
-    if w.decl(trigger.id).steady == Some(false) || a.total_cmp(&b).is_eq() {
-        return 1.0;
+    if w.decl(trigger.id).steady == Some(false) {
+        return Part::ALL;
     }
-    ((limit as f64 - a) / (b - a)).clamp(0.0, 1.0)
+    Part::of(a.into(), b.into(), limit)
 }
 
 /// One measurement of a ruler, or an occurrence of a marker, which has no length.
