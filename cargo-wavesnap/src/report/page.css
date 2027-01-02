@@ -173,6 +173,9 @@ section.as-data > :is(.body, .terms, .line, .error, .name) { display: none; }
 .plot .fresh { stroke: var(--new); }
 .plot .main { stroke-width: 2; }
 .plot .reference { stroke-width: 1; }
+.plot .base { stroke-width: 1; }
+.plot .stem { stroke-width: 2; }
+.plot .dot { stroke-width: 6; stroke-linecap: round; }
 .plot .same.reference { stroke: var(--muted); stroke-opacity: 0.7; }
 .plot .dashed { stroke-dasharray: 4 3; }
 .plot .height { stroke: none; }

@@ -204,6 +204,11 @@ class Track {
     return this.axes[0].levels;
   }
 
+  /** Whether the values stand alone, each on a line from 0. */
+  get hasStems() {
+    return typeof (this.both ?? this.new ?? this.old).zero === "number";
+  }
+
   /** The states of `side` as `{ start, end, name, differs, shared }`; `shared`: the other one starts there as well. */
   states(side) {
     if (side.states) return side.states;
@@ -981,11 +986,13 @@ class Plot {
     if (track.axes[axis].isFixed && isWhole) return [track.axes[axis].low, track.axes[axis].high];
     const sides = track.sides().filter((side) => side.axis === axis);
     let [low, high] = extent(sides, this.from, this.to);
-    for (const { band } of track.signals()) {
+    if (track.hasStems) for (const { zero } of sides) [low, high] = [Math.min(low, zero ?? low), Math.max(high, zero ?? high)];
+    for (const signal of track.signals()) {
+      const { band } = signal;
       if (!band) continue;
       const [first, last] = this.shownOf(band);
       for (let i = first; i < last; i++) {
-        if (band.low[i] === null) continue;
+        if (band.low[i] === null || !this.hasBand(signal, band.t[i], band.t[i + 1] ?? Infinity)) continue;
         low = Math.min(low, band.low[i]);
         high = Math.max(high, band.high[i]);
       }
@@ -1099,7 +1106,12 @@ class Plot {
       const tracks = this.rows.filter((row) => row.track);
       tracks.filter((row) => row.plots).forEach((row) => this.drawStrips(row));
       const curves = tracks.filter((row) => !row.plots);
-      this.clipped(() => curves.forEach((row) => this.drawCurves(row)));
+      this.clipped(() => curves.filter((row) => !row.track.hasStems).forEach((row) => this.drawCurves(row)));
+      // Only the lines next to them go on outside. They are not cut in half at the edge.
+      for (const row of curves.filter((row) => row.track.hasStems)) {
+        this.clipped(() => this.drawReferenceLines(row));
+        this.drawStems(row);
+      }
       curves.forEach((row) => this.drawReferences(row));
       this.drawArrows();
       this.drawTimes();
@@ -1178,8 +1190,9 @@ class Plot {
       if (sign === null || (sign === " " && !row.track.isDifference)) continue;
       const name = sign === "both" || sign === " " ? "add fail" : OF_SIGN[sign].area;
       const top = row.y ? row.y + 1 : 0;
+      const half = row.track.hasStems ? this.tickWidth / 2 : 0; // so that they are in the middle
       for (const [from, to] of this.shown(joined(row.track.signals().flatMap((signal) => signal.fails)))) {
-        this.rect(this.x(from), top, Math.max(2, this.x(to) - this.x(from)), row.y + row.height - top, name);
+        this.rect(this.x(from) - half, top, Math.max(2, this.x(to) - this.x(from)), row.y + row.height - top, name);
       }
     }
   }
@@ -1189,7 +1202,9 @@ class Plot {
     for (const row of this.rows.filter((row) => row.track && !row.plots)) {
       const sign = this.signOf(row);
       if (sign === null || sign === "-") continue;
-      for (const track of [...row.track.references, row.track]) if (track.band) this.path(this.band(row, track), "band");
+      for (const track of [...row.track.references, row.track]) {
+        if (track.band) this.path(track.hasStems ? this.boxes(row, track) : this.band(row, track), "band");
+      }
     }
   }
 
@@ -1425,8 +1440,12 @@ class Plot {
   /** The curves of a signal, over those of its references. */
   drawCurves(row) {
     const { track } = row;
-    for (const reference of track.references) this.drawCurvesOf(row, reference, " reference");
+    this.drawReferenceLines(row);
     this.drawCurvesOf(row, track, track.references.length ? " main" : "");
+  }
+
+  drawReferenceLines(row) {
+    for (const reference of row.track.references) this.drawCurvesOf(row, reference, " reference");
   }
 
   drawCurvesOf(row, track, kind) {
@@ -1468,6 +1487,111 @@ class Plot {
     this.path(same, `same${kind}`);
     this.path(gone, `gone old${sign === "both" && !this.recording.names ? " dashed" : ""}${kind}`);
     this.path(fresh, `fresh new${kind}`);
+  }
+
+  /**
+   * Values that stand alone: lines from 0 to a point. With both sides in one plot, a line has the color of what is the same up to
+   * where both are equal.
+   */
+  drawStems(row) {
+    const { track } = row;
+    const sign = this.signOf(row);
+    if (sign === null) return;
+    const { old, new: now, both } = track;
+    const { zero: origin, axis } = both ?? now ?? old;
+    const zero = this.y(row, origin, axis);
+    const layers = { same: new Stems(zero), gone: new Stems(zero), fresh: new Stems(zero) };
+    const sides = [old, now, both].filter(Boolean);
+    const [first, end] = [Math.max(0, Math.ceil(this.from)), Math.min(this.to, Math.max(...sides.map((side) => side.end)))];
+    if (first >= end) return;
+    const cuts = new Set([first, end]);
+    const cut = (tick) => tick > first && tick < end && cuts.add(tick);
+    for (const { t, end } of sides) {
+      for (let i = Math.max(0, lastUpTo(t, first)); i < t.length && t[i] < end; i++) cut(t[i]);
+      cut(end);
+    }
+    during(track.diff, first, end).flat().forEach(cut);
+    const ticks = [...cuts].sort((a, b) => a - b);
+    for (let i = 0; i + 1 < ticks.length; i++) {
+      const [from, to] = [ticks[i], ticks[i + 1]];
+      const yOf = (side) => {
+        const position = side && from < side.end ? side.at(from) : null;
+        return position === null ? null : this.y(row, position, side.axis);
+      };
+      const [before, after] = [yOf(old), yOf(now)];
+      const differs = this.differsAt(track, from);
+      for (const x of this.places(from, to)) {
+        const until = Math.min(x + Math.max(1, this.tickWidth), this.x(Math.min(end, this.to)));
+        if (both) {
+          layers.same.zeroAt(x, until, yOf(both));
+          layers[track.isDifference && differs ? "fresh" : "same"].value(x, zero, yOf(both));
+          continue;
+        }
+        // The line at 0 says that there is a value.
+        const other = before !== null && after !== null ? "same" : null;
+        if (sign !== "+") layers[other ?? "gone"].zeroAt(x, until, before);
+        if (sign !== "-") layers[other ?? "fresh"].zeroAt(x, until, after);
+        let shared = zero;
+        if (sign === "both" && differs && before < zero === after < zero && other) {
+          shared = Math.abs(before - zero) < Math.abs(after - zero) ? before : after;
+          layers.same.line(x, zero, shared);
+        }
+        if (sign !== "+") layers[differs ? "gone" : "same"].value(x, shared, before);
+        if (sign !== "-") layers[differs ? "fresh" : "same"].value(x, shared, after);
+      }
+    }
+    const names = {
+      same: both && this.recording.isNew ? "fresh new" : "same",
+      gone: "gone old",
+      fresh: "fresh new",
+    };
+    for (const [layer, stems] of Object.entries(layers)) {
+      const dashed = layer === "gone" && sign === "both" && !this.recording.names ? " dashed" : "";
+      this.path(stems.base(), `${layer === "same" ? "same" : names[layer]} base`);
+      this.path(stems.lines(), `${names[layer]}${this.tickWidth < 4 ? "" : " stem"}${dashed}`);
+      if (this.tickWidth >= 8) this.path(stems.points(), `${names[layer]} dot`);
+    }
+  }
+
+  get tickWidth() {
+    return this.plotWidth / (this.to - this.from);
+  }
+
+  /** Where the values from one tick to another are; not more than one for each pixel. */
+  *places(from, to) {
+    const width = this.tickWidth;
+    if (width >= 1) {
+      for (let tick = from; tick < to; tick++) yield this.x(tick);
+      return;
+    }
+    const end = this.x(to - 1);
+    for (let x = Math.floor(this.x(from)); x <= end; x++) yield x;
+  }
+
+  /** Whether the tolerance of a signal is drawn somewhere between these ticks. Of values that stand alone, it is only around those that differ. */
+  hasBand(track, from, to) {
+    return !track.hasStems || track.isDifference || during(track.diff, from, to).length > 0;
+  }
+
+  /** The boxes of what a tolerance allows around values that stand alone. */
+  boxes(row, track) {
+    const { band, isDifference, diff } = track;
+    const { end } = track.old ?? track.both;
+    const [first, last] = this.shownOf(band);
+    const half = Math.max(0.5, this.tickWidth * 0.36);
+    let d = "";
+    for (let i = first; i < last; i++) {
+      if (band.low[i] === null) continue;
+      const [start, stop] = [Math.max(band.t[i], Math.floor(this.from) - 1), Math.min(band.t[i + 1] ?? end, this.to + 1)];
+      if (start >= stop) continue;
+      const [top, bottom] = [this.y(row, band.high[i]), this.y(row, band.low[i])].map((y) => y.toFixed(1));
+      for (const [from, to] of isDifference ? [[start, stop]] : during(diff, start, stop)) {
+        for (const x of this.places(Math.max(from, start), Math.min(to, stop))) {
+          d += `M${(x - half).toFixed(1)} ${top}H${(x + half).toFixed(1)}V${bottom}H${(x - half).toFixed(1)}Z`;
+        }
+      }
+    }
+    return d;
   }
 
   /** The names of references at the ends of their lines. They go down if they would cover each other. */
@@ -1721,7 +1845,10 @@ class Plot {
       Plot.underMouse = this;
       const x = xOf(event);
       if (start !== null && Math.abs(x - start) > 4) this.selected = [start, x].map((x) => Math.round(this.tickAt(x)));
-      this.cursor = Math.min(this.recording.full - 1, this.tickAt(x));
+      // The nearest value, if all of them stand alone.
+      const tracks = this.recording.tracks;
+      const ahead = tracks.length && tracks.every((track) => track.hasStems) ? 0.5 : 0;
+      this.cursor = Math.min(this.recording.full - 1, this.tickAt(x) + ahead);
       this.drawCursor();
       this.recording.point(Math.floor(this.cursor), this);
     });
@@ -1750,6 +1877,52 @@ class Plot {
       this.move(by / this.plotWidth);
     };
     svg.addEventListener("wheel", onWheel, { passive: false });
+  }
+}
+
+/** Values that stand alone, in one color: from left to right, lines that start at `zero`. */
+class Stems {
+  constructor(zero) {
+    this.zero = zero;
+    this.stretches = [];
+    this.stems = [];
+    this.ends = [];
+  }
+
+  /** The line at 0, if there is a value. */
+  zeroAt(x, until, y) {
+    if (y === null) return;
+    const stretch = last(this.stretches);
+    if (stretch && stretch[1] >= x - 0.01) stretch[1] = Math.max(stretch[1], until);
+    else this.stretches.push([x, until]);
+  }
+
+  /** A line from somewhere to a point at the value. A value of 0 has none, or else a spectrum would be full of them. */
+  value(x, from, y) {
+    if (y === null) return;
+    this.line(x, from, y);
+    if (y !== this.zero) this.ends.push([x, y]);
+  }
+
+  line(x, from, to) {
+    const [top, bottom] = [Math.min(from, to), Math.max(from, to)];
+    if (top === bottom) return;
+    const stem = last(this.stems);
+    // Several in one place are one line.
+    if (stem && stem[0] >= x) [stem[1], stem[2]] = [Math.min(stem[1], top), Math.max(stem[2], bottom)];
+    else this.stems.push([x, top, bottom]);
+  }
+
+  base() {
+    return this.stretches.map(([from, to]) => `M${from.toFixed(1)} ${this.zero.toFixed(1)}H${to.toFixed(1)}`).join("");
+  }
+
+  lines() {
+    return this.stems.map(([x, top, bottom]) => `M${x.toFixed(1)} ${bottom.toFixed(1)}V${top.toFixed(1)}`).join("");
+  }
+
+  points() {
+    return this.ends.map(([x, y]) => `M${x.toFixed(1)} ${y.toFixed(1)}h0`).join("");
   }
 }
 

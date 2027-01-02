@@ -41,6 +41,8 @@ pub(super) struct Level {
 impl Level {
     pub(super) fn of(side: Side, value: &Value, levels: &[Box<str>]) -> Option<Self> {
         let name = match (value, &side.decl().kind) {
+            (Value::Bool(true), _) => "1",
+            (Value::Bool(false), _) => "0",
             (Value::Text(text), _) => &**text,
             (Value::Enum(i), Kind::Enum { variants }) => &*variants[*i as usize],
             _ => return None,

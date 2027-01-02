@@ -8,7 +8,8 @@ use std::{env, fs};
 use wavesnap::render::document_pair;
 use wavesnap::render::{Document, document_diff};
 use wavesnap::{
-    Plot, Recorder, Recording, SequenceDiagram, Symbol, Timebase, View, XyPlot, diff, sample,
+    Interpolation, Plot, Radix, Recorder, Recording, SequenceDiagram, Symbol, Timebase, View,
+    XyPlot, diff, sample,
 };
 
 fn draw(name: &str, accepted: &Recording, new: &Recording, view: &View) {
@@ -270,4 +271,56 @@ fn levels() {
     ];
     let view = View::of(Plot::all().levels("task", states));
     draw("levels", &run(with, 14), &run(without, 29), &view);
+}
+
+/// The statusword of `Plot::bits`, if the drive needs longer until it can operate.
+#[test]
+fn register() {
+    let run = |operation: u64| {
+        let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
+        let statusword = rec.int::<u16>("statusword");
+        let values = [(0, 0x0210), (20, 0x0231), (30, 0x0233), (operation, 0x0237)];
+        for (t, value) in values.into_iter().chain([(90, 0x0218)]) {
+            rec.tick(t);
+            rec.set(statusword, value);
+        }
+        rec.tick(110);
+        rec.finish()
+    };
+    let plot = Plot::all().bits("statusword", [(0, "ready"), (2, "operation"), (3, "fault")]);
+    let view = View::of(plot).radix("statusword", Radix::Hex);
+    draw("register", &run(50), &run(62), &view);
+}
+
+/// The harmonics of `Plot::interpolation`, if the 5th one rises and the 7th one falls.
+#[test]
+fn stems() {
+    let run = |harmonics: [(u8, f64); 7]| {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let order = rec.int::<u8>("order");
+        rec.over("order");
+        let current = rec.real("current", 1);
+        rec.unit(current, "%");
+        rec.tolerance(current, 1.5);
+        for number in 0..=20 {
+            rec.tick(u64::from(number));
+            rec.set(order, number);
+            let found = harmonics.iter().find(|(order, _)| *order == number);
+            rec.set(current, found.map_or(0.0, |(_, percent)| *percent));
+        }
+        rec.finish()
+    };
+    let accepted = [
+        (1, 100.0),
+        (5, 31.0),
+        (7, 18.5),
+        (11, 8.0),
+        (13, 6.5),
+        (17, 4.0),
+        (19, 3.0),
+    ];
+    let mut new = accepted;
+    (new[1].1, new[2].1, new[3].1) = (46.0, 6.0, 9.0);
+    let view = View::of(Plot::all().interpolation("current", Interpolation::Stem));
+    draw("stems", &run(accepted), &run(new), &view);
 }

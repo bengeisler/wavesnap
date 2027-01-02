@@ -11,6 +11,7 @@ use std::ops::Range;
 
 use super::arrows::Arrow;
 use super::beside;
+use super::bits::Bits;
 use super::diagram;
 use super::difference::Differences;
 use super::log::Entry;
@@ -39,7 +40,14 @@ pub(super) fn recording(w: &Recording, view: &View) -> String {
         return curves(&traffic.picture(true), view, None);
     }
     match Kind::of(view, &[w]) {
-        Kind::Curves => curves(&Picture::of_recording(w, view), view, None),
+        Kind::Curves => {
+            let bits = Bits::of(None, w, view);
+            curves(
+                &Picture::of_recording(w, view).with_bits(&bits, true),
+                view,
+                None,
+            )
+        }
         kind => grid(&Grid::of_recording(w, view), kind, view, None),
     }
 }
@@ -59,7 +67,9 @@ pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -
             let has_others = (0..diff.messages.len())
                 .any(|i| !arrows.clone().any(|arrow| arrow.difference == Some(i)));
             let hidden = elsewhere(picture.elsewhere(), [has_others, false]);
-            curves(&picture.with_differences(&differences, diff), view, hidden)
+            let bits = Bits::of(Some((&old, diff)), &new, view);
+            let picture = (picture.with_differences(&differences, diff)).with_bits(&bits, true);
+            curves(&picture, view, hidden)
         }
         kind => {
             let all = Grid::of_diff(old.original(), new.original(), diff, view);
@@ -651,6 +661,9 @@ fn curve(side: Side, axis: &YAxis, index: usize) -> Object {
         .with("linear", side.look.is_linear().to_string())
         .with("t", ticks(changes.iter().map(|(tick, _)| *tick)))
         .with("y", numbers(changes.iter().map(|(_, value)| at(value))));
+    if let Some(zero) = at(&side.zero()).filter(|_| side.has_stems()) {
+        out = out.with("zero", number(zero));
+    }
     if plain_digits(side).is_none() {
         out = out.with(
             "text",

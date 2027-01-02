@@ -62,6 +62,8 @@ const MAX_REFERENCE_LABELS: usize = 16;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Category {
     Bool,
+    /// A bool whose states are drawn as heights.
+    Switch,
     Number,
     /// A number whose bits matter, such as a controlword.
     Word,
@@ -70,9 +72,12 @@ pub(super) enum Category {
 }
 
 impl Category {
-    /// Whether values have names and no order.
+    /// Whether values are states, and not a curve.
     pub(super) fn has_states(self) -> bool {
-        matches!(self, Category::Word | Category::Enum | Category::Text)
+        matches!(
+            self,
+            Category::Switch | Category::Word | Category::Enum | Category::Text
+        )
     }
 }
 
@@ -149,6 +154,11 @@ impl<'v> Shown<'v> {
         self.curves.differences.iter().map(|path| &**path)
     }
 
+    /// The registers with rows for some of their bits, and the names of those.
+    pub(super) fn bits(&self) -> impl Iterator<Item = (&str, &[(u32, Box<str>)])> {
+        self.curves.bits()
+    }
+
     /// The states of a signal from the lowest to the highest one, if they are drawn as heights.
     fn levels(&self, path: &str) -> Vec<Box<str>> {
         self.curves.levels(path).to_vec()
@@ -172,17 +182,20 @@ impl<'v> Shown<'v> {
         } else {
             Interpolation::Step
         };
+        // A reference is a line next to them.
+        let is_wanted = |_: &Interpolation| !look.has_stems() || !self.curves.is_reference(path);
         Look {
             radix: self.view.radix_of(path),
-            interpolation: look.interpolation.or(Some(usual)),
+            interpolation: look.interpolation.filter(is_wanted).or(Some(usual)),
             is_word: self.words.contains(path),
+            has_levels: !self.curves.levels(path).is_empty(),
             ..look
         }
     }
 }
 
-/// The whole numbers of a view that are registers, as it writes them in hexadecimal or binary. Not if something says that they are
-/// quantities.
+/// The whole numbers of a view that are registers, as it writes them in hexadecimal or binary, or names their bits. Not if
+/// something says that they are quantities.
 fn words<'v>(
     view: &View,
     curves: &Curves,
@@ -198,7 +211,8 @@ fn words<'v>(
         let sides = || recordings().filter_map(|w| Some((w, w.lookup(path)?)));
         let values = sides().flat_map(|(w, id)| w.trace(id).changes());
         let values: HashSet<&Value> = values.map(|(_, value)| value).take(100_000).collect();
-        view.radix_of(path) != Radix::Dec
+        let has_bits = curves.bits().any(|(register, _)| register == path);
+        (view.radix_of(path) != Radix::Dec || has_bits)
             && !has_look
             && sides().all(|(w, id)| w.decl(id).tolerance.is_zero())
             && values.len() <= MAX_WORDS
@@ -243,11 +257,16 @@ impl<'a> Side<'a> {
     }
 
     /// 0 as a value of this number.
-    fn zero(&self) -> Value {
+    pub(super) fn zero(&self) -> Value {
         match self.decl().kind {
             Kind::Real { .. } => Value::Real(0),
             _ => Value::Int(0),
         }
+    }
+
+    /// Whether its values stand alone, each on a line from 0.
+    pub(super) fn has_stems(&self) -> bool {
+        self.look.has_stems() && self.category() == Category::Number
     }
 
     /// The ticks at which it changes.
@@ -266,6 +285,7 @@ impl<'a> Side<'a> {
 
     pub(super) fn category(&self) -> Category {
         match self.decl().kind {
+            Kind::Bool if self.look.has_levels => Category::Switch,
             Kind::Bool => Category::Bool,
             Kind::Int { .. } if self.look.is_word => Category::Word,
             Kind::Int { .. } | Kind::Real { .. } => Category::Number,
@@ -393,9 +413,20 @@ impl<'a> Band<'a> {
         self.steps[after.checked_sub(1)?].1
     }
 
-    /// The lowest and the highest number of all, each with a side that can write it.
-    fn limits(&self) -> Vec<(Side<'a>, Value)> {
-        let all = self.steps.iter().filter_map(|(_, ends)| *ends);
+    /// The lowest and the highest number of what is drawn, each with a side that can write it. `apart`: where the values aren't the
+    /// same.
+    fn limits(&self, apart: &[Range<Tick>]) -> Vec<(Side<'a>, Value)> {
+        // There is a box only around those of the values that stand alone.
+        let is_everywhere = !self.side.has_stems();
+        let nexts = self.steps.iter().skip(1).map(|(tick, _)| *tick);
+        let steps = self.steps.iter().zip(nexts.chain([self.side.w.end()]));
+        let is_drawn = |from: Tick, to: Tick| {
+            let next = apart.partition_point(|span| span.end <= from);
+            apart.get(next).is_some_and(|span| span.start < to)
+        };
+        let all = steps
+            .filter(|((from, _), to)| is_everywhere || is_drawn(*from, *to))
+            .filter_map(|((_, ends), _)| *ends);
         let ends = all.reduce(|[low, high], [below, above]| {
             let is_lower = below.compare(low) == Ordering::Less;
             let is_higher = above.compare(high) == Ordering::Greater;
@@ -461,21 +492,35 @@ pub(super) struct Track<'a> {
 }
 
 impl<'a> Track<'a> {
-    /// A track with one side.
-    fn of(side: Side<'a>, role: Role, view: &Shown) -> Self {
+    /// Without a signal yet.
+    pub(super) fn new(path: String, label: String, names: Sides) -> Self {
         Track {
-            levels: view.levels(side.decl().path.as_str()),
-            path: side.decl().path.to_string(),
-            label: view.names.signal(side.decl()),
-            sides: vec![(side, role)],
+            path,
+            label,
+            sides: Vec::new(),
             changed: None,
             references: Vec::new(),
             sub: None,
             usual: None,
             is_low: false,
-            names: view.sides.clone(),
+            names,
             difference: None,
+            levels: Vec::new(),
             allowed: OnceCell::new(),
+        }
+    }
+
+    /// A track with one side.
+    fn of(side: Side<'a>, role: Role, view: &Shown) -> Self {
+        let decl = side.decl();
+        Track {
+            levels: view.levels(decl.path.as_str()),
+            sides: vec![(side, role)],
+            ..Self::new(
+                decl.path.to_string(),
+                view.names.signal(decl),
+                view.sides.clone(),
+            )
         }
     }
 
@@ -488,18 +533,8 @@ impl<'a> Track<'a> {
         spans: &'a [Range<Tick>],
     ) -> Self {
         Track {
-            levels: Vec::new(),
-            path: name.to_owned(),
-            label: name.to_owned(),
-            sides: Vec::new(),
             changed: Some((old, new, spans)),
-            references: Vec::new(),
-            sub: None,
-            usual: None,
-            is_low: false,
-            names: Sides::default(),
-            difference: None,
-            allowed: OnceCell::new(),
+            ..Self::new(name.to_owned(), name.to_owned(), Sides::default())
         }
     }
 
@@ -511,35 +546,23 @@ impl<'a> Track<'a> {
     ) -> Track<'b> {
         Track {
             levels: self.levels.clone(),
-            path: self.path.clone(),
-            label: self.label.clone(),
             sides,
             changed,
-            references: Vec::new(),
-            sub: None,
-            usual: None,
-            is_low: false,
-            names: self.names.clone(),
-            difference: None,
-            allowed: OnceCell::new(),
+            ..Track::new(self.path.clone(), self.label.clone(), self.names.clone())
         }
     }
 
     /// A track with both sides, which differ in `spans`.
     fn changed(old: Side<'a>, new: Side<'a>, spans: &'a [Range<Tick>], view: &Shown) -> Self {
+        let decl = new.decl();
         Track {
-            levels: view.levels(new.decl().path.as_str()),
-            path: new.decl().path.to_string(),
-            label: view.names.signal(new.decl()),
-            sides: Vec::new(),
+            levels: view.levels(decl.path.as_str()),
             changed: Some((old, new, spans)),
-            references: Vec::new(),
-            sub: None,
-            usual: None,
-            is_low: false,
-            names: view.sides.clone(),
-            difference: None,
-            allowed: OnceCell::new(),
+            ..Self::new(
+                decl.path.to_string(),
+                view.names.signal(decl),
+                view.sides.clone(),
+            )
         }
     }
 
@@ -564,19 +587,11 @@ impl<'a> Track<'a> {
 
     /// How far `target` is apart in two recordings.
     fn difference_of(target: &Self, curve: Side<'a>, difference: Difference<'a>) -> Self {
+        let [path, label] = [&target.path, &target.label].map(|name| format!("Δ {name}"));
         Track {
-            levels: Vec::new(),
-            path: format!("Δ {}", target.path),
-            label: format!("Δ {}", target.label),
             sides: vec![(curve, Role::Same)],
-            changed: None,
-            references: Vec::new(),
-            sub: None,
-            usual: None,
-            is_low: false,
-            names: target.names.clone(),
             difference: Some(difference),
-            allowed: OnceCell::new(),
+            ..Self::new(path, label, target.names.clone())
         }
     }
 
@@ -729,8 +744,10 @@ impl<'a> Track<'a> {
             let references = if numeric { &references[..] } else { &[] };
             if numeric && for_image {
                 let bands = self.references.iter().filter_map(Track::band);
-                limits.extend(bands.flat_map(|band| band.limits()));
+                limits.extend(bands.flat_map(|band| band.limits(&[])));
             }
+            let stems = sides.iter().filter(|side| side.has_stems());
+            limits.extend(stems.map(|side| (*side, side.zero())));
             let all = [references, sides].concat();
             let mut axis = YAxis::with_limits(&all, &limits, for_image, longest);
             axis.label_references(references);
@@ -739,12 +756,14 @@ impl<'a> Track<'a> {
             }
             axis
         };
+        // A difference has one at every value.
+        let all = [Tick(0)..Tick(u64::MAX)];
         let mut axes: Vec<YAxis> = self
             .sides
             .iter()
             .map(|(s, _)| {
                 let limits = match self.band().filter(|_| self.difference.is_some()) {
-                    Some(band) if for_image => band.limits(),
+                    Some(band) if for_image => band.limits(&all),
                     // One wants to see how far it is from there.
                     Some(_) => vec![(*s, s.zero())],
                     None => Vec::new(),
@@ -755,7 +774,7 @@ impl<'a> Track<'a> {
         if let Some((old, new, _)) = self.changed {
             if old.category() == new.category() {
                 let band = self.band().filter(|_| for_image);
-                let limits = band.map_or_else(Vec::new, |band| band.limits());
+                let limits = band.map_or_else(Vec::new, |band| band.limits(&self.apart()));
                 axes.push(with_references(&[old, new], limits));
             } else {
                 axes.push(with_references(&[old], Vec::new()));
@@ -1618,7 +1637,7 @@ impl YAxis {
         let last = sides.last().expect("at least one side");
         match last.category() {
             Category::Number => Self::numeric(sides, limits, *last, rounded),
-            Category::Bool => Self::discrete(&["0", "1"], false),
+            Category::Bool | Category::Switch => Self::discrete(&["0", "1"], false),
             Category::Enum => {
                 let mut known = HashSet::new();
                 let names: Vec<&str> = sides

@@ -291,7 +291,7 @@ impl fmt::Display for Edge {
 }
 
 #[track_caller]
-fn bit_mask(bit: u32) -> u64 {
+pub(crate) fn bit_mask(bit: u32) -> u64 {
     1_u64
         .checked_shl(bit)
         .unwrap_or_else(|| panic!("wavesnap: there is no bit {bit}, the highest one is 63"))

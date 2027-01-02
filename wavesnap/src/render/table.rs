@@ -3740,9 +3740,12 @@ mod tests {
                 let x: f64 = x.split('"').next().unwrap().parse().unwrap();
                 let (_, text) = element.split_once('>').unwrap();
                 let (text, _) = text.split_once('<').unwrap();
-                // `&lt;` is one character.
-                let count = text.split('&').count() - 1;
-                let count = text.chars().count().saturating_sub(4 * count);
+                // `&lt;` and `&quot;` are one character.
+                let parts = text.split('&').enumerate();
+                let count: usize = parts.map(|(i, part)| {
+                    let escaped = part.split_once(';').filter(|_| i > 0);
+                    escaped.map_or(part.chars().count(), |(_, rest)| 1 + rest.chars().count())
+                }).sum();
                 let count = f64::from(u32::try_from(count).unwrap());
                 prop_assert!(x >= 0.0 && x + count * 7.2 <= width + 1.0, "{text} at {x} of {width}");
             }

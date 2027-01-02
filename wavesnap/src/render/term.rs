@@ -22,6 +22,7 @@ use markers::Rows;
 use states::Band;
 
 use super::arrows::no_room;
+use super::bits::Bits;
 use super::difference::Differences;
 use super::layout::{Axis, Column, Piece};
 use super::log::{Entry, Listed, listed};
@@ -474,7 +475,8 @@ impl TermAxis {
 }
 
 pub(super) fn recording(w: &Recording, view: &View, opts: &TermOptions) -> Drawing {
-    let picture = Picture::of_recording(w, view);
+    let bits = Bits::of(None, w, view);
+    let picture = Picture::of_recording(w, view).with_bits(&bits, true);
     if picture.has_only_paths() {
         return empty(&picture, opts);
     }
@@ -496,8 +498,10 @@ pub(super) fn diff(
 ) -> Drawing {
     let (old, new) = align(old, new);
     let differences = Differences::of(&old, &new, view);
-    let picture =
-        Picture::of_diff(&old, &new, diff, view, opts.context).with_differences(&differences, diff);
+    let bits = Bits::of(Some((&old, diff)), &new, view);
+    let picture = Picture::of_diff(&old, &new, diff, view, opts.context)
+        .with_differences(&differences, diff)
+        .with_bits(&bits, opts.context);
     if picture.tracks.is_empty() {
         return empty(&picture, opts);
     }
@@ -1373,6 +1377,10 @@ fn canvas(frame: &Frame, axis: &TermAxis, side: Side) -> Vec<Vec<u8>> {
         linear_canvas(frame, axis, side, &mut set);
         return cells;
     }
+    if side.has_stems() {
+        stem_canvas(frame, axis, side, &mut set);
+        return cells;
+    }
     let mut previous: Option<usize> = None;
     for (col, column) in frame.columns.iter().enumerate() {
         let y = side.value(column).and_then(|v| axis.dot_row_of(side, v));
@@ -1424,6 +1432,27 @@ fn linear_canvas(frame: &Frame, axis: &TermAxis, side: Side, set: &mut impl FnMu
         };
     }
     hold(set, run);
+}
+
+/// Each value alone: a line from 0, which has dots as far as there are values.
+fn stem_canvas(frame: &Frame, axis: &TermAxis, side: Side, set: &mut impl FnMut(usize, usize)) {
+    let Some(zero) = axis.dot_row_of(side, &side.zero()) else {
+        return;
+    };
+    for (col, column) in frame.columns.iter().enumerate() {
+        let Some(y) = side.value(column).and_then(|v| axis.dot_row_of(side, v)) else {
+            continue;
+        };
+        let (from, to) = frame.dots_of(col);
+        for x in from..=to {
+            set(x, zero);
+        }
+        if starts_sample(column) {
+            for y in y.min(zero)..=y.max(zero) {
+                set(from, y);
+            }
+        }
+    }
 }
 
 /// The dots from `a` to `b` (`a.0 <= b.0`), without gaps on steep slopes.
@@ -1611,6 +1640,9 @@ fn overlay(
         let (o, n) = (old_dots[row][col], new_dots[row][col]);
         match (o, n, frame.columns_in(col).iter().any(apart)) {
             (0, 0, _) => references.dots[row][col],
+            // Stems are the same up to where the shorter one ends.
+            _ if o == n && new.has_stems() => (n, Paint::Plain),
+            (_, _, true) if o | n == o && new.has_stems() => (o, Paint::Red),
             (_, 0, true) => (o, Paint::Red),
             (_, 0, false) => (o | references.dots[row][col].0, Paint::Dim),
             (_, _, true) => (n, Paint::Green),
