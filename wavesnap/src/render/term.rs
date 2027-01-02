@@ -22,6 +22,7 @@ use markers::Rows;
 use states::Band;
 
 use super::arrows::no_room;
+use super::bits::Bits;
 use super::difference::Differences;
 use super::layout::{Axis, Column, Piece};
 use super::log::{Entry, Listed, listed};
@@ -474,7 +475,8 @@ impl TermAxis {
 }
 
 pub(super) fn recording(w: &Recording, view: &View, opts: &TermOptions) -> Drawing {
-    let picture = Picture::of_recording(w, view);
+    let bits = Bits::of(None, w, view);
+    let picture = Picture::of_recording(w, view).with_bits(&bits, true);
     if picture.has_only_paths() {
         return empty(&picture, opts);
     }
@@ -496,8 +498,10 @@ pub(super) fn diff(
 ) -> Drawing {
     let (old, new) = align(old, new);
     let differences = Differences::of(&old, &new, view);
-    let picture =
-        Picture::of_diff(&old, &new, diff, view, opts.context).with_differences(&differences, diff);
+    let bits = Bits::of(Some((&old, diff)), &new, view);
+    let picture = Picture::of_diff(&old, &new, diff, view, opts.context)
+        .with_differences(&differences, diff)
+        .with_bits(&bits, opts.context);
     if picture.tracks.is_empty() {
         return empty(&picture, opts);
     }

@@ -154,6 +154,11 @@ impl<'v> Shown<'v> {
         self.curves.differences.iter().map(|path| &**path)
     }
 
+    /// The registers with rows for some of their bits, and the names of those.
+    pub(super) fn bits(&self) -> impl Iterator<Item = (&str, &[(u32, Box<str>)])> {
+        self.curves.bits()
+    }
+
     /// The states of a signal from the lowest to the highest one, if they are drawn as heights.
     fn levels(&self, path: &str) -> Vec<Box<str>> {
         self.curves.levels(path).to_vec()
@@ -187,8 +192,8 @@ impl<'v> Shown<'v> {
     }
 }
 
-/// The whole numbers of a view that are registers, as it writes them in hexadecimal or binary. Not if something says that they are
-/// quantities.
+/// The whole numbers of a view that are registers, as it writes them in hexadecimal or binary, or names their bits. Not if
+/// something says that they are quantities.
 fn words<'v>(
     view: &View,
     curves: &Curves,
@@ -204,7 +209,8 @@ fn words<'v>(
         let sides = || recordings().filter_map(|w| Some((w, w.lookup(path)?)));
         let values = sides().flat_map(|(w, id)| w.trace(id).changes());
         let values: HashSet<&Value> = values.map(|(_, value)| value).take(100_000).collect();
-        view.radix_of(path) != Radix::Dec
+        let has_bits = curves.bits().any(|(register, _)| register == path);
+        (view.radix_of(path) != Radix::Dec || has_bits)
             && !has_look
             && sides().all(|(w, id)| w.decl(id).tolerance.is_zero())
             && values.len() <= MAX_WORDS
@@ -468,21 +474,35 @@ pub(super) struct Track<'a> {
 }
 
 impl<'a> Track<'a> {
-    /// A track with one side.
-    fn of(side: Side<'a>, role: Role, view: &Shown) -> Self {
+    /// Without a signal yet.
+    pub(super) fn new(path: String, label: String, names: Sides) -> Self {
         Track {
-            levels: view.levels(side.decl().path.as_str()),
-            path: side.decl().path.to_string(),
-            label: view.names.signal(side.decl()),
-            sides: vec![(side, role)],
+            path,
+            label,
+            sides: Vec::new(),
             changed: None,
             references: Vec::new(),
             sub: None,
             usual: None,
             is_low: false,
-            names: view.sides.clone(),
+            names,
             difference: None,
+            levels: Vec::new(),
             allowed: OnceCell::new(),
+        }
+    }
+
+    /// A track with one side.
+    fn of(side: Side<'a>, role: Role, view: &Shown) -> Self {
+        let decl = side.decl();
+        Track {
+            levels: view.levels(decl.path.as_str()),
+            sides: vec![(side, role)],
+            ..Self::new(
+                decl.path.to_string(),
+                view.names.signal(decl),
+                view.sides.clone(),
+            )
         }
     }
 
@@ -495,18 +515,8 @@ impl<'a> Track<'a> {
         spans: &'a [Range<Tick>],
     ) -> Self {
         Track {
-            levels: Vec::new(),
-            path: name.to_owned(),
-            label: name.to_owned(),
-            sides: Vec::new(),
             changed: Some((old, new, spans)),
-            references: Vec::new(),
-            sub: None,
-            usual: None,
-            is_low: false,
-            names: Sides::default(),
-            difference: None,
-            allowed: OnceCell::new(),
+            ..Self::new(name.to_owned(), name.to_owned(), Sides::default())
         }
     }
 
@@ -518,35 +528,23 @@ impl<'a> Track<'a> {
     ) -> Track<'b> {
         Track {
             levels: self.levels.clone(),
-            path: self.path.clone(),
-            label: self.label.clone(),
             sides,
             changed,
-            references: Vec::new(),
-            sub: None,
-            usual: None,
-            is_low: false,
-            names: self.names.clone(),
-            difference: None,
-            allowed: OnceCell::new(),
+            ..Track::new(self.path.clone(), self.label.clone(), self.names.clone())
         }
     }
 
     /// A track with both sides, which differ in `spans`.
     fn changed(old: Side<'a>, new: Side<'a>, spans: &'a [Range<Tick>], view: &Shown) -> Self {
+        let decl = new.decl();
         Track {
-            levels: view.levels(new.decl().path.as_str()),
-            path: new.decl().path.to_string(),
-            label: view.names.signal(new.decl()),
-            sides: Vec::new(),
+            levels: view.levels(decl.path.as_str()),
             changed: Some((old, new, spans)),
-            references: Vec::new(),
-            sub: None,
-            usual: None,
-            is_low: false,
-            names: view.sides.clone(),
-            difference: None,
-            allowed: OnceCell::new(),
+            ..Self::new(
+                decl.path.to_string(),
+                view.names.signal(decl),
+                view.sides.clone(),
+            )
         }
     }
 
@@ -571,19 +569,11 @@ impl<'a> Track<'a> {
 
     /// How far `target` is apart in two recordings.
     fn difference_of(target: &Self, curve: Side<'a>, difference: Difference<'a>) -> Self {
+        let [path, label] = [&target.path, &target.label].map(|name| format!("Δ {name}"));
         Track {
-            levels: Vec::new(),
-            path: format!("Δ {}", target.path),
-            label: format!("Δ {}", target.label),
             sides: vec![(curve, Role::Same)],
-            changed: None,
-            references: Vec::new(),
-            sub: None,
-            usual: None,
-            is_low: false,
-            names: target.names.clone(),
             difference: Some(difference),
-            allowed: OnceCell::new(),
+            ..Self::new(path, label, target.names.clone())
         }
     }
 

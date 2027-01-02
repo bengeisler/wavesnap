@@ -7,7 +7,8 @@ use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::diff::field_name;
 use crate::recording::Recording;
 use crate::representation::{
-    self, Laid, Output, Representation, Row, Section, kind, number, selects, valid_levels,
+    self, Laid, Output, Representation, Row, Section, kind, number, selects, valid_bits,
+    valid_levels,
 };
 use crate::review::{Replay, with_tolerances_of};
 use crate::signal::{Kind, SignalDecl};
@@ -568,6 +569,8 @@ pub struct Plot {
     references: BTreeSet<(Box<str>, Box<str>)>,
     /// Signals and groups whose states are drawn as heights.
     levels: BTreeMap<Box<str>, Vec<Box<str>>>,
+    /// Registers with rows for some of their bits, and the names of those.
+    bits: BTreeMap<Box<str>, Vec<(u32, Box<str>)>>,
     annotations: Vec<Annotation>,
     /// Signals over each other, above the curves.
     paths: Vec<(Box<str>, Box<str>)>,
@@ -750,6 +753,48 @@ impl Plot {
         states: impl IntoIterator<Item = S>,
     ) -> Self {
         self.levels.insert(signal.into(), valid_levels(states));
+        self
+    }
+
+    /// Draws bits of a register below it, each in a row with its name. So you see what the number means:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__register.svg"))]
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use wavesnap::{Plot, Radix, Recorder, Timebase, View, assert_snapshot};
+    ///
+    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
+    /// let statusword = rec.int::<u16>("statusword");
+    /// for (t, value) in [(0, 0x0210), (20, 0x0231), (30, 0x0233), (50, 0x0237), (90, 0x0218)] {
+    ///     rec.tick(t);
+    ///     rec.set(statusword, value);
+    /// }
+    /// rec.tick(110);
+    ///
+    /// let plot = Plot::all().bits("statusword", [(0, "ready"), (2, "operation"), (3, "fault")]);
+    /// let view = View::of(plot).radix("statusword", Radix::Hex);
+    /// assert_snapshot("register", &rec.finish(), &view);
+    /// ```
+    ///
+    /// Only the number itself is recorded and compared. The names are labels, so you can change them without making a test fail.
+    ///
+    /// A difference shows the number and the bits that differ. If a bit without a name differs, you see it in the number:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__register.svg"))]
+    ///
+    /// For a marker at a bit, see [`Edge::bit_rise`].
+    ///
+    /// # Panics
+    /// If there are no bits, one of them is greater than 63, or one is there twice.
+    #[must_use]
+    #[track_caller]
+    pub fn bits<S: AsRef<str>>(
+        mut self,
+        signal: &str,
+        bits: impl IntoIterator<Item = (u32, S)>,
+    ) -> Self {
+        self.bits.insert(signal.into(), valid_bits(bits));
         self
     }
 
@@ -956,7 +1001,8 @@ impl Plot {
                 self.references
                     .iter()
                     .map(|(_, signal)| ("reference", signal)),
-            );
+            )
+            .chain(self.bits.keys().map(|signal| ("row for its bits", signal)));
         for (what, signal) in options {
             if !shown.contains(&**signal) {
                 return Err(format!(
@@ -1011,6 +1057,9 @@ impl Representation for Plot {
             let levels = self.levels.iter().filter(|(name, _)| selects(name, path));
             if let Some((_, states)) = levels.max_by_key(|(name, _)| name.len()) {
                 curve = curve.levels(states);
+            }
+            if let Some(bits) = self.bits.get(path.as_str()) {
+                curve = curve.bits(bits.iter().map(|(bit, name)| (*bit, name)));
             }
             for (reference, _) in self
                 .references
@@ -1217,6 +1266,38 @@ mod tests {
             check(Plot::of(["speed"]).levels("a", ["Off", "On"])).unwrap_err(),
             "`a` isn't in this plot, so it can't have levels"
         );
+    }
+
+    #[test]
+    fn bits_need_an_int() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let (word, on) = (rec.int::<u8>("word"), rec.bool("on"));
+        rec.set(word, 1);
+        rec.set(on, true);
+        let recording = rec.finish();
+        let check = |plot: Plot| View::of(plot).check(&recording);
+        assert_eq!(
+            check(Plot::all().bits("word", [(7, "a"), (0, "b")])),
+            Ok(())
+        );
+        assert_eq!(
+            check(Plot::all().bits("word", [(8, "a")])).unwrap_err(),
+            "there is no bit 8, `word` has only 8 bits"
+        );
+        assert_eq!(
+            check(Plot::all().bits("on", [(0, "a")])).unwrap_err(),
+            "bits need an int signal, `on` is bool"
+        );
+        assert_eq!(
+            check(Plot::of(["on"]).bits("word", [(0, "a")])).unwrap_err(),
+            "`word` isn't in this plot, so it can't have a row for its bits"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "wavesnap: bit 3 can't have two names")]
+    fn a_bit_with_two_names() {
+        let _ = Plot::all().bits("word", [(3, "a"), (3, "b")]);
     }
 
     #[test]

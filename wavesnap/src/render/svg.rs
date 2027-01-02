@@ -26,6 +26,7 @@ use states::Band as Strips;
 pub(super) use states::plots_on;
 
 use super::arrows::no_room;
+use super::bits::Bits;
 use super::close_up::{self, CloseUp};
 use super::diagram::COLORS;
 use super::diagram::{self, legend_svg};
@@ -247,7 +248,9 @@ impl PlotSpec<'_> {
 }
 
 pub(super) fn recording(w: &Recording, view: &View) -> String {
-    draw(&Picture::of_recording(w, view), Some(&mark(w)))
+    let bits = Bits::of(None, w, view);
+    let picture = Picture::of_recording(w, view).with_bits(&bits, true);
+    draw(&picture, Some(&mark(w)))
 }
 
 pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -> String {
@@ -255,7 +258,8 @@ pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -
     // If the recordings have names, one also wants to see what agrees.
     let context = view.names.is_some();
     let differences = Differences::of(&old, &new, view);
-    let picture = Picture::of_diff(&old, &new, diff, view, context);
+    let bits = Bits::of(Some((&old, diff)), &new, view);
+    let picture = Picture::of_diff(&old, &new, diff, view, context).with_bits(&bits, context);
     draw(&picture.with_differences(&differences, diff), None)
 }
 

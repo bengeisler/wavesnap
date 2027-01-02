@@ -389,9 +389,24 @@ pub(crate) fn recording_with_one_event_changed() -> impl Strategy<Value = (Recor
     })
 }
 
+/// An option of a plot, which doesn't always fit the signal.
+fn with_option(plot: Plot, signal: &str, kind: &Kind, option: u8, other: &str) -> Plot {
+    match option {
+        0 => plot.scale(signal, Scale::SymLog),
+        1 => plot.interpolation(signal, Interpolation::Linear),
+        2 => plot.reference(other, signal),
+        5 => plot.range(signal, -3.0, 200.0),
+        6 => plot.difference(signal),
+        7 => plot.xy(signal, other),
+        8 if *kind == Kind::Bool => plot.levels(signal, ["0", "1"]),
+        8 => plot.levels(signal, ["Idle", "x", "Run"]),
+        _ => plot.bits(signal, [(0, "ready"), (2, "on")]),
+    }
+}
+
 /// A recording with a view of it: any selection of signals, all options, some of which don't fit.
 pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
-    let looks = vec((any::<Index>(), 0..9u8, any::<Index>()), 0..6);
+    let looks = vec((any::<Index>(), 0..10u8, any::<Index>()), 0..6);
     let others = vec((any::<Index>(), 0..4u8, any::<Index>()), 0..3);
     let edges = vec(
         (
@@ -424,23 +439,12 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
                 let path = |i: Index| i.get(w.signals()).path.as_str();
                 for (signal, option, other) in looks {
                     let signal = path(signal);
-                    plot = match option {
-                        0 => plot.scale(signal, Scale::SymLog),
-                        1 => plot.interpolation(signal, Interpolation::Linear),
-                        2 => plot.reference(path(other), signal),
-                        5 => plot.range(signal, -3.0, 200.0),
-                        6 => plot.difference(signal),
-                        7 => plot.xy(signal, path(other)),
-                        8 if w.decl(w.lookup(signal).unwrap()).kind == Kind::Bool => {
-                            plot.levels(signal, ["0", "1"])
-                        }
-                        8 => plot.levels(signal, ["Idle", "x", "Run"]),
-                        _ => {
-                            radix =
-                                Some((signal, if option == 3 { Radix::Hex } else { Radix::Bin }));
-                            plot
-                        }
-                    };
+                    if let 3 | 4 = option {
+                        radix = Some((signal, [Radix::Hex, Radix::Bin][usize::from(option - 3)]));
+                    } else {
+                        let kind = &w.decl(w.lookup(signal).unwrap()).kind;
+                        plot = with_option(plot, signal, kind, option, path(other));
+                    }
                 }
                 for (label, ruler, [s1, e1, s2, e2]) in edges {
                     let edge = |s: Index, e| {

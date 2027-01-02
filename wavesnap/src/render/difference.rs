@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 use super::plot::{Band, Number, Shown, Side};
-use crate::diff::{Change, Diff};
+use crate::diff::Diff;
 use crate::recording::Reader;
 use crate::recording::Recording;
 use crate::recording::builder::RecordingBuilder;
@@ -60,11 +60,7 @@ impl Differences {
                 id: SignalId::from_index(index),
                 look: *look,
             });
-            let changes = diff.signals.iter().find(|s| s.path.as_str() == path);
-            let fails = match changes.map(|signal| &signal.change) {
-                Some(Change::Changed { spans, .. }) => &spans[..],
-                _ => &[],
-            };
+            let fails = diff.spans_of(path);
             (path.as_str(), curve, Difference { low, high, fails })
         })
     }

@@ -436,6 +436,15 @@ pub struct Diff {
 }
 
 impl Diff {
+    /// Where the values of a signal differ.
+    pub(crate) fn spans_of(&self, path: &str) -> &[Range<Tick>] {
+        let signal = self.signals.iter().find(|s| s.path.as_str() == path);
+        match signal.map(|signal| &signal.change) {
+            Some(Change::Changed { spans, .. }) => spans,
+            _ => &[],
+        }
+    }
+
     /// Whether there are no differences, so that the test passes.
     ///
     /// ```

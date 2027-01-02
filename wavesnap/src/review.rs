@@ -347,6 +347,9 @@ impl Lines {
                 let names = curve.levels.iter().chain(&curve.references);
                 fields.extend(names.map(|name| &**name));
                 self.line(&fields);
+                for (bit, name) in &curve.bits {
+                    self.line(&["bit", &bit.to_string(), name]);
+                }
             }
             Block::Xy(path) => {
                 let ends = |range: Option<[f64; 2]>| {
@@ -458,7 +461,13 @@ pub fn read(text: &str, old: Option<&Recording>, new: &Recording) -> Option<Revi
             }
             _ => {
                 let (_, rows) = pictures.last_mut()?.recordings.last_mut()?;
-                rows.last_mut()?.blocks.push(block(&fields)?);
+                let blocks = &mut rows.last_mut()?.blocks;
+                match (&fields[..], blocks.last_mut()) {
+                    (["bit", bit, name], Some(Block::Curve(curve))) => {
+                        curve.bits.push((bit.parse().ok()?, (*name).into()));
+                    }
+                    _ => blocks.push(block(&fields)?),
+                }
             }
         }
     }
@@ -557,6 +566,8 @@ fn block(fields: &[&str]) -> Option<Block> {
             references: (names[count.parse().ok()?..].iter())
                 .map(|&name| name.into())
                 .collect(),
+            // Each has a line of its own.
+            bits: Vec::new(),
         }),
         ["xy", range_x, range_y, window_x, window_y, ref lines @ ..] if !lines.is_empty() => {
             let [window_x, window_y] = [window_x, window_y].map(|ends| range_of(ends).ok());
