@@ -232,9 +232,13 @@ section.as-data > :is(.body, .terms, .line, .error, .name) { display: none; }
 .still .path > svg { min-width: 0; cursor: crosshair; user-select: none; -webkit-user-select: none; touch-action: pan-y; }
 .still .path svg svg { max-width: none; margin: 0; }
 .still .path.is-new > svg { --ws-data: var(--new) !important; }
-.path .values { flex: none; min-width: 180px; padding-top: 12px; font: 13px/20px var(--mono); white-space: pre; }
+/* Next to each other if there is room. What the values say doesn't change that. */
+.paths { display: flex; flex-wrap: wrap; }
+.paths > * { flex: 1 1 auto; max-width: 100%; }
+.split .can-differ .paths > * { flex-basis: 100%; }
+.path .values { flex: 1 0 180px; contain: inline-size; padding-top: 12px; font: 13px/20px var(--mono); white-space: pre; }
 .split .can-differ .still .path { flex-direction: column; }
-.split .can-differ .path .values { min-height: 84px; }
+.split .can-differ .path .values { flex: none; min-height: 84px; }
 .path .values .gone { color: var(--old); opacity: var(--is-old); }
 .path .values .fresh { color: var(--new); opacity: var(--is-new); }
 .path .point { fill: var(--fg); stroke: var(--bg); stroke-width: 1.5; pointer-events: none; }

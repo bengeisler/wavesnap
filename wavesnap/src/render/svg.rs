@@ -130,6 +130,8 @@ const NAMED: &str = "\
 
 /// Of an image with only paths, so that there is room for the lines below.
 const MIN_PATH_WIDTH: f64 = 560.0;
+/// How wide paths next to each other can be: about as wide as a long plot over time with its labels.
+const PATHS_WIDTH: f64 = 1160.0;
 
 /// Between a plot and the names of its references.
 const TO_NAME: f64 = 15.0;
@@ -563,8 +565,26 @@ fn least_width(
         MIN_PATH_WIDTH
     };
     let least = 2.0 * MARGIN + MIN_TEXT as f64 * CHAR;
-    let paths = picture.paths.iter().map(|path| path.width() + MARGIN);
+    let rows = rows_of_paths(&picture.paths).into_iter();
+    let paths = rows.map(|row| row.iter().map(Path::width).sum::<f64>() + MARGIN);
     paths.fold(plots.max(least), f64::max)
+}
+
+/// Paths are next to each other if there is room, so that one can compare them.
+fn rows_of_paths<'p, 'a>(paths: &'p [Path<'a>]) -> Vec<&'p [Path<'a>]> {
+    let mut rows = Vec::new();
+    let mut rest = paths;
+    while !rest.is_empty() {
+        let mut width = MARGIN;
+        let fits = rest.iter().take_while(|path| {
+            width += path.width();
+            width <= PATHS_WIDTH
+        });
+        let (row, others) = rest.split_at(fits.count().max(1));
+        rows.push(row);
+        rest = others;
+    }
+    rows
 }
 
 /// What is above all plots over time. Returns the y below it.
@@ -582,14 +602,27 @@ fn write_head(
         plot_x
     };
     y = legend.draw(body, [start, y], width);
-    for path in &picture.paths {
-        let marks = path.marks(&picture.markers);
-        let around = Around {
-            marks: &marks,
-            log: &picture.log,
-            has_rows: !picture.has_only_paths(),
-        };
-        y = path.svg(body, [y, width], &around, Detail::IMAGE) + PAD;
+    for row in rows_of_paths(&picture.paths) {
+        let (mut x, mut bottom) = (0.0, y);
+        for (i, path) in row.iter().enumerate() {
+            let marks = path.marks(&picture.markers);
+            let around = Around {
+                marks: &marks,
+                log: &picture.log,
+                has_rows: !picture.has_only_paths(),
+            };
+            let is_last = i + 1 == row.len();
+            let end = if is_last { width - x } else { path.width() };
+            if i > 0 {
+                let _ = write!(body, r#"<g transform="translate({} 0)">"#, n(x));
+            }
+            bottom = bottom.max(path.svg(body, [y, end], &around, Detail::IMAGE));
+            if i > 0 {
+                body.push_str("</g>");
+            }
+            x += path.width();
+        }
+        y = bottom + PAD;
     }
     y
 }

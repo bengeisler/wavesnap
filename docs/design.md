@@ -256,6 +256,9 @@ their distance, they are in the same places again.
 **Several things can share the plane of an XY plot:** the branches of a root locus, its poles and zeros, and the circle that
 says what is stable. Each of them has signals for both axes. So nothing in it is only drawn: the circle is recorded as well.
 
+**Several XY plots are next to each other if there is room.** Two views of the same path, from above and from the side, belong
+together, and one compares them more easily side by side. In a terminal, they are always below each other.
+
 **A window is the only thing that cuts something off.** With an integrator in the loop, a Nyquist plot starts far away, and then
 almost nothing is left of the part that matters. So that nothing is hidden, a line says how far the signals go outside, and if the
 test fails there, the curves are below.

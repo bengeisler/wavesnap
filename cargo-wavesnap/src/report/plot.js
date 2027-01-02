@@ -692,7 +692,6 @@ class Path {
   }
 }
 
-/** A rectangle from its left top to its right bottom corner. */
 const tenth = (x) => Math.round(x * 10) / 10;
 
 /** Which part of the way from `a` to `b` is between two values. */
@@ -734,6 +733,7 @@ function lostAt([line], from, [x, y], taken) {
   return `<path class="${line}" d="${lineAround(from, [x, y], taken)}"/><path class="${line} lost" style="stroke-width:1.6;stroke-dasharray:none" d="${cross}"/>`;
 }
 
+/** A rectangle from its left top to its right bottom corner. */
 function ordered([x0, y0, x1, y1]) {
   return [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
 }

@@ -950,7 +950,30 @@ mod tests {
             svg.contains("ms (1ms/cycle)") && !svg.contains("not shown"),
             "{svg}"
         );
-        assert!(sizes(&svg)[0].1 > 800.0);
+        assert!(sizes(&svg)[0].1 > 500.0);
+    }
+
+    /// Large ones need more than one row.
+    #[test]
+    fn next_to_each_other() {
+        let drawn = |size: [f64; 2], count: usize| {
+            let plot = [["x", "y"], ["y", "x"], ["x", "x"]].iter().take(count);
+            let plot = plot.fold(Plot::of(["x"]), |plot, [x, y]| plot.xy(x, y));
+            let svg = document(&ellipse(size, |part| part), &View::of(plot)).text;
+            let moved = svg.matches(r#"<g transform="translate("#).count();
+            (svg.matches(">start<").count(), moved, sizes(&svg)[0].1)
+        };
+        let (wide, narrow) = ([40.0, 26.0], [10.0, 40.0]);
+        let (paths, moved, one) = drawn(wide, 1);
+        assert_eq!((paths, moved), (1, 0));
+        let (paths, moved, two) = drawn(wide, 2);
+        assert_eq!((paths, moved), (2, 1));
+        assert!(two < one + 20.0);
+        let (paths, moved, three) = drawn(wide, 3);
+        assert_eq!((paths, moved), (3, 1));
+        assert!(three > two + 300.0);
+        let (paths, moved, _) = drawn(narrow, 3);
+        assert_eq!((paths, moved), (3, 2));
     }
 
     /// An axis that doesn't move at all is a point.

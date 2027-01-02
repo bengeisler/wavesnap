@@ -1014,6 +1014,9 @@ impl Plot {
     /// ```
     ///
     /// The references and the range of both signals count there as well.
+    ///
+    /// If you call it several times, the XY plots are next to each other, as far as there is room. So you can see the way of a
+    /// gantry from above and from the side: `.xy("x", "y").xy("x", "z")`.
     #[must_use]
     pub fn xy(mut self, x: &str, y: &str) -> Self {
         self.paths.push((x.into(), y.into()));

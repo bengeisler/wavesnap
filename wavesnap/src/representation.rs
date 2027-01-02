@@ -530,8 +530,8 @@ impl Row {
     }
 
     /// One signal over another, as in [`XyPlot`](crate::XyPlot). Both have to be numbers. With the options of [`Xy`], more paths and
-    /// points are in the same plot; calling `xy` again makes another plot. It stands above all curves, and also has
-    /// all [markers](Self::marker) and [rulers](Self::ruler).
+    /// points are in the same plot; calling `xy` again makes another plot, next to it if there is room. It stands above all
+    /// curves, and also has all [markers](Self::marker) and [rulers](Self::ruler).
     pub fn xy(&mut self, x: &str, y: &str) -> Xy<'_> {
         self.plane(Line::new(x, y, Form::Path))
     }

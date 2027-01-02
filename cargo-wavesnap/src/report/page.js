@@ -99,7 +99,11 @@ class Picture {
       this.paths.push(path);
       return this.makeBoth(() => path.makePicture());
     });
-    this.body.append(...this.pathPictures);
+    if (this.paths.length) {
+      const paths = element("div", "paths");
+      paths.append(...this.pathPictures);
+      this.body.append(paths);
+    }
     if (this.paths.length && !recording.tracks.length && !recording.log.length) {
       this.addPictureNotes();
       return;
