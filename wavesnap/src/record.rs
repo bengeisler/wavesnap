@@ -157,9 +157,9 @@ impl Start {
         let start = (occurrences(w, &trigger).first().copied())
             .ok_or_else(|| format!("the trigger never occurs: {}", self.edge))?;
         let start = (start, crossing(w, &trigger, start));
-        // Nothing of the way to a tick is the tick before.
+        // At a time stamp, and not on the way to the next one. Without time stamps, an event is always at a tick.
         let place = |(tick, part): Event| {
-            if part.is_nothing() {
+            if has_times && part.is_nothing() {
                 (Tick(tick.0 - 1), Part::ALL)
             } else {
                 (tick, part)
@@ -1997,6 +1997,27 @@ mod tests {
         let w = record(&[0, 50, 60, 80, 90, 100], 5.0, true);
         let log: Vec<&str> = w.log().iter().map(|entry| &*entry.text).collect();
         assert_eq!(log, ["at 5", "at 6", "at 8"]);
+    }
+
+    /// Without time stamps, it starts at the cycle that is above the limit, even if the one before is exactly at it.
+    #[test]
+    fn a_trigger_without_time_stamps() {
+        let record = |is_over: bool| {
+            let mut rec = Recorder::new(Timebase::cycles(MS));
+            if is_over {
+                rec.over("x").every(1.0);
+            }
+            let trigger = rec.trigger(Edge::above("x", 2.0));
+            trigger.until(Edge::above("x", 4.0));
+            let x = rec.real("x", 1);
+            for t in 0..10_u32 {
+                rec.tick(t.into());
+                rec.set(x, f64::from(t));
+            }
+            rec.finish()
+        };
+        assert_eq!(reals(&record(false), "x"), [30, 40, 50]);
+        assert_eq!(reals(&record(true), "x"), [30, 40, 50]);
     }
 
     /// What happens after the end isn't part of the recording either.
