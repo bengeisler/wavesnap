@@ -2227,14 +2227,18 @@ mod tests {
                     prop_assert!(plain.chars().count() <= width, "{:?}", plain);
                 }
             }
-            for drawing in [super::recording(&a, &view, &o), super::diff(&a, &b, &d, &view, &o)] {
+            let all = view.pictures().flat_map(|(_, view)| {
+                [crate::render::draw(&a, &view, &o), crate::render::draw_diff(&a, &b, &d, &view, &o)]
+            });
+            for drawing in all {
                 let text = drawing.to_string();
                 let title = drawing.title.as_ref().map_or(0, |_| 1);
                 for line in text.lines().skip(title) {
                     prop_assert!(!line.ends_with(' '), "{:?}", line);
                     let plain = strip_ansi(line);
                     let is_detail = plain.contains(": ") || plain.starts_with("showing");
-                    if !is_detail {
+                    // A sequence diagram is as wide as it has to be.
+                    if !is_detail && !drawing.columns.is_empty() {
                         prop_assert!(
                             plain.chars().count() <= width,
                             "{} > {}: {:?}", plain.chars().count(), width, plain

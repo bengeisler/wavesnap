@@ -26,6 +26,16 @@ pub(super) const MAX_ROWS: usize = 3;
 /// If more don't fit, none of them is shown.
 const MAX_OUTSIDE: usize = 60;
 
+/// A line with the labels of markers and rulers that don't occur.
+pub(super) fn not_found(labels: &[&str]) -> Option<String> {
+    let named = labels.iter().map(|label| match label.trim() {
+        "" => "a marker or ruler without a label",
+        label => label,
+    });
+    let named: Vec<&str> = named.collect();
+    (!named.is_empty()).then(|| format!("not found: {}", named.join(", ")))
+}
+
 /// Where a marker or ruler occurs in a recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Run {
@@ -265,6 +275,16 @@ mod tests {
             rec.set(level, u8::try_from(t / 2).unwrap());
         }
         rec.finish()
+    }
+
+    #[test]
+    fn what_is_not_found_has_a_name() {
+        assert_eq!(not_found(&[]), None);
+        assert_eq!(not_found(&["a", "b"]).unwrap(), "not found: a, b");
+        assert_eq!(
+            not_found(&[" "]).unwrap(),
+            "not found: a marker or ruler without a label"
+        );
     }
 
     #[test]

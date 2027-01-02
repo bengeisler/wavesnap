@@ -217,7 +217,8 @@ impl<'a> Path<'a> {
         } else {
             &self.main.new
         };
-        points[i.checked_sub(1)?]
+        // There are none if its signals never have a value.
+        *points.get(i.checked_sub(1)?)?
     }
 
     /// Where the new one starts, or if there is none, the accepted one.
@@ -1110,5 +1111,51 @@ mod tests {
                 prop_assert!(is_shown, "{svg}");
             }
         }
+    }
+
+    /// Its signals never have a value, in one of the recordings or in both, but the marker and the ruler occur.
+    #[test]
+    fn a_ruler_without_a_path() {
+        let record = |has_value: bool, from: u64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let (x, on) = (rec.int::<u64>("x"), rec.bool("on"));
+            for t in 0..6 {
+                rec.tick(t);
+                if has_value {
+                    rec.set(x, t);
+                }
+                rec.set(on, (from..5).contains(&t));
+            }
+            rec.finish()
+        };
+        let plot = XyPlot::of("x", "x").marker("m", Edge::rise("on")).ruler(
+            "r",
+            Edge::rise("on"),
+            Edge::fall("on"),
+        );
+        let view = View::of(plot);
+        for (before, after) in [(false, false), (false, true), (true, false)] {
+            let (old, new) = (record(before, 3), record(after, 2));
+            let d = diff(&old, &new);
+            let text = document_diff(&old, &new, &d, &view).text;
+            assert!(text.contains(">on<"), "{text}");
+            assert_ne!(terminal(&new, &view, &TermOptions::default()), "");
+        }
+    }
+
+    /// The name of the x-axis needs room as well, and can be the longer one.
+    #[test]
+    fn a_long_name_of_the_x_axis() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let (x, y) = (rec.int::<u8>("the_position"), rec.int::<u8>("y"));
+        for t in 0..9 {
+            rec.tick(t.into());
+            rec.set(x, 10 * t);
+            rec.set(y, t * t);
+        }
+        let view = View::of(XyPlot::of("the_position", "y"));
+        let text = terminal(&rec.finish(), &view, &TermOptions::default().width(50));
+        let widest = text.lines().map(|line| line.chars().count()).max();
+        assert!(widest <= Some(50), "{widest:?}\n{text}");
     }
 }

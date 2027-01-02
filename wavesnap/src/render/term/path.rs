@@ -60,11 +60,12 @@ fn is_apart(opts: &TermOptions) -> bool {
 }
 
 fn size_of(path: &Path, has_two: bool, opts: &TermOptions) -> Size {
-    let [_, name] = path.names();
+    let longest = path.names().map(|name| name.chars().count());
+    let longest = longest.into_iter().max().unwrap_or(0);
     let label = path.labels(1).iter().map(|(_, l)| l.chars().count()).max();
     let names = [true, false].map(|is_old| opts.sides.name(is_old).chars().count() + 1);
     let tag = if has_two { names[0].max(names[1]) } else { 0 };
-    let left = name.chars().count().min(MAX_NAME) + 1 + tag + label.unwrap_or(0) + 2;
+    let left = longest.min(MAX_NAME) + 1 + tag + label.unwrap_or(0) + 2;
     let rows = if has_two { ROWS_EACH } else { ROWS };
     Size::new(path, opts.width.saturating_sub(left), rows)
 }

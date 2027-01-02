@@ -16,7 +16,7 @@ use std::rc::Rc;
 use super::difference::{Difference, Differences};
 use super::layout::Column;
 use super::log::{Entry, entries, that_fit};
-use super::markers::Marker;
+use super::markers::{Marker, not_found};
 use super::names::Names;
 use super::path::Path;
 use super::pictures::{self, Hidden};
@@ -986,7 +986,7 @@ impl<'a> Picture<'a> {
         let missing = (markers.iter())
             .filter(|marker| !paths.is_empty() && tracks.is_empty() && !marker.occurs());
         let missing: Vec<&str> = missing.map(|marker| marker.label.as_str()).collect();
-        details.extend((!missing.is_empty()).then(|| format!("not found: {}", missing.join(", "))));
+        details.extend(not_found(&missing));
         details.extend(last_lines(view.view));
         let (log, more_log) = that_fit(entries(None, w, &view.sides));
         Picture {

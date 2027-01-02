@@ -679,7 +679,7 @@ impl Recording {
             fields: None,
             alignment: None,
         };
-        debug_assert_eq!(part.check_invariants(), Ok(()));
+        debug_assert!(self.alignment.is_some() || part.check_invariants() == Ok(()));
         part
     }
 
@@ -787,9 +787,14 @@ impl Recording {
                 if value == prev_value {
                     return Err(format!("{}: repeated value at {tick}", decl.path));
                 }
-                value
-                    .check_fits(&decl.kind)
-                    .map_err(|e| format!("{}: {e} at {tick}", decl.path))?;
+                // At a point that only the other recording has, the position can be too large for this one.
+                let is_from_other = self.alignment.is_some()
+                    && self.over.as_ref() == Some(&decl.path)
+                    && matches!(value, Value::Int(_));
+                if !is_from_other {
+                    (value.check_fits(&decl.kind))
+                        .map_err(|e| format!("{}: {e} at {tick}", decl.path))?;
+                }
                 prev_value = value;
                 prev_tick = Some(*tick);
             }

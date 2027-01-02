@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use super::beside::{self, Allowed, Beside, Found};
 use super::diagram::{self, Arrow, Item, Layout, Tone, brackets};
+use super::markers::not_found;
 use super::names::{Columns, Names};
 use super::plot::{TimeLabels, last_lines, left_out, one_line, same_type, value_text};
 use super::sides::Sides;
@@ -555,7 +556,7 @@ impl<'a> Side<'a> {
         let labels: Vec<&str> = labels
             .chain(beside::without(&self.annotations, found))
             .collect();
-        (!labels.is_empty()).then(|| format!("not found: {}", labels.join(", ")))
+        not_found(&labels)
     }
 
     /// Whether every row is a message or a log entry. There can be cells next to it.

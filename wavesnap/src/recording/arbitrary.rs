@@ -19,6 +19,7 @@ use crate::signal::{Deviation, Kind, SignalDecl, SignalId, SignalPath, Tolerance
 use crate::time::{Tick, Timebase};
 use crate::value::Value;
 use crate::view::{Interpolation, Plot, Radix, Scale, View};
+use crate::xy::XyPlot;
 
 const LABELS: [&str; 4] = ["Idle", "Run", "x", "a b"];
 
@@ -228,6 +229,11 @@ fn edge(path: &str, kind: &Kind, pick: Index) -> Edge {
         Edge::rise("missing"),
         Edge::above(path, 1),
         Edge::below(path, 1),
+        Edge::defined(path),
+        Edge::undefined(path),
+        Edge::bit_rise(path, 0),
+        Edge::bit_fall(path, 7),
+        Edge::bits_become(path, 0x6, 0x4),
     ];
     if *kind == Kind::Bool {
         options.extend([Edge::rise(path), Edge::fall(path)]);
@@ -384,7 +390,8 @@ pub(crate) fn recording_with_one_event_changed() -> impl Strategy<Value = (Recor
 
 /// A recording with a view of it: any selection of signals, all options, some of which don't fit.
 pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
-    let looks = vec((any::<Index>(), 0..7u8, any::<Index>()), 0..6);
+    let looks = vec((any::<Index>(), 0..8u8, any::<Index>()), 0..6);
+    let others = vec((any::<Index>(), 0..4u8, any::<Index>()), 0..3);
     let edges = vec(
         (
             prop::sample::select(vec!["start", "a b", "x", ""]),
@@ -407,8 +414,9 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
         prop::option::of(prop::sample::select(vec!["what it shows", "x", ""])),
         looks,
         edges,
+        others,
     )
-        .prop_map(|(w, signals, title, looks, edges)| {
+        .prop_map(|(w, signals, title, looks, edges, others)| {
             let mut plot = signals.map_or_else(Plot::all, Plot::of);
             let mut radix = None;
             if !w.signals().is_empty() {
@@ -421,6 +429,7 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
                         2 => plot.reference(signal, path(other)),
                         5 => plot.range(signal, -3.0, 200.0),
                         6 => plot.difference(signal),
+                        7 => plot.xy(signal, path(other)),
                         _ => {
                             radix =
                                 Some((signal, if option == 3 { Radix::Hex } else { Radix::Bin }));
@@ -446,6 +455,21 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
                 _ => View::of(plot),
             };
             let mut view = view.explain("sig0", "the first signal");
+            if !w.signals().is_empty() {
+                let path = |i: Index| i.get(w.signals()).path.as_str();
+                for (i, (signal, kind, other)) in others.into_iter().enumerate() {
+                    let name = format!("other{i}");
+                    view = match kind {
+                        0 => view.also(&name, XyPlot::of(path(signal), path(other))),
+                        1 => view.also(&name, SequenceDiagram::all()),
+                        2 => view.also(&name, Plot::of([path(signal)])),
+                        _ => view.also(
+                            &name,
+                            Plot::of([path(signal)]).xy(path(other), path(signal)),
+                        ),
+                    };
+                }
+            }
             if let Some(decl) = w.signals().first() {
                 view = view.abbreviate(decl.path.as_str(), "s");
             }
