@@ -62,8 +62,8 @@ pub use agree::{assert_agree, document_pair};
 /// | File in `tests/snapshots` | |
 /// |---|---|
 /// | `pump__startup.wave` | the accepted recording |
-/// | `pump__startup.svg` or `.md` | its picture, or a table, see [`render::document`] |
-/// | `pump__startup.wave.new`, `.svg.new` or `.md.new` | a new recording that waits for your review |
+/// | `pump__startup.svg` | its picture, see [`render::document`] |
+/// | `pump__startup.wave.new`, `.svg.new` | a new recording that waits for your review |
 /// | `pump__startup.diff.svg` | a picture of the differences |
 /// | `pump__startup.review` | how `cargo wavesnap` shows them |
 ///
@@ -1020,9 +1020,9 @@ pub(crate) mod tests {
         assert!(image_after.contains("not shown: pump.on"), "{image_after}");
     }
 
-    /// Another type of view changes the type of the picture. Files that wavesnap didn't write stay.
+    /// Another view has another picture. Files that wavesnap didn't write stay.
     #[test]
-    fn pictures_can_change_their_type() {
+    fn files_next_to_a_recording() {
         let dir = TempDir::new("types");
         let files = dir.files();
         let table = View::of(Table::of(["pump.on"]));
@@ -1046,7 +1046,7 @@ pub(crate) mod tests {
             names
         };
         run(3, &table);
-        assert_eq!(there(), ["md.new", "review", "wave.new"]);
+        assert_eq!(there(), ["review", "svg.new", "wave.new"]);
         run(3, &View::default());
         assert_eq!(there(), ["review", "svg.new", "wave.new"]);
         check_files(
@@ -1057,22 +1057,32 @@ pub(crate) mod tests {
             &table,
             UpdateMode::Always,
         );
-        assert_eq!(there(), ["md", "wave"]);
+        assert_eq!(there(), ["svg", "wave"]);
 
         let outcome = run(5, &table);
         assert_eq!(
             there(),
-            ["diff.svg", "md", "md.new", "review", "wave", "wave.new"]
+            ["diff.svg", "review", "svg", "svg.new", "wave", "wave.new"]
         );
         let report = outcome.report(&TermOptions::default());
         assert!(report.contains("  picture:  tests/snapshots/pump__startup.diff.svg\n"));
         assert!(report.contains("0       3 → 5"), "{report}");
 
-        assert!(run(3, &View::default()).passed());
-        assert_eq!(there(), ["svg", "wave"], "the table is gone");
         fs::write(picture_file(&files.accepted, None, "md"), "# My notes").unwrap();
         assert!(run(3, &View::default()).passed());
         assert_eq!(there(), ["md", "svg", "wave"]);
+        // One of another recording, for example after a bad merge. Tables say it as well.
+        let image = picture_file(&files.accepted, None, "svg");
+        fs::write(&image, render::document(&pump(4), &table).text).unwrap();
+        let outcome = check_files(
+            &files,
+            "startup",
+            "a.rs:1",
+            &pump(3),
+            &table,
+            UpdateMode::No,
+        );
+        assert!(matches!(outcome, Outcome::WrongPicture { .. }));
     }
 
     #[test]
@@ -1294,22 +1304,22 @@ pub(crate) mod tests {
         check(&old, &both, UpdateMode::New);
         assert_eq!(
             there(),
-            ["md.new", "messages.svg.new", "review", "wave.new"]
+            ["messages.svg.new", "review", "svg.new", "wave.new"]
         );
         check(&old, &both, UpdateMode::Always);
-        let accepted = ["md", "messages.svg", "wave"];
+        let accepted = ["messages.svg", "svg", "wave"];
         assert_eq!(there(), accepted);
 
         let new = record(5, "open");
         let outcome = check(&new, &both, UpdateMode::New);
         let pending = [
             "diff.svg",
-            "md",
-            "md.new",
             "messages.diff.svg",
             "messages.svg",
             "messages.svg.new",
             "review",
+            "svg",
+            "svg.new",
             "wave",
             "wave.new",
         ];
@@ -1344,9 +1354,9 @@ pub(crate) mod tests {
         // The view no longer has it, or calls it differently.
         let renamed = view().also("telegrams", SequenceDiagram::all());
         assert!(check(&old, &renamed, UpdateMode::New).passed());
-        assert_eq!(there(), ["md", "telegrams.svg", "wave"]);
+        assert_eq!(there(), ["svg", "telegrams.svg", "wave"]);
         assert!(check(&old, &view(), UpdateMode::New).passed());
-        assert_eq!(there(), ["md", "wave"]);
+        assert_eq!(there(), ["svg", "wave"]);
     }
 
     #[test]

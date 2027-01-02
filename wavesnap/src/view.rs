@@ -149,10 +149,10 @@ impl View {
     /// | File | |
     /// |---|---|
     /// | `doc__also.wave` | the recording |
-    /// | `doc__also.md` | the table |
+    /// | `doc__also.svg` | the table |
     /// | `doc__also.messages.svg` | the sequence diagram |
     ///
-    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__also.md"))]
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__also.svg"))]
     ///
     #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__also.messages.svg"))]
     ///
@@ -191,7 +191,7 @@ impl View {
     /// let files: Vec<_> = (view.pictures())
     ///     .map(|(name, picture)| (name, document(&recording, &picture).extension))
     ///     .collect();
-    /// assert_eq!(files, [(None, "svg"), (Some("steps"), "md")]);
+    /// assert_eq!(files, [(None, "svg"), (Some("steps"), "svg")]);
     /// ```
     pub fn pictures(&self) -> impl Iterator<Item = (Option<&str>, View)> {
         let all = match self.picked {
@@ -280,7 +280,7 @@ impl View {
 
     /// Writes `short` instead of a long name, and explains it above the picture:
     ///
-    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__abbreviate.md"))]
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__abbreviate.svg"))]
     ///
     /// ```
     /// use wavesnap::{Recorder, Table, Timebase, View, assert_snapshot};
@@ -326,7 +326,7 @@ impl View {
     ///
     /// An unsigned number has all of its digits, and a binary one has groups of four. So you can compare the bits of two rows.
     ///
-    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__radix.md"))]
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__radix.svg"))]
     ///
     /// ```
     /// use wavesnap::{Radix, Recorder, Table, Timebase, View, assert_snapshot};

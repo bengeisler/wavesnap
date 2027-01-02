@@ -36,8 +36,7 @@
 //! With this condition, the picture is only needed when you build the documentation. So the test can run for the first time,
 //! when there is no picture yet.
 //!
-//! The picture becomes a part of the page. It works on docs.rs, and it is light or dark like the page. For a table, include the
-//! `.md` file instead.
+//! The picture becomes a part of the page. It works on docs.rs, and it is light or dark like the page.
 //!
 //! Pictures of normal tests work in the same way: include the file from `tests/snapshots`. If you publish the crate, make sure
 //! that this folder is part of the package.

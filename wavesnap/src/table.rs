@@ -9,7 +9,7 @@ use crate::view::{check_names, one_line};
 /// Draws signals as a table, with a new row whenever one of them changes. It suits step sequences, state machines and
 /// timers, where you care about the order of things and how long each one takes.
 ///
-#[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__table.md"))]
+#[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__table.svg"))]
 ///
 /// ```
 /// use std::time::Duration;
@@ -72,7 +72,7 @@ impl Table {
 
     /// Measures the time from `from` to the next `to`, each time that it happens. A bracket covers the rows that it takes:
     ///
-    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__table_ruler.md"))]
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__table_ruler.svg"))]
     ///
     /// ```
     /// use std::time::Duration;
@@ -217,6 +217,6 @@ mod tests {
         let all = document(&w, &View::of(Table::all()));
         let named = document(&w, &View::of(Table::of(["step", "station"])));
         assert_eq!(all, named);
-        assert!(all.text.contains("| step | station.pump |"), "{}", all.text);
+        assert!(all.text.contains(">station.pump</text>"), "{}", all.text);
     }
 }

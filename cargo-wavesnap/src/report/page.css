@@ -293,6 +293,11 @@ section.as-data > :is(.body, .terms, .line, .error, .name) { display: none; }
 .still .way .gone { stroke: var(--old); stroke-dasharray: 3 2; }
 .still .way .fresh { stroke: var(--new); }
 .named .still .way .gone { stroke-dasharray: none; }
+/* A bar in front of a number. */
+.still .bar { display: inline-block; width: 72px; height: 8px; margin: 0; fill: var(--same); }
+.still .bar .track { fill: var(--line); }
+.still .gone .bar, .still del .bar { fill: var(--old); }
+.still .fresh .bar, .still ins .bar { fill: var(--new); }
 .still td.muted, .still .muted { color: var(--muted); }
 .still :is(del, ins) { padding: 1px 4px; border-radius: 3px; }
 .still :is(del, tr.gone) { color: var(--old); }

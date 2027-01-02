@@ -107,25 +107,14 @@ impl Pending {
         self.compared.as_ref().is_some_and(|c| c.is_unchecked)
     }
 
-    /// The pictures that belong to an unchecked one, if all of them are images: the test that knew how to show it is gone.
+    /// The pictures that belong to an unchecked one: the test that knew how to show it is gone.
     pub(crate) fn old_images(&self) -> Vec<String> {
         if !self.is_unchecked() {
             return Vec::new();
         }
         let files = pictures_of(&self.accepted, Pictures::Accepted).unwrap_or_default();
-        let ours = files.into_iter().filter_map(|(_, file)| {
-            let text = fs::read_to_string(&file)
-                .ok()
-                .filter(|text| is_document(text))?;
-            Some((file, text))
-        });
-        let (images, others): (Vec<_>, Vec<_>) =
-            ours.partition(|(file, _)| file.extension().is_some_and(|e| e == "svg"));
-        if others.is_empty() {
-            images.into_iter().map(|(_, text)| text).collect()
-        } else {
-            Vec::new()
-        }
+        let texts = (files.iter()).filter_map(|(_, file)| fs::read_to_string(file).ok());
+        texts.filter(|text| is_document(text)).collect()
     }
 
     /// Lines about what is checked less than in the base.
@@ -694,7 +683,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_picture_of_another_type_replaces_the_old_one() {
+    fn pictures_replace_the_old_ones() {
         let dir = TempDir::new("types");
         let (curves, table) = (View::default(), View::of(wavesnap::Table::of(["pump.on"])));
         let recording = snapshot(1).parse::<Snapshot>().unwrap().recording;
@@ -704,11 +693,11 @@ pub(crate) mod tests {
             dir.write(&format!("s/{name}.diff.svg"), "differences");
             dir.write(&format!("s/{name}.review"), "how to show it");
         }
-        dir.write("s/a.md.new", &ours(&table));
+        dir.write("s/a.svg.new", &ours(&table));
         dir.write("s/a.svg", &ours(&curves));
         dir.write("s/b.svg.new", &ours(&curves));
         dir.write("s/b.md", "# My notes about b");
-        dir.write("s/c.md.new", &ours(&table));
+        dir.write("s/c.svg.new", &ours(&table));
         // It has several ones, and one of them is called differently now.
         dir.write("s/a.new_name.svg.new", &ours(&curves));
         dir.write("s/a.new_name.diff.svg", "differences");
@@ -726,15 +715,17 @@ pub(crate) mod tests {
             .collect();
         files.sort();
         let expected = [
-            "a.md",
             "a.new_name.svg",
             "a.someone.svg",
+            "a.svg",
             "a.wave",
             "b.md",
             "b.svg",
             "b.wave",
         ];
         assert_eq!(files, expected);
+        let image = fs::read_to_string(dir.0.join("s/a.svg")).unwrap();
+        assert_eq!(image, ours(&table));
     }
 
     #[test]

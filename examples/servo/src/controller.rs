@@ -19,7 +19,7 @@ const SLOW: f64 = 10.0;
 
 /// Switches the drive on, finds the zero position and moves the axis:
 ///
-#[cfg_attr(doc, doc = include_str!("../tests/snapshots/axis__sequence.md"))]
+#[cfg_attr(doc, doc = include_str!("../tests/snapshots/axis__sequence.svg"))]
 #[derive(Debug)]
 pub struct Controller {
     setup: Setup,

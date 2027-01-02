@@ -30,10 +30,6 @@ fn readme() {
     let (_, excerpt) = README.split_once("```text\nsignal").unwrap();
     let (excerpt, _) = excerpt.split_once("```").unwrap();
     assert!(snapshot.contains(excerpt), "{excerpt}");
-    let (_, table) = include_str!("snapshots/axis__sequence.md")
-        .split_once("| @")
-        .unwrap();
-    assert!(README.contains(table.trim_end()), "{table}");
 }
 
 fn switch_on(setup: Setup) -> Recording {

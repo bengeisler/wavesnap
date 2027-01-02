@@ -6,7 +6,7 @@
 //!
 #![cfg_attr(
     all(doc, not(doctest)),
-    doc = include_str!("../snapshots/doc__step_sequence.md")
+    doc = include_str!("../snapshots/doc__step_sequence.svg")
 )]
 //!
 //! ```

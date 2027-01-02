@@ -78,7 +78,7 @@ cargo install cargo-wavesnap
 
 1. **Run the test.** It fails, because nothing has been accepted yet.
 2. **Review the recording** with `cargo wavesnap review`. `a` accepts it.
-3. **Commit the new files** in `snapshots/`. The `.wave` file is the recording, and the `.svg` or `.md` file is its picture.
+3. **Commit the new files** in `snapshots/`. The `.wave` file is the recording, and the `.svg` file is its picture.
 
 If the test fails later on, review it again. Either you have found a mistake, or you accept the new recording:
 
@@ -89,7 +89,6 @@ Recordings that wait for a review don't belong into the repository. Add this to 
 ```gitignore
 *.wave.new
 *.svg.new
-*.md.new
 *.diff.svg
 *.review
 *.agree.new

@@ -138,9 +138,7 @@ mod tests {
     use proptest::prelude::*;
 
     use crate::diff::tests::pair;
-    use crate::render::{
-        TermOptions, document_agreeing, document_diff, interactive, terminal_diff,
-    };
+    use crate::render::{TermOptions, document_diff, interactive, terminal_diff};
     use crate::representation::{Cut, Representation, Row, Section};
     use crate::{
         Interpolation, Plot, Recorder, Recording, SequenceDiagram, Table, Timebase, View, diff,
@@ -320,9 +318,10 @@ mod tests {
             "{svg}"
         );
         let (good, d) = (motor(101, 1), diff(&old, &motor(101, 1)));
-        let markdown = document_agreeing(&old, &good, &d, &view);
-        assert_eq!(markdown.extension, "md");
-        assert!(markdown.text.contains("| 0 | 100 / 110 (±10) | Off | 0 |"));
+        let image = document_diff(&old, &good, &d, &view).text;
+        assert!(image.contains(">110</text>") && image.contains(">(±10)</text>"));
+        // Only in the key, as they agree.
+        assert_eq!(image.matches("class=\"gone struck\"").count(), 1, "{image}");
 
         let message = |at: u64, is_there: bool| {
             let mut rec = Recorder::new(Timebase::ticks());
@@ -378,7 +377,7 @@ mod tests {
                 prop_assert!(!image.contains(">accepted") && !image.contains(">unchanged"));
                 let all = [
                     terminal_diff(&old, &new, &d, &view, &TermOptions::default().color(color)),
-                    document_agreeing(&old, &new, &d, &view).text,
+                    document_diff(&old, &new, &d, &view).text,
                     interactive(Some(&old), &new, &view),
                 ];
                 prop_assert!(all.iter().all(|text| !text.contains("accepted")));

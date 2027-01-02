@@ -21,7 +21,7 @@ use crate::view::{Interpolation, Look, Radix, Scale, check_range, one_line, vali
 /// You answer two questions: where does a new row start, and what does it show? This table has a row for each step, and shows
 /// the level as a bar:
 ///
-#[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__representation.md"))]
+#[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__representation.svg"))]
 ///
 /// ```
 /// use wavesnap::representation::{Cut, Representation, Row, Section};
@@ -65,8 +65,7 @@ use crate::view::{Interpolation, Look, Radix, Scale, check_range, one_line, vali
 ///
 /// This trait may still change before version 1.0.
 pub trait Representation: fmt::Debug + Send + Sync {
-    /// Whether it is a table or a drawing. By default, it is a table. Always return the same, because the type of the file
-    /// depends on it.
+    /// Whether it is a table or a drawing. By default, it is a table. Always return the same.
     fn output(&self) -> Output {
         Output::Table
     }
@@ -318,7 +317,7 @@ impl<'a> Section<'a> {
     /// assert_snapshot("section", &rec.finish(), &view);
     /// ```
     ///
-    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__section.md"))]
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__section.svg"))]
     #[must_use]
     pub fn value(&self, signal: &str) -> Option<&'a Value> {
         let id = self.recording.lookup(signal)?;
