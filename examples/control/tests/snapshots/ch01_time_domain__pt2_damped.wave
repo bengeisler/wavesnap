@@ -1,0 +1,436 @@
+---
+version: 1
+source: examples/control/tests/ch01_time_domain.rs:51
+time-unit: cycle
+period: 2ms
+---
+signal output real prec=3
+signal setpoint real prec=2
+signal velocity real prec=1 unit=1/s
+
+@0
+  output=0.000
+  setpoint=0.00
+  velocity=0.0
+@20
+  output=0.001
+  setpoint=1.00
+  velocity=0.8
+@21
+  output=0.003
+  velocity=1.5
+@22
+  output=0.007
+  velocity=2.2
+@23
+  output=0.012
+  velocity=2.9
+@24
+  output=0.018
+  velocity=3.5
+@25
+  output=0.026
+  velocity=4.0
+@26
+  output=0.034
+  velocity=4.6
+@27
+  output=0.044
+  velocity=5.1
+@28
+  output=0.055
+  velocity=5.5
+@29
+  output=0.066
+  velocity=6.0
+@30
+  output=0.078
+  velocity=6.4
+@31
+  output=0.092
+  velocity=6.7
+@32
+  output=0.105
+  velocity=7.1
+@33
+  output=0.120
+  velocity=7.4
+@34
+  output=0.135
+  velocity=7.6
+@35
+  output=0.150
+  velocity=7.9
+@36
+  output=0.166
+  velocity=8.1
+@37
+  output=0.183
+  velocity=8.3
+@38
+  output=0.200
+  velocity=8.5
+@39
+  output=0.217
+  velocity=8.7
+@40
+  output=0.234
+  velocity=8.8
+@41
+  output=0.252
+  velocity=8.9
+@42
+  output=0.270
+  velocity=9.0
+@43
+  output=0.288
+  velocity=9.1
+@44
+  output=0.306
+@45
+  output=0.324
+@46
+  output=0.343
+  velocity=9.2
+@47
+  output=0.361
+@48
+  output=0.379
+@49
+  output=0.397
+  velocity=9.1
+@50
+  output=0.416
+@51
+  output=0.434
+@52
+  output=0.452
+  velocity=9.0
+@53
+  output=0.470
+  velocity=8.9
+@54
+  output=0.488
+  velocity=8.8
+@55
+  output=0.505
+@56
+  output=0.523
+  velocity=8.7
+@57
+  output=0.540
+  velocity=8.5
+@58
+  output=0.557
+  velocity=8.4
+@59
+  output=0.574
+  velocity=8.3
+@60
+  output=0.590
+  velocity=8.2
+@61
+  output=0.606
+  velocity=8.1
+@62
+  output=0.622
+  velocity=7.9
+@63
+  output=0.638
+  velocity=7.8
+@64
+  output=0.653
+  velocity=7.6
+@65
+  output=0.668
+  velocity=7.5
+@66
+  output=0.683
+  velocity=7.3
+@67
+  output=0.698
+  velocity=7.2
+@68
+  output=0.712
+  velocity=7.0
+@69
+  output=0.726
+  velocity=6.8
+@70
+  output=0.739
+  velocity=6.7
+@71
+  output=0.752
+  velocity=6.5
+@72
+  output=0.765
+  velocity=6.3
+@73
+  output=0.778
+  velocity=6.2
+@74
+  output=0.790
+  velocity=6.0
+@75
+  output=0.802
+  velocity=5.8
+@76
+  output=0.813
+  velocity=5.7
+@77
+  output=0.824
+  velocity=5.5
+@78
+  output=0.835
+  velocity=5.3
+@79
+  output=0.846
+  velocity=5.2
+@80
+  output=0.856
+  velocity=5.0
+@81
+  output=0.866
+  velocity=4.8
+@82
+  output=0.875
+  velocity=4.7
+@83
+  output=0.884
+  velocity=4.5
+@84
+  output=0.893
+  velocity=4.4
+@85
+  output=0.902
+  velocity=4.2
+@86
+  output=0.910
+  velocity=4.0
+@87
+  output=0.918
+  velocity=3.9
+@88
+  output=0.926
+  velocity=3.7
+@89
+  output=0.933
+  velocity=3.6
+@90
+  output=0.940
+  velocity=3.4
+@91
+  output=0.947
+  velocity=3.3
+@92
+  output=0.953
+  velocity=3.2
+@93
+  output=0.959
+  velocity=3.0
+@94
+  output=0.965
+  velocity=2.9
+@95
+  output=0.971
+  velocity=2.8
+@96
+  output=0.976
+  velocity=2.6
+@97
+  output=0.981
+  velocity=2.5
+@98
+  output=0.986
+  velocity=2.4
+@99
+  output=0.991
+  velocity=2.3
+@100
+  output=0.995
+  velocity=2.1
+@101
+  output=0.999
+  velocity=2.0
+@102
+  output=1.003
+  velocity=1.9
+@103
+  output=1.007
+  velocity=1.8
+@104
+  output=1.011
+  velocity=1.7
+@105
+  output=1.014
+  velocity=1.6
+@106
+  output=1.017
+  velocity=1.5
+@107
+  output=1.020
+  velocity=1.4
+@108
+  output=1.023
+  velocity=1.3
+@109
+  output=1.025
+  velocity=1.2
+@110
+  output=1.027
+  velocity=1.1
+@111
+  output=1.030
+  velocity=1.0
+@112
+  output=1.032
+@113
+  output=1.033
+  velocity=0.9
+@114
+  output=1.035
+  velocity=0.8
+@115
+  output=1.037
+  velocity=0.7
+@116
+  output=1.038
+@117
+  output=1.039
+  velocity=0.6
+@118
+  output=1.041
+  velocity=0.5
+@119
+  output=1.042
+@120
+  velocity=0.4
+@121
+  output=1.043
+@122
+  output=1.044
+  velocity=0.3
+@123
+  output=1.045
+@124
+  velocity=0.2
+@126
+  output=1.046
+  velocity=0.1
+@128
+  velocity=0.0
+@131
+  velocity=-0.1
+@133
+  output=1.045
+@134
+  velocity=-0.2
+@136
+  output=1.044
+@138
+  output=1.043
+  velocity=-0.3
+@140
+  output=1.042
+@142
+  output=1.041
+@143
+  output=1.040
+@144
+  velocity=-0.4
+@145
+  output=1.039
+@146
+  output=1.038
+@148
+  output=1.037
+@149
+  output=1.036
+@150
+  output=1.035
+@151
+  output=1.034
+@153
+  output=1.033
+@154
+  output=1.032
+@155
+  output=1.031
+@156
+  output=1.030
+@157
+  output=1.029
+@159
+  output=1.028
+@160
+  output=1.027
+@161
+  output=1.026
+@162
+  output=1.025
+@163
+  output=1.024
+@165
+  output=1.023
+@166
+  output=1.022
+@167
+  output=1.021
+@168
+  output=1.020
+@170
+  output=1.019
+@171
+  output=1.018
+@172
+  output=1.017
+@174
+  output=1.016
+@175
+  output=1.015
+  velocity=-0.3
+@177
+  output=1.014
+@178
+  output=1.013
+@180
+  output=1.012
+@181
+  output=1.011
+@183
+  output=1.010
+@185
+  output=1.009
+@187
+  output=1.008
+@188
+  velocity=-0.2
+@189
+  output=1.007
+@191
+  output=1.006
+@193
+  output=1.005
+@196
+  output=1.004
+@198
+  output=1.003
+@201
+  output=1.002
+@202
+  velocity=-0.1
+@205
+  output=1.001
+@209
+  output=1.000
+@215
+  output=0.999
+@221
+  velocity=0.0
+@223
+  output=0.998
+@264
+  output=0.999
+@292
+  output=1.000
+end @300

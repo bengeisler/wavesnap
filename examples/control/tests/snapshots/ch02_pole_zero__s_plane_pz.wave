@@ -1,0 +1,37 @@
+---
+version: 1
+source: examples/control/tests/ch02_pole_zero.rs:59
+time-unit: tick
+---
+signal p0.im real prec=2 unit=1/s
+signal p0.re real prec=2 unit=1/s
+signal p1.im real prec=2 unit=1/s
+signal p1.re real prec=2 unit=1/s
+signal z0.im real prec=2 unit=1/s
+signal z0.re real prec=2 unit=1/s
+signal zeta_07.im real prec=2 unit=1/s
+signal zeta_07.re real prec=2 unit=1/s
+
+@0
+  p0.im=14.28
+  p0.re=-14.00
+  p1.im=-14.28
+  p1.re=-14.00
+  z0.im=0.00
+  z0.re=-15.00
+  zeta_07.im=25.00
+  zeta_07.re=-25.00
+@1
+  zeta_07.im=0.00
+  zeta_07.re=0.00
+@2
+  zeta_07.im=-25.00
+  zeta_07.re=-25.00
+end @3
+
+tolerance signal p0.im 0.05
+tolerance signal p0.re 0.05
+tolerance signal p1.im 0.05
+tolerance signal p1.re 0.05
+tolerance signal z0.im 0.05
+tolerance signal z0.re 0.05

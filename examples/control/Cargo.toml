@@ -1,0 +1,15 @@
+[package]
+name = "control"
+version = "0.0.0"
+description = "An eight-chapter control technology tutorial showing Bode, Nyquist, pole-zero and custom representations in wavesnap"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dev-dependencies]
+wavesnap = { path = "../../wavesnap" }
+
+[lints]
+workspace = true

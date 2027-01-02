@@ -1,0 +1,249 @@
+---
+version: 1
+source: examples/control/tests/ch05_nyquist.rs:87
+time-unit: tick
+over: frequency
+---
+signal G.im real prec=3
+signal G.re real prec=3
+signal frequency real prec=2 unit=Hz
+signal magnitude real prec=3
+signal phase real prec=1 unit=°
+
+@0
+  G.im=-0.115
+  G.re=1.003
+  frequency=0.50
+  magnitude=1.009
+  phase=-6.6
+@1
+  G.im=-0.130
+  frequency=0.56
+  magnitude=1.012
+  phase=-7.4
+@2
+  G.im=-0.147
+  G.re=1.004
+  frequency=0.63
+  magnitude=1.015
+  phase=-8.3
+@3
+  G.im=-0.167
+  G.re=1.005
+  frequency=0.71
+  magnitude=1.019
+  phase=-9.4
+@4
+  G.im=-0.190
+  G.re=1.006
+  frequency=0.80
+  magnitude=1.024
+  phase=-10.7
+@5
+  G.im=-0.216
+  G.re=1.008
+  frequency=0.90
+  magnitude=1.030
+  phase=-12.1
+@6
+  G.im=-0.244
+  G.re=1.009
+  frequency=1.00
+  magnitude=1.038
+  phase=-13.6
+@7
+  G.im=-0.278
+  G.re=1.010
+  frequency=1.12
+  magnitude=1.047
+  phase=-15.4
+@8
+  G.im=-0.317
+  frequency=1.25
+  magnitude=1.059
+  phase=-17.4
+@9
+  G.im=-0.365
+  G.re=1.009
+  frequency=1.40
+  magnitude=1.073
+  phase=-19.9
+@10
+  G.im=-0.434
+  G.re=1.005
+  frequency=1.60
+  magnitude=1.095
+  phase=-23.4
+@11
+  G.im=-0.510
+  G.re=0.996
+  frequency=1.80
+  magnitude=1.119
+  phase=-27.1
+@12
+  G.im=-0.593
+  G.re=0.979
+  frequency=2.00
+  magnitude=1.145
+  phase=-31.2
+@13
+  G.im=-0.701
+  G.re=0.944
+  frequency=2.24
+  magnitude=1.176
+  phase=-36.6
+@14
+  G.im=-0.824
+  G.re=0.882
+  frequency=2.50
+  magnitude=1.207
+  phase=-43.1
+@15
+  G.im=-0.966
+  G.re=0.770
+  frequency=2.80
+  magnitude=1.235
+  phase=-51.4
+@16
+  G.im=-1.101
+  G.re=0.577
+  frequency=3.15
+  magnitude=1.243
+  phase=-62.4
+@17
+  G.im=-1.170
+  G.re=0.297
+  frequency=3.55
+  magnitude=1.207
+  phase=-75.7
+@18
+  G.im=-1.105
+  G.re=-0.013
+  frequency=4.00
+  magnitude=1.105
+  phase=-90.7
+@19
+  G.im=-0.914
+  G.re=-0.251
+  frequency=4.50
+  magnitude=0.947
+  phase=-105.3
+@20
+  G.im=-0.701
+  G.re=-0.359
+  frequency=5.00
+  magnitude=0.787
+  phase=-117.1
+@21
+  G.im=-0.494
+  G.re=-0.382
+  frequency=5.60
+  magnitude=0.624
+  phase=-127.8
+@22
+  G.im=-0.331
+  G.re=-0.350
+  frequency=6.30
+  magnitude=0.482
+  phase=-136.6
+@23
+  G.im=-0.219
+  G.re=-0.297
+  frequency=7.10
+  magnitude=0.369
+  phase=-143.7
+@24
+  G.im=-0.144
+  G.re=-0.243
+  frequency=8.00
+  magnitude=0.282
+  phase=-149.3
+@25
+  G.im=-0.097
+  G.re=-0.195
+  frequency=9.00
+  magnitude=0.218
+  phase=-153.7
+@26
+  G.im=-0.068
+  G.re=-0.159
+  frequency=10.00
+  magnitude=0.173
+  phase=-157.0
+@27
+  G.im=-0.047
+  G.re=-0.127
+  frequency=11.20
+  magnitude=0.136
+  phase=-159.9
+@28
+  G.im=-0.033
+  G.re=-0.102
+  frequency=12.50
+  magnitude=0.107
+  phase=-162.3
+@29
+  G.im=-0.023
+  G.re=-0.082
+  frequency=14.00
+  magnitude=0.085
+  phase=-164.5
+@30
+  G.im=-0.015
+  G.re=-0.062
+  frequency=16.00
+  magnitude=0.064
+  phase=-166.6
+@31
+  G.im=-0.010
+  G.re=-0.049
+  frequency=18.00
+  magnitude=0.050
+  phase=-168.2
+@32
+  G.im=-0.007
+  G.re=-0.040
+  frequency=20.00
+  magnitude=0.041
+  phase=-169.4
+@33
+  G.im=-0.005
+  G.re=-0.032
+  frequency=22.40
+  magnitude=0.032
+  phase=-170.6
+@34
+  G.im=-0.004
+  G.re=-0.025
+  frequency=25.00
+  magnitude=0.026
+  phase=-171.6
+@35
+  G.im=-0.003
+  G.re=-0.020
+  frequency=28.00
+  magnitude=0.020
+  phase=-172.6
+@36
+  G.im=-0.002
+  G.re=-0.016
+  frequency=31.50
+  magnitude=0.016
+  phase=-173.4
+@37
+  G.im=-0.001
+  G.re=-0.013
+  frequency=35.50
+  magnitude=0.013
+  phase=-174.2
+@38
+  G.re=-0.010
+  frequency=40.00
+  magnitude=0.010
+  phase=-174.8
+end @39
+
+tolerance signal G.im 0.050
+tolerance signal G.re 0.050
+tolerance signal magnitude 0.050
+tolerance signal phase 3.0

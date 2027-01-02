@@ -1,0 +1,394 @@
+---
+version: 1
+source: examples/control/tests/ch07_four_views.rs:98
+time-unit: tick
+over: frequency
+---
+signal L.im real prec=3
+signal L.re real prec=3
+signal crit.im real prec=3
+signal crit.re real prec=3
+signal frequency real prec=2 unit=Hz
+signal gain real prec=1 unit=dB
+signal gain_limit int i32 unit=dB
+signal phase real prec=0 unit=°
+signal phase_limit int i32 unit=°
+signal unit.im real prec=3
+signal unit.re real prec=3
+
+@0
+  L.im=-14.596
+  L.re=-10.971
+  crit.im=0.000
+  crit.re=-1.000
+  frequency=1.00
+  gain=25.2
+  gain_limit=0
+  phase=-127
+  phase_limit=-180
+  unit.im=0.000
+  unit.re=1.000
+@1
+  L.im=-12.190
+  L.re=-9.195
+  frequency=1.12
+  gain=23.7
+  unit.im=0.136
+  unit.re=0.991
+@2
+  L.im=-10.287
+  L.re=-7.700
+  frequency=1.25
+  gain=22.2
+  unit.im=0.270
+  unit.re=0.963
+@3
+  L.im=-8.682
+  L.re=-6.378
+  frequency=1.40
+  gain=20.6
+  phase=-126
+  unit.im=0.398
+  unit.re=0.917
+@4
+  L.im=-7.166
+  L.re=-5.083
+  frequency=1.60
+  gain=18.9
+  phase=-125
+  unit.im=0.520
+  unit.re=0.854
+@5
+  L.im=-6.093
+  L.re=-4.149
+  frequency=1.80
+  gain=17.4
+  phase=-124
+  unit.im=0.631
+  unit.re=0.776
+@6
+  L.im=-5.298
+  L.re=-3.457
+  frequency=2.00
+  gain=16.0
+  phase=-123
+  unit.im=0.731
+  unit.re=0.683
+@7
+  L.im=-4.583
+  L.re=-2.840
+  frequency=2.24
+  gain=14.6
+  phase=-122
+  unit.im=0.817
+  unit.re=0.577
+@8
+  L.im=-4.000
+  L.re=-2.351
+  frequency=2.50
+  gain=13.3
+  phase=-120
+  unit.im=0.888
+  unit.re=0.460
+@9
+  L.im=-3.491
+  L.re=-1.939
+  frequency=2.80
+  gain=12.0
+  phase=-119
+  unit.im=0.942
+  unit.re=0.335
+@10
+  L.im=-3.042
+  L.re=-1.593
+  frequency=3.15
+  gain=10.7
+  phase=-118
+  unit.im=0.979
+  unit.re=0.203
+@11
+  L.im=-2.654
+  L.re=-1.313
+  frequency=3.55
+  gain=9.4
+  phase=-116
+  unit.im=0.998
+  unit.re=0.068
+@12
+  L.im=-2.323
+  L.re=-1.090
+  frequency=4.00
+  gain=8.2
+  phase=-115
+  unit.re=-0.068
+@13
+  L.im=-2.040
+  L.re=-0.915
+  frequency=4.50
+  gain=7.0
+  phase=-114
+  unit.im=0.979
+  unit.re=-0.203
+@14
+  L.im=-1.818
+  L.re=-0.789
+  frequency=5.00
+  gain=5.9
+  phase=-113
+  unit.im=0.942
+  unit.re=-0.335
+@15
+  L.im=-1.608
+  L.re=-0.680
+  frequency=5.60
+  gain=4.8
+  unit.im=0.888
+  unit.re=-0.460
+@16
+  L.im=-1.416
+  L.re=-0.589
+  frequency=6.30
+  gain=3.7
+  unit.im=0.817
+  unit.re=-0.577
+@17
+  L.im=-1.245
+  L.re=-0.516
+  frequency=7.10
+  gain=2.6
+  unit.im=0.731
+  unit.re=-0.683
+@18
+  L.im=-1.094
+  L.re=-0.458
+  frequency=8.00
+  gain=1.5
+  unit.im=0.631
+  unit.re=-0.776
+@19
+  L.im=-0.962
+  L.re=-0.412
+  frequency=9.00
+  gain=0.4
+  unit.im=0.520
+  unit.re=-0.854
+@20
+  L.im=-0.856
+  L.re=-0.379
+  frequency=10.00
+  gain=-0.6
+  phase=-114
+  unit.im=0.398
+  unit.re=-0.917
+@21
+  L.im=-0.753
+  L.re=-0.350
+  frequency=11.20
+  gain=-1.6
+  phase=-115
+  unit.im=0.270
+  unit.re=-0.963
+@22
+  L.im=-0.663
+  L.re=-0.327
+  frequency=12.50
+  gain=-2.6
+  phase=-116
+  unit.im=0.136
+  unit.re=-0.991
+@23
+  L.im=-0.580
+  L.re=-0.308
+  frequency=14.00
+  gain=-3.7
+  phase=-118
+  unit.im=0.000
+  unit.re=-1.000
+@24
+  L.im=-0.491
+  L.re=-0.288
+  frequency=16.00
+  gain=-4.9
+  phase=-120
+  unit.im=-0.136
+  unit.re=-0.991
+@25
+  L.im=-0.420
+  L.re=-0.274
+  frequency=18.00
+  gain=-6.0
+  phase=-123
+  unit.im=-0.270
+  unit.re=-0.963
+@26
+  L.im=-0.362
+  L.re=-0.262
+  frequency=20.00
+  gain=-7.0
+  phase=-126
+  unit.im=-0.398
+  unit.re=-0.917
+@27
+  L.im=-0.305
+  L.re=-0.250
+  frequency=22.40
+  gain=-8.1
+  phase=-129
+  unit.im=-0.520
+  unit.re=-0.854
+@28
+  L.im=-0.253
+  L.re=-0.239
+  frequency=25.00
+  gain=-9.2
+  phase=-133
+  unit.im=-0.631
+  unit.re=-0.776
+@29
+  L.im=-0.204
+  L.re=-0.226
+  frequency=28.00
+  gain=-10.3
+  phase=-138
+  unit.im=-0.731
+  unit.re=-0.683
+@30
+  L.im=-0.156
+  L.re=-0.212
+  frequency=31.50
+  gain=-11.6
+  phase=-144
+  unit.im=-0.817
+  unit.re=-0.577
+@31
+  L.im=-0.111
+  L.re=-0.195
+  frequency=35.50
+  gain=-13.0
+  phase=-150
+  unit.im=-0.888
+  unit.re=-0.460
+@32
+  L.im=-0.070
+  L.re=-0.175
+  frequency=40.00
+  gain=-14.5
+  phase=-158
+  unit.im=-0.942
+  unit.re=-0.335
+@33
+  L.im=-0.034
+  L.re=-0.151
+  frequency=45.00
+  gain=-16.2
+  phase=-167
+  unit.im=-0.979
+  unit.re=-0.203
+@34
+  L.im=-0.007
+  L.re=-0.125
+  frequency=50.00
+  gain=-18.1
+  phase=-177
+  unit.im=-0.998
+  unit.re=-0.068
+@35
+  L.im=0.013
+  L.re=-0.093
+  frequency=56.00
+  gain=-20.6
+  phase=-188
+  unit.re=0.068
+@36
+  L.im=0.022
+  L.re=-0.058
+  frequency=63.00
+  gain=-24.2
+  phase=-201
+  unit.im=-0.979
+  unit.re=0.203
+@37
+  L.im=0.015
+  L.re=-0.027
+  frequency=71.00
+  gain=-30.3
+  phase=-210
+  unit.im=-0.942
+  unit.re=0.335
+@38
+  L.im=-0.003
+  L.re=-0.010
+  frequency=80.00
+  gain=-39.9
+  phase=-163
+  unit.im=-0.888
+  unit.re=0.460
+@39
+  L.im=-0.020
+  frequency=90.00
+  gain=-32.9
+  phase=-117
+  unit.im=-0.817
+  unit.re=0.577
+@40
+  L.im=-0.027
+  L.re=-0.020
+  frequency=100.00
+  gain=-29.5
+  phase=-127
+  unit.im=-0.731
+  unit.re=0.683
+@41
+  L.im=-0.024
+  L.re=-0.031
+  frequency=112.00
+  gain=-28.2
+  phase=-143
+  unit.im=-0.631
+  unit.re=0.776
+@42
+  L.im=-0.014
+  L.re=-0.037
+  frequency=125.00
+  gain=-28.0
+  phase=-159
+  unit.im=-0.520
+  unit.re=0.854
+@43
+  L.im=-0.002
+  L.re=-0.038
+  frequency=140.00
+  gain=-28.5
+  phase=-176
+  unit.im=-0.398
+  unit.re=0.917
+@44
+  L.im=0.010
+  L.re=-0.032
+  frequency=160.00
+  gain=-29.5
+  phase=-197
+  unit.im=-0.270
+  unit.re=0.963
+@45
+  L.im=0.017
+  L.re=-0.024
+  frequency=180.00
+  gain=-30.7
+  phase=-215
+  unit.im=-0.136
+  unit.re=0.991
+@46
+  L.im=0.020
+  L.re=-0.015
+  frequency=200.00
+  gain=-31.9
+  phase=-232
+  unit.im=0.000
+  unit.re=1.000
+end @47
+
+tolerance signal L.im 0.030
+tolerance signal L.re 0.030
+tolerance signal gain 0.4
+tolerance signal phase 4

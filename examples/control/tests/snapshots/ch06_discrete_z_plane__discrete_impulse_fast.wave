@@ -1,0 +1,45 @@
+---
+version: 1
+source: examples/control/tests/ch06_discrete_z_plane.rs:125
+time-unit: tick
+over: sample
+---
+signal h real prec=3
+signal sample int u32
+
+@0
+  h=0.000
+  sample=0
+@1
+  h=0.640
+  sample=1
+@2
+  h=0.174
+  sample=2
+@3
+  h=0.054
+  sample=3
+@4
+  h=0.022
+  sample=4
+@5
+  h=0.013
+  sample=5
+@6
+  h=0.010
+  sample=6
+@7
+  h=0.009
+  sample=7
+@8
+  h=0.008
+  sample=8
+@9
+  h=0.007
+  sample=9
+@10
+  h=0.006
+  sample=10
+end @11
+
+tolerance signal h 0.020
