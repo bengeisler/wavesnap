@@ -414,6 +414,8 @@ simple implementation to compare with.
   before the trigger. What may differ then is known without looking at how wavesnap works. This goes from the recorder to the
   pictures, and covers every type that can be recorded: a new type doesn't compile in the tests until it has random values. If you
   find a bug, think about what should always have been true, and add it to `wavesnap/src/invariants.rs`.
+- **Calculated values**, such as those between two time stamps or at the edge of a tolerance, are checked against the exact
+  fraction, with whole numbers only.
 - **Recordings:** random operations run against the builder and against a simple model that stores every value at every tick.
 - **Comparing:** the result has to be the same as if one compared tick by tick. There are no differences exactly if the file
   wouldn't change.
@@ -424,11 +426,14 @@ simple implementation to compare with.
   Everything else stays in place.
 - **Documentation:** all examples are tests, and the pictures in them are their results.
 
-There is also a fuzz test for the parser. It needs nightly Rust, so it isn't part of the workspace:
+There are also two fuzz tests. A fuzzer changes its input step by step, to get to places in the code where it hasn't been yet. `parse`
+damages files, and `rules` makes up small tests, for which the same has to be true as above. They need nightly Rust, so they aren't
+part of the workspace:
 
 ```sh
 cd wavesnap
-cargo +nightly fuzz run parse fuzz/corpus/parse tests/format/valid tests/format/invalid
+cargo +nightly fuzz run -s none parse fuzz/corpus/parse tests/format/valid tests/format/invalid
+cargo +nightly fuzz run -s none rules
 ```
 
 The recordings in [`media`](media) are made by [`record.sh`](media/record.sh). Run it if the review or the web page look

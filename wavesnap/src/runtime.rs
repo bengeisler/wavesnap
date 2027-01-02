@@ -2,7 +2,7 @@
 //! on [`assert_snapshot`].
 
 mod agree;
-#[cfg(test)]
+#[cfg(any(test, fuzzing))]
 pub(crate) use agree::difference;
 
 use std::fmt::Write as _;

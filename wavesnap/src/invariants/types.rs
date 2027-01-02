@@ -13,9 +13,11 @@ use crate::record::{Enum, Real, SampleValue, Sampler, SignalType, Text};
 use crate::{Recorder, Register};
 
 /// Of the types that a [`Sampler`] can record.
+#[cfg_attr(fuzzing, allow(dead_code))]
 pub trait Sampled {}
 
 /// Of the types that a [`Signal`](crate::record::Signal) can be.
+#[cfg_attr(fuzzing, allow(dead_code))]
 pub trait ByHand {}
 
 /// Records the value with this number.

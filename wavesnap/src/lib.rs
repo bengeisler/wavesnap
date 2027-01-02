@@ -186,7 +186,10 @@ pub mod diff;
 #[cfg(any(doc, doctest))]
 pub mod examples;
 pub mod format;
-#[cfg(test)]
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub mod invariants;
+#[cfg(all(test, not(fuzzing)))]
 mod invariants;
 pub mod record;
 mod recording;
