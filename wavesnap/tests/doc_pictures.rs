@@ -379,3 +379,27 @@ fn polar() {
     let view = View::of(XyPlot::polar("angle", "runout"));
     draw("polar", &run(0.0), &run(1.2), &view);
 }
+
+/// A motor is blocked, so the currents of all phases get higher.
+#[test]
+fn together() {
+    let run = |is_blocked: bool| {
+        let mut rec = Recorder::new(Timebase::cycles(Duration::from_micros(125)));
+        let phases = ["i.u", "i.v", "i.w"].map(|name| rec.real(name, 1));
+        for phase in phases {
+            rec.unit(phase, "A");
+            rec.tolerance(phase, 1.0);
+        }
+        for t in 0..=320_u32 {
+            rec.tick(t.into());
+            let height = if is_blocked && t >= 160 { 15.0 } else { 10.0 };
+            for (phase, shift) in phases.into_iter().zip([0.0, 1.0, 2.0]) {
+                let angle = TAU * (f64::from(t) / 160.0 - shift / 3.0);
+                rec.set(phase, height * angle.sin());
+            }
+        }
+        rec.finish()
+    };
+    let view = View::of(Plot::all().together(["i"]));
+    draw("together", &run(false), &run(true), &view);
+}

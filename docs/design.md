@@ -237,6 +237,11 @@ have recordings of their own, made in `bits`, so they are drawn like any bool.
 **A reference is drawn in the plot of another signal**, for example a setpoint. It is thin, and the signal itself is thicker,
 so you always know which one the plot is about.
 
+**Curves on one axis have the same color.** Red and green say what has changed, so they can't say which signal a curve belongs to. Its
+name at its end does. If several curves differ, nobody could tell all the red and green ones apart. So each of these signals has its
+own plot, with the same axis, and the others are light gray behind it. We also tried to keep one plot, but already three sine
+waves were unreadable.
+
 **If a recording ends later, the additional part is new.** The signals may be the same up to the accepted end, but after it,
 there is nothing to compare them with. So this part is green, and if the new recording ends earlier, the missing part is red.
 

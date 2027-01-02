@@ -342,6 +342,7 @@ impl Lines {
                     } else {
                         ""
                     },
+                    curve.shares_with.as_deref().unwrap_or_default(),
                 ];
                 let count = curve.levels.len().to_string();
                 fields.push(&count);
@@ -556,6 +557,7 @@ fn block(fields: &[&str]) -> Option<Block> {
             low,
             high,
             difference,
+            shares_with,
             count,
             ref names @ ..,
         ] => Block::Curve(CurveBlock {
@@ -590,6 +592,7 @@ fn block(fields: &[&str]) -> Option<Block> {
                 .collect(),
             // Each has a line of its own.
             bits: Vec::new(),
+            shares_with: (!shares_with.is_empty()).then(|| shares_with.into()),
         }),
         [kind @ ("xy" | "polar"), ref rest @ ..] => Block::Xy(xy(rest, kind == "polar")?),
         ["marker", label, on, path, value] => Block::Annotation(Annotation {

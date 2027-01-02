@@ -176,6 +176,8 @@ section.as-data > :is(.body, .terms, .line, .error, .name) { display: none; }
 .plot .base { stroke-width: 1; }
 .plot .stem { stroke-width: 2; }
 .plot .dot { stroke-width: 6; stroke-linecap: round; }
+.mostly-old .plot .if-new, :root:not(.mostly-old) .plot .if-old { display: none; }
+.plot .same.behind { stroke: var(--muted); stroke-width: 1; stroke-opacity: 0.4; }
 .plot .same.reference { stroke: var(--muted); stroke-opacity: 0.7; }
 .plot .dashed { stroke-dasharray: 4 3; }
 .plot .height { stroke: none; }

@@ -29,7 +29,7 @@ use super::log::{Entry, Listed, listed};
 use super::markers::{Marker, Tone};
 use super::names::Columns;
 use super::plot::{
-    Numbers, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, nice_step,
+    Kin, Numbers, Picture, Role, Side, TimeLabels, Track, YAxis, column_in, column_of, nice_step,
     start_of, starts_sample, ticks_of, truncate,
 };
 use super::sides::Sides;
@@ -854,8 +854,10 @@ impl Layout {
 
 /// How wide the names of references are, with the space before them.
 fn names_width(picture: &Picture) -> usize {
-    let names = (picture.tracks.iter())
-        .flat_map(|track| track.references.iter().map(|r| r.name_for(track)));
+    let names = (picture.tracks.iter()).flat_map(|track| {
+        let references = track.references.iter().map(|r| r.name_for(track));
+        references.chain(track.own_name())
+    });
     names
         .map(|name| name.chars().count() + 1)
         .max()
@@ -1173,7 +1175,7 @@ fn track_lines<'a>(
     y_axes: &'a [TermAxis],
     markers: &[&Marker],
 ) -> usize {
-    let mut label = Some(track.label.clone());
+    let mut label = Some(track.heading().to_owned());
     let mut take_label = || label.take().unwrap_or_default();
     let mut first = 0;
     let mut bands = bands(frame, track, y_axes).into_iter();
@@ -1493,6 +1495,8 @@ struct References {
     /// The rows with names at their ends, from top to bottom.
     names: Vec<(usize, String, Paint)>,
     has_room: bool,
+    /// What they are together, if there is no room.
+    what: &'static str,
     rows: usize,
     cells: usize,
     /// Of the y-axis.
@@ -1508,6 +1512,11 @@ impl References {
             dots: vec![vec![(0, Paint::Dim); frame.cells]; axis.rows],
             names: Vec::new(),
             has_room: frame.has_names,
+            what: if track.has_peers() {
+                "curves"
+            } else {
+                "references"
+            },
             rows: axis.rows,
             cells: frame.cells,
             labels: match (&axis.own_labels, from) {
@@ -1519,7 +1528,16 @@ impl References {
         if axis.y.level_count().is_some() {
             return out;
         }
-        for reference in &track.references {
+        let own = track.has_peers().then_some(track);
+        for reference in track.references.iter().chain(own) {
+            // Those of the track itself are drawn over the others.
+            let is_own = std::ptr::eq(reference, track);
+            let is_like = is_own || reference.kin == Kin::Peer;
+            let (drawn, same) = match reference.kin {
+                _ if is_own => (0, Paint::Plain),
+                Kin::Peer => (0xff, Paint::Plain),
+                Kin::Reference | Kin::Behind => (LEFT, Paint::Dim),
+            };
             let apart = reference.changed.map(|_| reference.apart());
             let is_apart = |column: &Column| match &apart {
                 Some(apart) => column_in(column, apart),
@@ -1528,7 +1546,18 @@ impl References {
             };
             let name = reference.name_for(track);
             let mut last: Option<f64> = None;
+            // If only one of them goes on, the other one doesn't end there.
+            let sides = from.iter().filter_map(|is_old| reference.side(*is_old));
+            let end = sides.map(|side| side.w.end()).max();
+            let is_longer = reference
+                .changed
+                .is_some_and(|(old, new, _)| old.w.end() != new.w.end());
+            let is_behind = reference.kin == Kin::Behind && from.len() > 1;
             for &is_old in from {
+                // In one plot, the new one is enough.
+                if is_old && is_behind {
+                    continue;
+                }
                 let Some(side) = reference.side(is_old) else {
                     continue;
                 };
@@ -1536,14 +1565,19 @@ impl References {
                 for (row, cells) in canvas(frame, axis, side).into_iter().enumerate() {
                     for (cell, bits) in cells.into_iter().enumerate() {
                         let dot = &mut out.dots[row][cell];
-                        if bits & LEFT == 0 {
+                        if bits & drawn == 0 {
                             continue;
                         }
-                        dot.0 |= bits & LEFT;
+                        dot.0 |= bits & drawn;
                         if frame.columns_in(cell).iter().any(is_apart) {
                             dot.1 = own;
+                        } else if is_like && dot.1 == Paint::Dim {
+                            dot.1 = same;
                         }
                     }
+                }
+                if Some(side.w.end()) != end {
+                    continue;
                 }
                 let at = |column: &Column| {
                     let value = side.value(column)?;
@@ -1558,14 +1592,17 @@ impl References {
                 // Both end at the same value.
                 if last == Some(position) {
                     if let Some(name) = out.names.last_mut() {
-                        name.2 = Paint::Dim;
+                        name.2 = same;
                     }
                     continue;
                 }
                 last = Some(position);
-                let is_same = reference.changed.is_none()
-                    && reference.side(true).is_some() == reference.side(false).is_some();
-                let paint = if is_same { Paint::Dim } else { own };
+                let is_same = if reference.changed.is_some() {
+                    is_longer && apart.as_ref().is_some_and(Vec::is_empty)
+                } else {
+                    reference.side(true).is_some() == reference.side(false).is_some()
+                };
+                let paint = if is_same { same } else { own };
                 out.names.push((row, name.to_owned(), paint));
             }
         }
@@ -1583,7 +1620,7 @@ impl References {
         }
         if !self.has_room || self.names.len() > self.rows {
             let names: Vec<String> = self.names.into_iter().map(|(_, name, _)| name).collect();
-            let text = format!("references: {}", names.join(", "));
+            let text = format!("{}: {}", self.what, names.join(", "));
             let cells = text.chars().map(|ch| Cell {
                 ch,
                 paint: Paint::Text,

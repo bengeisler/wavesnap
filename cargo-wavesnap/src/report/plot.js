@@ -167,12 +167,15 @@ class Track {
     }
     if (data.band) this.band = { ...data.band, t: ticksOf(data.band.t) };
     // Signals to compare this one with, on the same axis. Each can differ by itself.
+    // `kin`: whether it is a thin line, looks like the signal itself, or is behind it. `ownName`: if it isn't alone on its axis.
     this.references = (data.references ?? []).map((reference) => new Track({ ...reference, axes: data.axes }, ends, names));
     // A signal that turned from a number into a word, say, can't be drawn on one axis.
     this.apart = data.axes.length > 1;
     this.diff = this.differing(ends);
     if (!this.both && !(this.old && this.new)) this.fails = [[0, Math.max(...ends)]];
     if (names || this.isDifference) this.diff = joined(this.fails);
+    // It only says what the others do, and nothing about whether they differ.
+    if (this.kin === "behind") [this.diff, this.fails] = [[], []];
   }
 
   /** Where the values aren't the same, within the tolerance or not. */
@@ -233,6 +236,12 @@ class Track {
 
   sides() {
     return [this.old, this.new, this.both, ...this.references.flatMap((reference) => reference.sides())].filter(Boolean);
+  }
+
+  /** The signals that have the axis together, in order, if there are several. */
+  get peers() {
+    const peers = this.references.filter(({ kin }) => kin === "peer");
+    return peers.length ? peers.toSpliced(this.place, 0, this) : [];
   }
 
   /** The signal and its references. */
@@ -789,6 +798,12 @@ const OF_SIGN = {
   " ": { curve: "same", text: "", area: "paper", side: "" },
 };
 
+/** What is drawn of a signal behind another one. In the overlay, it is from the recording that the slider is closer to. */
+function behind({ old, new: now, both }, sign) {
+  const sides = both ? [[both, ""]] : sign === "both" ? [[old, "if-old"], [now, "if-new"]] : [[sign === "-" ? old : now, ""]];
+  return sides.filter(([side]) => side);
+}
+
 /** Part of a recording: all its rows from one tick to another. */
 class Plot {
   /**
@@ -811,6 +826,8 @@ class Plot {
     const more = [
       ...(recording.axis ? [`${recording.axis.name} ${recording.unit}`] : []),
       ...recording.tracks.map((t) => t.sub ?? ""),
+      // A bit further to the right.
+      ...recording.tracks.flatMap((t) => t.peers.map((peer) => ` ${peer.ownName ?? peer.name}`)),
       ...(recording.names ?? []),
       ...recording.markers.map((m) => (m.label.length > MOST_NAME ? "" : m.label)),
       ...(recording.lanes?.rows ?? []).flatMap((row) => [row.name, row.sub]),
@@ -832,7 +849,7 @@ class Plot {
       t.sides().flatMap((side) => (t.axes[side.axis].states ? t.states(side) : [])),
     );
     const names = states.filter((state) => state.name !== null && state.level === null && isShort(state)).map((state) => state.name);
-    const references = recording.tracks.flatMap((t) => t.references.map((reference) => `${reference.name}  `));
+    const references = recording.tracks.flatMap((t) => [t.ownName ?? "", ...t.references.map(({ name }) => name)].map((name) => `${name}  `));
     return {
       value,
       plot: value + 20 + Math.min(longest(labels), 20 * CHAR),
@@ -924,6 +941,8 @@ class Plot {
       const count = levels ? Math.min(12, ticks.length) : 0;
       let height = levels ? Math.max(32, count * 16 + 10) : signs ? 72 : isChanged || this.recording.isNew ? 104 : 64;
       if ((isChanged && !signs) || track.sub || (signs && this.recording.names)) height = Math.max(44, height);
+      // Under the mouse, each of several curves has its value below the name of the axis.
+      if (track.peers.length) height = Math.max(height, (track.peers.length + (signs ? 1 : 2)) * 16 + 10);
       const above = this.roomAbove(track);
       height += above;
       const row = { track, sign, axis, height, above, name: track.name, unit: track.unit, sub: track.sub };
@@ -1611,16 +1630,25 @@ class Plot {
   drawCurves(row) {
     const { track } = row;
     this.drawReferenceLines(row);
-    this.drawCurvesOf(row, track, track.references.length ? " main" : "");
+    this.drawCurvesOf(row, track, track.references.some(({ kin }) => kin !== "peer") ? " main" : "");
   }
 
   drawReferenceLines(row) {
-    for (const reference of row.track.references) this.drawCurvesOf(row, reference, " reference");
+    const { references } = row.track;
+    const main = references.some(({ kin }) => kin !== "peer") ? " main" : "";
+    for (const kin of ["behind", "reference", "peer"]) {
+      const others = references.filter((reference) => reference.kin === kin);
+      for (const other of others) this.drawCurvesOf(row, other, kin === "peer" ? main : ` ${kin}`);
+    }
   }
 
   drawCurvesOf(row, track, kind) {
     const sign = this.signOf(row);
     if (sign === null) return;
+    if (track.kin === "behind") {
+      for (const [side, when] of behind(track, sign)) this.path(this.curve(row, side, 0, side.end), `same${kind} ${when}`);
+      return;
+    }
     if (track.isDifference) {
       let from = 0;
       for (const [start, end] of [...this.shown(track.diff), [Infinity, Infinity]]) {
@@ -1632,7 +1660,7 @@ class Plot {
     }
     if (!track.old || !track.new) {
       const side = track.both ?? track.old ?? track.new;
-      const isFresh = track.both ? this.recording.isNew && !kind.includes("reference") : !track.old;
+      const isFresh = track.both ? this.recording.isNew && !/reference|behind/.test(kind) : !track.old;
       const isGone = !track.both && !track.new;
       // A reference that only the other recording has.
       if ((isGone && sign === "+") || (!track.both && !track.old && sign === "-")) return;
@@ -1769,15 +1797,31 @@ class Plot {
     const sign = this.signOf(row);
     if (sign === null) return;
     const names = [];
-    for (const { name, old, new: now, both, diff } of row.track.references) {
-      const end = (side) => side && this.lastOf(row, side);
+    const { references, ownName } = row.track;
+    const own = ownName ? [{ ...row.track, name: ownName, kin: "peer" }] : [];
+    for (const { name, kin, old, new: now, both, diff } of [...references, ...own]) {
+      const text = kin === "peer" ? "" : "m";
+      if (kin === "behind") {
+        for (const [side, when] of behind({ old, new: now, both }, sign)) names.push({ name, text, when, y: this.lastOf(row, side), sign: " " });
+        continue;
+      }
+      // If only one of them goes on, the other one doesn't end there.
+      const ends = [old, now].map((side) => Math.min(side?.end ?? 0, this.to));
+      const end = (side) => side && (both || sign !== "both" || Math.min(side.end, this.to) === Math.max(...ends)) && this.lastOf(row, side);
+      const isOnlyLonger = old && now && ends[0] !== ends[1] && diff.every(([from]) => from >= Math.min(...ends));
       const [gone, fresh] = [sign === "+" ? null : end(old), sign === "-" ? null : end(now)];
       const isSame = (old && now && (end(old) === end(now) || (this.recording.names && !diff.length))) || both;
-      if (isSame) names.push({ name, y: end(both ?? now), sign: " " });
-      else {
-        names.push({ name, y: gone, sign: "-" }, { name, y: fresh, sign: "+" });
-      }
+      if (isSame) names.push({ name, text, y: end(both ?? now), sign: " " });
+      else if (isOnlyLonger) names.push({ name, text, y: typeof fresh === "number" ? fresh : gone, sign: " " });
+      else names.push({ name, y: gone, sign: "-" }, { name, y: fresh, sign: "+" });
     }
+    // Those that the slider hides take no room.
+    const whens = names.some(({ when }) => when) ? ["if-old", "if-new"] : [""];
+    for (const now of whens) this.drawEnds(row, names.filter(({ when }) => !when || when === now), now);
+  }
+
+  /** Names at the right edge, next to the ends of their curves, but not on each other. */
+  drawEnds(row, names, when) {
     const placed = names.filter(({ y }) => typeof y === "number").sort((a, b) => a.y - b.y);
     placed.forEach((place, i) => (place.at = Math.max(place.y, i ? placed[i - 1].at + 13 : 0)));
     let lowest = row.y + row.height - 6;
@@ -1786,10 +1830,10 @@ class Plot {
       lowest = place.at - 13;
     }
     const right = this.x(this.to);
-    for (const { name, y, at, sign } of placed) {
-      const { curve, text, side } = OF_SIGN[sign];
-      this.path(`M${right} ${y.toFixed(1)}L${right + 8} ${at.toFixed(1)}`, `${curve} ${side} reference`);
-      this.text(right + 12, at + 4, name, `${text || "m"} ${side}`);
+    for (const { name, text, y, at, sign } of placed) {
+      const { curve, text: color, side } = OF_SIGN[sign];
+      this.path(`M${right} ${y.toFixed(1)}L${right + 8} ${at.toFixed(1)}`, `${curve} ${side} ${when} reference`);
+      this.text(right + 12, at + 4, name, `${color || text} ${side} ${when}`);
     }
   }
 
@@ -1937,16 +1981,30 @@ class Plot {
   }
 
   drawValues({ track, sign, y }, tick, value) {
+    let base = y + LINE;
+    for (const peer of track.peers) {
+      // Only the other recording has it.
+      if (!peer.both && ((sign === "-" && !peer.old) || (sign === "+" && !peer.new))) continue;
+      base += 16;
+      this.text(32, base, peer.ownName ?? peer.name, "m");
+      base += this.drawValue(peer, sign, base, tick, value);
+    }
+    if (!track.peers.length) this.drawValue(track, sign, base, tick, value);
+  }
+
+  /** The value of a signal, or the accepted and the new one. Returns the height of the second line. */
+  drawValue(track, sign, base, tick, value) {
     const [old, now] = [track.old, track.new].map((side) => side?.text(tick));
-    const base = y + LINE;
     if (track.both) value(base, track.both.text(tick));
     else if (old === now) value(base, now);
     else if (sign === "both") {
       // What agrees is gray.
       const isGray = this.recording.names && !this.differsAt(track, tick);
-      value(base, old, isGray ? "m" : "g");
-      value(base + 16, now, isGray ? "m" : "f");
+      if (old !== undefined) value(base, old, isGray ? "m" : "g");
+      if (now !== undefined) value(old === undefined ? base : base + 16, now, isGray ? "m" : "f");
+      return old === undefined || now === undefined ? 0 : 16;
     } else value(base, sign === "-" ? old : now, OF_SIGN[sign].text);
+    return 0;
   }
 
   /** The text of an entry that had no room for it. */

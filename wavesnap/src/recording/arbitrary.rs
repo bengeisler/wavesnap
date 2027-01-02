@@ -423,13 +423,14 @@ fn with_option(plot: Plot, signal: &str, kind: &Kind, option: u8, other: &str) -
         8 if *kind == Kind::Bool => plot.levels(signal, ["0", "1"]),
         8 => plot.levels(signal, ["Idle", "x", "Run"]),
         9 => plot.interpolation(signal, Interpolation::Stem),
+        10 => plot.together([signal, other]),
         _ => plot.bits(signal, [(0, "ready"), (2, "on")]),
     }
 }
 
 /// A recording with a view of it: any selection of signals, all options, some of which don't fit.
 pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
-    let looks = vec((any::<Index>(), 0..11u8, any::<Index>()), 0..6);
+    let looks = vec((any::<Index>(), 0..12u8, any::<Index>()), 0..6);
     let others = vec((any::<Index>(), 0..4u8, any::<Index>()), 0..3);
     let edges = vec(
         (

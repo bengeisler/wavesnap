@@ -17,7 +17,7 @@ use super::difference::Differences;
 use super::log::Entry;
 use super::markers::{Marker, Tone};
 use super::path::Path;
-use super::plot::{Band, Category, Picture, Side, Track, YAxis};
+use super::plot::{Band, Category, Kin, Picture, Side, Track, YAxis};
 use super::spans::Place;
 use super::states::Level;
 use super::summary::{ELSEWHERE, Visible, not_in_picture};
@@ -540,10 +540,11 @@ fn track(track: &Track) -> String {
     let decl = sides[0].1.decl();
     // An abbreviated name has its unit in the legend only, but here is room for it.
     let own = decl.unit.as_deref().map(plot::quoted);
-    let label = track.label.strip_suffix(']');
+    let heading = track.heading();
+    let label = heading.strip_suffix(']');
     let (name, unit) = match label.and_then(|label| label.rsplit_once(" [")) {
         Some((name, unit)) => (name, Some(unit)),
-        None => (track.label.as_str(), own.as_deref()),
+        None => (heading, own.as_deref()),
     };
     let mut out = Object::new()
         .with("name", string(name))
@@ -579,13 +580,25 @@ fn track(track: &Track) -> String {
     if track.difference.is_some() {
         out = out.with("isDifference", "true");
     }
+    if let Some(name) = track.own_name() {
+        out = out
+            .with("ownName", string(name))
+            .with("place", track.place.to_string());
+    }
     let references = (track.references.iter()).map(|r| reference(r, track, &axes[last]));
     out.with("references", list(references)).end()
 }
 
 /// A reference has the axis of its `target`.
 fn reference(track: &Track, target: &Track, axis: &YAxis) -> String {
-    let mut out = Object::new().with("name", string(track.name_for(target)));
+    let kin = match track.kin {
+        Kin::Reference => "reference",
+        Kin::Peer => "peer",
+        Kin::Behind => "behind",
+    };
+    let mut out = Object::new()
+        .with("name", string(track.name_for(target)))
+        .with("kin", string(kin));
     if let Some((old, new, spans)) = track.changed {
         out = out
             .with("fails", ranges(&[spans, track.rest.as_slice()].concat()))
@@ -597,6 +610,14 @@ fn reference(track: &Track, target: &Track, axis: &YAxis) -> String {
         return out.end();
     }
     out = out.with("fails", ranges(&[]));
+    if track.kin == Kin::Behind {
+        for (name, is_old) in [("old", true), ("new", false)] {
+            if let Some(side) = track.side(is_old) {
+                out = out.with(name, curve(side, axis, 0).end());
+            }
+        }
+        return out.end();
+    }
     for (side, role) in &track.sides {
         out = out.with(name_of(*role), curve(*side, axis, 0).end());
     }

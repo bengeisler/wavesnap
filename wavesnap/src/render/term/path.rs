@@ -403,6 +403,9 @@ fn draw_directions(cells: &mut [Vec<Cell>], path: &Path, size: &Size, opts: &Ter
 /// What is in the center of a polar plot, and at the largest ring.
 fn radius_line(path: &Path, name: &str, glyphs: &Glyphs) -> Line {
     let [low, high] = path.ends()[1].map(|end| {
+        if end.abs() >= 1e9 {
+            return format!("{end:.1e}");
+        }
         let text = format!("{end:.3}");
         text.trim_end_matches('0').trim_end_matches('.').to_owned()
     });

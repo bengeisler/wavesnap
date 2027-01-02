@@ -466,6 +466,7 @@ impl Row {
             references: Vec::new(),
             levels: Vec::new(),
             bits: Vec::new(),
+            shares_with: None,
         }));
         match self.blocks.last_mut() {
             Some(Block::Curve(block)) => Curve { block },
@@ -725,6 +726,21 @@ impl Curve<'_> {
         self.block.references.push(signal.into());
         self
     }
+
+    /// Draws it on the same axis as the curve of `signal`, as in [`Plot::together`](crate::Plot::together). Further curves name the same
+    /// `signal`:
+    ///
+    /// ```
+    /// # use wavesnap::representation::Row;
+    /// # let row = &mut Row::default();
+    /// row.curve("i.u");
+    /// row.curve("i.v").together_with("i.u");
+    /// row.curve("i.w").together_with("i.u");
+    /// ```
+    pub fn together_with(self, signal: &str) -> Self {
+        self.block.shares_with = Some(signal.into());
+        self
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -813,6 +829,8 @@ pub(crate) struct CurveBlock {
     pub(crate) levels: Vec<Box<str>>,
     /// Those with a row of their own, and their names.
     pub(crate) bits: Vec<(u32, Box<str>)>,
+    /// A curve on whose axis it is drawn.
+    pub(crate) shares_with: Option<Box<str>>,
 }
 
 /// What one signal over another looks like in an [`XyPlot`](crate::XyPlot).
@@ -915,6 +933,7 @@ pub(crate) fn check(
         })
         .collect();
     check_stems(&rows)?;
+    check_shared_axes(recording, &rows)?;
     for block in rows.iter().flat_map(|row| &row.blocks) {
         let (name, place) = block.describe();
         // Markers and rulers fit everything.
@@ -1036,6 +1055,58 @@ fn check_stems(rows: &[Laid]) -> Result<(), String> {
         }
         None => Ok(()),
     }
+}
+
+/// Curves on one axis are lines of numbers with the same unit.
+fn check_shared_axes(recording: &Recording, rows: &[Laid]) -> Result<(), String> {
+    let blocks = rows.iter().flat_map(|row| &row.blocks);
+    let curves: Vec<&CurveBlock> = (blocks.clone())
+        .filter_map(|block| match block {
+            Block::Curve(curve) => Some(curve),
+            _ => None,
+        })
+        .collect();
+    let references: HashSet<&str> = curves
+        .iter()
+        .flat_map(|curve| curve.references.iter().map(|path| &**path))
+        .collect();
+    let unit =
+        |path: &str| (recording.lookup(path)).and_then(|id| recording.decl(id).unit.as_deref());
+    for curve in &curves {
+        let (signal, Some(with)) = (&curve.signal, &curve.shares_with) else {
+            continue;
+        };
+        let Some(other) = curves.iter().find(|other| other.signal == *with) else {
+            return Err(format!(
+                "`{signal}` can't be together with `{with}`, which has no curve"
+            ));
+        };
+        if signal == with || other.shares_with.is_some() {
+            return Err(format!(
+                "`{signal}` can't be together with `{with}`, as that one isn't the first curve of its axis"
+            ));
+        }
+        for curve in [curve, other] {
+            let signal = &curve.signal;
+            number(recording, "a shared axis", signal)?;
+            if curve.look.has_stems() {
+                return Err(format!("`{signal}` shares an axis, so it can't have stems"));
+            }
+            if references.contains(&**signal) {
+                return Err(format!(
+                    "`{signal}` is a reference, so it can't share an axis"
+                ));
+            }
+        }
+        if unit(signal) != unit(with) {
+            let [a, b] = [signal, with]
+                .map(|path| unit(path).map_or("none".to_owned(), |unit| format!("`{unit}`")));
+            return Err(format!(
+                "curves on one axis need the same unit, but `{signal}` has {a} and `{with}` has {b}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Bits that can have rows.
@@ -1171,16 +1242,23 @@ pub(crate) struct Curves {
     pub(crate) annotations: Vec<Annotation>,
     /// Above all curves.
     pub(crate) paths: Vec<XyBlock>,
+    /// The signals of each axis with several curves, in order.
+    pub(crate) shared: Vec<Vec<Box<str>>>,
 }
 
 impl Curves {
     pub(crate) fn of(rows: Vec<Laid>) -> Self {
         let mut curves = Self::default();
+        // Each with the first one of its axis.
+        let mut members: BTreeMap<Box<str>, Box<str>> = BTreeMap::new();
         for block in rows.into_iter().flat_map(|row| row.blocks) {
             match block {
                 Block::Curve(curve) => {
                     if curve.has_difference {
                         curves.differences.insert(curve.signal.clone());
+                    }
+                    if let Some(with) = curve.shares_with {
+                        members.insert(curve.signal.clone(), with);
                     }
                     for reference in curve.references {
                         curves.references.insert((reference, curve.signal.clone()));
@@ -1202,7 +1280,32 @@ impl Curves {
                 _ => {}
             }
         }
+        curves.share_axes(&members);
         curves
+    }
+
+    /// `members`: each signal with the first one of its axis. Their options for the axis count for all of them.
+    fn share_axes(&mut self, members: &BTreeMap<Box<str>, Box<str>>) {
+        let firsts: BTreeSet<&Box<str>> = members.values().collect();
+        for first in firsts {
+            let signals = self.signals.iter();
+            let signals =
+                signals.filter(|signal| *signal == first || members.get(*signal) == Some(first));
+            let signals: Vec<Box<str>> = signals.cloned().collect();
+            let looks = || signals.iter().filter_map(|signal| self.looks.get(signal));
+            let scale = looks()
+                .map(|look| look.scale)
+                .find(|scale| *scale != Scale::default());
+            let range = (looks().filter_map(|look| look.range))
+                .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])]);
+            for signal in &signals {
+                if let Some(look) = self.looks.get_mut(signal) {
+                    look.scale = scale.unwrap_or_default();
+                    look.range = range;
+                }
+            }
+            self.shared.push(signals);
+        }
     }
 
     /// The signals that `recording` has.
@@ -1215,7 +1318,9 @@ impl Curves {
     /// Whether a curve compares it with another one, or its two recordings with each other.
     pub(crate) fn is_compared(&self, signal: &str) -> bool {
         let pairs = self.references.iter();
+        let mut shared = self.shared.iter().flatten();
         self.is_on_path(signal)
+            || shared.any(|other| **other == *signal)
             || self.differences.contains(signal)
             || pairs
                 .flat_map(|(a, b)| [a, b])
