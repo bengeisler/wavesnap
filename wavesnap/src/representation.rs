@@ -477,6 +477,8 @@ impl Row {
     ///
     /// Next to curves, the arrow goes from one of them to another: those of the signals with the names of the sender and the
     /// receiver. So there has to be a curve for the receiver. Without one for the sender, the arrow is short.
+    ///
+    /// If the message takes time, the arrow goes to the time or to the row of its arrival. wavesnap adds this row itself.
     pub fn arrow(&mut self, message: usize) {
         self.blocks.push(Block::Arrow(message));
     }

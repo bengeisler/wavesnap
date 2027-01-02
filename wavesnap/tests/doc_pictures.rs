@@ -324,3 +324,34 @@ fn stems() {
     let view = View::of(Plot::all().interpolation("current", Interpolation::Stem));
     draw("stems", &run(accepted), &run(new), &view);
 }
+
+/// A message takes longer, and another one doesn't get lost anymore.
+#[test]
+fn send() {
+    let run = |target_at: u64, is_lost: bool| {
+        let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(1)));
+        let (mut target, mut actual, mut heartbeat) = (None, None, None);
+        for t in 0..13 {
+            rec.tick(t);
+            match t {
+                0 => target = Some(rec.send("plc", "drive", "target")),
+                2 => actual = Some(rec.send("drive", "plc", "actual")),
+                8 => heartbeat = Some(rec.send("plc", "drive", "heartbeat")),
+                _ => {}
+            }
+            let arrives = [
+                (target_at, &mut target),
+                (3, &mut actual),
+                (if is_lost { u64::MAX } else { 9 }, &mut heartbeat),
+            ];
+            for (at, message) in arrives {
+                if let Some(message) = message.take_if(|_| at == t) {
+                    rec.arrive(message);
+                }
+            }
+        }
+        rec.finish()
+    };
+    let view = View::of(SequenceDiagram::all());
+    draw("send", &run(4, true), &run(6, false), &view);
+}

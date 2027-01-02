@@ -96,6 +96,10 @@ the same value twice, but in a file this is an error.
 **The fields of messages are signals too.** Their ticks are the positions of the messages. So types, units, tolerances and
 comparing only exist once.
 
+**A message can arrive later than it is sent.** It is still one message with two times, and not two events that one has to match. So
+in a diff, the accepted arrow and the new one start at the same point, and one sees at once that it took longer. A message
+without an arrival got lost. wavesnap can't know this by itself, so the test says when a message arrives.
+
 There are two ways to record. For a few signals, a test declares each one. For a struct, `sample!` takes the names and types
 from its fields. You may ask why it isn't a derive macro. It would force the code under test to depend on wavesnap. And
 `serde` can't say how many decimal places, which unit or which tolerance a field has.
@@ -271,7 +275,7 @@ they all are within the same row.
 time, and it also works with many entries.
 
 **Thousands of messages are curves.** With an arrow for each, nobody would find the one that is missing. A curve of the time
-since the last message has a peak there.
+since the last message has a peak there. If messages take time, another curve shows how long.
 
 **The whole recording is always visible.** If it is too long, wavesnap folds the times in which nothing happens. If this isn't
 enough, several ticks share a column, which then shows all of their values. So even the shortest pulse is visible.

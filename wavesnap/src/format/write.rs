@@ -132,7 +132,7 @@ fn write_axis(out: &mut impl Write, w: &Recording) -> fmt::Result {
     Ok(())
 }
 
-/// `plc -> valve: open position=80 ramp=500`, with the fields sorted.
+/// `plc -> valve @32: open position=80 ramp=500`, with the fields sorted. Without the tick if it arrives at once.
 pub(crate) fn write_message(
     out: &mut impl Write,
     w: &Recording,
@@ -140,7 +140,13 @@ pub(crate) fn write_message(
     message: &Message,
 ) -> fmt::Result {
     let Message { from, to, name, .. } = message;
-    write!(out, "{from} -> {to}: {name}")?;
+    write!(out, "{from} -> {to}")?;
+    match message.arrived {
+        Some(tick) if tick == message.tick => {}
+        Some(tick) => write!(out, " {tick}")?,
+        None => out.write_str(" @never")?,
+    }
+    write!(out, ": {name}")?;
     let mut fields = w.message_fields(index);
     fields.sort_by(|(a, _), (b, _)| a.path.cmp(&b.path));
     for (decl, value) in fields {

@@ -497,18 +497,39 @@ class Rows {
     for (let i = 1; i < out.length; i++) out[i] = out[i].trimEnd().replace(/<\/tr>$/, `${cells[i].join("")}</tr>`);
   }
 
+  /** The arrow of a message that arrives in another row, or never. */
+  flight({ from, to, x: [left, right], class: name }, bases, places, taken) {
+    if (bases[from] === undefined && (to === null || bases[to] === undefined)) return "";
+    const [start, end] = [from, to].map((row) => bases[row] ?? places[row]);
+    const names = [`arrow ${name}`, `head ${name}`];
+    const isLost = to === null;
+    if (left !== right) {
+      if (isLost) return lostAt(names, [left, start], [left + 0.55 * (right - left), start + 16], taken);
+      return arrowTo(names, [left, start], [right, end], taken);
+    }
+    const x = left + 21.6;
+    const hook = `<path class="${names[0]}" d="M${left} ${start}H${x}"/>`;
+    if (isLost) return hook + lostAt(names, [x, start], [x, start + 16]);
+    return `${hook}<path class="${names[0]}" d="${lineAround([x, start], [x, end], taken)}"/>${arrowTo(names, [x, end], [left, end])}`;
+  }
+
   /** The same as the image, but with rows that can move. */
   fillDiagram(holder) {
     const out = [];
     const bases = [];
+    const places = [];
     let y = this.top;
-    const row = ([height, base, svg], i) => {
+    const taken = []; // the texts that arrows from one row to another go around
+    const row = ([height, base, svg, texts], i) => {
+      taken.push(...texts.map(([left, right, top, bottom]) => [left, right, y + top, y + bottom]));
       out.push(`<g transform="translate(0 ${y})">${svg}</g>`);
       bases[i] = y + base;
       y += height;
     };
     const gap = (fold, i, text) => {
       const top = y + 12;
+      // An arrow can start or end there.
+      for (let hidden = fold.from; hidden < fold.to; hidden++) places[hidden] = top + 12;
       for (const x of this.lanes) out.push(`<path class="lane" d="M${x} ${y}V${top}"/>`);
       out.push(`<rect class="fold" x="4" y="${top}" width="${this.width - 8}" height="24"/>`);
       out.push(`<text class="muted" x="12" y="${top + 16}">${text}</text>`);
@@ -523,6 +544,7 @@ class Rows {
       y = top + 24;
     };
     this.walk(row, gap);
+    for (const flight of this.flights) out.push(this.flight(flight, bases, places, taken));
     for (const ruler of this.rulers) {
       // At a row, or if an event isn't a message, between two of them.
       const [from, to] = ruler.ends.map(([row, side]) => {

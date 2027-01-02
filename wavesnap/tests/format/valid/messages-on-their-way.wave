@@ -1,0 +1,16 @@
+---
+version: 1
+time-unit: cycle
+period: 1ms
+---
+field target.position int u8 unit=mm
+
+@0
+  plc -> drive @6: target position=80
+  plc -> drive: sync
+@4
+  drive -> plc @5: actual
+  drive -> drive @6: tick
+@5
+  plc -> drive @never: heartbeat
+end @7

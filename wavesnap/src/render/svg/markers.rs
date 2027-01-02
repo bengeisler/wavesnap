@@ -43,9 +43,10 @@ pub(super) const STYLES: &str = "\
 .wavesnap .ruler.tip{fill:none;stroke-dasharray:none}";
 
 /// Where lines must not go through.
-pub(super) struct Rect {
-    pub(super) x: (f64, f64),
-    pub(super) y: (f64, f64),
+#[derive(Debug, Clone, Copy)]
+pub(in crate::render) struct Rect {
+    pub(in crate::render) x: (f64, f64),
+    pub(in crate::render) y: (f64, f64),
 }
 
 /// A vertical line from one y down to another, with gaps where something else is.

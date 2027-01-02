@@ -283,11 +283,16 @@ fn messages(
         differ.extend(gone.map(|(od, _)| field_name(od).into()));
         (differ, equal)
     };
+    let arrives_near = |a: &Message, b: &Message| match (a.arrived, b.arrived) {
+        (Some(a), Some(b)) => is_near(a, b),
+        (a, b) => a == b,
+    };
+    let times_near = |a: &Message, b: &Message| is_near(a.tick, b.tick) && arrives_near(a, b);
     let who = |m: &Message| (m.from.clone(), m.to.clone(), m.name.clone());
     let (a, b) = (expected.messages(), actual.messages());
     // What is equal at the start needs no matching.
     let same = |i: usize, j: usize| {
-        is_near(a[i].tick, b[j].tick) && who(&a[i]) == who(&b[j]) && compare(i, j).0.is_empty()
+        times_near(&a[i], &b[j]) && who(&a[i]) == who(&b[j]) && compare(i, j).0.is_empty()
     };
     let start = (0..a.len().min(b.len()))
         .take_while(|&i| same(i, i))
@@ -327,7 +332,7 @@ fn messages(
             Pair::Both(i, j) => {
                 let (expected, actual) = (i + start, j + start);
                 let fields = compare(expected, actual).0;
-                (!fields.is_empty() || !is_near(a[expected].tick, b[actual].tick)).then_some(
+                (!fields.is_empty() || !times_near(&a[expected], &b[actual])).then_some(
                     MessageDiff::Changed {
                         expected,
                         actual,
@@ -539,7 +544,7 @@ pub enum MessageDiff {
     Missing(usize),
     /// Only in the actual recording, at this position.
     Extra(usize),
-    /// In both, at another tick or with other fields.
+    /// In both, but it is sent or arrives at another tick, or has other fields.
     #[non_exhaustive]
     Changed {
         /// The position in the expected recording.

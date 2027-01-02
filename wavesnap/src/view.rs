@@ -771,8 +771,8 @@ impl Plot {
     ///
     /// A bool has the states `"0"` and `"1"`. Without `levels`, it is a curve.
     ///
-    /// The arrows are [messages](crate::Recorder::message) to a signal in the plot. If the sender isn't in the plot, such as the timer, the
-    /// arrow is short.
+    /// The arrows are [messages](crate::Recorder::message) to a signal in the plot. One that [takes time](crate::Recorder::send) has a
+    /// slanted arrow. If the sender isn't in the plot, such as the timer, the arrow is short.
     ///
     /// While `hmi` has the bus, it has to run with the priority of `motion`. If someone removes that, `plc` runs first, and
     /// `motion` has to wait for both. What both recordings have is gray, and only the rest is red or green:

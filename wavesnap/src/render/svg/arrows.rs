@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 use super::markers::{Rect, line_around};
+use super::slant::{self, Classes};
 use super::{CHAR, FONT, PAD, PlotSpec, n, plot_height, text};
 use crate::render::arrows::{Placed, Room, common_name, place};
 use crate::render::layout::Column;
@@ -89,7 +90,9 @@ impl<'a> Arrows<'a> {
             next_to: 7.0,
             char: CHAR,
             ends: [plot_x, width - 2.0],
+            edges: [plot_x, plot_x + columns.len() as f64 * column_width],
             is_short_below: false,
+            has_corners: false,
         };
         let common = common_name(&picture.arrows);
         let (placed, hidden) = place(
@@ -140,6 +143,30 @@ impl<'a> Arrows<'a> {
                 Some((_, from)) => ([from.get(tone)[1], top - 1.0], target.all[0] - 6.0),
                 None => (target.short(tone), target.all[0] - 2.0),
             };
+            if placed.is_lost || placed.end - x > 0.05 {
+                let next = source.and_then(|(i, _)| {
+                    let next = if i > placed.to { i - 1 } else { i + 1 };
+                    rows[next].as_ref().filter(|_| placed.is_lost)
+                });
+                let (ends, base) = match next {
+                    Some(next) if ends[1] < ends[0] => {
+                        let middle = f64::midpoint(ends[0], next.all[1]);
+                        ([ends[0], middle], next.all[1] + GAP + PAD - 2.0)
+                    }
+                    Some(next) => {
+                        let middle = f64::midpoint(ends[0], next.all[0]);
+                        ([ends[0], middle], next.all[0] - 6.0)
+                    }
+                    None if placed.is_lost => ([ends[1]; 2], base),
+                    None => (ends, base),
+                };
+                let [from, to] = [[x, ends[0]], [placed.end, ends[1]]];
+                let line = slant::line(from, to, taken);
+                let _ = write!(around, r#"<path class="around" d="{line}"/>"#);
+                slanted(&mut lines, [from, to], placed, taken);
+                names.extend(name(&mut lines, placed, base));
+                continue;
+            }
             // Nothing is between its own strip and a short arrow, except if that is the lower one.
             if source.is_some() || (target.is_strip && tone == Tone::Fresh) {
                 let end = if source.is_some() {
@@ -151,19 +178,51 @@ impl<'a> Arrows<'a> {
                 let _ = write!(around, r#"<path class="around" d="{line}"/>"#);
             }
             arrow(&mut lines, x, ends, tone, source.is_some(), taken);
-            if let Some((start, name)) = &placed.name {
-                text(&mut lines, *start, base, class_of(tone).trim_start(), name);
-                #[allow(clippy::cast_precision_loss, reason = "a few characters")]
-                let end = start + name.chars().count() as f64 * CHAR;
-                names.push(Rect {
-                    x: (*start, end),
-                    y: (base - FONT, base + 3.0),
-                });
-            }
+            names.extend(name(&mut lines, placed, base));
         }
         body.push_str(&around);
         body.push_str(&lines);
         names
+    }
+}
+
+/// The name of an arrow on its baseline. Returns where it is.
+#[allow(clippy::cast_precision_loss, reason = "a few characters")]
+fn name(body: &mut String, placed: &Placed, base: f64) -> Option<Rect> {
+    let (start, name) = placed.name.as_ref()?;
+    let class = class_of(placed.arrow.tone).trim_start();
+    text(body, *start, base, class, name);
+    let end = start + name.chars().count() as f64 * CHAR;
+    Some(Rect {
+        x: (*start, end),
+        y: (base - FONT, base + 3.0),
+    })
+}
+
+/// An arrow of a message that takes time, or the cross of one that never arrives.
+fn slanted(body: &mut String, [from, to]: [[f64; 2]; 2], placed: &Placed, taken: &[Rect]) {
+    let tone = placed.arrow.tone;
+    let (line, head) = (
+        format!("event{}", class_of(tone)),
+        format!("tip{}", class_of(tone)),
+    );
+    let classes = Classes {
+        line: &line,
+        head: &head,
+    };
+    if placed.is_lost {
+        slant::lost(body, &classes, from, to, taken);
+    } else {
+        slant::arrow(body, &classes, from, to, taken);
+    }
+    // One from outside is only a cross.
+    if placed.from.is_some() {
+        let _ = write!(
+            body,
+            r#"<circle class="{head}" cx="{}" cy="{}" r="3"/>"#,
+            n(from[0]),
+            n(from[1]),
+        );
     }
 }
 

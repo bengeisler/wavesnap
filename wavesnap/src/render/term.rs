@@ -93,6 +93,9 @@ struct Glyphs {
     no_value: char,
     /// Arrows up, down and the line between.
     events: [char; 3],
+    /// For those that take time: along the time, where they turn if they come from above or from below, and the end of one that
+    /// never arrives.
+    corners: [char; 4],
 }
 
 const UNICODE: Glyphs = Glyphs {
@@ -116,6 +119,7 @@ const UNICODE: Glyphs = Glyphs {
     heights: ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'],
     no_value: '·',
     events: ['↑', '↓', '│'],
+    corners: ['─', '└', '┌', '✕'],
 };
 
 const ASCII: Glyphs = Glyphs {
@@ -139,6 +143,7 @@ const ASCII: Glyphs = Glyphs {
     heights: ['_', '_', '-', '-', '=', '=', '#', '#'],
     no_value: '.',
     events: ['^', 'v', '|'],
+    corners: ['-', '+', '+', 'x'],
 };
 
 /// Color of a cell.

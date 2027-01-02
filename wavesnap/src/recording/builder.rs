@@ -120,6 +120,13 @@ pub(crate) enum BuildError {
     },
     /// A log entry that can't be written on one line as it is.
     Log(Box<str>),
+    /// A message that has arrived before.
+    Arrived {
+        name: Box<str>,
+        tick: Tick,
+    },
+    /// A message that it doesn't have, or not yet.
+    UnknownMessage,
     /// A message with an invalid name or participant.
     Message {
         what: &'static str,
@@ -167,6 +174,10 @@ impl fmt::Display for BuildError {
                 "log entry {text:?}: must not be empty, start or end with whitespace, or contain \
                  control characters"
             ),
+            BuildError::Arrived { name, tick } => {
+                write!(f, "message `{name}` has already arrived at {tick}")
+            }
+            BuildError::UnknownMessage => f.write_str("unknown message (from another recorder?)"),
             BuildError::Message { what, name } => write!(
                 f,
                 "invalid {what} {name:?}: use A-Z a-z 0-9 _{}",
@@ -212,7 +223,7 @@ impl RecordingBuilder {
         Ok(())
     }
 
-    /// Adds a message at the cursor, after the events already there. Returns its position. Participants
+    /// Adds a message at the cursor, after the events already there. It hasn't arrived yet. Returns its position. Participants
     /// are named like signals; the name of a message has no dots, as its fields are in the group of
     /// that name.
     pub(crate) fn message(
@@ -230,12 +241,26 @@ impl RecordingBuilder {
         };
         self.messages.push(Message {
             tick: self.cursor,
+            arrived: None,
             from: valid("sender", from)?,
             to: valid("receiver", to)?,
             name: valid(MESSAGE, name)?,
             log_before: self.log.len(),
         });
         Ok(self.messages.len() - 1)
+    }
+
+    /// The message at this position arrives at the cursor, or as the parser knows it in advance, later.
+    pub(crate) fn arrive(&mut self, index: usize, tick: Tick) -> Result<(), BuildError> {
+        let message = (self.messages.get_mut(index))
+            .filter(|message| message.tick <= tick)
+            .ok_or(BuildError::UnknownMessage)?;
+        if let Some(tick) = message.arrived {
+            let name = message.name.clone();
+            return Err(BuildError::Arrived { name, tick });
+        }
+        message.arrived = Some(tick);
+        Ok(())
     }
 
     /// Before the fields of a message named `group` are set at the cursor: it doesn't have those of
@@ -514,6 +539,7 @@ impl RecordingBuilder {
             .filter_map(|t| t.last().map(|(tick, _)| *tick))
             .chain(self.log.last().map(|entry| entry.tick))
             .chain(self.messages.last().map(|message| message.tick))
+            .chain(self.messages.iter().filter_map(|message| message.arrived))
             .max();
         if let Some(last_change) = last_change
             && end <= last_change
@@ -1024,6 +1050,8 @@ mod tests {
                 BuildError::TickBackwards { .. } => "backwards",
                 BuildError::EndTooEarly { .. } => "end",
                 BuildError::Log(_) => "log",
+                BuildError::Arrived { .. } => "arrived",
+                BuildError::UnknownMessage => "unknown_message",
                 BuildError::Message { .. } => "message",
             }
         }

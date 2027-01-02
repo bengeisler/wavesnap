@@ -30,7 +30,7 @@ use crate::diff::{Change, Diff, MessageDiff, deviates, deviations};
 use crate::format::escape::write_escaped;
 use crate::format::write::{format_duration, write_message};
 use crate::recording::over::{Reach, align};
-use crate::recording::{Reader, Recording};
+use crate::recording::{Message, Reader, Recording};
 use crate::representation::{Block, Curves, Laid, Output, lay_out};
 use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::{Tick, Timebase, merged};
@@ -1322,7 +1322,7 @@ impl<'a> Picture<'a> {
             .flat_map(|s| [s.start, s.end])
             .chain(self.log.iter().flat_map(|e| [e.old, e.new]).flatten())
             .chain(self.markers.iter().flat_map(Marker::ticks))
-            .chain(self.arrows.iter().map(|arrow| arrow.tick))
+            .chain(self.arrows.iter().flat_map(Arrow::ticks))
             .chain((self.axis.iter()).flat_map(|axis| axis.values.iter().map(|(tick, _)| *tick)))
             .collect();
         others.sort_unstable();
@@ -2386,11 +2386,29 @@ pub(super) fn kind_text(kind: &Kind) -> String {
     }
 }
 
-/// `plc -> valve: open position=80`, as in the snapshot file.
-pub(super) fn message_text(w: &Recording, index: usize) -> String {
+/// `plc -> valve: open position=80`, as in the snapshot file, and when it arrives: `, arrives at 30 ms`.
+pub(super) fn message_text(labels: &TimeLabels, w: &Recording, index: usize) -> String {
+    let message = &w.messages()[index];
+    let at_once = Message {
+        arrived: Some(message.tick),
+        ..message.clone()
+    };
     let mut out = String::new();
-    write_message(&mut out, w, index, &w.messages()[index]).expect("writing to a String");
-    one_line(&out)
+    write_message(&mut out, w, index, &at_once).expect("writing to a String");
+    let arrival = if message.time_on_way() == Some(0) {
+        String::new()
+    } else {
+        arrival_text(labels, message)
+    };
+    one_line(&out) + &arrival
+}
+
+/// `, arrives at 30 ms`.
+pub(super) fn arrival_text(labels: &TimeLabels, message: &Message) -> String {
+    match message.arrived {
+        Some(tick) => format!(", arrives at {}", labels.point(tick)),
+        None => ", never arrives".to_owned(),
+    }
 }
 
 /// A log entry with its time: `27.6 s  raised …`, or `138 cycles  raised …` without a period.

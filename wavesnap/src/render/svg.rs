@@ -10,7 +10,8 @@
 mod arrows;
 mod lanes;
 mod legend;
-mod markers;
+pub(super) mod markers;
+pub(super) mod slant;
 mod states;
 mod stems;
 

@@ -250,7 +250,7 @@ class Recording {
     this.ends = data.ends.map((end) => end ?? data.full);
     if (data.axis) this.axis = { ...data.axis, t: ticksOf(data.axis.t), rounds: data.axis.rounds.map(ticksOf) };
     this.tracks = data.tracks.map((track) => new Track(track, this.ends, this.names));
-    this.arrows = data.arrows.map(([tick, from, to, name, sign]) => ({ tick, from, to, name, sign }));
+    this.arrows = data.arrows.map(([tick, from, to, name, sign, arrived]) => ({ tick, from, to, name, sign, arrived }));
     this.log = data.log.map(([tick, text, sign]) => ({ tick, text, sign })).sort((a, b) => a.tick - b.tick);
   }
 
@@ -693,6 +693,47 @@ class Path {
 }
 
 /** A rectangle from its left top to its right bottom corner. */
+const tenth = (x) => Math.round(x * 10) / 10;
+
+/** Which part of the way from `a` to `b` is between two values. */
+function inside(a, b, low, high) {
+  if (Math.abs(b - a) < 1e-9) return low < a && a < high ? [0, 1] : [1, 0];
+  const [s, t] = [(low - a) / (b - a), (high - a) / (b - a)];
+  return [Math.max(0, Math.min(s, t)), Math.min(1, Math.max(s, t))];
+}
+
+/** A straight line with gaps where `taken` is: `[left, right, top, bottom]` each. */
+function lineAround([x0, y0], [x1, y1], taken = []) {
+  const gaps = taken.map(([left, right, top, bottom]) => {
+    const [x, y] = [inside(x0, x1, left - 2, right + 2), inside(y0, y1, top, bottom)];
+    return [Math.max(x[0], y[0]), Math.min(x[1], y[1])];
+  });
+  const at = (t) => `${tenth(x0 + t * (x1 - x0))} ${tenth(y0 + t * (y1 - y0))}`;
+  let out = "";
+  let next = 0;
+  for (const [start, end] of [...gaps.filter(([start, end]) => start < end).sort((a, b) => a[0] - b[0]), [1, 1]]) {
+    if (start > next) out += `M${at(next)}L${at(start)}`;
+    next = Math.max(next, end);
+  }
+  return out;
+}
+
+/** An arrow in any direction. `names`: the classes of its line and of its head. */
+function arrowTo([line, head], from, to, taken) {
+  const length = Math.max(0.1, Math.hypot(to[0] - from[0], to[1] - from[1]));
+  const [dx, dy] = [(to[0] - from[0]) / length, (to[1] - from[1]) / length];
+  const at = (back, aside) => [to[0] - back * dx - aside * dy, to[1] - back * dy + aside * dx];
+  const [a, b] = [at(8, 4), at(8, -4)].map((point) => point.map(tenth).join(" "));
+  const neck = at(Math.min(length, 7), 0);
+  return `<path class="${line}" d="${lineAround(from, neck, taken)}"/><path class="${head}" d="M${to.map(tenth).join(" ")}L${a}L${b}Z"/>`;
+}
+
+/** One that ends with a cross, as nothing arrives. */
+function lostAt([line], from, [x, y], taken) {
+  const cross = `M${x - 5} ${y - 5}L${x + 5} ${y + 5}M${x - 5} ${y + 5}L${x + 5} ${y - 5}`;
+  return `<path class="${line}" d="${lineAround(from, [x, y], taken)}"/><path class="${line} lost" style="stroke-width:1.6;stroke-dasharray:none" d="${cross}"/>`;
+}
+
 function ordered([x0, y0, x1, y1]) {
   return [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
 }
@@ -1410,11 +1451,43 @@ class Plot {
   /** An arrow up or down. */
   arrow(x, from, to, sign, hasStart) {
     const neck = to < from ? to + ARROW : to - ARROW;
+    const [line, head] = this.arrowNames(sign);
+    this.line(x, from, x, neck, line);
+    this.path(`M${x} ${to}L${x - 4} ${neck}H${x + 4}Z`, head);
+    if (hasStart) this.out.push(`<circle class="${head}" cx="${x}" cy="${from}" r="3"/>`);
+  }
+
+  /** The classes of an arrow: of its line, and of its head. */
+  arrowNames(sign) {
     const { curve, side } = OF_SIGN[sign];
     const name = sign === " " ? "" : ` ${curve} ${side}`;
-    this.line(x, from, x, neck, `event${name}${sign === "-" && this.mode() === "Overlay" && !this.recording.names ? " dashed" : ""}`);
-    this.path(`M${x} ${to}L${x - 4} ${neck}H${x + 4}Z`, `tip${name}`);
-    if (hasStart) this.out.push(`<circle class="tip${name}" cx="${x}" cy="${from}" r="3"/>`);
+    const isDashed = sign === "-" && this.mode() === "Overlay" && !this.recording.names;
+    return [`event${name}${isDashed ? " dashed" : ""}`, `tip${name}`];
+  }
+
+  /** What is on the left and on the right of the plot, where no line goes. */
+  beside() {
+    return [[-1e6, this.x(this.from) - 2, -1e6, 1e6], [this.x(this.to) + 2, 1e6, -1e6, 1e6]];
+  }
+
+  /** An arrow of a message that takes time, or the cross of one that never arrives. */
+  slanted({ x, end, ends, sign, hasStart, isLost }) {
+    const names = this.arrowNames(sign);
+    const isIn = (place) => place >= this.x(this.from) - 2 && place <= this.x(this.to) + 2;
+    const [from, to] = [[x, ends[0]], [end, ends[1]]];
+    if (isLost) this.out.push(lostAt(names, from, to));
+    else if (isIn(end)) this.out.push(arrowTo(names, from, to, this.beside()));
+    else this.path(lineAround(from, to, this.beside()), names[0]);
+    if (hasStart && isIn(x)) this.out.push(`<circle class="${names[1]}" cx="${x}" cy="${ends[0]}" r="3"/>`);
+  }
+
+  /** Where an arrow ends that never arrives: between its row and the next one. */
+  lost(isUp, [start, end]) {
+    const all = this.recording.tracks.map((_, i) => this.edges(i, " ")?.row).filter(Boolean);
+    const isNext = ({ top, bottom }) => (isUp ? bottom < start : top > start);
+    const next = all.filter(isNext).map(({ top, bottom }) => (isUp ? bottom : top));
+    const near = isUp ? Math.max(end, ...next) : Math.min(end, ...next);
+    return { ends: [start, (start + near) / 2], base: isUp ? near + 18 : near - 3 };
   }
 
   /** Top and bottom of what a signal has in this plot: the one with `sign`, or all of it. */
@@ -1438,38 +1511,48 @@ class Plot {
   drawArrows() {
     const { arrows, commonName } = this.recording;
     const hidden = this.isSplit ? "+-"[this.side] : null;
-    const shown = arrows.filter((a) => a.sign !== hidden && a.tick >= this.from && a.tick <= this.to);
-    const lines = shown.map((a) => ({ ...a, x: Math.round(this.x(a.tick)) + 0.5 }));
+    const shown = arrows.filter((a) => a.sign !== hidden && (a.arrived ?? a.tick) >= this.from && a.tick <= this.to);
+    const at = (tick) => Math.round(this.x(tick)) + 0.5;
+    // One from outside is drawn where it arrives.
+    const lines = shown.map((a) => ({ ...a, x: at(a.from === null ? (a.arrived ?? a.tick) : a.tick), end: at(a.arrived ?? a.tick) }));
     const names = [];
     const placed = [];
-    for (const { x, from, to, name, sign } of lines.sort((a, b) => (a.sign === " ") - (b.sign === " ") || a.x - b.x)) {
+    for (const { x, end, from, to, name, sign, arrived } of lines.sort((a, b) => (a.sign === " ") - (b.sign === " ") || a.x - b.x)) {
       const target = this.edges(to, sign);
       const source = from === null ? null : this.edges(from, sign);
       if (!target) continue;
       if (source) {
         const isUp = source.top > target.top;
         const ends = isUp ? [source.top, target.bottom + 1] : [source.bottom, target.top - 1];
-        placed.push({ x, ends, from: ends[0], base: isUp ? target.row.bottom + 18 : target.row.top - 3, sign, name, hasStart: true });
+        const arrow = { x, end, ends, from: ends[0], base: isUp ? target.row.bottom + 18 : target.row.top - 3, sign, name, hasStart: true };
+        placed.push(arrived === null ? { ...arrow, ...this.lost(isUp, ends), isLost: true } : arrow);
       } else {
         const { top, bottom, isStrip } = target.own;
         const ends = [isStrip ? bottom : top, target.row.top - 9];
         const isTold = commonName !== null;
-        placed.push({ x, ends, from: isStrip ? top : ends[1], base: target.row.top - 3, sign, name, hasStart: false, isTold });
+        const arrow = { x, end, ends, from: isStrip ? top : ends[1], base: target.row.top - 3, sign, name, hasStart: false, isTold };
+        placed.push(arrived === null ? { ...arrow, ends: [ends[1], ends[1]], from: ends[1], isLost: true } : arrow);
       }
     }
     // Lines go through an arrow's surroundings, but other arrows don't.
-    for (const { x, ends, from } of placed) this.line(x, from, x, ends[1], "around");
-    for (const { x, ends, sign, hasStart } of placed) this.arrow(x, ...ends, sign, hasStart);
-    for (const { x, base, name, sign, isTold } of placed) {
+    for (const { x, end, ends, from } of placed) {
+      if (x === end) this.line(x, from, x, ends[1], "around");
+      else this.path(lineAround([x, from], [end, ends[1]], this.beside()), "around");
+    }
+    for (const arrow of placed) {
+      if (arrow.x === arrow.end && !arrow.isLost) this.arrow(arrow.x, ...arrow.ends, arrow.sign, arrow.hasStart);
+      else this.slanted(arrow);
+    }
+    for (const { x, end: right, base, name, sign, isTold } of placed) {
       if (isTold) continue;
       const near = placed.filter(({ ends }) => Math.min(...ends) < base + 2 && Math.max(...ends) > base - 10);
       const width = widest([name]);
       const isFree = ([left, end]) =>
         left >= this.x(this.from) - 2 &&
         end <= this.x(this.to) + this.gap &&
-        near.every((other) => other.x <= left - 4 || other.x >= end + 2) &&
-        names.every((other) => other.base !== base || other.end < left || other.left > end);
-      const place = [[x + 7, x + 7 + width], [x - 7 - width, x - 7]].find(isFree);
+        near.every((other) => other.end <= left - 4 || other.x >= end + 2) &&
+        names.every((other) => Math.abs(other.base - base) >= 12 || other.end < left || other.left > end);
+      const place = [[right + 7, right + 7 + width], [x - 7 - width, x - 7]].find(isFree);
       if (!place) continue;
       names.push({ base, left: place[0], end: place[1] });
       this.text(place[0], base, name, `${OF_SIGN[sign].text} ${OF_SIGN[sign].side}`);

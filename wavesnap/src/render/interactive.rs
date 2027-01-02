@@ -21,6 +21,7 @@ use super::plot::{Band, Category, Picture, Side, Track, YAxis};
 use super::spans::Place;
 use super::states::Level;
 use super::summary::{ELSEWHERE, Visible, not_in_picture};
+use super::svg::markers::Rect;
 use super::table::{Grid, Mark};
 use super::traffic::{Extras, Traffic};
 use super::x_axis::XAxis;
@@ -315,7 +316,19 @@ fn diagram(grid: &Grid) -> String {
     let pieces = diagram::pieces(grid);
     let rows = pieces.rows.iter().map(|row| {
         let (height, base) = (number(row.height), number(row.base));
-        format!("[{height},{base},{}]", string(&row.svg))
+        let taken = row
+            .taken
+            .iter()
+            .map(|Rect { x, y }| numbers([x.0, x.1, y.0, y.1].map(Some)));
+        format!("[{height},{base},{},{}]", string(&row.svg), list(taken))
+    });
+    let flights = pieces.flights.iter().map(|flight| {
+        Object::new()
+            .with("from", flight.row.to_string())
+            .with("to", optional(flight.to.map(|row| row.to_string())))
+            .with("x", numbers(flight.x.map(Some)))
+            .with("class", string(flight.class))
+            .end()
     });
     let rulers = pieces.rulers.iter().map(|ruler| {
         Object::new()
@@ -344,6 +357,7 @@ fn diagram(grid: &Grid) -> String {
         .with("top", number(pieces.top))
         .with("lanes", numbers(pieces.lanes.iter().map(|x| Some(*x))))
         .with("rows", list(rows))
+        .with("flights", list(flights))
         .with("rulers", list(rulers))
         .with("folds", folds(grid))
         .end()
@@ -456,7 +470,7 @@ fn path(path: &Path, picture: &Picture) -> String {
         .end()
 }
 
-/// A message between two rows: when, from which one to which one, its name, and whose it is.
+/// A message between two rows: when, from which one to which one, its name, whose it is, and when it arrives.
 fn arrow(arrow: &Arrow, picture: &Picture) -> String {
     let row = |path: &str| picture.row_of(path).map(|i| i.to_string());
     let sign = match arrow.tone {
@@ -470,6 +484,7 @@ fn arrow(arrow: &Arrow, picture: &Picture) -> String {
         optional(row(&arrow.to)),
         string(&arrow.name),
         string(sign),
+        optional(arrow.arrived.map(|tick| tick.0.to_string())),
     ])
 }
 
