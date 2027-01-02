@@ -173,7 +173,6 @@ fn header<'a>(
         let Token { text, span, .. } = kv.value;
         match kv.key {
             "source" => header.source = Some(text),
-            "expression" => header.expression = Some(text),
             "time-unit" => {
                 timebase.unit = match text.as_str() {
                     "tick" => TimeUnit::Tick,

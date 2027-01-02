@@ -1,7 +1,6 @@
 ---
 version: 1
 source: tests/corpus.rs:1
-expression: sample(&pump)
 time-unit: cycle
 period: 1500us
 ticket: GH-12

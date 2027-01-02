@@ -564,10 +564,9 @@ fn header() -> impl Strategy<Value = Header> {
         ),
         0..3,
     );
-    (text(), text(), extra).prop_map(|(source, expression, extra)| {
+    (text(), extra).prop_map(|(source, extra)| {
         let mut h = Header::default();
         h.source = source.map(Into::into);
-        h.expression = expression.map(Into::into);
         for (k, v) in extra {
             h.insert_extra(k, v).unwrap();
         }
