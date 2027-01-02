@@ -397,7 +397,19 @@ pub(crate) fn find_files(root: &Path, ending: &str) -> io::Result<Vec<Pending>> 
     let mut found = Vec::new();
     let mut dirs = vec![root.to_owned()];
     while let Some(dir) = dirs.pop() {
-        for entry in fs::read_dir(&dir)? {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            // Tests that are running have removed it, or it isn't ours, such as the data of a container.
+            Err(e) if dir != root && e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) if dir != root && e.kind() == io::ErrorKind::PermissionDenied => {
+                if ending.ends_with(".wave.new") {
+                    eprintln!("warning: can't search `{}`: {e}", dir.display());
+                }
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
             let entry = entry?;
             let path = entry.path();
             let name = entry.file_name();
