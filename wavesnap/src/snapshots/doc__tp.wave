@@ -6,27 +6,27 @@ period: 10ms
 ---
 signal et real prec=0 unit=ms
 signal in bool
+signal pt real prec=0 unit=ms
 signal q bool
 
 @0
   et=0
   in=0
+  pt=30
   q=0
-@2
+@1
   in=1
   q=1
-@3
+@2
   et=10
-@4
+@3
   et=20
   in=0
-@5
-  et=30
-@6
-  et=40
-@7
+@4
   et=0
   q=0
+@9
+  pt=50
 @10
   in=1
   q=1
@@ -41,7 +41,28 @@ signal q bool
 @15
   et=50
   q=0
-@19
+@17
   et=0
   in=0
-end @24
+@19
+  pt=70
+@20
+  in=1
+  q=1
+@21
+  et=10
+@22
+  et=20
+  in=0
+@23
+  et=30
+@24
+  et=40
+@25
+  et=50
+@26
+  et=60
+@27
+  et=0
+  q=0
+end @30

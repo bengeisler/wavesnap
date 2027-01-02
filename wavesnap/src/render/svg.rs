@@ -28,7 +28,6 @@ use states::Band as Strips;
 pub(super) use states::plots_on;
 
 use super::arrows::no_room;
-use super::bits::Bits;
 use super::close_up::{self, CloseUp};
 use super::diagram::COLORS;
 use super::diagram::{self, legend_svg};
@@ -265,8 +264,7 @@ impl PlotSpec<'_> {
 }
 
 pub(super) fn recording(w: &Recording, view: &View) -> String {
-    let bits = Bits::of(None, w, view);
-    let picture = Picture::of_recording(w, view).with_bits(&bits, true);
+    let picture = Picture::of_recording(w, view);
     draw(&picture, Some(&mark(w)))
 }
 
@@ -275,8 +273,7 @@ pub(super) fn diff(old: &Recording, new: &Recording, diff: &Diff, view: &View) -
     // If the recordings have names, one also wants to see what agrees.
     let context = view.names.is_some();
     let differences = Differences::of(&old, &new, view);
-    let bits = Bits::of(Some((&old, diff)), &new, view);
-    let picture = Picture::of_diff(&old, &new, diff, view, context).with_bits(&bits, context);
+    let picture = Picture::of_diff(&old, &new, diff, view, context);
     draw(&picture.with_differences(&differences, diff), None)
 }
 
@@ -1889,7 +1886,7 @@ mod tests {
     use crate::Interpolation;
     use crate::diff::diff as compute_diff;
     use crate::recording::arbitrary;
-    use crate::{Plot, Recorder, Timebase};
+    use crate::{Plot, Recorder, Register, Timebase};
 
     /// The pump of the terminal tests, with a fault text.
     fn pump(start: u64, fault: Option<u64>, end: u64) -> Recording {
@@ -2907,6 +2904,7 @@ mod tests {
             let mut rec = Recorder::new(Timebase::ticks());
             let level = rec.int::<u8>("level");
             let word = rec.int::<u8>("word");
+            rec.bits(word, &Register::new().bit(0, "ready"));
             let state = rec.enumeration("state", ["off", "on"]);
             for tick in 0..ticks {
                 rec.tick(u64::from(tick));
@@ -2916,7 +2914,7 @@ mod tests {
             }
             rec.finish()
         };
-        let view = View::of(Plot::all().bits("word", [(0, "ready")]));
+        let view = View::of(Plot::of(["level", "word", "word.ready", "state"]));
         let (short, long) = (run(4), run(6));
         let svg = |old: &Recording, new: &Recording| {
             let svg = diff(old, new, &compute_diff(old, new), &view);
@@ -3122,7 +3120,11 @@ mod tests {
             let has_states = matches!(old.decl(id).kind, crate::data::Kind::Enum { .. } | crate::data::Kind::Text);
             for signal in &d.signals {
                 let path = signal.path.as_str();
-                let is_shown = pictures.iter().any(|svg| shows(svg, path, "s", has_states));
+                let is_in = |path: &str, has_states| pictures.iter().any(|svg| shows(svg, path, "s", has_states));
+                // The parts of a register tell it as well, if they are there.
+                let mut parts = new.with_parts().filter(|(part, _)| new.register_of(*part) == Some(id));
+                let is_shown = is_in(path, has_states)
+                    || parts.any(|(_, part)| is_in(part.as_str(), true) || is_in(part.as_str(), false));
                 prop_assert!(is_shown, "{path}: {}", pictures.concat());
             }
         }

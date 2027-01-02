@@ -9,7 +9,7 @@ use super::plot::TimeLabels;
 use super::sides::Sides;
 use super::svg::{CHAR, FONT, MARGIN, n, text};
 use super::table::{Mark, html_text};
-use crate::annotation::{Annotation, AnnotationKind, Edge, Stretch, measure, occurrences, resolve};
+use crate::annotation::{Annotation, AnnotationKind, Stretch};
 use crate::recording::Recording;
 use crate::time::Tick;
 
@@ -39,7 +39,7 @@ pub(super) fn find(annotations: &[Annotation], w: &Recording, starts: &[Tick]) -
     }
     for (index, annotation) in annotations.iter().enumerate() {
         let is_point = matches!(annotation.kind, AnnotationKind::Marker(_));
-        for stretch in stretches(w, &annotation.kind) {
+        for stretch in stretches(w, annotation) {
             let row_of = |tick: Tick| starts.partition_point(|start| *start <= tick).max(1) - 1;
             let first = row_of(stretch.ticks.start);
             let end = stretch.ticks.end;
@@ -69,18 +69,8 @@ pub(super) fn find(annotations: &[Annotation], w: &Recording, starts: &[Tick]) -
 }
 
 /// All occurrences of a marker or ruler.
-pub(super) fn stretches(w: &Recording, kind: &AnnotationKind) -> Vec<Stretch> {
-    let trigger = |edge: &Edge| resolve(w, edge).ok();
-    let all = match kind {
-        AnnotationKind::Marker(at) => trigger(at).map(|at| {
-            let ticks = occurrences(w, &at).into_iter();
-            ticks.map(Stretch::point).collect()
-        }),
-        AnnotationKind::Ruler(from, to) => trigger(from)
-            .zip(trigger(to))
-            .map(|(from, to)| measure(w, &from, &to)),
-    };
-    all.unwrap_or_default()
+pub(super) fn stretches(w: &Recording, annotation: &Annotation) -> Vec<Stretch> {
+    annotation.stretches(w, str::to_owned).unwrap_or_default()
 }
 
 /// The labels of those that weren't found.
@@ -127,6 +117,13 @@ impl Found {
         ]
     }
 
+    /// The same, but counted in the time.
+    fn in_time(&self) -> Self {
+        let mut found = self.clone();
+        found.stretches.iter_mut().for_each(|s| s.unit = None);
+        found
+    }
+
     /// How long it takes, with and without the unit. A single marker has no time.
     fn times(&self, labels: &TimeLabels) -> [String; 2] {
         let count = self.stretches.len();
@@ -134,11 +131,17 @@ impl Found {
             return if self.is_point {
                 [String::new(), String::new()]
             } else {
-                labels.between(&stretch.ticks, stretch.is_whole())
+                labels.between(stretch)
             };
         }
         if self.is_point || labels.axis.is_some() {
             return [format!("{count}×"), format!("{count}×")];
+        }
+        let all: Vec<[String; 2]> = (self.stretches.iter())
+            .map(|stretch| labels.between(stretch))
+            .collect();
+        if self.stretches[0].unit.is_some() && all.iter().all(|times| *times == all[0]) {
+            return all[0].each_ref().map(|time| format!("{count}× {time}"));
         }
         let (least, most) = (self.lengths().min(), self.lengths().max());
         let [least, most] = [least, most].map(|ticks| ticks.unwrap_or(0));
@@ -216,6 +219,14 @@ pub(super) fn beside_both(
         };
         let accepted = old.remove(i);
         let fails = (allowed.differs)(found.index) && !found.is_near(accepted, allowed.ticks);
+        // Here, one doesn't see that a bracket is longer, so the same unit isn't enough.
+        let is_hidden = !accepted.lengths().eq(found.lengths())
+            && accepted.times(old_labels) == found.times(labels);
+        let (accepted, found) = if is_hidden {
+            (&accepted.in_time(), &found.in_time())
+        } else {
+            (accepted, found)
+        };
         let mut beside = Beside::new(found, labels, Mark::Same);
         let ([with_unit, number], new) = (accepted.times(old_labels), found.times(labels));
         if with_unit != new[0] && (fails || !allowed.sides.are_named()) {
@@ -696,10 +707,7 @@ mod tests {
         let w = axis(50, "stop");
         let found = |annotation: AnnotationKind| {
             let label = "a".into();
-            let all = [Annotation {
-                label,
-                kind: annotation,
-            }];
+            let all = [Annotation::new(label, annotation)];
             let found = find(&all, &w, &[0, 20, 70, 100, 160].map(Tick));
             let labels = TimeLabels::new(w.timebase(), w.end());
             let of = |f: &Found| (f.rows, f.within, f.is_open(), f.times(&labels)[0].clone());
@@ -735,6 +743,39 @@ mod tests {
             [([3, 3], [true, false], no, "3×".to_owned())]
         );
         assert_eq!(ruler(is("nowhere"), off), []);
+    }
+
+    /// Nothing else says that a bracket is longer, so it isn't enough that both are as long as `pt`.
+    #[test]
+    fn counted_in_a_signal() {
+        let run = |pt: u16, delay: u16| {
+            let period = Duration::from_millis(10);
+            let mut rec = Recorder::new(Timebase::cycles(period));
+            let (step, preset) = (
+                rec.enumeration("step", ["Wait", "Run"]),
+                rec.int::<u16>("pt"),
+            );
+            rec.unit(preset, "ms");
+            rec.set(preset, pt);
+            for t in 0..20_u16 {
+                rec.tick(t.into());
+                let is_waiting = 10 * t < delay || 10 * t >= 100 && 10 * t < 100 + delay;
+                rec.set(step, if is_waiting { "Wait" } else { "Run" });
+            }
+            rec.finish()
+        };
+        let [from, to] = ["Wait", "Run"].map(|name| Edge::becomes("step", name));
+        let view = View::of(Table::of(["step"]).ruler_in("pt", "wait", from, to));
+        let text = terminal(&run(50, 50), &view, &TermOptions::default());
+        assert!(text.contains("] wait  pt\n"), "{text}");
+        let both = |old: Recording, new: Recording| {
+            let d = diff(&old, &new);
+            terminal_diff(&old, &new, &d, &view, &TermOptions::default())
+        };
+        let text = both(run(50, 50), run(50, 60));
+        assert!(text.contains("pt → pt + 10 ms"), "{text}");
+        let text = both(run(50, 50), run(70, 70));
+        assert!(text.contains("50 → 70 ms"), "{text}");
     }
 
     #[test]
@@ -832,10 +873,10 @@ mod tests {
                 AnnotationKind::Marker(one),
                 AnnotationKind::Marker(Edge::change("on")),
             ];
-            let all = kinds.map(|kind| Annotation { label: "a".into(), kind });
+            let all = kinds.map(|kind| Annotation::new("a".into(), kind));
             let found = find(&all, &w, &starts);
             let count: usize = found.iter().map(|f| f.stretches.len()).sum();
-            prop_assert_eq!(count, all.iter().map(|a| stretches(&w, &a.kind).len()).sum::<usize>());
+            prop_assert_eq!(count, all.iter().map(|a| stretches(&w, a).len()).sum::<usize>());
             let shown = beside(&found, &TimeLabels::new(w.timebase(), w.end()));
             for (i, a) in shown.iter().enumerate() {
                 prop_assert!(a.rows[0] <= a.rows[1] && a.rows[1] < starts.len());

@@ -1,0 +1,16 @@
+---
+version: 1
+source: "a doctest"
+time-unit: tick
+---
+field pdo.status int u16
+
+@0
+  drive -> plc: pdo status=563
+@10
+  drive -> plc: pdo status=567
+@20
+  drive -> plc: pdo status=4663
+@30
+  drive -> plc: pdo status=536
+end @31

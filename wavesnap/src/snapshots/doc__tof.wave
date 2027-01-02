@@ -6,11 +6,13 @@ period: 10ms
 ---
 signal et real prec=0 unit=ms
 signal in bool
+signal pt real prec=0 unit=ms
 signal q bool
 
 @0
   et=0
   in=0
+  pt=50
   q=0
 @2
   in=1

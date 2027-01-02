@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::annotation::{Edge, messages_with};
+use crate::annotation::{Edge, messages_with, states_of};
 use crate::recording::{Event, Message, Recording};
 use crate::representation::{Output, Representation, Row, Section};
 use crate::time::Tick;
@@ -62,6 +62,8 @@ pub struct SequenceDiagram {
     /// In order; `None`: all.
     participants: Option<Vec<Box<str>>>,
     explanations: Vec<Explanation>,
+    /// The fields whose states stand below each message.
+    states: Vec<Box<str>>,
     rulers: Vec<Ruler>,
 }
 
@@ -137,39 +139,15 @@ impl SequenceDiagram {
         self
     }
 
-    /// The same, but only for some bits of a whole number: `value & mask == bits`. So one explanation is enough, whatever the
-    /// other bits of a status word are:
+    /// Writes the name of the state below each message. `field` is an enum, or the [states](crate::Register::states) of a
+    /// register, as in the example of [`Field::bits`](crate::record::Field::bits).
     ///
-    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__explain_bits.svg"))]
+    /// If the state differs from the accepted one, you see both.
     ///
-    /// ```
-    /// use wavesnap::{Radix, Recorder, SequenceDiagram, Timebase, View, assert_snapshot};
-    ///
-    /// let mut rec = Recorder::new(Timebase::ticks());
-    /// for (i, word) in (0..).zip([0x0231_u16, 0x0237, 0x1237, 0x0218]) {
-    ///     rec.tick(i * 10);
-    ///     rec.message_with("drive", "plc", "status", &word, |s, word| {
-    ///         s.field("word", *word);
-    ///     });
-    /// }
-    ///
-    /// let sequence = SequenceDiagram::all()
-    ///     .explain_bits("status.word", 0x006F, 0x0027, "Operation enabled")
-    ///     .explain_bits("status.word", 0x0008, 0x0008, "Fault");
-    /// let view = View::of(sequence).radix("status.word", Radix::Hex);
-    /// assert_snapshot("explain_bits", &rec.finish(), &view);
-    /// ```
-    ///
-    /// # Panics
-    /// - If `mask` is 0, or if `bits` has some that aren't in `mask`.
-    /// - If `text` contains a line break or another control character.
+    /// The test panics if no message has such a field, or if it has no states.
     #[must_use]
-    #[track_caller]
-    pub fn explain_bits(mut self, field: &str, mask: u64, bits: u64, text: &str) -> Self {
-        self.explanations.push(Explanation {
-            when: Edge::bits_become(field, mask, bits),
-            text: one_line("explanation", text),
-        });
+    pub fn explain_states(mut self, field: &str) -> Self {
+        self.states.push(field.into());
         self
     }
 
@@ -269,14 +247,18 @@ impl Representation for SequenceDiagram {
     fn draw(&self, section: &Section, row: &mut Row) {
         let names = self.names(section.recording());
         row.participants(&names);
-        let explained: Vec<(usize, &str)> = (self.explanations.iter())
+        let mut explained: Vec<(usize, &str, &str)> = (self.explanations.iter())
             .flat_map(|e| {
                 // Fields that aren't there are reported by `check`.
                 let messages = messages_with(section.recording(), &e.when);
                 let messages = messages.unwrap_or_default().into_iter();
-                messages.map(|message| (message, &*e.text))
+                messages.map(|message| (message, e.when.path(), &*e.text))
             })
             .collect();
+        for field in &self.states {
+            let states = states_of(section.recording(), field).unwrap_or_default();
+            explained.extend(states.into_iter().map(|(i, state)| (i, &**field, state)));
+        }
         let mut entries = 0..;
         let mut empty = true;
         for event in section.recording().events() {
@@ -300,8 +282,8 @@ impl Representation for SequenceDiagram {
             match event {
                 Event::Message(..) => {
                     row.arrow(position);
-                    for (_, text) in explained.iter().filter(|(i, _)| *i == position) {
-                        row.explain(position, text);
+                    for (_, field, text) in explained.iter().filter(|(i, ..)| *i == position) {
+                        row.explain_field(position, field, text);
                     }
                 }
                 Event::Log(_) => row.log(position),
@@ -318,6 +300,9 @@ impl Representation for SequenceDiagram {
         }
         for e in &self.explanations {
             messages_with(recording, &e.when).map_err(|error| format!("`{}`: {error}", e.text))?;
+        }
+        for field in &self.states {
+            states_of(recording, field)?;
         }
         Ok(())
     }

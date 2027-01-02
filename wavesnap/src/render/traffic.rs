@@ -857,14 +857,21 @@ fn curves(
             fields: (w.fields().iter())
                 .filter(|decl| flow.is_often() && is_of(decl, flow))
                 .map(|decl| {
-                    let id = declare(format!("f{f}.{}", field_path(decl)), decl.kind.clone());
-                    (decl.path.clone(), id)
+                    let path = format!("f{f}.{}", field_path(decl));
+                    (decl.path.clone(), declare(path, decl.kind.clone()))
                 })
                 .collect(),
             next: 0,
             last: None,
         })
         .collect();
+    for (path, id) in curves.iter().flat_map(|curve| &curve.fields) {
+        let field = w.fields().iter().find(|decl| decl.path == *path);
+        if let Some(register) = field.and_then(|decl| decl.register.as_ref()) {
+            let set = builder.set_register(*id, register);
+            set.expect("it fits the field, which has the same type");
+        }
+    }
     // A message may be too late, and the one before too early.
     let may_differ = |ticks: u64| match lengths.value(ticks.saturating_mul(2)) {
         Value::Real(units) => Deviation::of_units(units),

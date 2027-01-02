@@ -208,7 +208,7 @@ The terminal, the images and the web page all show the same. They get it from on
 says what there is to draw. `term` and `svg` draw it, and `interactive` hands it to the web page as data. `layout` decides
 about the time axis, `markers` about rulers, `traffic` about very many messages, and `table` and `diagram` about everything with
 rows. `beside` is about the rulers and markers next to a table, and `path` about XY plots. `arrows` finds the places for messages in a
-plot, and `bits` makes the rows for the bits of a register.
+plot.
 
 **States are boxes with their names.** A curve would suggest that one state is higher than another. A name is never
 cut off without saying so: if there isn't enough room, it is next to its box. If there are too many short states, they are
@@ -230,9 +230,20 @@ in it, but boxes with names aren't.
 hexadecimal or binary wants to see its bits, so it is a box. Only if something says that it is a quantity, such as a tolerance, it
 stays a curve.
 
-**The bits of a register have names only in the picture.** With `Plot::bits`, each of them has a row below its register, but only the
-whole number is recorded and compared. The register itself is always there, as a bit without a name can differ as well. The rows
-have recordings of their own, made in `bits`, so they are drawn like any bool.
+**The names of its bits belong to the register, not to a picture.** What a bit means is the same in every plot and every table. So
+a test says it once, when it records the signal, like a unit. Before, each picture had its own list of names, and a marker had
+another one.
+
+**Each part of a register is a signal, but it isn't recorded.** `statusword.fault` works wherever one can name a signal, without a
+function of its own for each picture. The recording works these signals out from the number if someone asks for them. Only the number
+is in the file and compared, so a new name for a bit is no difference. And a bit without a name still is one.
+
+**Parts are only shown if the test names them.** A status word has 16 bits, and a picture with all of them is hard to read. If the
+parts in a picture don't tell everything that differs, the number is added.
+
+**The web page shows all parts of a number under the mouse.** They always have the same order, and not only those that are 1 or differ
+are there. So you know where to look, and you also see that there is no warning. A bit without a name is there if it is 1 or
+differs, as nothing may be hidden.
 
 **A reference is drawn in the plot of another signal**, for example a setpoint. It is thin, and the signal itself is thicker,
 so you always know which one the plot is about.
@@ -278,6 +289,11 @@ the lines are left out, as nobody can follow them.
 
 **A ruler on a path is a stretch of it.** So it says where something takes time, and in a difference, one sees which part is
 missing. A line next to the path, as in a technical drawing, would run through other lines as soon as the path crosses itself.
+
+**A ruler can count in a signal.** A timer guarantees that its delay is `pt`, and not that it is 50 ms. With `ruler_in`, the ruler
+says `pt` as long as this is true. Otherwise, it says `pt + 10 ms`, and not `1.2 pt`, as one wants to see how many cycles it is off. If
+`pt` itself changes, both rulers say `pt`, and the new one is longer. A bracket next to a table doesn't show how long it is, so
+there it says the times.
 
 **Markers and rulers belong to an event, not to a time.** So they are always in the right place, even if the recording changes.
 A ruler has its time in it. In a table, its bracket covers the rows that it measures. Plots once had a summary for all
