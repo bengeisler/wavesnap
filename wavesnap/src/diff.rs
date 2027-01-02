@@ -505,9 +505,9 @@ pub struct SignalDiff {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Change {
-    /// The signal is only in the new recording.
+    /// The signal is only in the actual recording.
     Extra,
-    /// The signal is only in the accepted recording.
+    /// The signal is only in the expected recording.
     Missing,
     /// The signal is in both, with another type, unit or other values.
     #[non_exhaustive]

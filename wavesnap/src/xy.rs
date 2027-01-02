@@ -1,8 +1,7 @@
 //! [`XyPlot`]: a representation of one signal over another.
 
 use crate::annotation::{Annotation, AnnotationKind, Edge};
-use crate::recording::Recording;
-use crate::representation::{Cut, Output, Representation, Row, Section};
+use crate::representation::{Output, Representation, Row, Section};
 use crate::view::{one_line, valid_range};
 
 /// Draws one signal over another, such as the path of a gantry, or the torque of a motor over its speed.
@@ -160,10 +159,6 @@ impl XyPlot {
 impl Representation for XyPlot {
     fn output(&self) -> Output {
         Output::Drawing
-    }
-
-    fn sections(&self, _: &Recording) -> Vec<Cut> {
-        Vec::new()
     }
 
     fn draw(&self, _: &Section, row: &mut Row) {

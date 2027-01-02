@@ -363,6 +363,8 @@ different.
   tick, only the last value counts. So a step that is over within one cycle is missing.
 - **A step that directly follows itself** looks like one long step, because only changes are stored.
 - **Within a tick**, wavesnap doesn't know whether a signal changed before or after a message.
+- **With a tolerance of the time, each signal is compared on its own.** If two signals change in the other order, but both
+  within the tolerance, the test passes. If the order matters, record it, for example as a step.
 - **Titles and explanations can be wrong**, because nobody checks them.
 - **People overlook things.** wavesnap can only make the important part small and easy to see.
 

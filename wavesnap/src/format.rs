@@ -317,8 +317,8 @@ impl Header {
     /// ```
     ///
     /// # Errors
-    /// If `key` is not `[a-z0-9]` followed by `[a-z0-9-]*`, or is a reserved key (`version`,
-    /// `source`, `expression`, `time-unit`, `period`).
+    /// If `key` is not `[a-z0-9]` followed by `[a-z0-9-]*`, or if it is one of the [keys with a meaning](self#sections),
+    /// such as `version` or `over`.
     pub fn insert_extra(&mut self, key: &str, value: &str) -> Result<(), HeaderKeyError> {
         let valid = key.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
             && key

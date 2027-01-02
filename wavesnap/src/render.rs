@@ -6,7 +6,7 @@
 //! | | A recording | The differences between two |
 //! |---|---|---|
 //! | as text for the terminal | [`terminal`] | [`terminal_diff`] |
-//! | as a file: an SVG image, Markdown or HTML | [`document`] | [`document_diff`] |
+//! | as a file: an SVG image, or Markdown for a table | [`document`] | [`document_diff`] |
 //!
 //! The rest of this page explains how to read what they draw.
 //!
@@ -437,7 +437,7 @@ pub fn terminal_diff(
 }
 
 /// The same as [`terminal`] or [`terminal_diff`], but in parts. This is for programs that scroll through the plots or have a
-/// cursor, such as `cargo wavesnap review`.
+/// cursor, such as `cargo wavesnap review`. If a view has [several pictures](View::also), it is the first one.
 ///
 /// ```
 /// use wavesnap::render::{TermOptions, draw};
@@ -606,6 +606,8 @@ impl Document {
 /// Draws a recording for a file: an SVG image of curves and sequence diagrams, or Markdown of a table. These are the files
 /// next to an accepted recording.
 ///
+/// If the view has [several pictures](View::also), this is the first one. For the others, use [`View::pictures`].
+///
 /// ```
 /// use wavesnap::render::document;
 /// use wavesnap::{Recorder, Table, Timebase, View};
@@ -660,6 +662,8 @@ pub(crate) fn shows_another(image: &str, recording: &Recording) -> bool {
 
 /// Draws the differences between two recordings for a file. This is always an SVG image, also for a table. `diff` has to be the
 /// result of [`diff(expected, actual)`](crate::diff()).
+///
+/// As with [`document`], it is the first picture of a view.
 ///
 /// ```
 /// use wavesnap::render::document_diff;

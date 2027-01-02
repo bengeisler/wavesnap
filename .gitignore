@@ -6,6 +6,5 @@ target/
 *.svg.new
 *.md.new
 *.diff.svg
-*.diff.html
 *.review
 *.agree.new

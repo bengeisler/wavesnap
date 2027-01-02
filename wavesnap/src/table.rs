@@ -44,7 +44,7 @@ use crate::view::{check_names, one_line};
 /// If you need other rows or columns, write your own [`Representation`].
 ///
 /// The test panics if the table names a signal that isn't recorded.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Table {
     /// Signals and groups, in order; `None`: all signals.
     signals: Option<Vec<Box<str>>>,
@@ -58,10 +58,7 @@ impl Table {
     /// together. If another one should be first, name them with [`of`](Self::of).
     #[must_use]
     pub fn all() -> Self {
-        Self {
-            signals: None,
-            annotations: Vec::new(),
-        }
+        Self::default()
     }
 
     /// Shows these signals, one column each, in this order. The name of a group stands for all signals in it.
