@@ -7,7 +7,7 @@ use crate::annotation::{Annotation, AnnotationKind, Edge};
 use crate::diff::field_name;
 use crate::recording::Recording;
 use crate::representation::{
-    self, Laid, Output, Representation, Row, Section, kind, number, selects,
+    self, Laid, Output, Representation, Row, Section, kind, number, selects, valid_levels,
 };
 use crate::review::{Replay, with_tolerances_of};
 use crate::signal::{Kind, SignalDecl};
@@ -550,6 +550,8 @@ impl Look {
 /// assert_snapshot("plot", &rec.finish(), &View::of(plot));
 /// ```
 ///
+/// A message from one signal to another is an arrow between them, as in [`levels`](Self::levels).
+///
 /// The test panics if the plot names a signal that isn't recorded, or has an option that doesn't fit its signal.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Plot {
@@ -562,6 +564,8 @@ pub struct Plot {
     differences: BTreeSet<Box<str>>,
     /// Each reference with a signal in whose plot it is drawn.
     references: BTreeSet<(Box<str>, Box<str>)>,
+    /// Signals and groups whose states are drawn as heights.
+    levels: BTreeMap<Box<str>, Vec<Box<str>>>,
     annotations: Vec<Annotation>,
     /// Signals over each other, above the curves.
     paths: Vec<(Box<str>, Box<str>)>,
@@ -676,6 +680,72 @@ impl Plot {
     #[must_use]
     pub fn interpolation(mut self, signal: &str, interpolation: Interpolation) -> Self {
         self.interpolation.insert(signal.into(), interpolation);
+        self
+    }
+
+    /// Draws states as heights instead of boxes with names. This is for states that have an order, such as those of a task: it
+    /// waits for its next cycle, it is ready but another task runs, or it runs.
+    ///
+    /// Here, `motion` has the highest priority, but `hmi` has the bus that it needs:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__levels.svg"))]
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use wavesnap::{Plot, Recorder, Timebase, View, assert_snapshot};
+    ///
+    /// // What each task does in each 100 µs: it runs (#), or it is ready (_).
+    /// let tasks = [
+    ///     ("task.motion", "      ##      ######                        "),
+    ///     ("task.plc", "          __________###############         "),
+    ///     ("task.hmi", "######__######_____________________######   "),
+    /// ];
+    /// let states = ["waits", "ready", "runs"];
+    ///
+    /// let mut rec = Recorder::new(Timebase::cycles(Duration::from_micros(100)));
+    /// let signals = tasks.map(|(name, _)| rec.enumeration(name, states));
+    /// for t in 0..44 {
+    ///     rec.tick(t as u64);
+    ///     for (signal, (_, work)) in signals.into_iter().zip(tasks) {
+    ///         let level = "_#".find(&work[t..=t]).map_or(0, |i| i + 1);
+    ///         rec.set(signal, states[level]);
+    ///     }
+    ///     match t {
+    ///         0 => rec.message("timer", "task.hmi", "released"),
+    ///         4 => rec.log("hmi takes the bus"),
+    ///         6 => rec.message("timer", "task.motion", "released"),
+    ///         8 => rec.log("motion needs the bus"),
+    ///         10 => rec.message("timer", "task.plc", "released"),
+    ///         14 => rec.message("task.hmi", "task.motion", "bus"),
+    ///         _ => {}
+    ///     }
+    /// }
+    ///
+    /// let plot = Plot::all().levels("task", states);
+    /// assert_snapshot("levels", &rec.finish(), &View::of(plot));
+    /// ```
+    ///
+    /// The first state is empty, and the last one has the full height. `signal` can also be a group, as here. A state that you don't name,
+    /// such as an error, is still a box with its name.
+    ///
+    /// The arrows are [messages](crate::Recorder::message) to a signal in the plot. If the sender isn't in the plot, such as the timer, the
+    /// arrow is short.
+    ///
+    /// While `hmi` has the bus, it has to run with the priority of `motion`. If someone removes that, `plc` runs first, and
+    /// `motion` has to wait for both:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__levels.svg"))]
+    ///
+    /// # Panics
+    /// If there are fewer than 2 or more than 5 states, or one of them twice.
+    #[must_use]
+    #[track_caller]
+    pub fn levels<S: AsRef<str>>(
+        mut self,
+        signal: &str,
+        states: impl IntoIterator<Item = S>,
+    ) -> Self {
+        self.levels.insert(signal.into(), valid_levels(states));
         self
     }
 
@@ -890,6 +960,13 @@ impl Plot {
                 ));
             }
         }
+        for name in self.levels.keys() {
+            if !shown.iter().any(|path| selects(name, path)) {
+                return Err(format!(
+                    "`{name}` isn't in this plot, so it can't have levels"
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -926,6 +1003,11 @@ impl Representation for Plot {
             if self.differences.contains(path.as_str()) {
                 curve = curve.difference();
             }
+            // Of several groups, the one that is nearest to the signal.
+            let levels = self.levels.iter().filter(|(name, _)| selects(name, path));
+            if let Some((_, states)) = levels.max_by_key(|(name, _)| name.len()) {
+                curve = curve.levels(states);
+            }
             for (reference, _) in self
                 .references
                 .iter()
@@ -953,6 +1035,12 @@ impl Representation for Plot {
             }
             if let Some([low, high]) = self.range.get(y) {
                 path.range_y(*low, *high);
+            }
+        }
+        let paths: HashSet<&str> = paths.iter().map(String::as_str).collect();
+        for (i, message) in section.messages() {
+            if paths.contains(&*message.to) {
+                row.arrow(i);
             }
         }
         row.annotations(&self.annotations);
@@ -1092,6 +1180,43 @@ mod tests {
         assert!(check(speed().range("torque", 0.0, 9.0)).is_err());
         let path = speed().xy("speed", "torque");
         assert_eq!(check(path.range("torque", 0.0, 9.0)), Ok(()));
+    }
+
+    #[test]
+    fn levels_need_states() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        rec.enumeration("a.state", ["Off", "On", "Fault"]);
+        rec.text("a.step");
+        rec.int::<u8>("speed");
+        let recording = rec.finish();
+        let check = |plot: Plot| View::of(plot).check(&recording);
+        let all = Plot::all;
+        assert_eq!(check(all().levels("a.state", ["Off", "On"])), Ok(()));
+        assert_eq!(check(all().levels("a.step", ["any", "text"])), Ok(()));
+        assert_eq!(
+            check(all().levels("a.state", ["Off", "Run"])).unwrap_err(),
+            "`a.state` has no state `Run`"
+        );
+        assert_eq!(
+            check(all().levels("speed", ["Off", "On"])).unwrap_err(),
+            "levels need an enum or text signal, `speed` is int"
+        );
+        assert_eq!(
+            check(Plot::of(["speed"]).levels("a", ["Off", "On"])).unwrap_err(),
+            "`a` isn't in this plot, so it can't have levels"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "wavesnap: levels need 2 to 5 states, got 1")]
+    fn one_level() {
+        let _ = Plot::all().levels("a", ["Off"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "wavesnap: `On` can't have two levels")]
+    fn a_state_with_two_levels() {
+        let _ = Plot::all().levels("a", ["On", "Off", "On"]);
     }
 
     #[test]

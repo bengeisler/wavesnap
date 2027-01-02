@@ -9,7 +9,9 @@ use std::ops::Range;
 
 use super::layout::Column;
 use super::plot::{Side, YAxis, start_of};
+use crate::signal::Kind;
 use crate::time::Tick;
+use crate::value::Value;
 
 /// Names that don't fit into their boxes are in at most this many rows.
 pub(super) const MAX_ROWS: usize = 3;
@@ -24,14 +26,50 @@ pub(super) struct State {
     pub(super) is_shared: bool,
     /// Whether the other recording has another state somewhere in it.
     pub(super) differs: bool,
+    /// Its height, if it has one.
+    pub(super) level: Option<Level>,
 }
 
-/// The states of `side` in `columns`. Where it is undefined, there is none. `apart`: whether the `other` recording
+/// The height of a state instead of a box with its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Level {
+    /// The lowest one is 0.
+    pub(super) index: usize,
+    pub(super) count: usize,
+}
+
+impl Level {
+    pub(super) fn of(side: Side, value: &Value, levels: &[Box<str>]) -> Option<Self> {
+        let name = match (value, &side.decl().kind) {
+            (Value::Text(text), _) => &**text,
+            (Value::Enum(i), Kind::Enum { variants }) => &*variants[*i as usize],
+            _ => return None,
+        };
+        let index = levels.iter().position(|level| **level == *name)?;
+        Some(Self {
+            index,
+            count: levels.len(),
+        })
+    }
+
+    /// From 0 to `most`. The lowest one is empty, and the next one is `least` high.
+    #[allow(clippy::cast_precision_loss, reason = "a few levels")]
+    pub(super) fn height(self, least: f64, most: f64) -> f64 {
+        match self.index {
+            0 => 0.0,
+            i if i + 1 == self.count => most,
+            i => least + (most - least) * (i - 1) as f64 / (self.count - 2) as f64,
+        }
+    }
+}
+
+/// The states of `side` in `columns`, with the heights of `levels`. Where it is undefined, there is none. `apart`: whether the `other` recording
 /// has another state in a column.
 pub(super) fn states(
     side: Side,
     other: Option<Side>,
     axis: &YAxis,
+    levels: &[Box<str>],
     columns: &[Column],
     apart: impl Fn(&Column) -> bool,
 ) -> Vec<State> {
@@ -55,6 +93,7 @@ pub(super) fn states(
                 is_shared: *tick < first || is_shared(*tick, &name),
                 differs: columns[columns_of.clone()].iter().any(&apart),
                 columns: columns_of,
+                level: Level::of(side, value, levels),
                 name,
             })
         })
@@ -114,7 +153,7 @@ pub(super) mod tests {
     use super::super::layout::Axis;
     use super::super::plot::Shown;
     use super::*;
-    use crate::{Recorder, Recording, Timebase, View};
+    use crate::{Plot, Recorder, Recording, Timebase, View};
 
     /// One signal that has each state for so many ticks. `?` is undefined.
     pub(in crate::render) fn record(states: &[(&str, u64)]) -> Recording {
@@ -161,7 +200,14 @@ pub(super) mod tests {
         let columns = Axis::range(Tick(0)..Tick(8), Tick(1)..Tick(8), 7, 7).columns();
         let boxes = |side, other| {
             let apart = |column: &Column| start_of(column) == Tick(2);
-            let states = states(side, Some(other), &YAxis::new(&[a, b]), &columns, apart);
+            let states = states(
+                side,
+                Some(other),
+                &YAxis::new(&[a, b]),
+                &[],
+                &columns,
+                apart,
+            );
             (states.into_iter())
                 .map(|s| (s.name, s.columns, s.is_shared, s.differs))
                 .collect::<Vec<_>>()
@@ -193,7 +239,14 @@ pub(super) mod tests {
         let [a, b] = [&old, &new].map(|w| Side::find(w, "state", &shown).unwrap());
         let columns = Axis::range(Tick(0)..Tick(8), Tick(3)..Tick(8), 5, 5).columns();
         let is_shared = |side, other| {
-            let states = states(side, Some(other), &YAxis::new(&[a, b]), &columns, |_| false);
+            let states = states(
+                side,
+                Some(other),
+                &YAxis::new(&[a, b]),
+                &[],
+                &columns,
+                |_| false,
+            );
             states
                 .iter()
                 .map(|s| (s.columns.clone(), s.is_shared))
@@ -237,5 +290,21 @@ pub(super) mod tests {
                 }
             }
         }
+    }
+
+    /// A task that waits, is ready and runs, each for some ticks.
+    pub(in crate::render) fn levels() -> View {
+        View::of(Plot::all().levels("state", ["waits", "ready", "runs"]))
+    }
+
+    #[test]
+    fn heights_from_empty_to_full() {
+        let of = |count: usize| -> Vec<f64> {
+            let levels = (0..count).map(|index| Level { index, count });
+            levels.map(|level| level.height(3.0, 18.0)).collect()
+        };
+        assert_eq!(of(2), [0.0, 18.0]);
+        assert_eq!(of(3), [0.0, 3.0, 18.0]);
+        assert_eq!(of(5), [0.0, 3.0, 8.0, 13.0, 18.0]);
     }
 }

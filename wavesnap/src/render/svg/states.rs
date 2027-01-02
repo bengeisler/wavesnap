@@ -15,12 +15,19 @@ use crate::render::states::{Hung, State, hang, states};
 /// Height of a strip, and the room between two.
 const HEIGHT: f64 = 22.0;
 const BETWEEN: f64 = 4.0;
+/// Of the lowest state with a height that isn't empty, and above the highest one.
+pub(super) const LOW: f64 = 3.0;
+const FREE: f64 = 4.0;
 /// Height of a row of names outside.
 const ROW: f64 = 15.0;
 /// Around a name in its box, together.
 const AROUND: f64 = 4.0;
 /// From the line of a name to the name, and from there to the next line.
 const NEXT_TO: f64 = 5.0;
+
+/// The styles of states with a height.
+pub(super) const LEVELS: &str = "\
+.wavesnap .level{fill:var(--ws-data)}.wavesnap .level.gone{fill:var(--ws-gone)}.wavesnap .level.fresh{fill:var(--ws-fresh)}";
 
 /// The styles of a strip.
 pub(super) const STYLES: &str = "\
@@ -29,7 +36,7 @@ pub(super) const STYLES: &str = "\
 
 /// The strips of a plot, and the names outside.
 pub(in crate::render) struct Band {
-    strips: Vec<(Vec<State>, Style)>,
+    pub(super) strips: Vec<(Vec<State>, Style)>,
     /// Those above the first strip and below the last one, with how many rows they need.
     above: (Vec<Name>, usize),
     below: (Vec<Name>, usize),
@@ -78,7 +85,7 @@ pub(in crate::render) fn plots_on<'a>(
             continue;
         }
         spec.axis = axis;
-        let band = Band::new(spec, columns, column_width, &track.names);
+        let band = Band::new(spec, &track.levels, columns, column_width, &track.names);
         all.extend(band.crowds.iter().cloned());
         spec.band = Some(band);
     }
@@ -103,7 +110,13 @@ fn joined(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
 
 impl Band {
     #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
-    fn new(spec: &PlotSpec, columns: &[Column], column_width: f64, names: &Sides) -> Self {
+    fn new(
+        spec: &PlotSpec,
+        levels: &[Box<str>],
+        columns: &[Column],
+        column_width: f64,
+        names: &Sides,
+    ) -> Self {
         let common = (spec.curves.iter()).map(|(side, _)| side.w.end()).min();
         let is_apart = |column: &Column| {
             let is_over = common.is_some_and(|end| start_of(column) >= end);
@@ -112,7 +125,7 @@ impl Band {
         let strips: Vec<(Vec<State>, Style)> = (spec.curves.iter().enumerate())
             .map(|(i, (side, style))| {
                 let other = (spec.curves.len() == 2).then(|| spec.curves[1 - i].0);
-                let states = states(*side, other, &spec.axis, columns, is_apart);
+                let states = states(*side, other, &spec.axis, levels, columns, is_apart);
                 (states, *style)
             })
             .collect();
@@ -179,6 +192,12 @@ impl Band {
         self.top() + strip as f64 * (HEIGHT + BETWEEN)
     }
 
+    /// The top and the bottom of the strip that is `old` or not.
+    pub(super) fn edges(&self, old: bool) -> [f64; 2] {
+        let top = self.middle(old) - HEIGHT / 2.0;
+        [top, top + HEIGHT]
+    }
+
     /// The middle of the strip that is `old` or not.
     pub(super) fn middle(&self, old: bool) -> f64 {
         let strip = usize::from(!old && self.strips.len() == 2);
@@ -243,6 +262,7 @@ impl Band {
                     escape(self.names.names()[i]),
                 );
             }
+            heights(body, frame, states, *style, &apart, top);
             boxes(body, frame, states, *style, &apart, top);
         }
         let strips = [self.top(), self.top() + self.height_of_strips()].map(|edge| y + edge);
@@ -291,7 +311,8 @@ fn rows_of(name: &Name) -> f64 {
 
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 fn fits(state: &State, column_width: f64) -> bool {
-    width(&state.name) + AROUND <= state.columns.len() as f64 * column_width
+    state.level.is_some()
+        || width(&state.name) + AROUND <= state.columns.len() as f64 * column_width
 }
 
 /// The names that aren't in a crowd, and how many rows they need.
@@ -327,6 +348,60 @@ fn class_of(state: &State, style: Style) -> &'static str {
     }
 }
 
+/// The states of a strip that have a height: areas on a thin line.
+#[allow(clippy::cast_precision_loss, reason = "pixel positions")]
+fn heights(
+    body: &mut String,
+    frame: &Frame,
+    states: &[State],
+    style: Style,
+    apart: &[(f64, f64)],
+    top: f64,
+) {
+    let x_of = |column: usize| frame.plot_x + column as f64 * frame.column_width;
+    let bottom = top + HEIGHT;
+    let mut base: Vec<Vec<(f64, f64)>> = Vec::new();
+    let (mut same, mut own) = (String::new(), String::new());
+    for state in states {
+        let Some(level) = state.level else { continue };
+        let [from, to] = [state.columns.start, state.columns.end].map(x_of);
+        match base.last_mut() {
+            Some(line) if line[1].0 >= from => line[1].0 = to,
+            _ => base.push(vec![(from, bottom - 0.5), (to, bottom - 0.5)]),
+        }
+        let height = level.height(LOW, HEIGHT - FREE);
+        if height == 0.0 {
+            continue;
+        }
+        let area = |out: &mut String, from: f64, to: f64| {
+            if from < to {
+                let (x, y) = (n(from), n(bottom - height));
+                let _ = write!(out, "M{x} {y}H{}V{}H{x}Z", n(to), n(bottom));
+            }
+        };
+        let mut at = from;
+        for (start, end) in apart.iter().filter(|(a, b)| *a < to && *b > from) {
+            area(&mut same, at, start.max(at));
+            area(&mut own, start.max(at), end.min(to));
+            at = end.min(to);
+        }
+        area(&mut same, at, to);
+    }
+    if !base.is_empty() {
+        let _ = write!(body, r#"<path class="grid" d="{}"/>"#, path(&base));
+    }
+    let class = match style {
+        Style::Old | Style::Gone => "level gone",
+        Style::New | Style::Fresh => "level fresh",
+        Style::Only => "level",
+    };
+    for (class, d) in [("level", same), (class, own)] {
+        if !d.is_empty() {
+            let _ = write!(body, r#"<path class="{class}" d="{d}"/>"#);
+        }
+    }
+}
+
 /// The boxes of a strip with the names that fit. Their lines have the color of what they are part of, like curves.
 #[allow(clippy::cast_precision_loss, reason = "pixel positions")]
 fn boxes(
@@ -341,7 +416,8 @@ fn boxes(
     let bottom = top + HEIGHT;
     let mut sides = Vec::new();
     let mut runs: Vec<Range<usize>> = Vec::new();
-    for state in states {
+    let with_names = || states.iter().filter(|state| state.level.is_none());
+    for state in with_names() {
         let Range { start, end } = state.columns;
         let x = x_of(start);
         let is_apart = apart.iter().any(|(from, to)| *from <= x && x < *to);
@@ -382,10 +458,7 @@ fn boxes(
             let _ = write!(body, r#"<path class="{class}" d="{}"/>"#, path(&lines));
         }
     }
-    for state in states
-        .iter()
-        .filter(|state| fits(state, frame.column_width))
-    {
+    for state in with_names().filter(|state| fits(state, frame.column_width)) {
         let Range { start, end } = state.columns;
         let x = f64::midpoint(x_of(start), x_of(end)) - width(&state.name) / 2.0;
         text(
@@ -402,7 +475,7 @@ fn boxes(
 mod tests {
     use proptest::prelude::*;
 
-    use crate::render::states::tests::{machine, record};
+    use crate::render::states::tests::{levels, machine, record};
 
     use crate::render::{
         TermOptions, document, document_diff, interactive, terminal, terminal_diff,
@@ -410,7 +483,11 @@ mod tests {
     use crate::{Plot, Recorder, Recording, Timebase, View, diff};
 
     fn diff_svg(old: &Recording, new: &Recording) -> String {
-        document_diff(old, new, &diff(old, new), &View::default()).text
+        diff_with(old, new, &View::default())
+    }
+
+    fn diff_with(old: &Recording, new: &Recording, view: &View) -> String {
+        document_diff(old, new, &diff(old, new), view).text
     }
 
     /// Texts with their classes and whether they are in the middle of a strip or outside, by their y.
@@ -447,8 +524,9 @@ mod tests {
         };
         assert_eq!((gone.0, fresh.0), ("gone", "fresh"));
         assert!(gone.1 < accepted.1 && fresh.1 > new.1);
-        // Two stretches differ, each with a background in both strips. The legend has one.
-        assert_eq!(svg.matches("<rect class=\"differs gone\"").count(), 2);
+        // Two stretches differ, each with a background in both strips, and the legend has both. It doesn't repeat the names.
+        assert_eq!(svg.matches("<rect class=\"differs gone\"").count(), 2 + 1);
+        assert!(!svg.contains(">unchanged<"));
         assert_eq!(svg.matches("<rect class=\"differs\"").count(), 2 + 1);
         assert_eq!(svg.matches("text-anchor=\"end\">accepted<").count(), 1);
 
@@ -635,5 +713,26 @@ mod tests {
                 prop_assert!(named(&text, &a) && named(&text, &b), "{}", text);
             }
         }
+    }
+
+    /// Heights are in the legend, as their names aren't in the picture. Boxes with names aren't.
+    #[test]
+    fn only_heights_are_in_the_legend() {
+        let task = |ready: u64| record(&[("waits", 9), ("ready", ready), ("runs", 30 - ready)]);
+        let svg = document(&task(9), &levels()).text;
+        for name in ["waits", "ready", "runs"] {
+            assert_eq!(texts(&svg, name).len(), 1, "{svg}");
+        }
+        // One in the legend, one in the plot; a state without a height has none.
+        assert_eq!(svg.matches("class=\"level").count(), 2 + 1, "{svg}");
+        let svg = document(&task(0), &levels()).text;
+        assert!(texts(&svg, "ready").is_empty(), "{svg}");
+        let svg = document(&task(9), &View::default()).text;
+        assert!(!svg.contains("class=\"muted\">runs"), "{svg}");
+        let svg = diff_with(&task(9), &task(12), &levels());
+        for class in ["level gone", "level fresh"] {
+            assert!(svg.contains(&format!("class=\"{class}\"")), "{svg}");
+        }
+        assert_eq!(texts(&svg, "fails").len(), 1);
     }
 }

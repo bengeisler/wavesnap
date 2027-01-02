@@ -226,3 +226,48 @@ fn poles() {
         .reference("unit.re", "unit.im");
     draw("poles", &run(0.1, -0.35), &run(0.2, -0.62), &View::of(plot));
 }
+
+/// The tasks of `Plot::levels`, with and without priority inheritance.
+#[test]
+fn levels() {
+    let states = ["waits", "ready", "runs"];
+    let run = |tasks: [(&str, &str); 3], free: usize| {
+        let mut rec = Recorder::new(Timebase::cycles(Duration::from_micros(100)));
+        let signals = tasks.map(|(name, _)| rec.enumeration(name, states));
+        for t in 0..44 {
+            rec.tick(t as u64);
+            for (signal, (_, work)) in signals.into_iter().zip(tasks) {
+                let level = "_#".find(&work[t..=t]).map_or(0, |i| i + 1);
+                rec.set(signal, states[level]);
+            }
+            match t {
+                0 => rec.message("timer", "task.hmi", "released"),
+                4 => rec.log("hmi takes the bus"),
+                6 => rec.message("timer", "task.motion", "released"),
+                8 => rec.log("motion needs the bus"),
+                10 => rec.message("timer", "task.plc", "released"),
+                _ if t == free => rec.message("task.hmi", "task.motion", "bus"),
+                _ => {}
+            }
+        }
+        rec.finish()
+    };
+    let with = [
+        (
+            "task.motion",
+            "      ##      ######                        ",
+        ),
+        ("task.plc", "          __________###############         "),
+        ("task.hmi", "######__######_____________________######   "),
+    ];
+    let without = [
+        (
+            "task.motion",
+            "      ##                     ######         ",
+        ),
+        ("task.plc", "          ###############                   "),
+        ("task.hmi", "######__##_______________####______######   "),
+    ];
+    let view = View::of(Plot::all().levels("task", states));
+    draw("levels", &run(with, 14), &run(without, 29), &view);
+}

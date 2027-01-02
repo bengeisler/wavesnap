@@ -98,6 +98,7 @@
 //! Control characters are never printed. A line break becomes a space, and others become `�`. Characters that take up two
 //! columns in the terminal, such as Chinese ones, shift the rest of their line.
 
+mod arrows;
 mod beside;
 mod close_up;
 mod diagram;

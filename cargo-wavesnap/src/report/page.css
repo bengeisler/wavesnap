@@ -175,6 +175,14 @@ section.as-data > :is(.body, .terms, .line, .error, .name) { display: none; }
 .plot .reference { stroke-width: 1; }
 .plot .same.reference { stroke: var(--muted); stroke-opacity: 0.7; }
 .plot .dashed { stroke-dasharray: 4 3; }
+.plot .height { stroke: none; }
+.plot :is(.height, .tip).same { fill: var(--same); }
+.plot :is(.height, .tip).gone { fill: var(--old); }
+.plot :is(.height, .tip).fresh { fill: var(--new); }
+.plot .event:not(.gone, .fresh) { stroke: var(--fg); }
+.plot .tip { stroke: none; }
+.plot .tip:not(.gone, .fresh) { fill: var(--fg); }
+.plot .around { stroke: var(--bg); stroke-width: 5; }
 .plot .mark { stroke-width: 1; stroke-opacity: 0.6; }
 .plot path.band, .plot rect.band { fill: var(--band); stroke: none; }
 .plot .row { stroke: var(--line); }

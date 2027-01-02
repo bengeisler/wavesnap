@@ -9,6 +9,7 @@ const MOST_LOG_LINES = 6;
 const MOST_CLOSE_UPS = 5;
 const STRIP = 22; // the height of a strip with states
 const NAME = 16; // the height of a row of names next to it
+const ARROW = 7; // the length of the head of an arrow
 const MOST_NAMES = 3; // the most rows of names
 const MOST_NAME = 24; // longer names of rulers are below their brackets
 const MOST_SQUEEZED = 60; // if more have no row, there are too many to look for one
@@ -17,6 +18,9 @@ const escaped = (text) =>
   String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const last = (list) => list[list.length - 1];
 const widest = (texts) => Math.max(0, ...texts.map((text) => [...text].length)) * CHAR;
+
+/** How high a state is that has the level `i` of `count`, as in the images. */
+const heightOf = (i, count, most) => (i === 0 ? 0 : i === count - 1 ? most : 3 + ((most - 3) * (i - 1)) / (count - 2));
 
 /** The next larger of 1, 2, 5, 10, 20, … */
 function round(x) {
@@ -212,7 +216,8 @@ class Track {
       while (next < this.diff.length && this.diff[next][1] <= start) next++;
       const differs = next < this.diff.length && this.diff[next][0] < end;
       const shared = side === this.both || theirs.get(start) === names[i];
-      return { start, end, name: side.y[i] === null ? null : names[i], differs, shared };
+      const level = side.heights?.[i] ?? null;
+      return { start, end, name: side.y[i] === null ? null : names[i], differs, shared, level };
     });
     return side.states;
   }
@@ -236,7 +241,32 @@ class Recording {
     this.ends = data.ends.map((end) => end ?? data.full);
     if (data.axis) this.axis = { ...data.axis, t: ticksOf(data.axis.t), rounds: data.axis.rounds.map(ticksOf) };
     this.tracks = data.tracks.map((track) => new Track(track, this.ends, this.names));
+    this.arrows = data.arrows.map(([tick, from, to, name, sign]) => ({ tick, from, to, name, sign }));
     this.log = data.log.map(([tick, text, sign]) => ({ tick, text, sign })).sort((a, b) => a.tick - b.tick);
+  }
+
+  /** The name of all arrows from outside, if it is the same one. */
+  get commonName() {
+    const names = new Set(this.arrows.filter((arrow) => arrow.from === null).map((arrow) => arrow.name));
+    return names.size === 1 ? [...names][0] : null;
+  }
+
+  /** What heights and short arrows mean: lists of states, each with the names of its signals. */
+  get key() {
+    const lists = new Map();
+    for (const track of this.tracks) {
+      const used = new Set([track.old, track.new, track.both].flatMap((side) => side?.heights ?? []));
+      const states = track.heights.map((name, i) => ({ name, i, count: track.heights.length })).reverse();
+      const shown = states.filter(({ i }) => used.has(i));
+      if (!shown.length) continue;
+      const id = JSON.stringify(track.heights);
+      const list = lists.get(id) ?? { names: [], states: [] };
+      list.names.push(track.name);
+      for (const state of shown) if (!list.states.some(({ i }) => i === state.i)) list.states.push(state);
+      list.states.sort((a, b) => b.i - a.i);
+      lists.set(id, list);
+    }
+    return [...lists.values()];
   }
 
   /** Shows the same time in all other pictures, or none. */
@@ -301,7 +331,7 @@ class Recording {
     const crowded = sides.flatMap((side) => {
       const names = track
         .states(side)
-        .filter(({ start, end, name }) => name !== null && widest([name]) + 4 > x(end - start))
+        .filter(({ start, end, name, level }) => name !== null && level === null && widest([name]) + 4 > x(end - start))
         .map((state) => ({ state, from: x((state.start + state.end) / 2), room: widest([state.name]) + 10 }));
       const rows = hang(names.map(({ from, room }) => ({ from, to: from + room })));
       return names.filter((_, i) => rows[i] === undefined);
@@ -707,7 +737,7 @@ class Plot {
     const states = recording.tracks.flatMap((t) =>
       t.sides().flatMap((side) => (t.axes[side.axis].states ? t.states(side) : [])),
     );
-    const names = states.filter((state) => state.name !== null && isShort(state)).map((state) => state.name);
+    const names = states.filter((state) => state.name !== null && state.level === null && isShort(state)).map((state) => state.name);
     const references = recording.tracks.flatMap((t) => t.references.map((reference) => `${reference.name}  `));
     return {
       value,
@@ -744,7 +774,7 @@ class Plot {
     const margin = row.track.levels ? 12 : 10;
     const [low, high] = row.range ?? [row.track.axes[axis].low, row.track.axes[axis].high];
     const part = high > low ? (position - low) / (high - low) : 0.5;
-    return row.y + row.height - margin - part * (row.height - 2 * margin);
+    return row.y + row.height - margin - part * (row.height - row.above - 2 * margin);
   }
 
   /** What of a band is shown: from which position up to which one. The one that ends just here is needed for a slope. */
@@ -761,6 +791,11 @@ class Plot {
   layOut() {
     const { tracks, markers, lanes } = this.recording;
     const rows = [];
+    // Once is enough.
+    const isWhole = this.all[0] === 0 && this.all[1] === this.recording.full;
+    if (isWhole && (this.recording.key.length || this.recording.commonName !== null)) {
+      rows.push({ name: "", height: 12 + 18 * Math.max(1, this.recording.key.length), isKey: true });
+    }
     const isLog = (e) => e.tick >= this.from && e.tick <= this.to;
     const log = this.recording.log.filter(isLog);
     if (log.length) rows.push(this.textRow({ name: "log" }, log));
@@ -795,11 +830,21 @@ class Plot {
       const count = levels ? Math.min(12, ticks.length) : 0;
       let height = levels ? Math.max(32, count * 16 + 10) : signs ? 72 : isChanged || this.recording.isNew ? 104 : 64;
       if ((isChanged && !signs) || track.sub || (signs && this.recording.names)) height = Math.max(44, height);
-      const row = { track, sign, axis, height, name: track.name, unit: track.unit, sub: track.sub };
+      const above = this.roomAbove(track);
+      height += above;
+      const row = { track, sign, axis, height, above, name: track.name, unit: track.unit, sub: track.sub };
       row.range = this.rangeOf(track, axis);
       if (track.axes[axis].states) this.layStrips(row, isChanged);
       return row;
     });
+  }
+
+  /** The room for the heads of arrows above a row, and for their names. */
+  roomAbove(track) {
+    const { arrows, tracks, commonName } = this.recording;
+    const own = arrows.filter(({ to }) => tracks[to] === track);
+    if (own.some(({ from, to }) => (from === null ? commonName === null : from < to))) return 14;
+    return own.some(({ from }) => from === null) && !track.levels ? 6 : 0;
   }
 
   /**
@@ -891,7 +936,7 @@ class Plot {
     }
     this.side = 0;
     const count = Math.max(1, ...row.plots.map((strips) => strips.length));
-    row.top = 10 + (above ? above * NAME + 4 : 0);
+    row.top = 10 + row.above + (above ? above * NAME + 4 : 0);
     row.bottom = row.top + count * (STRIP + 4) - 4;
     row.height = Math.max(row.sub || isChanged ? 44 : 0, row.bottom + (below ? below * NAME + 4 : 0) + 10);
   }
@@ -901,7 +946,7 @@ class Plot {
     const states = row.track.states(strip.side).filter((s) => s.name !== null && s.start < this.to && s.end > this.from);
     strip.boxes = states.map((state) => {
       const [from, to] = [this.x(Math.max(state.start, this.from)), this.x(Math.min(state.end, this.to))];
-      return { ...state, from, to, fits: widest([state.name]) + 4 <= to - from };
+      return { ...state, from, to, fits: state.level !== null || widest([state.name]) + 4 <= to - from };
     });
     // What is the same is named once, below.
     strip.names = strip.boxes
@@ -1038,6 +1083,7 @@ class Plot {
     this.out = [];
     this.id = `clip${(Plot.count = (Plot.count ?? 0) + 1)}`;
     this.drawNames();
+    this.drawKey();
     for (this.side of this.sides) {
       const left = this.x(this.from);
       const clip = `<rect x="${left}" y="0" width="${this.plotWidth}" height="${this.bottom}"/>`;
@@ -1055,6 +1101,7 @@ class Plot {
       const curves = tracks.filter((row) => !row.plots);
       this.clipped(() => curves.forEach((row) => this.drawCurves(row)));
       curves.forEach((row) => this.drawReferences(row));
+      this.drawArrows();
       this.drawTimes();
     }
     this.side = 0;
@@ -1211,16 +1258,18 @@ class Plot {
       this.clipped(() => {
         const fails = sign === " " ? [] : row.track.fails;
         for (const [from, to] of this.shown(fails)) this.rect(this.x(from), top, Math.max(2, this.x(to) - this.x(from)), STRIP, `${area} ${side}`);
-        for (const [n, box] of boxes.entries()) {
+        this.drawHeights(row, boxes, sign, bottom, same, own);
+        const named = boxes.filter((box) => box.level === null);
+        for (const [n, box] of named.entries()) {
           sides.set(Math.round(box.from), box.shared ? same : own);
-          if (boxes[n + 1]?.start !== box.end) sides.set(Math.round(box.to), this.differsAt(row.track, box.end - 1) ? own : same);
+          if (named[n + 1]?.start !== box.end) sides.set(Math.round(box.to), this.differsAt(row.track, box.end - 1) ? own : same);
         }
         const edge = (from, to) => {
           const [x1, x2] = [from, to].map((tick) => this.x(tick).toFixed(1));
           return from < to ? `M${x1} ${top}H${x2}M${x1} ${bottom}H${x2}` : "";
         };
         let [both, differs] = ["", ""];
-        for (const { start, end, differs: hasDiff } of boxes) {
+        for (const { start, end, differs: hasDiff } of named) {
           let at = start;
           for (const [from, to] of sign !== " " && hasDiff ? during(row.track.diff, start, end) : []) {
             both += edge(at, Math.max(at, from));
@@ -1234,7 +1283,7 @@ class Plot {
         for (const [x, name] of sides) this.line(x, top, x, bottom, name);
       });
       const color = (box) => `${box.differs ? text : ""} ${side}`;
-      for (const box of boxes.filter((box) => box.fits)) this.text((box.from + box.to) / 2, top + 15, box.name, color(box), "middle");
+      for (const box of boxes.filter((box) => box.fits && box.level === null)) this.text((box.from + box.to) / 2, top + 15, box.name, color(box), "middle");
       for (const { box, from, left, row: line } of names) {
         const isAbove = i + 1 < strips.length;
         const base = isAbove ? top - 8 - line * NAME : bottom + 16 + line * NAME;
@@ -1245,6 +1294,128 @@ class Plot {
       }
       if (strips.length > 1) this.text(this.columns.plot - 8, top + 15, this.recording.names ? this.recording.name(sign) : sign, text, "end");
     });
+  }
+
+  /** The states of a strip that have a height: areas on a thin line. */
+  drawHeights(row, boxes, sign, bottom, same, own) {
+    let [base, both, differs] = ["", "", ""];
+    for (const { start, end, level, differs: hasDiff } of boxes) {
+      if (level === null) continue;
+      const height = heightOf(level, row.track.heights.length, STRIP - 4);
+      const area = (from, to) => {
+        if (from >= to || !height) return "";
+        const [x1, x2] = [Math.max(from, this.from - 1), Math.min(to, this.to + 1)].map((tick) => this.x(tick).toFixed(1));
+        return `M${x1} ${bottom - height}H${x2}V${bottom}H${x1}Z`;
+      };
+      base += `M${this.x(Math.max(start, this.from)).toFixed(1)} ${bottom - 0.5}H${this.x(Math.min(end, this.to)).toFixed(1)}`;
+      let at = start;
+      for (const [from, to] of sign !== " " && hasDiff ? during(row.track.diff, start, end) : []) {
+        both += area(at, Math.max(at, from));
+        differs += area(Math.max(start, from), Math.min(end, to));
+        at = Math.min(end, to);
+      }
+      both += area(at, end);
+    }
+    this.path(base, "grid");
+    this.path(both, `height ${same}`);
+    this.path(differs, `height ${own}`);
+  }
+
+  /** What heights and short arrows mean. */
+  drawKey() {
+    const row = this.rows.find((row) => row.isKey);
+    if (!row) return;
+    const { key, commonName, isNew } = this.recording;
+    const color = isNew ? "fresh" : "same";
+    let [x, y] = [this.x(this.from), row.y + 20];
+    const write = (text) => {
+      this.text(x, y, text, "m");
+      x += widest([text]) + 20;
+    };
+    key.forEach(({ names, states }, n) => {
+      [x, y] = [this.x(this.from), row.y + 20 + 18 * n];
+      if (key.length > 1) write(names.join(", "));
+      for (const { name, i, count } of states) {
+        const height = heightOf(i, count, 12);
+        this.line(x, y + 0.5, x + 20, y + 0.5, "grid");
+        if (height) this.rect(x, y + 1 - height, 20, height, `height ${color}`);
+        x += 27;
+        write(name);
+      }
+    });
+    if (commonName === null) return;
+    this.arrow(x + 4, y + 1, y - 13, " ", false);
+    x += 14;
+    write(commonName);
+  }
+
+  /** An arrow up or down. */
+  arrow(x, from, to, sign, hasStart) {
+    const neck = to < from ? to + ARROW : to - ARROW;
+    const { curve, side } = OF_SIGN[sign];
+    const name = sign === " " ? "" : ` ${curve} ${side}`;
+    this.line(x, from, x, neck, `event${name}${sign === "-" && this.mode() === "Overlay" && !this.recording.names ? " dashed" : ""}`);
+    this.path(`M${x} ${to}L${x - 4} ${neck}H${x + 4}Z`, `tip${name}`);
+    if (hasStart) this.out.push(`<circle class="tip${name}" cx="${x}" cy="${from}" r="3"/>`);
+  }
+
+  /** Top and bottom of what a signal has in this plot: the one with `sign`, or all of it. */
+  edges(index, sign) {
+    const rows = this.rows.filter((row) => row.track === this.recording.tracks[index] && this.signOf(row) !== null);
+    const all = rows.flatMap((row) => {
+      if (!row.plots) return [{ sign: row.sign, top: row.y + row.above + 8, bottom: row.y + row.height - 8 }];
+      return row.plots[this.side].map((strip, i) => {
+        const top = row.y + row.top + i * (STRIP + 4);
+        return { sign: strip.sign, top, bottom: top + STRIP, isStrip: true };
+      });
+    });
+    const own = all.filter((edge) => edge.sign === sign);
+    const these = own.length ? own : all;
+    if (!these.length) return null;
+    const row = { top: all[0].top, bottom: last(all).bottom };
+    return { top: these[0].top, bottom: last(these).bottom, own: sign === "+" ? last(these) : these[0], row };
+  }
+
+  /** The messages between two rows, and short ones from outside. Names that have no room are there if one zooms in. */
+  drawArrows() {
+    const { arrows, commonName } = this.recording;
+    const hidden = this.isSplit ? "+-"[this.side] : null;
+    const shown = arrows.filter((a) => a.sign !== hidden && a.tick >= this.from && a.tick <= this.to);
+    const lines = shown.map((a) => ({ ...a, x: Math.round(this.x(a.tick)) + 0.5 }));
+    const names = [];
+    const placed = [];
+    for (const { x, from, to, name, sign } of lines.sort((a, b) => (a.sign === " ") - (b.sign === " ") || a.x - b.x)) {
+      const target = this.edges(to, sign);
+      const source = from === null ? null : this.edges(from, sign);
+      if (!target) continue;
+      if (source) {
+        const isUp = source.top > target.top;
+        const ends = isUp ? [source.top, target.bottom + 1] : [source.bottom, target.top - 1];
+        placed.push({ x, ends, from: ends[0], base: isUp ? target.row.bottom + 18 : target.row.top - 3, sign, name, hasStart: true });
+      } else {
+        const { top, bottom, isStrip } = target.own;
+        const ends = [isStrip ? bottom : top, target.row.top - 9];
+        const isTold = commonName !== null;
+        placed.push({ x, ends, from: isStrip ? top : ends[1], base: target.row.top - 3, sign, name, hasStart: false, isTold });
+      }
+    }
+    // Lines go through an arrow's surroundings, but other arrows don't.
+    for (const { x, ends, from } of placed) this.line(x, from, x, ends[1], "around");
+    for (const { x, ends, sign, hasStart } of placed) this.arrow(x, ...ends, sign, hasStart);
+    for (const { x, base, name, sign, isTold } of placed) {
+      if (isTold) continue;
+      const near = placed.filter(({ ends }) => Math.min(...ends) < base + 2 && Math.max(...ends) > base - 10);
+      const width = widest([name]);
+      const isFree = ([left, end]) =>
+        left >= this.x(this.from) - 2 &&
+        end <= this.x(this.to) + this.gap &&
+        near.every((other) => other.x <= left - 4 || other.x >= end + 2) &&
+        names.every((other) => other.base !== base || other.end < left || other.left > end);
+      const place = [[x + 7, x + 7 + width], [x - 7 - width, x - 7]].find(isFree);
+      if (!place) continue;
+      names.push({ base, left: place[0], end: place[1] });
+      this.text(place[0], base, name, `${OF_SIGN[sign].text} ${OF_SIGN[sign].side}`);
+    }
   }
 
   differsAt(track, tick) {
