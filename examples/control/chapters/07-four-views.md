@@ -4,11 +4,27 @@
 
 Now suppose someone upgrades the controller cycle from `2 ms` to `1 ms` for better performance, but forgets to update the notch filter's `dt` parameter from `0.002` to `0.001`. The digital filter still expects a `2 ms` tick, so running it twice as fast moves its notch from `80 Hz` to `160 Hz`—leaving the `80 Hz` belt resonance completely exposed.
 
-**wavesnap:** This chapter puts all four diagram types side by side on that single bug: a time-domain `Plot`, our custom `BodePlot` + `NyquistPlot` (`View::also`), and our custom `z`-plane `PoleZeroPlot`.
+**wavesnap:** This chapter puts all four diagram types side by side on that single bug: a time-domain `Plot` (using `Plot::together` to draw `motor_speed` and `load_speed` on one shared `rad/s` axis), our custom `BodePlot` + `NyquistPlot` (`View::also`), and our custom `z`-plane `PoleZeroPlot`.
 
 ## 1. Time domain: what the operator sees
 
-In the step response (`motor_speed` and `torque`), the axis rings violently at `80 Hz` instead of settling cleanly to `10 rad/s`:
+In the accepted step response, `Plot::together(["motor_speed", "load_speed"])` places motor speed and load speed on the same `rad/s` axis with `setpoint` as a reference, so the slight elastic lag between motor and load is visible directly:
+
+```rust
+    let step_view = View::of(
+        Plot::of(["motor_speed", "load_speed", "torque"])
+            .together(["motor_speed", "load_speed"])
+            .reference("motor_speed", "setpoint")
+            .interpolation("motor_speed", Interpolation::Linear)
+            .interpolation("load_speed", Interpolation::Linear)
+            .interpolation("torque", Interpolation::Linear),
+    )
+    .title("Two-mass elastic drive: 1 ms cycle with an 80 Hz notch filter");
+```
+
+![](../tests/snapshots/ch07_four_views__two_mass_step.svg)
+
+With the stale `2 ms` notch filter, both speeds ring violently at `80 Hz` instead of settling cleanly to `10 rad/s`. Because both curves in the `together` group differ, wavesnap gives each one its own row with the other gray behind it so the two diffs never tangle:
 
 ![](../changes/ch07_step.svg)
 

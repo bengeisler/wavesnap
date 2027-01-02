@@ -80,9 +80,11 @@ fn one_bug_in_four_views() {
     let step_ok = record_step(0.001, 0.001);
     let step_bug = record_step(0.001, 0.002);
     let step_view = View::of(
-        Plot::of(["motor_speed", "torque"])
+        Plot::of(["motor_speed", "load_speed", "torque"])
+            .together(["motor_speed", "load_speed"])
             .reference("motor_speed", "setpoint")
             .interpolation("motor_speed", Interpolation::Linear)
+            .interpolation("load_speed", Interpolation::Linear)
             .interpolation("torque", Interpolation::Linear),
     )
     .title("Two-mass elastic drive: 1 ms cycle with an 80 Hz notch filter");

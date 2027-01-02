@@ -2,7 +2,7 @@
 
 **Control engineering:** A Nyquist diagram plots `Im L(jw)` over `Re L(jw)` in the complex plane as frequency `w` increases. For a stable open-loop plant, the closed loop is stable if the curve passes to the right of the critical point `(-1, 0)` without encircling it. The distance to `(-1, 0)` shows the true robustness margin—and unlike a rational `s`-plane pole-zero plot, Nyquist handles pure **dead time** `e^(-s * Tt)` exactly.
 
-**wavesnap:** Our custom `NyquistPlot` `Representation` draws `L.re`/`L.im`, the unit circle `unit.re`/`unit.im`, and the critical point `crit.re`/`crit.im` (`Symbol::Cross`) on one dimensionless equal-scale plane. Because a PI integrator sends `L.im -> -inf` at low frequency, `.window([-2.2, 1.2], [-2.2, 1.2])` keeps the view focused around `(-1, 0)` while noting how far `L.im` goes outside.
+**wavesnap:** Our custom `NyquistPlot` `Representation` draws `L.re`/`L.im`, the unit circle `unit.re`/`unit.im`, and the critical point `crit.re`/`crit.im` (`Symbol::Cross`) on one dimensionless equal-scale plane. Because a PI integrator sends `L.im -> -inf` at low frequency, `.window([-2.2, 1.2], [-2.2, 1.2])` keeps the view focused around `(-1, 0)` while noting how far `L.im` goes outside. For bounded frequency responses (such as a PT2 plant without an integrator), `row.polar("phase", "magnitude")` plots angle and magnitude directly, and consecutive XY plots in one `Representation` sit side by side automatically.
 
 ## Build `NyquistPlot` on the same recording as Bode
 
@@ -51,6 +51,35 @@ Pure dead time `e^(-s * Tt)` leaves `|L(jw)| = 1` unchanged at every frequency, 
 ![](../changes/ch05_nyquist_dead_time.svg)
 
 Notice the bottom of the diff: because `L.im` also differs outside the clipped window (`-4.853`), wavesnap automatically draws the `L.re` and `L.im` curves over frequency below the Nyquist plot so nothing outside the window is ever hidden.
+
+## Polar plot and side-by-side XY planes
+
+A plant without an integrator has finite magnitude at every frequency. Instead of converting `(angle, magnitude)` into Cartesian `(Re, Im)` first, `row.polar("phase", "magnitude")` (or `XyPlot::polar`) plots the recorded phase angle (unit `°`, `deg` or `rad`) and magnitude directly with concentric rings and angle spokes. Placing two planes in one `Representation` lays them out side by side automatically:
+
+```rust
+/// Shows the same PT2 frequency response side by side: polar `(phase, magnitude)` and Cartesian `(Re, Im)`.
+#[derive(Debug)]
+struct PolarAndCartesian;
+
+impl Representation for PolarAndCartesian {
+    fn output(&self) -> Output {
+        Output::Drawing
+    }
+
+    fn draw(&self, _: &Section, row: &mut Row) {
+        row.polar("phase", "magnitude");
+        row.xy("G.re", "G.im");
+    }
+}
+```
+
+For the PT2 plant at `zeta = 0.45`, the curve starts at `(0°, 1.0)` at low frequency, peaks at `1.24` near `-90°`, and spirals into the origin at high frequency:
+
+![](../tests/snapshots/ch05_nyquist__pt2_polar.svg)
+
+Dropping damping to `zeta = 0.22` nearly doubles the resonance peak to `2.33`:
+
+![](../changes/ch05_pt2_polar_resonance.svg)
 
 ---
 
