@@ -775,7 +775,7 @@ impl Plot {
     /// arrow is short.
     ///
     /// While `hmi` has the bus, it has to run with the priority of `motion`. If someone removes that, `plc` runs first, and
-    /// `motion` has to wait for both:
+    /// `motion` has to wait for both. What both recordings have is gray, and only the rest is red or green:
     ///
     #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__levels.svg"))]
     ///

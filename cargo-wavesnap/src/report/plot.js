@@ -171,9 +171,7 @@ class Track {
     // A signal that turned from a number into a word, say, can't be drawn on one axis.
     this.apart = data.axes.length > 1;
     this.diff = this.differing(ends);
-    const [from, to] = [Math.min(...ends), Math.max(...ends)];
-    if (this.old && this.new && from < to) this.fails = [...this.fails, [from, to]];
-    if (!this.both && !(this.old && this.new)) this.fails = [[0, to]];
+    if (!this.both && !(this.old && this.new)) this.fails = [[0, Math.max(...ends)]];
     if (names || this.isDifference) this.diff = joined(this.fails);
   }
 
@@ -207,6 +205,12 @@ class Track {
   /** Whether the values stand alone, each on a line from 0. */
   get hasStems() {
     return typeof (this.both ?? this.new ?? this.old).zero === "number";
+  }
+
+  /** Whether all states of both recordings have a height instead of a name. */
+  get hasOnlyHeights() {
+    const isLow = ({ y, heights }) => y.every((y, i) => y === null || (heights?.[i] ?? null) !== null);
+    return Boolean(this.old && this.new) && isLow(this.old) && isLow(this.new);
   }
 
   /** The states of `side` as `{ start, end, name, differs, shared }`; `shared`: the other one starts there as well. */
@@ -916,7 +920,10 @@ class Plot {
     return [...times, ...(withUnit.length < without.length ? without : withUnit)];
   }
 
-  /** Strips of states: the accepted one above the new one, unless a view has them in two rows or plots. */
+  /**
+   * Strips of states: the accepted one above the new one, unless a view has them in two rows or plots. If all states have
+   * heights, one strip shows both.
+   */
   layStrips(row, isChanged) {
     const { track } = row;
     row.plots = this.sides.map((side) => {
@@ -925,7 +932,8 @@ class Plot {
       const of = (sign) => ({ sign, side: sign === "-" ? track.old : track.new });
       if (sign === null) return [];
       if (sign === " ") return [{ sign, side: track.both }];
-      if (sign === "both") return isChanged ? [of("-"), of("+")] : [{ sign: " ", side: track.new }];
+      if (sign === "both" && !isChanged) return [{ sign: " ", side: track.new }];
+      if (sign === "both") return track.hasOnlyHeights ? [{ sign }] : [of("-"), of("+")];
       return [of(sign)];
     });
     row.hidden = 0;
@@ -933,6 +941,7 @@ class Plot {
     for (this.side of this.sides) {
       const strips = row.plots[this.side];
       strips.forEach((strip, i) => {
+        if (strip.sign === "both") return;
         const isAbove = i + 1 < strips.length;
         const depth = this.layStates(row, strip, isAbove);
         if (isAbove) above = Math.max(above, depth);
@@ -1263,6 +1272,7 @@ class Plot {
   drawStrips(row) {
     const strips = row.plots[this.side];
     strips.forEach(({ sign, boxes, names }, i) => {
+      if (sign === "both") return this.drawBothHeights(row);
       const isGone = sign === "-";
       const { area, text, side } = OF_SIGN[sign];
       const own = `${OF_SIGN[sign].curve} ${side}${isGone && strips.length > 1 && !this.recording.names ? " dashed" : ""}`;
@@ -1308,6 +1318,39 @@ class Plot {
         this.text(isLeft ? from - 5 : from + 5, base, box.name, color(box), isLeft ? "end" : "start");
       }
       if (strips.length > 1) this.text(this.columns.plot - 8, top + 15, this.recording.names ? this.recording.name(sign) : sign, text, "end");
+    });
+  }
+
+  /** The heights of both in one strip: gray up to where both are, and above that in the color of the higher one. */
+  drawBothHeights({ track, y, top }) {
+    const bottom = y + top + STRIP;
+    const gone = `gone old${this.recording.names ? "" : " dashed"}`;
+    const lines = { grid: "", [gone]: "", "fresh new": "" };
+    const areas = { same: "", "gone old": "", "fresh new": "" };
+    const both = [track.old, track.new].map((side) => track.states(side).filter((state) => state.name !== null));
+    const ends = both.flatMap((states) => during(states.map(({ start, end }) => [start, end]), this.from, this.to).flat());
+    const cuts = [...new Set(ends)].sort((a, b) => a - b);
+    const next = [0, 0];
+    this.clipped(() => {
+      for (const [from, to] of this.shown(track.fails)) this.rect(this.x(from), bottom - STRIP, Math.max(2, this.x(to) - this.x(from)), STRIP, "add fail");
+      for (let n = 0; n + 1 < cuts.length; n++) {
+        const [x1, x2] = [Math.max(cuts[n], this.from - 1), Math.min(cuts[n + 1], this.to + 1)].map((tick) => this.x(tick).toFixed(1));
+        const [old, now] = both.map((states, i) => {
+          while (states[next[i]]?.end <= cuts[n]) next[i]++;
+          const state = states[next[i]];
+          return state && state.start <= cuts[n] ? heightOf(state.level, track.heights.length, STRIP - 4) : null;
+        });
+        if (old === null && now === null) continue;
+        // Also the lowest state has a line, and no value has none.
+        lines[now === null ? gone : old === null ? "fresh new" : "grid"] += `M${x1} ${bottom - 0.5}H${x2}`;
+        const shared = Math.min(old ?? 0, now ?? 0);
+        const area = (low, high) => (low < high ? `M${x1} ${bottom - high}H${x2}V${bottom - low}H${x1}Z` : "");
+        areas.same += area(0, shared);
+        areas["gone old"] += area(shared, old ?? 0);
+        areas["fresh new"] += area(shared, now ?? 0);
+      }
+      for (const [name, d] of Object.entries(lines)) this.path(d, name);
+      for (const [name, d] of Object.entries(areas)) this.path(d, `height ${name}`);
     });
   }
 

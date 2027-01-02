@@ -94,9 +94,19 @@ pub(super) struct Shown<'v> {
     sides: Sides,
     /// The positions of messages between curves, in the accepted recording and in the new one.
     arrows: [Vec<usize>; 2],
+    /// Where only one of two recordings goes on, if the test fails because of that.
+    rest: Option<Range<Tick>>,
 }
 
 impl<'v> Shown<'v> {
+    /// For drawing the difference of two recordings.
+    fn of_diff(view: &'v View, old: &'v Recording, new: &'v Recording, diff: &Diff) -> Self {
+        Self {
+            rest: diff.end.map(|(old, new)| old.min(new)..old.max(new)),
+            ..Self::new(view, new, Some(old))
+        }
+    }
+
     /// For drawing `w`, and `old` in a diff. A representation without curves is shown as [`Plot::all`].
     pub(super) fn new(view: &'v View, w: &'v Recording, old: Option<&'v Recording>) -> Self {
         let rows = match view.output() {
@@ -126,6 +136,7 @@ impl<'v> Shown<'v> {
         });
         Self {
             title: view.title.as_deref(),
+            rest: None,
             arrows: [of_old, curves.arrows.clone()],
             view,
             curves,
@@ -487,6 +498,8 @@ pub(super) struct Track<'a> {
     pub(super) difference: Option<Difference<'a>>,
     /// Its states from the lowest to the highest one, if they are drawn as heights.
     pub(super) levels: Vec<Box<str>>,
+    /// Where only one of the recordings goes on, if the test fails because of that.
+    pub(super) rest: Option<Range<Tick>>,
     /// Those of its [`band`](Self::band). Both the axis and the drawing need them.
     allowed: OnceCell<Option<Steps>>,
 }
@@ -506,6 +519,7 @@ impl<'a> Track<'a> {
             names,
             difference: None,
             levels: Vec::new(),
+            rest: None,
             allowed: OnceCell::new(),
         }
     }
@@ -558,6 +572,7 @@ impl<'a> Track<'a> {
         Track {
             levels: view.levels(decl.path.as_str()),
             changed: Some((old, new, spans)),
+            rest: view.rest.clone(),
             ..Self::new(
                 decl.path.to_string(),
                 view.names.signal(decl),
@@ -566,10 +581,19 @@ impl<'a> Track<'a> {
         }
     }
 
+    /// A signal that is the same in both recordings, as long as both go on. What only one of them has after that is a
+    /// difference.
+    fn same(old: &'a Recording, new: Side<'a>, view: &Shown) -> Self {
+        match Side::find(old, new.decl().path.as_str(), view) {
+            Some(old) if old.w.end() != new.w.end() => Self::changed(old, new, &[], view),
+            _ => Self::of(new, Role::Same, view),
+        }
+    }
+
     /// A signal of two recordings with names, which agree within the tolerance. Curves show both, but states are one strip.
     fn agreeing(old: Side<'a>, new: Side<'a>, view: &Shown) -> Self {
         if new.category().has_states() {
-            Self::of(new, Role::Same, view)
+            Self::same(old.w, new, view)
         } else {
             Self::changed(old, new, &[], view)
         }
@@ -830,16 +854,14 @@ fn attach_references<'a>(
     let known: HashSet<String> = (references.iter().chain(&tracks))
         .map(|t| t.path.clone())
         .collect();
-    let role = if old.is_some() {
-        Role::Same
-    } else {
-        Role::Only
-    };
     let others = new.ids().map(|id| Side::new(new, id, view)).filter(|side| {
         let path = side.decl().path.as_str();
         side.category() == Category::Number && is_reference(path) && !known.contains(path)
     });
-    references.extend(others.map(|side| Track::of(side, role, view)));
+    references.extend(others.map(|side| match old {
+        Some(old) => Track::same(old, side, view),
+        None => Track::of(side, Role::Only, view),
+    }));
     // Those that only the accepted recording has come last.
     references.sort_by_key(|t| new.lookup(&t.path).map_or(usize::MAX, SignalId::index));
     for track in tracks.iter_mut().filter(|t| t.is_numeric()) {
@@ -1097,7 +1119,7 @@ impl<'a> Picture<'a> {
         view: &View,
         context: bool,
     ) -> Self {
-        let view = &Shown::new(view, new, Some(old));
+        let view = &Shown::of_diff(view, old, new, diff);
         let (mut tracks, spans) = differing(old, new, diff, view);
         let shown = view.curves.select(new);
         let mut within = Vec::new();
@@ -1329,12 +1351,11 @@ fn paths_of<'a>(
     let track_of = |path: &str| {
         let known = known.iter().find(|track| track.path == path).cloned();
         known.or_else(|| {
-            let role = if old.is_some() {
-                Role::Same
-            } else {
-                Role::Only
-            };
-            Some(Track::of(Side::find(new, path, view)?, role, view))
+            let side = Side::find(new, path, view)?;
+            Some(match old {
+                Some(old) => Track::same(old, side, view),
+                None => Track::of(side, Role::Only, view),
+            })
         })
     };
     let paths = view.curves.paths.iter();
@@ -1455,7 +1476,7 @@ fn in_order<'a>(
         if let Some(track) = differing.remove(&path) {
             out.push(track);
         } else if shown.contains(&id) {
-            out.push(Track::of(Side::new(new, id, view), Role::Same, view));
+            out.push(Track::same(old, Side::new(new, id, view), view));
         }
         out.extend(removed_after.remove(&Some(path)).unwrap_or_default());
     }

@@ -541,7 +541,7 @@ fn track(track: &Track) -> String {
                     .map(|(a, s)| axis(a, s)),
             ),
         )
-        .with("fails", ranges(spans))
+        .with("fails", ranges(&[spans, track.rest.as_slice()].concat()))
         .with(
             "heights",
             list(track.levels.iter().map(|state| string(state))),
@@ -572,7 +572,7 @@ fn reference(track: &Track, target: &Track, axis: &YAxis) -> String {
     let mut out = Object::new().with("name", string(track.name_for(target)));
     if let Some((old, new, spans)) = track.changed {
         out = out
-            .with("fails", ranges(spans))
+            .with("fails", ranges(&[spans, track.rest.as_slice()].concat()))
             .with("old", curve(old, axis, 0).end())
             .with("new", curve(new, axis, 0).end());
         if let Some(allowed) = track.band() {
@@ -628,10 +628,13 @@ fn axis(axis: &YAxis, side: Side) -> String {
     out.end()
 }
 
-/// The decimals of numbers that the page can write from their position.
+/// The decimals of numbers that the page can write from their position. Not those in boxes, as these are names.
 fn plain_digits(side: Side) -> Option<u8> {
     // Up to here, a float has all digits.
     const EXACT: u64 = 1 << 53;
+    if side.category().has_states() {
+        return None;
+    }
     let is_exact = side
         .w
         .trace(side.id)
@@ -838,6 +841,40 @@ mod tests {
             json!({"sign": "-", "stretches": [[2, 8, true, true, "60 ms", "60", false]]})
         );
         assert_eq!(runs[1]["stretches"][0][4], "40 ms");
+    }
+
+    #[test]
+    fn numbers_in_boxes_have_texts() {
+        let mut rec = Recorder::new(Timebase::ticks());
+        let word = rec.int::<u8>("word");
+        for (tick, value) in [(0, 1), (1, 2)] {
+            rec.tick(tick);
+            rec.set(word, value);
+        }
+        let w = rec.finish();
+        let with_bits = View::of(Plot::all().bits("word", [(0, "ready")]));
+        let text = |view| parse(None, &w, view)["tracks"][0]["both"]["text"].clone();
+        assert_eq!(text(&with_bits), json!(["1", "2"]));
+        assert_eq!(text(&View::default()), Json::Null);
+    }
+
+    #[test]
+    fn a_longer_recording_fails_at_its_end() {
+        let run = |ticks: u64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let on = rec.bool("on");
+            for tick in 0..ticks {
+                rec.tick(tick);
+                rec.set(on, true);
+            }
+            rec.finish()
+        };
+        let json = parse(Some(&run(4)), &run(6), &View::default());
+        let on = &json["tracks"][0];
+        assert_eq!(on["fails"], json!([[4, 6]]));
+        assert_eq!([&on["old"]["end"], &on["new"]["end"]], [4, 6]);
+        let json = parse(Some(&run(4)), &run(4), &View::default());
+        assert_eq!(json["tracks"][0]["both"]["end"], 4);
     }
 
     #[test]

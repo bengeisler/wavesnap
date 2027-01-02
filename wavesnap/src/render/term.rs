@@ -1197,7 +1197,8 @@ fn track_lines<'a>(
     if let Some((old, new, _)) = track.changed {
         let one_axis = old.category() == new.category();
         let fails = track.fails();
-        let in_span = |column: &Column| column_in(column, &fails);
+        let rest = track.rest.as_slice();
+        let in_span = |column: &Column| column_in(column, &fails) || column_in(column, rest);
         let spans = &track.apart();
         // Also where only one of them goes on.
         let common = old.w.end().min(new.w.end());

@@ -187,6 +187,8 @@ pub(super) struct PlotSpec<'a> {
     is_difference: bool,
     /// Where the test fails, as the values differ by more than the tolerance. The background is colored there.
     pub(super) fails: &'a [Range<Tick>],
+    /// It also fails where only one of the recordings goes on. This is too simple to need a close-up.
+    rest: Option<Range<Tick>>,
     /// What is allowed, if values may differ by a tolerance.
     tolerance: Option<Band<'a>>,
     /// Its only label, if it is low.
@@ -241,9 +243,10 @@ impl PlotSpec<'_> {
     }
 
     /// Whether the test fails in a column, because of the signal or one of its references.
-    fn is_failing(&self, column: &Column) -> bool {
+    pub(super) fn is_failing(&self, column: &Column) -> bool {
         self.is_alone()
             || column_in(column, self.fails)
+            || column_in(column, self.rest.as_slice())
             || self.references.iter().any(|r| r.is_failing(column))
     }
 
@@ -298,6 +301,7 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
             is_named,
             is_difference: difference.is_some(),
             fails: difference.map_or(&[], |d| d.fails),
+            rest: None,
             tolerance: difference.and_then(|_| track.band()),
             low: None,
             band: None,
@@ -316,6 +320,7 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
                 is_named,
                 is_difference: false,
                 fails: spans,
+                rest: track.rest.clone(),
                 tolerance: track.band(),
                 low: None,
                 band: None,
@@ -332,6 +337,7 @@ pub(super) fn plots<'a>(track: &Track<'a>) -> Vec<PlotSpec<'a>> {
                     is_named,
                     is_difference: false,
                     fails: spans,
+                    rest: track.rest.clone(),
                     tolerance: None,
                     low: None,
                     band: None,
@@ -2825,6 +2831,50 @@ mod tests {
         assert!(end.contains(&start(0)[1..]), "{drawn:?}");
     }
 
+    /// If one recording goes on, this is a difference like all others, also of signals that are the same before.
+    #[test]
+    fn a_longer_recording() {
+        let run = |ticks: u8| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let level = rec.int::<u8>("level");
+            let word = rec.int::<u8>("word");
+            let state = rec.enumeration("state", ["off", "on"]);
+            for tick in 0..ticks {
+                rec.tick(u64::from(tick));
+                rec.set(level, tick);
+                rec.set(word, tick / 3);
+                rec.set(state, if tick < 2 { "off" } else { "on" });
+            }
+            rec.finish()
+        };
+        let view = View::of(Plot::all().bits("word", [(0, "ready")]));
+        let (short, long) = (run(4), run(6));
+        let svg = |old: &Recording, new: &Recording| {
+            let svg = diff(old, new, &compute_diff(old, new), &view);
+            svg.split_once(">fails<").unwrap().1.to_owned()
+        };
+        let count = |svg: &str, class: &str| svg.matches(&format!("class=\"{class}\"")).count();
+        // The level, the word, its bit and the state.
+        let (longer, shorter) = (svg(&short, &long), svg(&long, &short));
+        assert_eq!(
+            [count(&longer, "fresh-line"), count(&longer, "gone-line")],
+            [4, 0],
+            "{longer}"
+        );
+        assert_eq!(
+            [count(&shorter, "fresh-line"), count(&shorter, "gone-line")],
+            [0, 4],
+            "{shorter}"
+        );
+        for svg in [&longer, &shorter] {
+            assert_eq!(
+                [count(svg, "differs"), count(svg, "differs gone")],
+                [4, 2],
+                "{svg}"
+            );
+        }
+    }
+
     #[test]
     fn coordinates_have_one_decimal() {
         assert_eq!(n(12.0), "12");
@@ -2939,8 +2989,9 @@ mod tests {
         });
         // The legend has such an area as well.
         let is_marked = widths.skip(1).any(|width| width >= MIN_VISIBLE - 0.1);
-        // A bool can also have strips, and only these have a background for each recording.
-        let has_strips = svg.contains("class=\"differs gone\"");
+        // A bool can also have heights. They are in the legend as well.
+        let has = |class: &str| svg.matches(&format!("class=\"{class}\" d=")).count() > 0;
+        let has_strips = has("level gone") || has("level fresh");
         let is_apart = has_states || has_strips || distance(svg) >= MIN_VISIBLE - 0.2;
         // One that stays at the same place is a ring.
         let classes = ["path gone-line", "path fresh-line"];

@@ -212,7 +212,8 @@ drawn a second time below, but larger.
 
 **Some states do have an order**, such as those of a task, which waits, is ready or runs. With `Plot::levels`, they have a height
 instead of a name, so one sees at once which task preempts which other one. We didn't use light and full colors for
-this, because a light area already says where the test fails.
+this, because a light area already says where the test fails. In a diff, one strip shows both recordings, as heights can be drawn over
+each other and names can't: it is gray up to the height both have, and only the rest is red or green.
 
 **An arrow in a plot is a message that the test has recorded.** wavesnap never guesses that one thing is the cause of another one. If
 a task preempts another one, there is no arrow: one sees it, as both change at the same time. But one can't see who a task waits for, so
@@ -231,6 +232,9 @@ have recordings of their own, made in `bits`, so they are drawn like any bool.
 
 **A reference is drawn in the plot of another signal**, for example a setpoint. It is thin, and the signal itself is thicker,
 so you always know which one the plot is about.
+
+**If a recording ends later, the additional part is new.** The signals may be the same up to the accepted end, but after it,
+there is nothing to compare them with. So this part is green, and if the new recording ends earlier, the missing part is red.
 
 **Values that stand alone aren't connected.** A line between the 5th and the 7th harmonic would show values that don't exist. So
 with `Interpolation::Stem`, each value is a line from 0 to a point. In a diff, both are at the same place: if the new one were next to
