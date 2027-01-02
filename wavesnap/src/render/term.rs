@@ -819,6 +819,9 @@ impl Layout {
             .map(|(track, strips)| TermAxis::of(track, plot_rows, glyphs.ellipsis, *strips))
             .collect();
         let label_width = label_width(picture);
+        // A marker can differ even if no signal has both recordings.
+        let runs = picture.markers.iter().flat_map(|marker| &marker.runs);
+        let of_markers = runs.filter(|run| run.tone != Tone::Same);
         let tag_width = tracks
             .iter()
             .flat_map(|t| t.sides.iter().map(|(_, role)| role_style(*role).0))
@@ -829,6 +832,7 @@ impl Layout {
                     .filter(|t| t.changed.is_some())
                     .map(|_| opts.sides.widest()),
             )
+            .chain(of_markers.map(|_| opts.sides.widest()))
             .max()
             .unwrap_or(0);
         let gutter_width = y_axes
