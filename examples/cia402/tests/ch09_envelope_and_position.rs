@@ -53,7 +53,7 @@ fn move_with_envelope(profile_velocity: f64, bind: Option<(f64, f64, f64)>) -> R
 fn torque_speed_envelope() {
     let recording = move_with_envelope(400.0, None);
     let xy = XyPlot::of("velocity", "torque")
-        .reference("torque_limit")
+        .reference("velocity", "torque_limit")
         .range_x(-50.0, 450.0)
         .range_y(-20.0, 150.0)
         .marker("cruise reached", Edge::above("velocity", 395.0))
