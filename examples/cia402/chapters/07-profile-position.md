@@ -2,7 +2,7 @@
 
 **CiA 402:** In Profile Position mode (`0x6060 = 1`), the drive plans its own trapezoidal ramp to `0x607A` (Target position). Writing `0x607A` alone does not start a move: the PLC and drive must run a handshake on Controlword bit 4 (`New set-point`) and Statusword bit 12 (`Set-point acknowledge`).
 
-**wavesnap:** A custom `Output::Table` `Representation` uses `section.int(...)` to decode register bits into `row.note`, shows velocity as a `row.bar`, and pairs the table with motion curves (with `Plot::bits` decoding the handshake bits below each register) in one snapshot via `View::also`.
+**wavesnap:** A custom `Output::Table` `Representation` uses `section.int(...)` to decode register bits into `row.note`, shows velocity as a `row.bar`, and pairs the table with motion curves in one snapshot via `View::also`. Extending the shared `Register` with Profile Position bits (`new_setpoint`, `change_imm`, `setpoint_ack`) lets `Plot::of` and `Edge::rise` refer to those bits directly by path.
 
 ## Concept
 
@@ -71,24 +71,32 @@ impl Representation for PpHandshakeTable {
 }
 ```
 
-`View::of(PpHandshakeTable).also("curves", curves)` attaches a motion `Plot` to the exact same recording, using `Plot::bits` to show bits 4, 5, 10 and 12 directly below the hex words:
+`View::of(PpHandshakeTable).also("curves", curves)` attaches a motion `Plot` to the exact same recording. Because `pp_moves` adds the Profile Position bits (`new_setpoint`, `change_imm`, `setpoint_ack`) to the shared `Register`s, naming those parts in `Plot::of` draws them right below the hex words:
 
 ```rust
 fn pp_view() -> View {
-    let curves = Plot::of(["controlword", "statusword", "velocity", "position"])
-        .bits("controlword", [(4, "new_setpoint"), (5, "change_imm")])
-        .bits("statusword", [(10, "target_reached"), (12, "setpoint_ack")])
-        .reference("position", "demand_position")
-        .interpolation("velocity", Interpolation::Linear)
-        .interpolation("position", Interpolation::Linear)
-        .marker("bit 4: new set-point", Edge::bit_rise("controlword", 4))
-        .marker("bit 12: ack", Edge::bit_rise("statusword", 12));
+    let curves = Plot::of([
+        "controlword",
+        "controlword.new_setpoint",
+        "controlword.change_imm",
+        "statusword",
+        "statusword.target_reached",
+        "statusword.setpoint_ack",
+        "velocity",
+        "position",
+    ])
+    .reference("position", "demand_position")
+    .interpolation("velocity", Interpolation::Linear)
+    .interpolation("position", Interpolation::Linear)
+    .marker(
+        "bit 4: new set-point",
+        Edge::rise("controlword.new_setpoint"),
+    )
+    .marker("bit 12: ack", Edge::rise("statusword.setpoint_ack"));
 
     View::of(PpHandshakeTable)
         .also("curves", curves)
         .title("Profile Position: buffered set-point handshake (bit 4 <-> bit 12)")
-        .radix("controlword", Radix::Hex)
-        .radix("statusword", Radix::Hex)
 }
 ```
 

@@ -2,7 +2,7 @@
 
 **CiA 402:** When the following error exceeds `0x6065` for `0x6066` ms, the drive enters `FaultReactionActive` (T13), stops the motor, closes the holding brake, and enters `Fault` (T14) with error code `0x8611` in `0x603F`. Leaving `Fault` (T15) requires a **rising edge (`0 -> 1`) on bit 7** of `0x6040`.
 
-**wavesnap:** A `Plot` draws integer registers in `Hex` or `Bin` as labeled boxes instead of curves, and `Plot::bits` projects individual named bits as boolean rows right below each register without recording duplicate signals. `Edge::bit_rise` and `Edge::bits_become` attach markers and rulers to individual register bits. `Recorder::trigger` cuts a recording around an event, `Recorder::log` marks error codes, and close-ups enlarge tiny differences in long recordings.
+**wavesnap:** Once a signal has a `Register` attached via `.bits(...)`, `Plot` draws the register as hexadecimal boxes automatically, and every named bit or state (`controlword.fault_reset`, `statusword.fault`, `statusword.state`) works like a regular signal in `Plot::of`, `Edge::rise`, and `Edge::becomes`. `Recorder::trigger` cuts a recording around an event, `Recorder::log` marks error codes, and close-ups enlarge tiny differences in long recordings.
 
 ## Concept
 
@@ -35,22 +35,26 @@ When `0x603F` changes to a non-zero error code, the test records it as a log ent
 
 ## Registers as boxes, named bit rows, and bit-level markers
 
-If `controlword` were drawn as a numeric curve, `0x0080` (128) would tower over `0x000F` (15) and imply a size that does not exist. Because the view sets `Radix::Hex`, `Plot` draws `controlword` and `statusword` as state-like boxes. `Plot::bits` draws the key bits (`fault_reset`, `op_enabled`, `fault`) as named rows directly below each register while only the integer word is recorded and compared. `Edge::bit_rise` and `Edge::bits_become` find events directly inside those registers:
+If `controlword` were drawn as a numeric curve, `0x0080` (128) would tower over `0x000F` (15) and imply a size that does not exist. Because `controlword` and `statusword` carry the shared `Register` layouts from `tests/common/mod.rs`, `Plot` draws them as hexadecimal boxes automatically. Naming their parts (`controlword.fault_reset`, `statusword.op_enabled`, `statusword.fault`) in `Plot::of` draws boolean rows below each register while only the integer word is recorded and compared, and `Edge::rise` / `Edge::becomes` anchor markers and rulers directly to those parts:
 
 ```rust
 fn fault_view() -> View {
     let plot = Plot::of([
         "controlword",
+        "controlword.fault_reset",
         "statusword",
+        "statusword.op_enabled",
+        "statusword.fault",
         "state",
         "brake_opens",
         "torque",
         "following_error",
     ])
-    .bits("controlword", [(7, "fault_reset")])
-    .bits("statusword", [(2, "op_enabled"), (3, "fault")])
     .interpolation("following_error", Interpolation::Linear)
-    .marker("bit 7 rises: Fault Reset", Edge::bit_rise("controlword", 7))
+    .marker(
+        "bit 7 rises: Fault Reset",
+        Edge::rise("controlword.fault_reset"),
+    )
     .ruler(
         "brake hold",
         Edge::fall("brake_opens"),
@@ -58,18 +62,11 @@ fn fault_view() -> View {
     )
     .ruler(
         "in Fault",
-        Edge::bits_become("statusword", sw::FAULT_MASK.into(), sw::FAULT_BITS.into()),
-        Edge::bits_become(
-            "statusword",
-            sw::FAULT_MASK.into(),
-            sw::DISABLED_BITS.into(),
-        ),
+        Edge::becomes("statusword.state", "Fault"),
+        Edge::becomes("statusword.state", "Switch on disabled"),
     );
 
-    View::of(plot)
-        .title("Following-error fault reaction and rising-edge reset")
-        .radix("controlword", Radix::Hex)
-        .radix("statusword", Radix::Hex)
+    View::of(plot).title("Following-error fault reaction and rising-edge reset")
 }
 ```
 

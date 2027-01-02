@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use cia402::od::{Mode, RxPdo, cw, sw};
 use cia402::{Axis, DriveConfig};
-use common::change;
+use common::{change, controlword, statusword};
 use wavesnap::representation::{Cut, Representation, Row, Section};
 use wavesnap::{
-    Edge, Interpolation, Plot, Radix, Recorder, Recording, Timebase, View, assert_snapshot, sample,
+    Edge, Interpolation, Plot, Recorder, Recording, Timebase, View, assert_snapshot, sample,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -23,6 +23,8 @@ enum PpScenario {
 }
 
 fn pp_moves(scenario: PpScenario) -> Recording {
+    let cw_reg = controlword().bit(4, "new_setpoint").bit(5, "change_imm");
+    let sw_reg = statusword().bit(12, "setpoint_ack");
     let mut axis = Axis::new(DriveConfig {
         pre_homed: true,
         ..DriveConfig::default()
@@ -73,8 +75,8 @@ fn pp_moves(scenario: PpScenario) -> Recording {
         let tx = axis.cycle(rx);
         rec.tick(t);
         rec.sample_with("", &axis.drive, |s, drive| {
-            s.field("controlword", rx.controlword);
-            s.field("statusword", tx.statusword);
+            s.field("controlword", rx.controlword).bits(&cw_reg);
+            s.field("statusword", tx.statusword).bits(&sw_reg);
             s.field("target", rx.target_position).prec(0).unit("mm");
             sample!(s, drive => {
                 velocity: prec(0).unit("mm/s"),
@@ -135,20 +137,28 @@ impl Representation for PpHandshakeTable {
 }
 
 fn pp_view() -> View {
-    let curves = Plot::of(["controlword", "statusword", "velocity", "position"])
-        .bits("controlword", [(4, "new_setpoint"), (5, "change_imm")])
-        .bits("statusword", [(10, "target_reached"), (12, "setpoint_ack")])
-        .reference("position", "demand_position")
-        .interpolation("velocity", Interpolation::Linear)
-        .interpolation("position", Interpolation::Linear)
-        .marker("bit 4: new set-point", Edge::bit_rise("controlword", 4))
-        .marker("bit 12: ack", Edge::bit_rise("statusword", 12));
+    let curves = Plot::of([
+        "controlword",
+        "controlword.new_setpoint",
+        "controlword.change_imm",
+        "statusword",
+        "statusword.target_reached",
+        "statusword.setpoint_ack",
+        "velocity",
+        "position",
+    ])
+    .reference("position", "demand_position")
+    .interpolation("velocity", Interpolation::Linear)
+    .interpolation("position", Interpolation::Linear)
+    .marker(
+        "bit 4: new set-point",
+        Edge::rise("controlword.new_setpoint"),
+    )
+    .marker("bit 12: ack", Edge::rise("statusword.setpoint_ack"));
 
     View::of(PpHandshakeTable)
         .also("curves", curves)
         .title("Profile Position: buffered set-point handshake (bit 4 <-> bit 12)")
-        .radix("controlword", Radix::Hex)
-        .radix("statusword", Radix::Hex)
 }
 
 #[test]

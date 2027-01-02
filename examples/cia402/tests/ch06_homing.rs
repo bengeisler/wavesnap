@@ -4,14 +4,18 @@ mod common;
 
 use std::time::Duration;
 
-use cia402::od::{Mode, RxPdo, cw, sw};
+use cia402::od::{Mode, RxPdo, cw};
 use cia402::{Axis, DriveConfig};
-use common::change;
+use common::{change, controlword, statusword};
 use wavesnap::{
-    Edge, Interpolation, Plot, Radix, Recorder, Recording, Timebase, View, assert_snapshot, sample,
+    Edge, Interpolation, Plot, Recorder, Recording, Timebase, View, assert_snapshot, sample,
 };
 
 fn homing(switch_broken: bool) -> Recording {
+    let cw_reg = controlword().bit(4, "homing_start");
+    let sw_reg = statusword()
+        .bit(12, "homing_attained")
+        .bit(13, "homing_error");
     let mut axis = Axis::new(DriveConfig {
         home_switch_broken: switch_broken,
         ..DriveConfig::default()
@@ -37,8 +41,8 @@ fn homing(switch_broken: bool) -> Recording {
         let tx = axis.cycle(rx);
         rec.tick(t);
         rec.sample_with("", &axis.drive, |s, drive| {
-            s.field("controlword", rx.controlword);
-            s.field("statusword", tx.statusword);
+            s.field("controlword", rx.controlword).bits(&cw_reg);
+            s.field("statusword", tx.statusword).bits(&sw_reg);
             s.field("switch", drive.home_switch());
             sample!(s, drive => { velocity: prec(1).unit("mm/s") });
             // `None` before homing completes -> recorded as undefined (`x`).
@@ -66,7 +70,7 @@ fn homing_view() -> View {
     .interpolation("position", Interpolation::Linear)
     .marker(
         "bit 4 rises: start homing",
-        Edge::bit_rise("controlword", 4),
+        Edge::rise("controlword.homing_start"),
     )
     .marker(
         "switch falls: position = 0x607C (10 mm)",
@@ -74,7 +78,7 @@ fn homing_view() -> View {
     )
     .ruler(
         "homing",
-        Edge::bit_rise("controlword", 4),
+        Edge::rise("controlword.homing_start"),
         Edge::defined("position"),
     );
 
@@ -88,8 +92,6 @@ fn homing_view() -> View {
             "0x1637",
             "OperationEnabled + TargetReached (bit 10) + HomingAttained (bit 12)",
         )
-        .radix("controlword", Radix::Hex)
-        .radix("statusword", Radix::Hex)
 }
 
 #[test]
@@ -108,11 +110,9 @@ fn homing_with_broken_switch() {
             .interpolation("position", Interpolation::Linear)
             .marker(
                 "bit 13 rises: Homing Error",
-                Edge::bit_rise("statusword", 13),
+                Edge::rise("statusword.homing_error"),
             ),
     )
-    .title("Broken home switch: drive hits negative limit and sets bit 13")
-    .radix("statusword", Radix::Hex);
-    let _ = sw::OP_BIT13;
+    .title("Broken home switch: drive hits negative limit and sets bit 13");
     change("ch06_broken_switch", &accepted, &broken, &view);
 }

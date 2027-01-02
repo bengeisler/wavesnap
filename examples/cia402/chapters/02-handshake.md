@@ -2,7 +2,7 @@
 
 **CiA 402:** Controller and drive communicate over cyclic PDOs. Every command in `0x6040` takes at least one bus cycle to reach the drive and be confirmed in `0x6041`. Before the drive accepts `Switch on` (`0x0007`), DC-bus voltage must be present (Statusword bit 4).
 
-**wavesnap:** Data and picture are separate. With `View::also`, a single recording produces both a `Table` and a `SequenceDiagram` without duplicating the `.wave` file. `Recorder::send_with` and `Recorder::arrive` model messages that take time on the bus as slanted arrows (and record a dropped frame when `arrive` is never called), while `explain_bits` decodes statusword bit patterns directly below each arrow.
+**wavesnap:** Data and picture are separate. With `View::also`, a single recording produces both a `Table` and a `SequenceDiagram` without duplicating the `.wave` file. `Recorder::send_with` and `Recorder::arrive` model messages that take time on the bus as slanted arrows (and record a dropped frame when `arrive` is never called). A `Register` describes the bits and states of `0x6040` and `0x6041` once, and `explain_states` / `explain` decode them directly below each arrow.
 
 ## Concept
 
@@ -28,7 +28,7 @@ In each 1 ms cycle, the test delivers any PDO that was sent on the previous cycl
         if desired != prev_control {
             prev_control = desired;
             let sent = rec.send_with("plc", "drive", "rx_pdo", &desired, |s, word| {
-                s.field("cw", *word);
+                s.field("cw", *word).bits(&cw_reg);
             });
             if !lost {
                 in_flight_rx = Some(sent);
@@ -37,7 +37,7 @@ In each 1 ms cycle, the test delivers any PDO that was sent on the previous cycl
         if tx.statusword != prev_status {
             prev_status = tx.statusword;
             let sent = rec.send_with("drive", "plc", "tx_pdo", &tx.statusword, |s, word| {
-                s.field("sw", *word);
+                s.field("sw", *word).bits(&sw_reg);
             });
             in_flight_tx = Some(sent);
         }
@@ -45,53 +45,21 @@ In each 1 ms cycle, the test delivers any PDO that was sent on the previous cycl
 
 ## Two pictures from one snapshot
 
-`SequenceDiagram::explain` matches an exact command word (`0x0006`, `0x0007`, `0x000F`). For `statusword`, other bits such as `Remote` (bit 9), `Voltage enabled` (bit 4) or `Target reached` (bit 10) vary independently of the state. `explain_bits` checks `(value & mask) == bits`, which matches the exact state masks from the CiA 402 specification:
+In `tests/common/mod.rs`, `controlword()` and `statusword()` define each CiA 402 `Register` once with `.bit(...)` and `.states(...)`. Attaching `.bits(&sw_reg)` gives every bit and state its own path—such as `tx_pdo.sw.state` and `tx_pdo.sw.voltage_enabled`—and automatically formats the register in hexadecimal without `View::radix`. Only the raw integer is written to `.wave`, so renaming a bit never fails a test.
+
+`SequenceDiagram::explain_states` prints the decoded command or PDS state below each arrow, and `explain("tx_pdo.sw.voltage_enabled", 0, "No DC bus voltage")` flags a missing power supply:
 
 ```rust
 fn handshake_view() -> View {
     let sequence = SequenceDiagram::of(["plc", "drive"])
-        .explain("rx_pdo.cw", cw::SHUTDOWN, "T2: Shutdown")
-        .explain("rx_pdo.cw", cw::SWITCH_ON_CMD, "T3: Switch on")
-        .explain("rx_pdo.cw", cw::ENABLE_OP_CMD, "T4: Enable operation")
-        .explain_bits(
-            "tx_pdo.sw",
-            sw::FAULT_MASK.into(),
-            sw::DISABLED_BITS.into(),
-            "Switch on disabled",
-        )
-        .explain_bits(
-            "tx_pdo.sw",
-            sw::STATE_MASK.into(),
-            sw::READY_BITS.into(),
-            "Ready to switch on",
-        )
-        .explain_bits(
-            "tx_pdo.sw",
-            sw::STATE_MASK.into(),
-            sw::SWITCHED_ON_BITS.into(),
-            "Switched on",
-        )
-        .explain_bits(
-            "tx_pdo.sw",
-            sw::STATE_MASK.into(),
-            sw::OP_ENABLED_BITS.into(),
-            "Operation enabled",
-        )
-        .explain_bits(
-            "tx_pdo.sw",
-            sw::VOLTAGE_ENABLED.into(),
-            0,
-            "No DC bus voltage",
-        )
+        .explain_states("rx_pdo.cw.command")
+        .explain_states("tx_pdo.sw.state")
+        .explain("tx_pdo.sw.voltage_enabled", 0, "No DC bus voltage")
         .ruler("confirm", "rx_pdo", "tx_pdo");
 
     View::of(Table::all())
         .also("telegrams", sequence)
         .title("One recording: state table and PDO handshake")
-        .radix("controlword", Radix::Hex)
-        .radix("statusword", Radix::Hex)
-        .radix("cw", Radix::Hex)
-        .radix("sw", Radix::Hex)
 }
 ```
 
@@ -131,7 +99,7 @@ fn missing_dc_voltage() {
 
 ![](../changes/ch02_no_voltage.svg)
 
-`explain_bits("tx_pdo.sw", sw::VOLTAGE_ENABLED.into(), 0, "No DC bus voltage")` immediately flags why `T3: Switch on` was never confirmed.
+`explain("tx_pdo.sw.voltage_enabled", 0, "No DC bus voltage")` immediately flags why `T3: Switch on` was never confirmed.
 
 ## What goes wrong 2: a lost `Enable operation` PDO
 

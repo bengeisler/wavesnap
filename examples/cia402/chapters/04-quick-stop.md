@@ -2,7 +2,7 @@
 
 **CiA 402:** Clearing bit 2 of `0x6040` (`0x0002`, active-low) triggers transition T11 from `OperationEnabled` to `QuickStopActive`. Object `0x605A` (Quick stop option code) chooses both how the axis brakes and whether it stays enabled afterwards.
 
-**wavesnap:** `Plot::of` selects which signals to draw, `Plot::reference` overlays a setpoint as a thin line on the actual curve, `Plot::range` fixes the y-axis scale so plots stay comparable, and `Edge::bit_fall` marks an active-low command bit.
+**wavesnap:** `Plot::of` selects which signals to draw, `Plot::reference` overlays a setpoint as a thin line on the actual curve, `Plot::range` fixes the y-axis scale so plots stay comparable, and `Edge::fall("controlword.quick_stop")` marks the active-low register bit directly by name.
 
 ## Concept
 
@@ -35,7 +35,10 @@ fn quick_stop_view() -> View {
     .range("velocity", -650.0, 50.0)
     .interpolation("velocity", Interpolation::Linear)
     .interpolation("position", Interpolation::Linear)
-    .marker("bit 2 falls: Quick Stop", Edge::bit_fall("controlword", 2))
+    .marker(
+        "bit 2 falls: Quick Stop",
+        Edge::fall("controlword.quick_stop"),
+    )
     .ruler(
         "decel",
         Edge::becomes("state", "QuickStopActive"),
@@ -44,7 +47,6 @@ fn quick_stop_view() -> View {
 
     View::of(plot)
         .title("Quick Stop while lowering (0x605A = 2: quick-stop ramp to SwitchOnDisabled)")
-        .radix("controlword", Radix::Hex)
 }
 ```
 

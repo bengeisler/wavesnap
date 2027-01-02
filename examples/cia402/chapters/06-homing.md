@@ -21,8 +21,8 @@ If the switch is never found before the negative mechanical limit, the drive sto
 
 ```rust
         rec.sample_with("", &axis.drive, |s, drive| {
-            s.field("controlword", rx.controlword);
-            s.field("statusword", tx.statusword);
+            s.field("controlword", rx.controlword).bits(&cw_reg);
+            s.field("statusword", tx.statusword).bits(&sw_reg);
             s.field("switch", drive.home_switch());
             sample!(s, drive => { velocity: prec(1).unit("mm/s") });
             // `None` before homing completes -> recorded as undefined (`x`).
@@ -32,7 +32,7 @@ If the switch is never found before the negative mechanical limit, the drive sto
 
 ## Mark when position becomes known with `Edge::defined`
 
-Because `position` transitions from `x` to `10.0 mm` at the exact moment homing completes, `Edge::defined("position")` anchors both the marker and the `homing` ruler directly to that event. `View::explain` explains what `x` and `0x1637` mean below the plot:
+Because bits 4, 12 and 13 have mode-specific meanings in CiA 402, this test extends the shared `Register` definitions with `.bit(4, "homing_start")`, `.bit(12, "homing_attained")`, and `.bit(13, "homing_error")`. Because `position` transitions from `x` to `10.0 mm` at the exact moment homing completes, `Edge::defined("position")` anchors both the marker and the `homing` ruler directly to that event. `View::explain` explains what `x` and `0x1637` mean below the plot:
 
 ```rust
 fn homing_view() -> View {
@@ -47,7 +47,7 @@ fn homing_view() -> View {
     .interpolation("position", Interpolation::Linear)
     .marker(
         "bit 4 rises: start homing",
-        Edge::bit_rise("controlword", 4),
+        Edge::rise("controlword.homing_start"),
     )
     .marker(
         "switch falls: position = 0x607C (10 mm)",
@@ -55,7 +55,7 @@ fn homing_view() -> View {
     )
     .ruler(
         "homing",
-        Edge::bit_rise("controlword", 4),
+        Edge::rise("controlword.homing_start"),
         Edge::defined("position"),
     );
 
@@ -69,8 +69,6 @@ fn homing_view() -> View {
             "0x1637",
             "OperationEnabled + TargetReached (bit 10) + HomingAttained (bit 12)",
         )
-        .radix("controlword", Radix::Hex)
-        .radix("statusword", Radix::Hex)
 }
 ```
 

@@ -4,14 +4,16 @@ mod common;
 
 use std::time::Duration;
 
-use cia402::od::{Mode, RxPdo, State, cw, sw};
+use cia402::od::{Mode, RxPdo, State, cw};
 use cia402::{Axis, DriveConfig};
-use common::change;
+use common::{change, controlword, statusword};
 use wavesnap::{
-    Edge, Interpolation, Plot, Radix, Recorder, Recording, Timebase, View, assert_snapshot, sample,
+    Edge, Interpolation, Plot, Recorder, Recording, Timebase, View, assert_snapshot, sample,
 };
 
 fn fault_and_reset(hold_bit7_early: bool) -> Recording {
+    let cw_reg = controlword();
+    let sw_reg = statusword();
     let config = DriveConfig {
         pre_homed: true,
         obstacle: Some(60.0),
@@ -60,8 +62,8 @@ fn fault_and_reset(hold_bit7_early: bool) -> Recording {
         let tx = axis.cycle(rx);
         rec.tick(t);
         rec.sample_with("", &axis.drive, |s, drive| {
-            s.field("controlword", rx.controlword);
-            s.field("statusword", tx.statusword);
+            s.field("controlword", rx.controlword).bits(&cw_reg);
+            s.field("statusword", tx.statusword).bits(&sw_reg);
             sample!(s, drive => {
                 state,
                 brake_opens,
@@ -82,16 +84,20 @@ fn fault_and_reset(hold_bit7_early: bool) -> Recording {
 fn fault_view() -> View {
     let plot = Plot::of([
         "controlword",
+        "controlword.fault_reset",
         "statusword",
+        "statusword.op_enabled",
+        "statusword.fault",
         "state",
         "brake_opens",
         "torque",
         "following_error",
     ])
-    .bits("controlword", [(7, "fault_reset")])
-    .bits("statusword", [(2, "op_enabled"), (3, "fault")])
     .interpolation("following_error", Interpolation::Linear)
-    .marker("bit 7 rises: Fault Reset", Edge::bit_rise("controlword", 7))
+    .marker(
+        "bit 7 rises: Fault Reset",
+        Edge::rise("controlword.fault_reset"),
+    )
     .ruler(
         "brake hold",
         Edge::fall("brake_opens"),
@@ -99,18 +105,11 @@ fn fault_view() -> View {
     )
     .ruler(
         "in Fault",
-        Edge::bits_become("statusword", sw::FAULT_MASK.into(), sw::FAULT_BITS.into()),
-        Edge::bits_become(
-            "statusword",
-            sw::FAULT_MASK.into(),
-            sw::DISABLED_BITS.into(),
-        ),
+        Edge::becomes("statusword.state", "Fault"),
+        Edge::becomes("statusword.state", "Switch on disabled"),
     );
 
-    View::of(plot)
-        .title("Following-error fault reaction and rising-edge reset")
-        .radix("controlword", Radix::Hex)
-        .radix("statusword", Radix::Hex)
+    View::of(plot).title("Following-error fault reaction and rising-edge reset")
 }
 
 #[test]

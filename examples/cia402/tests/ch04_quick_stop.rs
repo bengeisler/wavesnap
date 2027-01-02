@@ -6,12 +6,13 @@ use std::time::Duration;
 
 use cia402::od::{Mode, QuickStopOption, RxPdo, cw};
 use cia402::{Axis, DriveConfig};
-use common::change;
+use common::{change, controlword};
 use wavesnap::{
-    Edge, Interpolation, Plot, Radix, Recorder, Recording, Timebase, View, assert_snapshot, sample,
+    Edge, Interpolation, Plot, Recorder, Recording, Timebase, View, assert_snapshot, sample,
 };
 
 fn quick_stop(option: QuickStopOption, resume: bool) -> Recording {
+    let cw_reg = controlword();
     let config = DriveConfig {
         pre_homed: true,
         quick_stop_option: option,
@@ -51,7 +52,7 @@ fn quick_stop(option: QuickStopOption, resume: bool) -> Recording {
         axis.cycle(rx);
         rec.tick(t);
         rec.sample_with("", &axis.drive, |s, drive| {
-            s.field("controlword", rx.controlword);
+            s.field("controlword", rx.controlword).bits(&cw_reg);
             sample!(s, drive => {
                 state,
                 brake_opens,
@@ -78,7 +79,10 @@ fn quick_stop_view() -> View {
     .range("velocity", -650.0, 50.0)
     .interpolation("velocity", Interpolation::Linear)
     .interpolation("position", Interpolation::Linear)
-    .marker("bit 2 falls: Quick Stop", Edge::bit_fall("controlword", 2))
+    .marker(
+        "bit 2 falls: Quick Stop",
+        Edge::fall("controlword.quick_stop"),
+    )
     .ruler(
         "decel",
         Edge::becomes("state", "QuickStopActive"),
@@ -87,7 +91,6 @@ fn quick_stop_view() -> View {
 
     View::of(plot)
         .title("Quick Stop while lowering (0x605A = 2: quick-stop ramp to SwitchOnDisabled)")
-        .radix("controlword", Radix::Hex)
 }
 
 #[test]
