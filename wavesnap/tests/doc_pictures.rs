@@ -8,7 +8,7 @@ use std::{env, fs};
 use wavesnap::render::document_pair;
 use wavesnap::render::{Document, document_diff};
 use wavesnap::{
-    Interpolation, Plot, Radix, Recorder, Recording, SequenceDiagram, Symbol, Timebase, View,
+    Edge, Interpolation, Plot, Radix, Recorder, Recording, SequenceDiagram, Symbol, Timebase, View,
     XyPlot, diff, sample,
 };
 
@@ -378,6 +378,30 @@ fn polar() {
     };
     let view = View::of(XyPlot::polar("angle", "runout"));
     draw("polar", &run(0.0), &run(1.2), &view);
+}
+
+/// A TON compares with `>` instead of `>=`, so it turns on one cycle too late.
+#[test]
+fn ruler_in() {
+    let run = |is_late: bool| {
+        let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
+        let (on, q) = (rec.bool("in"), rec.bool("q"));
+        let (et, pt) = (rec.int::<u16>("et"), rec.int::<u16>("pt"));
+        rec.unit(et, "ms");
+        rec.unit(pt, "ms");
+        for t in 0..24_u16 {
+            let (is_on, time) = ((8..18).contains(&t), 10 * t.saturating_sub(8));
+            rec.tick(t.into());
+            rec.set(on, is_on);
+            rec.set(pt, 50);
+            rec.set(et, if is_on { time.min(50) } else { 0 });
+            rec.set(q, is_on && if is_late { time > 50 } else { time >= 50 });
+        }
+        rec.finish()
+    };
+    let plot = Plot::all().reference("et", "pt");
+    let plot = plot.ruler_in("pt", "delay", Edge::rise("in"), Edge::rise("q"));
+    draw("ruler_in", &run(false), &run(true), &View::of(plot));
 }
 
 /// A motor is blocked, so the currents of all phases get higher.

@@ -3,6 +3,7 @@
 
 use super::plot::TimeLabels;
 use super::table::Mark;
+use crate::annotation::LengthUnit;
 
 /// Where something is: at a row, or between it and the one next to it, as only messages have rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +46,8 @@ pub(super) struct Measured {
     pub(super) ends: [Place; 2],
     pub(super) is_point: bool,
     pub(super) ticks: u64,
+    /// What `ticks` are counted in, if it isn't the time.
+    pub(super) unit: Option<LengthUnit>,
     /// Whether it ends. If not, the recording ended first.
     pub(super) is_whole: bool,
     /// Whether the test can fail because of it, as one of its signals or messages differs.
@@ -52,11 +55,19 @@ pub(super) struct Measured {
 }
 
 impl Measured {
+    /// The same, but counted in the time.
+    fn in_time(&self) -> Self {
+        Self {
+            unit: None,
+            ..self.clone()
+        }
+    }
+
     fn length(&self, labels: &TimeLabels) -> String {
         if self.is_point {
             return String::new();
         }
-        let length = labels.length(self.ticks);
+        let [length, _] = labels.length_in(self.ticks, self.unit.as_ref());
         if self.is_whole {
             length
         } else {
@@ -163,20 +174,33 @@ pub(super) fn spans(
             {
                 span(m, Mark::Same)
             }
-            Some(accepted) => Span {
-                fails: m.can_fail
+            Some(accepted) => {
+                let fails = m.can_fail
                     && (accepted.is_whole != m.is_whole
-                        || accepted.ticks.abs_diff(m.ticks) > tolerance),
+                        || accepted.ticks.abs_diff(m.ticks) > tolerance);
+                // One doesn't see that a bracket is longer, so the same unit isn't enough.
+                let is_hidden =
+                    accepted.ticks != m.ticks && accepted.length(labels) == m.length(labels);
+                let (accepted, m) = if is_hidden {
+                    (&accepted.in_time(), &m.in_time())
+                } else {
+                    (accepted, m)
+                };
                 // The unit is written once.
-                old: (accepted.length(labels) != m.length(labels)).then(|| {
+                let old = (accepted.length(labels) != m.length(labels)).then(|| {
                     if accepted.is_whole {
-                        labels.amount(accepted.ticks)
+                        let [_, amount] = labels.length_in(accepted.ticks, accepted.unit.as_ref());
+                        amount
                     } else {
                         accepted.length(labels)
                     }
-                }),
-                ..span(m, Mark::Same)
-            },
+                });
+                Span {
+                    old,
+                    fails,
+                    ..span(m, Mark::Same)
+                }
+            }
             None if old.is_some() => span(m, Mark::New),
             None => span(m, Mark::Same),
         });
@@ -264,6 +288,7 @@ mod tests {
             ends: rows.map(Place::Row),
             is_point: false,
             ticks,
+            unit: None,
             is_whole: true,
             can_fail: true,
         }

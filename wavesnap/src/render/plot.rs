@@ -26,7 +26,7 @@ use super::summary::{Visible, not_in_picture, summary, within_tolerance};
 use super::together::{add_peers, share_axes};
 use super::traffic::Extras;
 use super::x_axis::XAxis;
-use crate::annotation::Annotation;
+use crate::annotation::{Annotation, LengthUnit, Stretch};
 use crate::diff::{Change, Diff, MessageDiff, deviates, deviations};
 use crate::format::escape::write_escaped;
 use crate::format::write::{format_duration, write_message};
@@ -177,6 +177,11 @@ impl<'v> Shown<'v> {
     }
 
     /// What the two recordings are called.
+    /// A signal, or its abbreviation.
+    pub(super) fn name_of(&self, path: &str) -> String {
+        self.names.short(path)
+    }
+
     pub(super) fn names_of_sides(&self) -> &Sides {
         &self.sides
     }
@@ -2658,14 +2663,29 @@ impl TimeLabels {
     }
 
     /// From one tick to another, with and without the unit: how long it takes, or from which value to which one.
-    pub(super) fn between(&self, ticks: &Range<Tick>, is_whole: bool) -> [String; 2] {
+    pub(super) fn between(&self, stretch: &Stretch) -> [String; 2] {
+        let ticks = &stretch.ticks;
         if let Some(axis) = &self.axis {
             let text = format!("{}–{}", axis.label(ticks.start), axis.label(ticks.end));
             return [axis.with_unit(&text), text];
         }
         let ticks = ticks.end.0 - ticks.start.0;
-        let from = if is_whole { "" } else { "at least " };
-        [self.length(ticks), self.amount(ticks)].map(|length| format!("{from}{length}"))
+        let from = if stretch.is_whole() { "" } else { "at least " };
+        self.length_in(ticks, stretch.unit.as_ref())
+            .map(|length| format!("{from}{length}"))
+    }
+
+    /// A distance of `ticks`, with and without the unit, or in a unit with a name, which always stays there.
+    pub(super) fn length_in(&self, ticks: u64, unit: Option<&LengthUnit>) -> [String; 2] {
+        let nanos = || {
+            let nanos = self.timebase.period?.as_nanos();
+            let ticks = u128::from(ticks.saturating_mul(self.step));
+            i128::try_from(nanos.checked_mul(ticks)?).ok()
+        };
+        match unit.and_then(|unit| unit.length(nanos()?)) {
+            Some(length) => [length.clone(), length],
+            None => [self.length(ticks), self.amount(ticks)],
+        }
     }
 
     /// How long it takes from one tick to another, with and without the unit, or how far it goes, there and back.

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::ops::Range;
 
-use crate::annotation::{Annotation, AnnotationKind, Edge, bit_mask, resolve};
+use crate::annotation::{Annotation, AnnotationKind, Edge, bit_mask, check_unit, resolve};
 use crate::recording::{LogEntry, Message, Recording};
 use crate::render::value_text;
 use crate::signal::{Kind, SignalId};
@@ -585,6 +585,16 @@ impl Row {
         self.annotate(label, AnnotationKind::Ruler(from, to));
     }
 
+    /// A [`ruler`](Self::ruler) that counts in the time that `signal` says, as in [`Plot::ruler_in`](crate::Plot::ruler_in).
+    ///
+    /// # Panics
+    /// If `label` contains a line break or other control character.
+    #[track_caller]
+    pub fn ruler_in(&mut self, signal: &str, label: &str, from: Edge, to: Edge) {
+        let ruler = Annotation::new(one_line("label", label), AnnotationKind::Ruler(from, to));
+        self.blocks.push(Block::Annotation(ruler.in_unit(signal)));
+    }
+
     pub(crate) fn annotations(&mut self, all: &[Annotation]) {
         let blocks = all.iter().cloned().map(Block::Annotation);
         self.blocks.extend(blocks);
@@ -594,7 +604,7 @@ impl Row {
     fn annotate(&mut self, label: &str, kind: AnnotationKind) {
         let label = one_line("label", label);
         self.blocks
-            .push(Block::Annotation(Annotation { label, kind }));
+            .push(Block::Annotation(Annotation::new(label, kind)));
     }
 }
 
@@ -1010,6 +1020,10 @@ pub(crate) fn check(
                 };
                 for edge in edges {
                     resolve(recording, edge).map_err(|e| format!("`{}`: {e}", annotation.label))?;
+                }
+                if let Some(signal) = &annotation.unit {
+                    check_unit(recording, signal)
+                        .map_err(|e| format!("`{}`: {e}", annotation.label))?;
                 }
             }
         }

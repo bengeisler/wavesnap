@@ -279,6 +279,11 @@ the lines are left out, as nobody can follow them.
 **A ruler on a path is a stretch of it.** So it says where something takes time, and in a difference, one sees which part is
 missing. A line next to the path, as in a technical drawing, would run through other lines as soon as the path crosses itself.
 
+**A ruler can count in a signal.** A timer guarantees that its delay is `pt`, and not that it is 50 ms. With `ruler_in`, the ruler
+says `pt` as long as this is true. Otherwise, it says `pt + 10 ms`, and not `1.2 pt`, as one wants to see how many cycles it is off. If
+`pt` itself changes, both rulers say `pt`, and the new one is longer. A bracket next to a table doesn't show how long it is, so
+there it says the times.
+
 **Markers and rulers belong to an event, not to a time.** So they are always in the right place, even if the recording changes.
 A ruler has its time in it. In a table, its bracket covers the rows that it measures. Plots once had a summary for all
 times of a ruler, such as `2× 800 to 2500 ms`, but it didn't say which one took how long. Only a table still has one, if

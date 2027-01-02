@@ -6,6 +6,7 @@
 use std::fmt;
 use std::ops::Range;
 
+use crate::record::sample::{duration_unit, nanos_per};
 use crate::recording::Recording;
 use crate::signal::{Kind, SignalId};
 use crate::time::Tick;
@@ -327,6 +328,80 @@ enum On {
 pub(crate) struct Annotation {
     pub(crate) label: Box<str>,
     pub(crate) kind: AnnotationKind,
+    /// The signal in which a ruler counts, if it isn't the time.
+    pub(crate) unit: Option<Box<str>>,
+}
+
+impl Annotation {
+    pub(crate) fn new(label: Box<str>, kind: AnnotationKind) -> Self {
+        let unit = None;
+        Self { label, kind, unit }
+    }
+
+    pub(crate) fn in_unit(self, signal: &str) -> Self {
+        let unit = Some(signal.into());
+        Self { unit, ..self }
+    }
+
+    /// Where it occurs in `w`. `None` if there are no such signals. `name_of`: how to call a signal.
+    pub(crate) fn stretches(
+        &self,
+        w: &Recording,
+        name_of: impl Fn(&str) -> String,
+    ) -> Option<Vec<Stretch>> {
+        let mut all = match &self.kind {
+            AnnotationKind::Marker(at) => {
+                let ticks = occurrences(w, &resolve(w, at).ok()?).into_iter();
+                ticks.map(Stretch::point).collect()
+            }
+            AnnotationKind::Ruler(from, to) => {
+                measure(w, &resolve(w, from).ok()?, &resolve(w, to).ok()?)
+            }
+        };
+        if let Some(signal) = &self.unit {
+            for stretch in all.iter_mut().filter(|stretch| stretch.is_whole()) {
+                let nanos = time_at(w, signal, stretch.ticks.end);
+                let name = name_of(signal).into();
+                stretch.unit = nanos.map(|nanos| LengthUnit { name, nanos });
+            }
+        }
+        Some(all)
+    }
+}
+
+/// The time that `signal` says at a tick, in nanoseconds.
+fn time_at(w: &Recording, signal: &str, tick: Tick) -> Option<i128> {
+    let id = w.lookup(signal)?;
+    let decl = w.decl(id);
+    let scale = 10_i128.pow(decl.kind.decimals()?.into());
+    let nanos =
+        number(w.value_at(id, tick))?.checked_mul(nanos_per(decl.unit.as_deref()?)?.into())?;
+    Some(nanos / scale)
+}
+
+/// Whether a ruler can count in `signal`, or why not.
+pub(crate) fn check_unit(w: &Recording, signal: &str) -> Result<(), String> {
+    let id = w
+        .lookup(signal)
+        .ok_or_else(|| format!("there is no signal `{signal}`"))?;
+    let decl = w.decl(id);
+    if decl.kind.decimals().is_none() {
+        let kind = decl.kind.keyword();
+        return Err(format!(
+            "a ruler needs an int or real signal to count in, `{signal}` is {kind}"
+        ));
+    }
+    if decl.unit.as_deref().and_then(nanos_per).is_none() {
+        return Err(format!(
+            "a ruler can only count in a time, so `{signal}` needs the unit s, ms, us or ns"
+        ));
+    }
+    if w.over().is_some() || w.timebase().period.is_none() {
+        return Err(format!(
+            "a ruler can't count in `{signal}`, because the recording doesn't say how long a tick is"
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -510,6 +585,30 @@ pub(crate) struct Stretch {
     pub(crate) starts: bool,
     /// Whether it ends there. If not, the recording ended first.
     pub(crate) ends: bool,
+    /// What its length is counted in, if it isn't the time.
+    pub(crate) unit: Option<LengthUnit>,
+}
+
+/// A time with a name, such as the preset time of a timer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LengthUnit {
+    name: Box<str>,
+    nanos: i128,
+}
+
+impl LengthUnit {
+    /// A length of so many nanoseconds: `pt`, or `pt + 10 ms`.
+    pub(crate) fn length(&self, nanos: i128) -> Option<String> {
+        let rest = i64::try_from(nanos.checked_sub(self.nanos)?).ok()?;
+        let sign = match rest {
+            0 => return Some(self.name.to_string()),
+            1.. => '+',
+            _ => '-',
+        };
+        let (unit, scale) = duration_unit([rest]);
+        let amount = rest.unsigned_abs() / scale.unsigned_abs();
+        Some(format!("{} {sign} {amount} {unit}", self.name))
+    }
 }
 
 impl Stretch {
@@ -518,7 +617,15 @@ impl Stretch {
             ticks: tick..tick,
             starts: true,
             ends: true,
+            unit: None,
         }
+    }
+
+    /// Whether another recording has the same one. An older one may not know the unit yet.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        let units = self.unit.as_ref().zip(other.unit.as_ref());
+        (&self.ticks, self.starts, self.ends) == (&other.ticks, other.starts, other.ends)
+            && units.is_none_or(|(a, b)| a == b)
     }
 
     pub(crate) fn is_whole(&self) -> bool {
@@ -579,6 +686,7 @@ pub(crate) fn measure(w: &Recording, from: &Trigger, to: &Trigger) -> Vec<Stretc
             ticks: start..end.unwrap_or(w.end()),
             starts: has_start,
             ends: end.is_some(),
+            unit: None,
         });
     }
     out

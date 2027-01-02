@@ -1,6 +1,6 @@
 //! What you need to record the fields of a struct, and the types behind [`Recorder`].
 
-mod sample;
+pub(crate) mod sample;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;

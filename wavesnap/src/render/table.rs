@@ -559,6 +559,7 @@ impl<'a> Side<'a> {
                 ends: [line_of(row_of(from)?)?, line_of(end)?].map(Place::Row),
                 is_point: false,
                 ticks: until.0.saturating_sub(messages[from].tick.0),
+                unit: None,
                 is_whole: to.is_some(),
                 can_fail: true,
             })
@@ -592,7 +593,7 @@ impl<'a> Side<'a> {
         let mut all = Vec::new();
         for annotation in self.annotations.iter().filter(|_| !starts.is_empty()) {
             let can_fail = differs(annotation);
-            for stretch in beside::stretches(self.w, &annotation.kind) {
+            for stretch in beside::stretches(self.w, annotation) {
                 // Of a part, only what is in it completely.
                 let is_here = |tick: Tick| {
                     let mut all = self.within.iter().flatten();
@@ -616,6 +617,7 @@ impl<'a> Side<'a> {
                     ends: [from, to],
                     is_point: matches!(annotation.kind, AnnotationKind::Marker(_)),
                     ticks: stretch.ticks.end.0 - stretch.ticks.start.0,
+                    unit: stretch.unit,
                     is_whole: stretch.ends,
                     can_fail,
                 });

@@ -925,7 +925,7 @@ const TIME_UNITS: [(&str, i64); 4] = [
 ];
 
 /// The nanoseconds of a time unit; `None` for any other unit. Accepts both characters for `µ`.
-fn nanos_per(unit: &str) -> Option<i64> {
+pub(crate) fn nanos_per(unit: &str) -> Option<i64> {
     let unit = match unit {
         "\u{b5}s" | "\u{3bc}s" => "us",
         unit => unit,

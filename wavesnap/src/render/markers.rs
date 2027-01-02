@@ -4,7 +4,7 @@
 //! plots. How they look is up to the renderers.
 
 use super::plot::{Shown, TimeLabels, Track};
-use crate::annotation::{AnnotationKind, Edge, Stretch, measure, occurrences, resolve};
+use crate::annotation::{AnnotationKind, Stretch};
 use crate::recording::Recording;
 use crate::time::Tick;
 
@@ -59,7 +59,7 @@ impl Measure {
     fn new(stretch: Stretch, is_point: bool, labels: &TimeLabels) -> Self {
         let (mut time, mut number) = (String::new(), String::new());
         if !is_point {
-            [time, number] = labels.between(&stretch.ticks, stretch.is_whole());
+            [time, number] = labels.between(&stretch);
         }
         Self {
             stretch,
@@ -149,7 +149,13 @@ impl Marker {
                 };
                 let paths = [from, to.unwrap_or(from)].map(|edge| edge.path().to_owned());
                 let [first, second] = paths.each_ref().map(|path| track_of(path));
-                let is_hidden = first.is_none() && second.is_none() && old.is_some();
+                let in_recording = |w| annotation.stretches(w, |path| view.name_of(path));
+                let (gone, fresh) = (old.and_then(in_recording), in_recording(new));
+                // If a ruler is as long as before, but this is no longer the time in which it counts, one wants to see it.
+                let in_unit = annotation.unit.as_deref().and_then(track_of);
+                let is_changed = || in_unit.is_some() && gone != fresh;
+                let is_hidden =
+                    first.is_none() && second.is_none() && old.is_some() && !is_changed();
                 if is_hidden && paths.iter().any(|path| view.shows(path)) {
                     return None;
                 }
@@ -168,9 +174,11 @@ impl Marker {
                     };
                     !paths.iter().filter_map(of).any(differs)
                 };
-                let gone = old.and_then(|old| stretches(old, from, to));
-                let runs = match (gone, stretches(new, from, to)) {
-                    (Some(old), Some(new)) if old != new && !agrees => {
+                let are_same = |old: &[Stretch], new: &[Stretch]| {
+                    old.len() == new.len() && old.iter().zip(new).all(|(a, b)| a.is_same(b))
+                };
+                let runs = match (gone, fresh) {
+                    (Some(old), Some(new)) if !are_same(&old, &new) && !agrees => {
                         let mut runs = [run(Tone::Gone, old), run(Tone::Fresh, new)];
                         mark_shared(&mut runs);
                         runs.into()
@@ -226,18 +234,6 @@ impl Marker {
     }
 }
 
-/// `None` if the recording has no such signals.
-fn stretches(w: &Recording, from: &Edge, to: Option<&Edge>) -> Option<Vec<Stretch>> {
-    let from = resolve(w, from).ok()?;
-    Some(match to {
-        Some(to) => measure(w, &from, &resolve(w, to).ok()?),
-        None => occurrences(w, &from)
-            .into_iter()
-            .map(Stretch::point)
-            .collect(),
-    })
-}
-
 /// Marks what both have.
 fn mark_shared(runs: &mut [Run; 2]) {
     let [old, new] = runs;
@@ -248,7 +244,7 @@ fn mark_shared(runs: &mut [Run; 2]) {
             .next_if(|other| other.stretch.ticks.start < start)
             .is_some()
         {}
-        if let Some(other) = others.next_if(|other| other.stretch == measure.stretch) {
+        if let Some(other) = others.next_if(|other| other.stretch.is_same(&measure.stretch)) {
             (measure.is_shared, other.is_shared) = (true, true);
         }
     }
@@ -260,7 +256,7 @@ mod tests {
 
     use super::*;
     use crate::render::plot::Picture;
-    use crate::{Plot, Recorder, Timebase, View, diff};
+    use crate::{Edge, Plot, Recorder, Timebase, View, diff};
 
     /// A 10 ms cycle recording: `on` rises at 2, `out` rises `delay` cycles later. `limit` is always 5.
     fn delayed(delay: u64) -> Recording {
@@ -308,6 +304,110 @@ mod tests {
         assert_eq!(
             times[1],
             [Tone::Gone, Tone::Fresh].map(|tone| (tone, String::new()))
+        );
+    }
+
+    /// A timer with the preset time `pt`, whose output comes after `delay`. Both in ms, a cycle takes 10 ms.
+    fn timer(pt: u16, delay: u16) -> Recording {
+        let mut rec = Recorder::new(Timebase::cycles(Duration::from_millis(10)));
+        let (on, out, preset) = (rec.bool("on"), rec.bool("out"), rec.int::<u16>("pt"));
+        rec.unit(preset, "ms");
+        for t in 0..20_u16 {
+            rec.tick(t.into());
+            rec.set(on, t >= 2);
+            rec.set(out, 10 * t >= 20 + delay);
+            rec.set(preset, pt);
+        }
+        rec.finish()
+    }
+
+    fn in_pt(plot: Plot) -> View {
+        View::of(plot.ruler_in("pt", "delay", Edge::rise("on"), Edge::rise("out")))
+    }
+
+    /// The times of the only marker, with the sign of each recording.
+    fn times_of_diff(old: &Recording, new: &Recording) -> Vec<(Tone, String)> {
+        let d = diff(old, new);
+        let view = in_pt(Plot::all());
+        let picture = Picture::of_diff(old, new, &d, &view, false);
+        let runs = picture.markers.iter().flat_map(|marker| &marker.runs);
+        runs.map(|run| (run.tone, run.measures[0].time.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_ruler_that_counts_in_a_signal() {
+        let time = |pt, delay| {
+            let view = in_pt(Plot::all());
+            let w = timer(pt, delay);
+            let picture = Picture::of_recording(&w, &view);
+            picture.markers[0].runs[0].measures[0].time.clone()
+        };
+        assert_eq!(time(50, 50), "pt");
+        assert_eq!(time(50, 60), "pt + 10 ms");
+        assert_eq!(time(50, 30), "pt - 20 ms");
+        // The output can only change with the next cycle.
+        assert_eq!(time(55, 60), "pt + 5 ms");
+        // It isn't there before the recording ends.
+        assert_eq!(time(50, 500), "at least 180 ms");
+    }
+
+    #[test]
+    fn a_ruler_in_a_signal_that_differs() {
+        let both = |old: &str, new: &str| {
+            vec![(Tone::Gone, old.to_owned()), (Tone::Fresh, new.to_owned())]
+        };
+        // A mistake, another time that the timer follows, and another time that it ignores.
+        assert_eq!(
+            times_of_diff(&timer(50, 50), &timer(50, 60)),
+            both("pt", "pt + 10 ms")
+        );
+        assert_eq!(
+            times_of_diff(&timer(50, 50), &timer(70, 70)),
+            both("pt", "pt")
+        );
+        assert_eq!(
+            times_of_diff(&timer(50, 50), &timer(70, 50)),
+            both("pt", "pt - 20 ms")
+        );
+        // The accepted recording doesn't have the signal yet.
+        let old = delayed(5);
+        let times = times_of_diff(&old, &timer(50, 60));
+        assert_eq!(times, both("50 ms", "pt + 10 ms"));
+    }
+
+    #[test]
+    fn a_ruler_cannot_count_in_everything() {
+        let error = |rec: Recorder| {
+            let view =
+                View::of(Plot::all().ruler_in("pt", "r", Edge::rise("on"), Edge::fall("on")));
+            view.check(&rec.finish()).unwrap_err()
+        };
+        let recorder = |timebase| {
+            let mut rec = Recorder::new(timebase);
+            rec.bool("on");
+            rec
+        };
+        let cycles = || recorder(Timebase::cycles(Duration::from_millis(10)));
+        assert_eq!(error(cycles()), "`r`: there is no signal `pt`");
+        let mut rec = cycles();
+        rec.bool("pt");
+        assert_eq!(
+            error(rec),
+            "`r`: a ruler needs an int or real signal to count in, `pt` is bool"
+        );
+        let mut rec = cycles();
+        rec.int::<u8>("pt");
+        assert_eq!(
+            error(rec),
+            "`r`: a ruler can only count in a time, so `pt` needs the unit s, ms, us or ns"
+        );
+        let mut rec = recorder(Timebase::ticks());
+        let pt = rec.int::<u8>("pt");
+        rec.unit(pt, "ms");
+        assert_eq!(
+            error(rec),
+            "`r`: a ruler can't count in `pt`, because the recording doesn't say how long a tick is"
         );
     }
 
@@ -360,6 +460,7 @@ mod tests {
                 ticks,
                 starts,
                 ends,
+                unit: None,
             };
             let measure = Measure::new(stretch, false, &labels);
             (measure.time, measure.number)
@@ -380,8 +481,7 @@ mod tests {
             measures: (stretches.iter())
                 .map(|(from, to)| Stretch {
                     ticks: Tick(*from)..Tick(*to),
-                    starts: true,
-                    ends: true,
+                    ..Stretch::point(Tick(0))
                 })
                 .map(|stretch| Measure::new(stretch, false, &labels))
                 .collect(),

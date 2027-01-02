@@ -983,10 +983,9 @@ impl Plot {
     #[must_use]
     #[track_caller]
     pub fn marker(mut self, label: &str, at: Edge) -> Self {
-        self.annotations.push(Annotation {
-            label: one_line("label", label),
-            kind: AnnotationKind::Marker(at),
-        });
+        let label = one_line("label", label);
+        self.annotations
+            .push(Annotation::new(label, AnnotationKind::Marker(at)));
         self
     }
 
@@ -1028,10 +1027,43 @@ impl Plot {
     #[must_use]
     #[track_caller]
     pub fn ruler(mut self, label: &str, from: Edge, to: Edge) -> Self {
-        self.annotations.push(Annotation {
-            label: one_line("label", label),
-            kind: AnnotationKind::Ruler(from, to),
-        });
+        let label = one_line("label", label);
+        self.annotations
+            .push(Annotation::new(label, AnnotationKind::Ruler(from, to)));
+        self
+    }
+
+    /// A [`ruler`](Self::ruler) that counts in the time that `signal` says, such as the preset time `pt` of a timer. If it is
+    /// exactly as long, it says `pt`. So you see what the system guarantees, whatever `pt` is:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/doc__tp.svg"))]
+    ///
+    /// The code is in the example [TP](crate::examples::tp). The plot is:
+    ///
+    /// ```
+    /// use wavesnap::{Edge, Plot};
+    ///
+    /// let plot = Plot::all()
+    ///     .reference("et", "pt")
+    ///     .ruler_in("pt", "pulse", Edge::rise("q"), Edge::fall("q"));
+    /// ```
+    ///
+    /// Otherwise, it says how much more or less it is. Here, a [TON](crate::examples::ton) turns on one cycle too late:
+    ///
+    #[cfg_attr(all(doc, not(doctest)), doc = include_str!("snapshots/diff__ruler_in.svg"))]
+    ///
+    /// The signal has to be recorded, as an int or real number with the unit `s`, `ms`, `us` or `ns`. A
+    /// [`Duration`](std::time::Duration) gets such a unit by itself. If the signal changes, its value at the end of the ruler counts.
+    /// A ruler that is open still says `at least 30 ms`.
+    ///
+    /// # Panics
+    /// If `label` contains a line break or another control character.
+    #[must_use]
+    #[track_caller]
+    pub fn ruler_in(mut self, signal: &str, label: &str, from: Edge, to: Edge) -> Self {
+        let label = one_line("label", label);
+        let ruler = Annotation::new(label, AnnotationKind::Ruler(from, to));
+        self.annotations.push(ruler.in_unit(signal));
         self
     }
 

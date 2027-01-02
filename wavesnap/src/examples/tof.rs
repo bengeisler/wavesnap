@@ -4,7 +4,7 @@
 //! and it turns off when `in` has been off for the time `pt`.
 //!
 //! In the picture, `in` is off for a short time first. It comes back before `pt` is over, so `q` stays on. After the second
-//! time, `q` turns off 50 ms later:
+//! time, `et` reaches `pt`, and `q` turns off:
 //!
 #![cfg_attr(all(doc, not(doctest)), doc = include_str!("../snapshots/doc__tof.svg"))]
 //!
@@ -15,6 +15,7 @@
 //! #[derive(Default)]
 //! struct Tof {
 //!     r#in: bool,
+//!     pt: Duration,
 //!     q: bool,
 //!     et: Duration,
 //!     /// When `in` turned off; `None` before it was on for the first time.
@@ -24,6 +25,7 @@
 //! impl Tof {
 //!     /// One cycle at the time `now`.
 //!     fn call(&mut self, r#in: bool, pt: Duration, now: Duration) {
+//!         self.pt = pt;
 //!         if self.r#in && !r#in {
 //!             self.start = Some(now);
 //!         } else if r#in {
@@ -42,10 +44,12 @@
 //! for t in 0..24 {
 //!     rec.tick(t);
 //!     timer.call((2..6).contains(&t) || (9..12).contains(&t), pt, ms(10 * t));
-//!     rec.sample_with("", &timer, |s, t| sample!(s, t => { r#in, q, et }));
+//!     rec.sample_with("", &timer, |s, t| sample!(s, t => { r#in, q, et, pt }));
 //! }
 //!
-//! let view = View::of(Plot::all().ruler("pt", Edge::fall("in"), Edge::fall("q")))
-//!     .title("q stays on for pt after in has turned off");
+//! let plot = Plot::all()
+//!     .reference("et", "pt")
+//!     .ruler_in("pt", "runs on", Edge::fall("in"), Edge::fall("q"));
+//! let view = View::of(plot).title("q stays on for pt after in has turned off");
 //! assert_snapshot("tof", &rec.finish(), &view);
 //! ```

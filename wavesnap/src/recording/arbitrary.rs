@@ -435,7 +435,7 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
     let edges = vec(
         (
             prop::sample::select(vec!["start", "a b", "x", ""]),
-            any::<bool>(),
+            0..3_u8,
             [
                 any::<Index>(),
                 any::<Index>(),
@@ -470,15 +470,16 @@ pub(crate) fn recording_and_view() -> impl Strategy<Value = (Recording, View)> {
                         plot = with_option(plot, signal, kind, option, path(other));
                     }
                 }
-                for (label, ruler, [s1, e1, s2, e2]) in edges {
+                for (label, form, [s1, e1, s2, e2]) in edges {
                     let edge = |s: Index, e| {
                         let decl = s.get(w.signals());
                         edge(decl.path.as_str(), &decl.kind, e)
                     };
-                    plot = if ruler {
-                        plot.ruler(label, edge(s1, e1), edge(s2, e2))
-                    } else {
-                        plot.marker(label, edge(s1, e1))
+                    let (from, to) = (edge(s1, e1), edge(s2, e2));
+                    plot = match form {
+                        0 => plot.marker(label, from),
+                        1 => plot.ruler(label, from, to),
+                        _ => plot.ruler_in(path(e1), label, from, to),
                     };
                 }
             }
@@ -537,7 +538,7 @@ const TOLERANCES: &[&[(u64, i64, u16)]] = &[
 fn plain_recording() -> impl Strategy<Value = Recording> {
     let signal = (
         kind(),
-        prop::option::of(prop::sample::select(vec!["bar", "m s", "deg", ""])),
+        prop::option::of(prop::sample::select(vec!["bar", "m s", "deg", "ms", ""])),
         prop::sample::select(TOLERANCES),
     );
     (

@@ -6,9 +6,9 @@
 //!
 //! | Example | What it does | What you can see of wavesnap |
 //! |---|---|---|
-//! | [TON](ton) | turns something on with a delay | measuring a time |
-//! | [TOF](tof) | turns something off with a delay | measuring a time |
-//! | [TP](tp) | makes a pulse of a fixed length | a ruler that occurs twice |
+//! | [TON](ton) | turns something on with a delay | a ruler that counts in `pt` |
+//! | [TOF](tof) | turns something off with a delay | a ruler that counts in `pt` |
+//! | [TP](tp) | makes a pulse of a fixed length | a ruler that is always as long as `pt` |
 //! | [`R_TRIG`](r_trig) | finds the moment in which a signal turns on | the simplest test |
 //! | [`F_TRIG`](f_trig) | finds the moment in which a signal turns off | a legend |
 //! | [Debounce](debounce) | ignores the bouncing of a button | two rulers between two signals |

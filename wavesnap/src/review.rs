@@ -367,14 +367,15 @@ impl Lines {
                 let fields: Vec<&str> = [name].into_iter().chain(ends).chain(lines).collect();
                 self.line(&fields);
             }
-            Block::Annotation(Annotation { label, kind }) => {
+            Block::Annotation(Annotation { label, kind, unit }) => {
                 let (name, edges) = match kind {
                     AnnotationKind::Marker(at) => ("marker", vec![at]),
                     AnnotationKind::Ruler(from, to) => ("ruler", vec![from, to]),
                 };
                 let edges: Vec<String> = edges.into_iter().flat_map(Edge::fields).collect();
                 let edges = edges.iter().map(String::as_str);
-                let fields: Vec<&str> = [name, label].into_iter().chain(edges).collect();
+                let fields = [name, label].into_iter().chain(edges);
+                let fields: Vec<&str> = fields.chain(unit.as_deref()).collect();
                 self.line(&fields);
             }
         }
@@ -595,19 +596,28 @@ fn block(fields: &[&str]) -> Option<Block> {
             shares_with: (!shares_with.is_empty()).then(|| shares_with.into()),
         }),
         [kind @ ("xy" | "polar"), ref rest @ ..] => Block::Xy(xy(rest, kind == "polar")?),
-        ["marker", label, on, path, value] => Block::Annotation(Annotation {
-            label: label.into(),
-            kind: AnnotationKind::Marker(Edge::from_fields([on, path, value])?),
-        }),
-        ["ruler", label, on, path, value, on2, path2, value2] => Block::Annotation(Annotation {
-            label: label.into(),
-            kind: AnnotationKind::Ruler(
-                Edge::from_fields([on, path, value])?,
-                Edge::from_fields([on2, path2, value2])?,
-            ),
-        }),
+        [kind @ ("marker" | "ruler"), label, ref rest @ ..] => {
+            Block::Annotation(annotation(kind, label, rest)?)
+        }
         _ => return None,
     })
+}
+
+fn annotation(kind: &str, label: &str, fields: &[&str]) -> Option<Annotation> {
+    let (edges, unit) = fields.as_chunks::<3>();
+    let edges: Option<Vec<Edge>> = edges.iter().map(|edge| Edge::from_fields(*edge)).collect();
+    let mut edges = edges?.into_iter();
+    let kind = match (kind, edges.next()?, edges.next()) {
+        ("marker", at, None) => AnnotationKind::Marker(at),
+        ("ruler", from, Some(to)) => AnnotationKind::Ruler(from, to),
+        _ => return None,
+    };
+    let annotation = Annotation::new(label.into(), kind);
+    match (edges.next(), unit) {
+        (None, []) => Some(annotation),
+        (None, [signal]) => Some(annotation.in_unit(signal)),
+        _ => None,
+    }
 }
 
 fn form_name(form: Form) -> &'static str {
