@@ -394,8 +394,11 @@ impl AgreeFiles {
 
     /// Removes everything that only exists while the test fails.
     fn remove_pending(&self) {
-        remove(&pending_of(&self.rule));
-        remove_pictures(&self.rule, &[Pictures::Differences]);
+        let pending = pending_of(&self.rule);
+        if pending.exists() {
+            remove_pictures(&self.rule, &[Pictures::Differences]);
+        }
+        remove(&pending);
     }
 }
 

@@ -67,6 +67,8 @@ pub use agree::{assert_agree, document_pair};
 /// | `pump__startup.diff.svg` | a picture of the differences |
 /// | `pump__startup.review` | how `cargo wavesnap` shows them |
 ///
+/// The name stands for one recording. If two tests in the same file use it, both are compared with this one.
+///
 /// If the view has [several pictures](View::also), the others have their name in front of the ending:
 /// `pump__startup.telegrams.svg`.
 ///
@@ -463,9 +465,12 @@ impl SnapshotFiles {
 
     /// Removes everything that only exists while a snapshot waits for review.
     fn remove_pending(&self) {
+        // To look for pictures takes long if there are thousands of snapshots, and usually there are none.
+        if self.pending.exists() || self.review().exists() {
+            remove_pictures(&self.accepted, &[Pictures::Pending, Pictures::Differences]);
+        }
         remove(&self.pending);
         remove(&self.review());
-        remove_pictures(&self.accepted, &[Pictures::Pending, Pictures::Differences]);
     }
 
     /// What a test recorded for it, when comparing with a [`Base`]: `<name>.wave.checked`.
