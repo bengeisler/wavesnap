@@ -1,0 +1,23 @@
+---
+version: 1
+source: examples/servo/tests/axis.rs:170
+time-unit: cycle
+period: 1ms
+---
+field controlword.value int u16
+field statusword.value int u16
+
+@0
+  drive -> plc: statusword value=512
+@24
+  drive -> plc: statusword value=592
+  plc -> drive: controlword value=6
+@25
+  drive -> plc: statusword value=561
+  plc -> drive: controlword value=7
+@35
+  drive -> plc: statusword value=563
+  plc -> drive: controlword value=15
+@96
+  drive -> plc: statusword value=567
+end @120

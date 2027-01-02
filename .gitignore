@@ -5,3 +5,5 @@ target/
 *.wave.new
 *.svg.new
 *.diff.svg
+*.review
+*.agree.new

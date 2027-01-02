@@ -2,7 +2,7 @@
 source: wavesnap/src/runtime.rs
 expression: outcome.report(&opts)
 ---
-no accepted waveform snapshot `startup` (tests/pump.rs:12)
+no accepted snapshot `startup` (tests/pump.rs:12)
   new: not written (WAVESNAP_UPDATE=no or CI)
 
 pump.on 1 ┤                    ⡖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒

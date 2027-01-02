@@ -1,0 +1,177 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 100ms
+---
+signal button bool
+signal motor bool
+signal temperature int u8
+
+@0
+  button=0
+  motor=0
+  temperature=40
+@1
+  temperature=41
+@2
+  temperature=42
+@3
+  temperature=43
+@4
+  temperature=44
+@5
+  button=1
+  temperature=45
+@6
+  temperature=46
+@7
+  temperature=47
+@8
+  button=0
+  temperature=48
+@9
+  motor=1
+  temperature=49
+@10
+  temperature=50
+@11
+  temperature=51
+@12
+  temperature=52
+@13
+  temperature=53
+@14
+  temperature=54
+@15
+  temperature=55
+@16
+  temperature=56
+@17
+  temperature=57
+@18
+  temperature=58
+@19
+  temperature=59
+@20
+  temperature=60
+@21
+  temperature=61
+@22
+  temperature=62
+@23
+  temperature=63
+@24
+  temperature=64
+@25
+  temperature=65
+@26
+  temperature=66
+@27
+  temperature=67
+@28
+  temperature=68
+@29
+  temperature=69
+@30
+  temperature=70
+@31
+  temperature=71
+@32
+  temperature=72
+@33
+  temperature=73
+@34
+  temperature=74
+@35
+  temperature=75
+@36
+  temperature=76
+@37
+  temperature=77
+@38
+  temperature=78
+@39
+  temperature=79
+@40
+  temperature=80
+@41
+  temperature=81
+@42
+  temperature=82
+@43
+  temperature=83
+@44
+  temperature=84
+@45
+  temperature=85
+@46
+  temperature=86
+@47
+  temperature=87
+@48
+  temperature=88
+@49
+  temperature=89
+@50
+  motor=0
+  temperature=90
+@51
+  temperature=89
+@52
+  temperature=88
+@53
+  temperature=87
+@54
+  temperature=86
+@55
+  temperature=85
+@56
+  temperature=84
+@57
+  temperature=83
+@58
+  temperature=82
+@59
+  temperature=81
+@60
+  temperature=80
+@61
+  temperature=79
+@62
+  temperature=78
+@63
+  temperature=77
+@64
+  temperature=76
+@65
+  temperature=75
+@66
+  temperature=74
+@67
+  temperature=73
+@68
+  temperature=72
+@69
+  temperature=71
+@70
+  temperature=70
+@71
+  temperature=69
+@72
+  temperature=68
+@73
+  temperature=67
+@74
+  temperature=66
+@75
+  temperature=65
+@76
+  temperature=64
+@77
+  temperature=63
+@78
+  temperature=62
+@79
+  temperature=61
+end @80

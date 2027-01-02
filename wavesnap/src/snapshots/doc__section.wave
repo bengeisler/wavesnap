@@ -1,0 +1,14 @@
+---
+version: 1
+source: "a doctest"
+time-unit: tick
+---
+signal statusword int u16
+
+@0
+  statusword=592
+@1
+  statusword=561
+@2
+  statusword=567
+end @3

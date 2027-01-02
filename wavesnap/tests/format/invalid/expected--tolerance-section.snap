@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: expected `@<tick> <value>` or end of line
+ --> expected--tolerance-section.wave:9:24
+  |
+9 | tolerance signal r 0.50 0.20
+  |                        ^

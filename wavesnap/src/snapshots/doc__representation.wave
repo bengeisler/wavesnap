@@ -1,0 +1,64 @@
+---
+version: 1
+source: "a doctest"
+time-unit: tick
+---
+signal level int u8
+signal step enum
+
+@0
+  level=0
+  step=Idle
+@5
+  level=5
+  step=Fill
+@6
+  level=10
+@7
+  level=15
+@8
+  level=20
+@9
+  level=25
+@10
+  level=30
+@11
+  level=35
+@12
+  level=40
+@13
+  level=45
+@14
+  level=50
+@15
+  level=55
+@16
+  level=60
+@17
+  level=65
+@18
+  level=70
+@19
+  level=75
+@20
+  level=72
+  step=Drain
+@21
+  level=69
+@22
+  level=66
+@23
+  level=63
+@24
+  level=60
+@25
+  level=57
+@26
+  level=54
+@27
+  level=51
+@28
+  level=48
+@29
+  level=45
+end @30

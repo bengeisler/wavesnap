@@ -1,0 +1,24 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 100ms
+---
+signal current real prec=1 unit=A
+signal motor bool
+
+@0
+  current=0.0
+  motor=0
+@2
+  * operator: start
+@3
+  current=2.5
+  motor=1
+@15
+  current=9.8
+@20
+  current=0.0
+  motor=0
+  * fault: overcurrent
+end @30

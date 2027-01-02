@@ -1,0 +1,23 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 10ms
+---
+field arrived.position int u8 unit=%
+field open.position int u8 unit=%
+field open.ramp duration
+
+@30
+  plc -> valve: open position=80 ramp=500ms
+@31
+  valve -> plc: ack
+@90
+  valve -> plc: arrived position=80
+@200
+  plc -> valve: close
+@201
+  valve -> plc: ack
+@250
+  valve -> plc: arrived position=0
+end @261

@@ -1,0 +1,109 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 1s
+---
+signal pump bool
+signal tank.level real prec=1 unit=%
+signal tank.setpoint real prec=1 unit=%
+signal tank.state enum
+
+@0
+  pump=1
+  tank.level=22.0
+  tank.setpoint=80.0
+  tank.state=Filling
+@1
+  tank.level=24.0
+@2
+  tank.level=26.0
+@3
+  tank.level=28.0
+@4
+  tank.level=30.0
+@5
+  tank.level=32.0
+@6
+  tank.level=34.0
+@7
+  tank.level=36.0
+@8
+  tank.level=38.0
+@9
+  tank.level=40.0
+@10
+  tank.level=42.0
+@11
+  tank.level=44.0
+@12
+  tank.level=46.0
+@13
+  tank.level=48.0
+@14
+  tank.level=50.0
+@15
+  tank.level=52.0
+@16
+  tank.level=54.0
+@17
+  tank.level=56.0
+@18
+  tank.level=58.0
+@19
+  tank.level=60.0
+@20
+  tank.level=62.0
+@21
+  tank.level=64.0
+@22
+  tank.level=66.0
+@23
+  tank.level=68.0
+@24
+  tank.level=70.0
+@25
+  tank.level=72.0
+@26
+  tank.level=74.0
+@27
+  tank.level=76.0
+@28
+  tank.level=78.0
+@29
+  tank.level=80.0
+@30
+  pump=0
+  tank.state=Full
+@45
+  tank.level=77.0
+  tank.state=Draining
+@46
+  tank.level=74.0
+@47
+  tank.level=71.0
+@48
+  tank.level=68.0
+@49
+  tank.level=65.0
+@50
+  tank.level=62.0
+@51
+  tank.level=59.0
+@52
+  tank.level=56.0
+@53
+  tank.level=53.0
+@54
+  tank.level=50.0
+@55
+  tank.level=47.0
+@56
+  tank.level=44.0
+@57
+  tank.level=41.0
+@58
+  tank.level=38.0
+@59
+  tank.level=35.0
+end @60

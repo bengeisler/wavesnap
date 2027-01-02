@@ -1,0 +1,8 @@
+---
+version: 1
+time-unit: tick
+---
+signal a bool
+
+end @1
+

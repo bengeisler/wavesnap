@@ -1,0 +1,36 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 1ms
+---
+field al_control.state enum
+field al_control.value int u16
+field al_status.code int u16
+field al_status.state enum
+field al_status.value int u16
+field configure_inputs.size int u16 unit=byte
+
+@0
+  master -> drive: al_control state=PreOp value=2
+@2
+  drive -> master: al_status state=PreOp value=2
+@20
+  master -> drive: al_control state=SafeOp value=4
+@22
+  drive -> master: al_status code=30 state=PreOp value=18
+@25
+  master -> drive: configure_inputs size=6
+@26
+  master -> drive: al_control state=PreOp value=18
+@28
+  drive -> master: al_status state=PreOp value=2
+@40
+  master -> drive: al_control state=SafeOp value=4
+@42
+  drive -> master: al_status state=SafeOp value=4
+@60
+  master -> drive: al_control state=Op value=8
+@62
+  drive -> master: al_status state=Op value=8
+end @63

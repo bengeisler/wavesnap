@@ -1,0 +1,9 @@
+---
+version: 1
+time-unit: tick
+---
+signal e enum
+
+@0
+  e=""
+end @1

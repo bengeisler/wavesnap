@@ -1,0 +1,369 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 25ms
+---
+signal acceleration real prec=1 unit=mm/s²
+signal phase enum
+signal position real prec=2 unit=mm
+signal speed real prec=2 unit=mm/s
+
+@0
+  acceleration=0.0
+  phase=Rest
+  position=0.00
+  speed=0.00
+@10
+  acceleration=100.0
+  phase=Accelerate
+@11
+  position=0.03
+  speed=2.50
+@12
+  position=0.13
+  speed=5.00
+@13
+  position=0.28
+  speed=7.50
+@14
+  position=0.50
+  speed=10.00
+@15
+  position=0.78
+  speed=12.50
+@16
+  position=1.13
+  speed=15.00
+@17
+  position=1.53
+  speed=17.50
+@18
+  position=2.00
+  speed=20.00
+@19
+  position=2.53
+  speed=22.50
+@20
+  position=3.12
+  speed=25.00
+@21
+  position=3.78
+  speed=27.50
+@22
+  position=4.50
+  speed=30.00
+@23
+  position=5.28
+  speed=32.50
+@24
+  position=6.13
+  speed=35.00
+@25
+  position=7.03
+  speed=37.50
+@26
+  position=8.00
+  speed=40.00
+@27
+  position=9.03
+  speed=42.50
+@28
+  position=10.13
+  speed=45.00
+@29
+  position=11.28
+  speed=47.50
+@30
+  acceleration=0.0
+  phase=Run
+  position=12.50
+  speed=50.00
+@31
+  position=13.75
+@32
+  position=15.00
+@33
+  position=16.25
+@34
+  position=17.50
+@35
+  position=18.75
+@36
+  position=20.00
+@37
+  position=21.25
+@38
+  position=22.50
+@39
+  position=23.75
+@40
+  position=25.00
+@41
+  position=26.25
+@42
+  position=27.50
+@43
+  position=28.75
+@44
+  position=30.00
+@45
+  position=31.25
+@46
+  position=32.50
+@47
+  position=33.75
+@48
+  position=35.00
+@49
+  position=36.25
+@50
+  position=37.50
+@51
+  position=38.75
+@52
+  position=40.00
+@53
+  position=41.25
+@54
+  position=42.50
+@55
+  position=43.75
+@56
+  position=45.00
+@57
+  position=46.25
+@58
+  position=47.50
+@59
+  position=48.75
+@60
+  position=50.00
+@61
+  position=51.25
+@62
+  position=52.50
+@63
+  position=53.75
+@64
+  position=55.00
+@65
+  position=56.25
+@66
+  position=57.50
+@67
+  position=58.75
+@68
+  position=60.00
+@69
+  position=61.25
+@70
+  position=62.50
+@71
+  position=63.75
+@72
+  position=65.00
+@73
+  position=66.25
+@74
+  position=67.50
+@75
+  position=68.75
+@76
+  position=70.00
+@77
+  position=71.25
+@78
+  position=72.50
+@79
+  position=73.75
+@80
+  position=75.00
+@81
+  position=76.25
+@82
+  position=77.50
+@83
+  position=78.75
+@84
+  position=80.00
+@85
+  position=81.25
+@86
+  position=82.50
+@87
+  position=83.75
+@88
+  position=85.00
+@89
+  position=86.25
+@90
+  acceleration=-100.0
+  phase=Brake
+  position=87.50
+@91
+  position=88.72
+  speed=47.50
+@92
+  position=89.88
+  speed=45.00
+@93
+  position=90.97
+  speed=42.50
+@94
+  position=92.00
+  speed=40.00
+@95
+  position=92.97
+  speed=37.50
+@96
+  position=93.88
+  speed=35.00
+@97
+  position=94.72
+  speed=32.50
+@98
+  position=95.50
+  speed=30.00
+@99
+  position=96.22
+  speed=27.50
+@100
+  position=96.88
+  speed=25.00
+@101
+  position=97.47
+  speed=22.50
+@102
+  position=98.00
+  speed=20.00
+@103
+  position=98.47
+  speed=17.50
+@104
+  position=98.88
+  speed=15.00
+@105
+  position=99.22
+  speed=12.50
+@106
+  position=99.50
+  speed=10.00
+@107
+  position=99.72
+  speed=7.50
+@108
+  position=99.88
+  speed=5.00
+@109
+  position=99.97
+  speed=2.50
+@110
+  acceleration=0.0
+  phase=Rest
+  position=100.00
+  speed=0.00
+@130
+  acceleration=100.0
+  phase=Accelerate
+@131
+  position=100.03
+  speed=2.50
+@132
+  position=100.12
+  speed=5.00
+@133
+  position=100.28
+  speed=7.50
+@134
+  position=100.50
+  speed=10.00
+@135
+  position=100.78
+  speed=12.50
+@136
+  position=101.12
+  speed=15.00
+@137
+  position=101.53
+  speed=17.50
+@138
+  position=102.00
+  speed=20.00
+@139
+  position=102.53
+  speed=22.50
+@140
+  position=103.12
+  speed=25.00
+@141
+  position=103.78
+  speed=27.50
+@142
+  position=104.50
+  speed=30.00
+@143
+  position=105.28
+  speed=32.50
+@144
+  position=106.12
+  speed=35.00
+@145
+  position=107.03
+  speed=37.50
+@146
+  acceleration=-100.0
+  phase=Brake
+  position=108.00
+  speed=40.00
+@147
+  position=108.97
+  speed=37.50
+@148
+  position=109.88
+  speed=35.00
+@149
+  position=110.72
+  speed=32.50
+@150
+  position=111.50
+  speed=30.00
+@151
+  position=112.22
+  speed=27.50
+@152
+  position=112.88
+  speed=25.00
+@153
+  position=113.47
+  speed=22.50
+@154
+  position=114.00
+  speed=20.00
+@155
+  position=114.47
+  speed=17.50
+@156
+  position=114.88
+  speed=15.00
+@157
+  position=115.22
+  speed=12.50
+@158
+  position=115.50
+  speed=10.00
+@159
+  position=115.72
+  speed=7.50
+@160
+  position=115.88
+  speed=5.00
+@161
+  position=115.97
+  speed=2.50
+@162
+  acceleration=0.0
+  phase=Rest
+  position=116.00
+  speed=0.00
+end @180

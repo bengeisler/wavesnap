@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: expected end of line
+  --> expected--time-tolerance.wave:11:17
+   |
+11 | tolerance time 2ms
+   |                 ^

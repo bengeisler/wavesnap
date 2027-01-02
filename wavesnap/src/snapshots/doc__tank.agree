@@ -1,0 +1,13 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 1s
+expected: measured
+actual: simulated
+---
+signal level real prec=1 unit=l
+
+end @31
+
+tolerance signal level 4.0

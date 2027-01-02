@@ -1,0 +1,23 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 100ms
+---
+signal inlet bool
+signal outlet bool
+signal step enum
+
+@0
+  inlet=0
+  outlet=0
+  step=Idle
+@20
+  inlet=1
+  step=Fill
+@70
+  inlet=0
+  step=Drain
+@72
+  outlet=1
+end @120

@@ -1,29 +1,28 @@
 //! The `.wave` snapshot file format.
 //!
-//! A snapshot file is plain text, optimized for reading in `git diff`: one change of one signal is
-//! one line. The writer is the [`Display`](std::fmt::Display) impl of [`Snapshot`]; its output is a
-//! pure function of the data, so equal snapshots always produce byte-identical files.
+//! You only need this page if you want to read or write such files yourself, or if you wonder what a line in a pull request
+//! means.
+//!
+//! A `.wave` file is an accepted recording as text. Each change of a signal is a line of its own, so that `git diff` shows
+//! exactly what has changed. Equal recordings always give the same file. [`Snapshot`] reads and writes it.
 //!
 //! # Example
 //!
 //! ```text
 //! ---
-//! version: 3
+//! version: 1
 //! source: tests/pump.rs:42
-//! description: "pump starts after 3 cycles"
 //! time-unit: cycle
 //! period: 10ms
 //! ---
+//! signal pump.level int u8
 //! signal pump.on bool
-//! signal pump.level int u8 radix=hex
-//! signal pump.pressure real prec=2 unit=bar tol=0.05
-//! signal pump.state enum Idle Run
-//! marker start pump.on:rise
-//! ruler spin-up pump.on:rise pump.state=Run
+//! signal pump.pressure real prec=2 unit=bar
+//! signal pump.state enum
 //!
 //! @0
-//!   pump.on=0
 //!   pump.level=0
+//!   pump.on=0
 //!   pump.pressure=0.00
 //!   pump.state=Idle
 //! @3
@@ -32,22 +31,38 @@
 //!   pump.state=Run
 //!   * set params.speed = 50, was 0
 //! end @10
+//!
+//! tolerance signal pump.pressure 0.05
 //! ```
 //!
 //! # Sections
 //!
 //! 1. **Header** between `---` lines: `key: value`, flat, no nesting. Keys in this order, optional
-//!    ones omitted: `version`, `source`, `expression`, `description`, `time-unit`, `period`, then
-//!    extra keys ([`Header::insert_extra`]) in insertion order. The description and timebase
-//!    belong to the [`Waveform`] and are compared; the rest is metadata.
-//! 2. **Declarations:** one `signal <path> <kind>` line per signal, in declaration order; then
-//!    one line per [marker or ruler](#markers-and-rulers), in declaration order.
+//!    ones omitted: `version`, `source`, `time-unit`, `period`, `zero`, `over`, `every`, then extra keys
+//!    ([`Header::insert_extra`]) in insertion order. The timebase belongs to the [`Recording`] and
+//!    is compared, and so do `zero`, the tick of the [trigger](crate::Recorder::trigger), and `over`: the signal over which the test has
+//!    [recorded](crate::Recorder::over), if it isn't the time. `every` is the distance of its points. The rest is
+//!    metadata.
+//! 2. **Declarations:** one `signal <path> <kind>` line per signal, sorted by path, then one
+//!    `field <message>.<field> <kind>` line per field of a [message](#messages), sorted as well.
 //! 3. A blank line.
 //! 4. **Body:** `@<tick>` lines with strictly increasing ticks, each followed by its changes as
-//!    `  <path>=<value>` (two spaces), in declaration order, then its [log
-//!    entries](#log) as `  * <text>`, in their order. Only ticks with changes or log entries
-//!    appear.
-//! 5. **End:** `end @<tick>`, the exclusive end of the waveform.
+//!    `  <path>=<value>` (two spaces), sorted by path, then its [messages](#messages) and
+//!    [log entries](#log) in their order. Only ticks with any of them appear.
+//! 5. **End:** `end @<tick>`, the exclusive end of the recording.
+//! 6. **Tolerances**, if there are any: a blank line, `tolerance time <ticks>` if there is one of the
+//!    [time](crate::Recorder::time_tolerance), and one `tolerance signal <path> <value>` line
+//!    per int or real signal that has one, sorted by path; then the same with `field`. If it changes, the
+//!    line goes on: `0.05 @4 0.20 @14 0.05` is 0.20 from tick 4 on, and 0.05 again from tick 14 on. For a
+//!    field, `#4` is the message at position 4, counted from 0. `2%` is a percentage of the expected value, and with
+//!    `0.05 2%`, the one that allows more counts.
+//!
+//! Everything from the declarations to the end is **data**: a test fails exactly if it would change,
+//! except for values within the tolerance. That is why signals are sorted, and the labels an enum
+//! could have aren't listed. Tolerances repeat what the test says, so that `cargo wavesnap`
+//! compares in the same way. The test is the authority: a changed tolerance alone doesn't fail it, and
+//! is written when it passes.
+//! How a recording is shown ([`View`](crate::View)) isn't in the file.
 //!
 //! # Declarations
 //!
@@ -55,43 +70,57 @@
 //! |---|---|
 //! | bool | `signal <path> bool` |
 //! | int | `signal <path> int u8` (`u1`..`u127`, `i1`..`i128`) |
-//! | enum | `signal <path> enum <label> <label> …` (variant order = index order) |
+//! | enum | `signal <path> enum` |
 //! | real | `signal <path> real prec=<n>` |
+//! | duration | `signal <path> duration` |
 //! | text | `signal <path> text` |
 //!
-//! Optional hints follow in this order, each only when not default: `unit=<text>`,
-//! `radix=hex|bin` (ints), `scale=symlog`, `interp=linear`, `guide=<path>` (ints and reals),
-//! `tol=<decimal>` (reals). They repeat what the test says: a comparison uses the tolerance of the
-//! test, not the one in the file. A changed hint still counts as a difference, as the file changes.
+//! With a unit, ` unit=<text>` follows. A duration has none, as each of its values has one.
 //!
-//! # Markers and rulers
+//! # Messages
 //!
-//! | Line | Meaning |
-//! |---|---|
-//! | `marker <label> <event>` | a labelled line at every occurrence of the event |
-//! | `ruler <label> <from> <to>` | the distance from each `from` to the next `to`, unless `from` occurs again first |
+//! A message from one participant to another (see [`Recorder::message`](crate::Recorder::message)) is
+//! one line, with the values of its fields, sorted by name:
 //!
-//! An event is `<path>:rise` or `<path>:fall` (bool signals), `<path>:change`, or
-//! `<path>=<value>` (the signal changes to the value). A change from `x` is not an event. The
-//! positions and distances are not stored; they follow from the signals. Files with markers or
-//! rulers are version 2.
+//! ```text
+//! field open.position int u8 unit=%
+//! field open.ramp duration
+//!
+//! @30
+//!   plc -> valve: open position=80 ramp=500ms
+//! @31
+//!   valve -> plc: ack
+//! end @40
+//! ```
+//!
+//! Fields are declared per name of a message, and have the kinds and values of signals. One that a
+//! message doesn't have is left out.
+//!
+//! If a message takes [time to arrive](crate::Recorder::send), the tick of its arrival stands after the receiver, or `@never`
+//! if it doesn't arrive before the end of the recording:
+//!
+//! ```text
+//! @30
+//!   plc -> valve @32: open position=80
+//!   plc -> valve @never: close
+//! ```
 //!
 //! # Log
 //!
 //! A log entry is text at a tick: what happened, such as an alarm raised or a command given
 //! (see [`Recorder::log`](crate::Recorder::log)). It is written as is, the rest of the line after
 //! `  * `, so it can't be empty, start or end with whitespace, or contain control characters.
-//! Log entries are compared like values. Files with log entries are version 3; files with
-//! neither log entries nor markers and rulers are version 1.
+//! Log entries are compared like values.
 //!
 //! # Values
 //!
 //! | Kind | Value |
 //! |---|---|
 //! | bool | `0`, `1` |
-//! | int | decimal, also for `radix=hex` signals |
+//! | int | decimal |
 //! | enum | the variant label |
 //! | real | fixed point with exactly `prec` decimals: `1.50`, `-0.05` |
+//! | duration | in the unit that fits how long it is, with the decimals it needs: `1.99s`, `50ms`, `0s` |
 //! | text | the text |
 //! | any | `x` = undefined |
 //!
@@ -142,26 +171,24 @@ use std::str::FromStr;
 
 pub use error::ParseError;
 
-use crate::waveform::Waveform;
+use crate::recording::Recording;
 
-/// The newest version of the file format this crate reads and writes. Files are written with the
-/// lowest version that has what they use: 1 without markers, rulers and log entries, 2 with
-/// markers or rulers, 3 with log entries.
-pub const FORMAT_VERSION: u32 = 3;
+/// The version of the file format this crate reads and writes.
+pub const FORMAT_VERSION: u32 = 1;
 
 /// Header keys with a fixed meaning; extra keys must not use them.
-const RESERVED_KEYS: [&str; 6] = [
+const RESERVED_KEYS: [&str; 7] = [
     "version",
     "source",
-    "expression",
-    "description",
     "time-unit",
     "period",
+    "zero",
+    "over",
+    "every",
 ];
 
-/// A snapshot file: metadata plus the waveform.
-///
-/// `to_string()` produces the file content (see the [module docs](self) for the format).
+/// The content of a `.wave` file: a recording, and where it comes from. `to_string()` writes the [format](self), and
+/// `parse()` reads it.
 ///
 /// ```
 /// use wavesnap::format::Snapshot;
@@ -194,19 +221,19 @@ const RESERVED_KEYS: [&str; 6] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Snapshot {
-    /// Metadata.
+    /// Where the recording comes from.
     pub header: Header,
-    /// The recorded signals.
-    pub waveform: Waveform,
+    /// The recording.
+    pub recording: Recording,
 }
 
 impl Snapshot {
-    /// A snapshot with an empty header.
+    /// A file without information on where the recording comes from.
     #[must_use]
-    pub fn new(waveform: Waveform) -> Self {
+    pub fn new(recording: Recording) -> Self {
         Self {
             header: Header::default(),
-            waveform,
+            recording,
         }
     }
 }
@@ -222,7 +249,8 @@ impl fmt::Display for Snapshot {
 ///
 /// ```
 /// use wavesnap::format::Snapshot;
-/// use wavesnap::{Tick, Value};
+/// use wavesnap::data::Value;
+/// use wavesnap::Tick;
 ///
 /// let text = "\
 /// ---
@@ -238,7 +266,7 @@ impl fmt::Display for Snapshot {
 /// end @4
 /// ";
 /// let snapshot: Snapshot = text.parse()?;
-/// let w = &snapshot.waveform;
+/// let w = &snapshot.recording;
 /// let on = w.lookup("pump.on").unwrap();
 /// assert_eq!(w.value_at(on, Tick(2)), &Value::Bool(false));
 /// assert_eq!(w.value_at(on, Tick(3)), &Value::Bool(true));
@@ -258,10 +286,7 @@ impl FromStr for Snapshot {
     }
 }
 
-/// Snapshot metadata. Never affects comparison.
-///
-/// The timebase and description are part of the [`Waveform`]; the header holds where the
-/// snapshot came from.
+/// Where a recording comes from. This is never compared.
 ///
 /// ```
 /// use wavesnap::format::Header;
@@ -275,10 +300,8 @@ impl FromStr for Snapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct Header {
-    /// Where the assertion is: `path/to/test.rs:line`.
+    /// The line of the test: `path/to/test.rs:line`.
     pub source: Option<String>,
-    /// The asserted expression, as written in the test.
-    pub expression: Option<String>,
     extra: Vec<(String, String)>,
 }
 
@@ -302,8 +325,8 @@ impl Header {
     /// ```
     ///
     /// # Errors
-    /// If `key` is not `[a-z0-9]` followed by `[a-z0-9-]*`, or is a reserved key (`version`,
-    /// `source`, `expression`, `description`, `time-unit`, `period`).
+    /// If `key` is not `[a-z0-9]` followed by `[a-z0-9-]*`, or if it is one of the [keys with a meaning](self#sections),
+    /// such as `version` or `over`.
     pub fn insert_extra(&mut self, key: &str, value: &str) -> Result<(), HeaderKeyError> {
         let valid = key.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
             && key

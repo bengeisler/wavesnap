@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: invalid value for `open.position`, expected an integer or `x`
+ --> invalid-value--field.wave:8:31
+  |
+8 |   plc -> valve: open position=wide
+  |                               ^^^^

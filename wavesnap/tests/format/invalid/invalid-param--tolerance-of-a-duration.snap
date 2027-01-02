@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: invalid tolerance `5`, expected a duration like `50ms` or a percentage
+  --> invalid-param--tolerance-of-a-duration.wave:11:20
+   |
+11 | tolerance signal t 5
+   |                    ^

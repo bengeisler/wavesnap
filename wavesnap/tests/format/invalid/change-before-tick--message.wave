@@ -1,0 +1,7 @@
+---
+version: 1
+time-unit: tick
+---
+
+  plc -> valve: open
+end @1

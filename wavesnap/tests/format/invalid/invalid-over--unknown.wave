@@ -1,0 +1,10 @@
+---
+version: 1
+time-unit: tick
+over: gone
+---
+signal n int u8
+
+@0
+  n=0
+end @1

@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: invalid value for `t`, expected a duration like `50ms` or `1.5s`, or `x`
+ --> invalid-value--duration-without-unit.wave:8:5
+  |
+8 |   t=50
+  |     ^^

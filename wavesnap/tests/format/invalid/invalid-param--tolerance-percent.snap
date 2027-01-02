@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: invalid tolerance `101%`, expected a positive number with 2 decimal places or a percentage
+ --> invalid-param--tolerance-percent.wave:9:20
+  |
+9 | tolerance signal r 101%
+  |                    ^^^^

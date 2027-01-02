@@ -1,0 +1,695 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 500ms
+---
+signal with.heater real prec=1 unit=%
+signal with.setpoint real prec=1 unit=°C
+signal with.temp real prec=1 unit=°C
+signal without.heater real prec=1 unit=%
+signal without.setpoint real prec=1 unit=°C
+signal without.temp real prec=1 unit=°C
+
+@0
+  with.heater=0.0
+  with.setpoint=20.0
+  with.temp=20.0
+  without.heater=0.0
+  without.setpoint=20.0
+  without.temp=20.0
+@10
+  with.heater=100.0
+  with.setpoint=80.0
+  without.heater=100.0
+  without.setpoint=80.0
+@14
+  with.temp=21.7
+  without.temp=21.7
+@15
+  with.temp=23.3
+  without.temp=23.3
+@16
+  with.temp=24.9
+  without.temp=24.9
+@17
+  with.temp=26.5
+  without.temp=26.5
+@18
+  with.temp=28.1
+  without.temp=28.1
+@19
+  with.temp=29.6
+  without.temp=29.6
+@20
+  with.temp=31.1
+  without.temp=31.1
+@21
+  with.temp=32.6
+  without.temp=32.6
+@22
+  with.temp=34.0
+  without.temp=34.0
+@23
+  with.temp=35.5
+  without.temp=35.5
+@24
+  with.temp=36.9
+  without.temp=36.9
+@25
+  with.temp=38.3
+  without.temp=38.3
+@26
+  with.temp=39.6
+  without.temp=39.6
+@27
+  with.temp=41.0
+  without.temp=41.0
+@28
+  with.temp=42.3
+  without.temp=42.3
+@29
+  with.temp=43.6
+  without.temp=43.6
+@30
+  with.temp=44.9
+  without.temp=44.9
+@31
+  with.temp=46.1
+  without.temp=46.1
+@32
+  with.temp=47.3
+  without.temp=47.3
+@33
+  with.temp=48.5
+  without.temp=48.5
+@34
+  with.temp=49.7
+  without.temp=49.7
+@35
+  with.temp=50.9
+  without.temp=50.9
+@36
+  with.heater=98.8
+  with.temp=52.1
+  without.temp=52.1
+@37
+  with.heater=97.2
+  with.temp=53.2
+  without.temp=53.2
+@38
+  with.heater=95.5
+  with.temp=54.3
+  without.temp=54.3
+@39
+  with.heater=93.8
+  with.temp=55.4
+  without.temp=55.4
+@40
+  with.heater=92.1
+  with.temp=56.5
+  without.temp=56.5
+@41
+  with.heater=90.5
+  with.temp=57.5
+  without.temp=57.5
+@42
+  with.heater=88.9
+  with.temp=58.4
+  without.temp=58.6
+@43
+  with.heater=87.5
+  with.temp=59.4
+  without.temp=59.6
+@44
+  with.heater=86.1
+  with.temp=60.2
+  without.temp=60.6
+@45
+  with.heater=84.9
+  with.temp=61.1
+  without.temp=61.6
+@46
+  with.heater=83.7
+  with.temp=61.9
+  without.temp=62.6
+@47
+  with.heater=82.5
+  with.temp=62.6
+  without.temp=63.5
+@48
+  with.heater=81.4
+  with.temp=63.4
+  without.temp=64.5
+@49
+  with.heater=80.4
+  with.temp=64.1
+  without.temp=65.4
+@50
+  with.heater=79.5
+  with.temp=64.7
+  without.temp=66.3
+@51
+  with.heater=78.5
+  with.temp=65.3
+  without.temp=67.2
+@52
+  with.heater=77.7
+  with.temp=65.9
+  without.temp=68.1
+@53
+  with.heater=76.8
+  with.temp=66.5
+  without.temp=68.9
+@54
+  with.heater=76.0
+  with.temp=67.1
+  without.temp=69.8
+@55
+  with.heater=75.3
+  with.temp=67.6
+  without.temp=70.6
+@56
+  with.heater=74.6
+  with.temp=68.1
+  without.temp=71.5
+@57
+  with.heater=73.9
+  with.temp=68.6
+  without.temp=72.3
+@58
+  with.heater=73.3
+  with.temp=69.0
+  without.temp=73.1
+@59
+  with.heater=72.7
+  with.temp=69.5
+  without.temp=73.8
+@60
+  with.heater=72.1
+  with.temp=69.9
+  without.temp=74.6
+@61
+  with.heater=71.6
+  with.temp=70.3
+  without.temp=75.4
+@62
+  with.heater=71.0
+  with.temp=70.7
+  without.temp=76.1
+@63
+  with.heater=70.6
+  with.temp=71.0
+  without.temp=76.8
+@64
+  with.heater=70.1
+  with.temp=71.4
+  without.temp=77.6
+@65
+  with.heater=69.6
+  with.temp=71.7
+  without.temp=78.3
+@66
+  with.heater=69.2
+  with.temp=72.0
+  without.temp=79.0
+@67
+  with.heater=68.8
+  with.temp=72.4
+  without.temp=79.7
+@68
+  with.heater=68.4
+  with.temp=72.7
+  without.temp=80.3
+@69
+  with.heater=68.1
+  with.temp=72.9
+  without.temp=81.0
+@70
+  with.heater=67.7
+  with.temp=73.2
+  without.temp=81.6
+@71
+  with.heater=67.4
+  with.temp=73.5
+  without.temp=82.3
+@72
+  with.heater=67.1
+  with.temp=73.7
+  without.temp=82.9
+@73
+  with.heater=66.8
+  with.temp=74.0
+  without.temp=83.5
+@74
+  with.heater=66.5
+  with.temp=74.2
+  without.temp=84.1
+@75
+  with.heater=66.2
+  with.temp=74.4
+  without.temp=84.7
+@76
+  with.heater=65.9
+  with.temp=74.6
+  without.temp=85.3
+@77
+  with.heater=65.7
+  with.temp=74.8
+  without.temp=85.9
+@78
+  with.heater=65.5
+  with.temp=75.0
+  without.temp=86.5
+@79
+  with.heater=65.2
+  with.temp=75.2
+  without.temp=87.0
+@80
+  with.heater=65.0
+  with.temp=75.4
+  without.temp=87.6
+@81
+  with.heater=64.8
+  with.temp=75.5
+  without.temp=88.1
+@82
+  with.heater=64.6
+  with.temp=75.7
+  without.temp=88.6
+@83
+  with.heater=64.4
+  with.temp=75.9
+  without.temp=89.2
+@84
+  with.heater=64.2
+  with.temp=76.0
+  without.temp=89.7
+@85
+  with.heater=64.1
+  with.temp=76.2
+  without.temp=90.2
+@86
+  with.heater=63.9
+  with.temp=76.3
+  without.temp=90.7
+@87
+  with.heater=63.8
+  with.temp=76.4
+  without.temp=91.2
+@88
+  with.heater=63.6
+  with.temp=76.6
+  without.temp=91.6
+@89
+  with.heater=63.5
+  with.temp=76.7
+  without.temp=92.1
+@90
+  with.heater=63.3
+  with.temp=76.8
+  without.temp=92.6
+@91
+  with.heater=63.2
+  with.temp=76.9
+  without.heater=99.3
+  without.temp=93.0
+@92
+  with.heater=63.1
+  with.temp=77.0
+  without.heater=96.3
+  without.temp=93.5
+@93
+  with.heater=62.9
+  with.temp=77.2
+  without.heater=93.2
+  without.temp=93.9
+@94
+  with.heater=62.8
+  with.temp=77.3
+  without.heater=90.1
+  without.temp=94.4
+@95
+  with.heater=62.7
+  with.temp=77.4
+  without.heater=87.0
+  without.temp=94.8
+@96
+  with.heater=62.6
+  with.temp=77.5
+  without.heater=84.0
+  without.temp=95.1
+@97
+  with.heater=62.5
+  without.heater=81.3
+  without.temp=95.4
+@98
+  with.heater=62.4
+  with.temp=77.6
+  without.heater=78.8
+  without.temp=95.7
+@99
+  with.heater=62.3
+  with.temp=77.7
+  without.heater=76.5
+  without.temp=95.9
+@100
+  with.heater=62.2
+  with.temp=77.8
+  without.heater=74.4
+  without.temp=96.0
+@101
+  with.heater=62.1
+  with.temp=77.9
+  without.heater=72.5
+  without.temp=96.1
+@102
+  with.temp=78.0
+  without.heater=70.7
+@103
+  with.heater=62.0
+  without.heater=69.1
+  without.temp=96.2
+@104
+  with.heater=61.9
+  with.temp=78.1
+  without.heater=67.6
+  without.temp=96.1
+@105
+  with.heater=61.8
+  with.temp=78.2
+  without.heater=66.3
+@106
+  without.heater=65.0
+  without.temp=96.0
+@107
+  with.heater=61.7
+  with.temp=78.3
+  without.heater=63.9
+  without.temp=95.9
+@108
+  with.heater=61.6
+  with.temp=78.4
+  without.heater=62.9
+  without.temp=95.7
+@109
+  without.heater=61.9
+  without.temp=95.6
+@110
+  with.heater=61.5
+  with.temp=78.5
+  without.heater=61.0
+  without.temp=95.4
+@111
+  without.heater=60.3
+  without.temp=95.2
+@112
+  with.heater=61.4
+  with.temp=78.6
+  without.heater=59.6
+  without.temp=95.0
+@113
+  without.heater=58.9
+  without.temp=94.8
+@114
+  with.heater=61.3
+  with.temp=78.7
+  without.heater=58.3
+  without.temp=94.5
+@115
+  without.heater=57.8
+  without.temp=94.3
+@116
+  with.heater=61.2
+  with.temp=78.8
+  without.heater=57.4
+  without.temp=94.1
+@117
+  without.heater=56.9
+  without.temp=93.8
+@118
+  with.heater=61.1
+  without.heater=56.6
+  without.temp=93.5
+@119
+  with.temp=78.9
+  without.heater=56.2
+  without.temp=93.3
+@120
+  with.heater=61.0
+  without.heater=56.0
+  without.temp=93.0
+@121
+  with.temp=79.0
+  without.heater=55.7
+  without.temp=92.8
+@122
+  without.heater=55.5
+  without.temp=92.5
+@123
+  with.heater=60.9
+  without.heater=55.3
+  without.temp=92.2
+@124
+  with.temp=79.1
+  without.heater=55.1
+  without.temp=91.9
+@125
+  without.heater=55.0
+  without.temp=91.7
+@126
+  with.heater=60.8
+  without.heater=54.9
+  without.temp=91.4
+@127
+  with.temp=79.2
+  without.heater=54.8
+  without.temp=91.1
+@128
+  without.heater=54.7
+  without.temp=90.9
+@129
+  without.temp=90.6
+@130
+  with.heater=60.7
+  without.heater=54.6
+  without.temp=90.3
+@131
+  with.temp=79.3
+  without.temp=90.1
+@132
+  without.temp=89.8
+@133
+  with.heater=60.6
+  without.temp=89.6
+@134
+  without.temp=89.3
+@135
+  with.temp=79.4
+  without.temp=89.1
+@136
+  without.heater=54.7
+  without.temp=88.8
+@137
+  without.temp=88.6
+@138
+  with.heater=60.5
+  without.heater=54.8
+  without.temp=88.4
+@139
+  without.temp=88.1
+@140
+  with.temp=79.5
+  without.heater=54.9
+  without.temp=87.9
+@141
+  without.temp=87.7
+@142
+  without.heater=55.0
+  without.temp=87.5
+@143
+  without.heater=55.1
+  without.temp=87.3
+@144
+  with.heater=60.4
+  without.heater=55.2
+  without.temp=87.1
+@145
+  with.temp=79.6
+  without.heater=55.3
+  without.temp=86.9
+@146
+  without.temp=86.7
+@147
+  without.heater=55.4
+  without.temp=86.5
+@148
+  without.heater=55.5
+  without.temp=86.3
+@149
+  without.heater=55.6
+  without.temp=86.1
+@150
+  without.heater=55.7
+  without.temp=85.9
+@151
+  with.heater=60.3
+  without.heater=55.8
+  without.temp=85.7
+@152
+  without.heater=55.9
+  without.temp=85.6
+@153
+  with.temp=79.7
+  without.heater=56.0
+  without.temp=85.4
+@154
+  without.temp=85.2
+@155
+  without.heater=56.1
+  without.temp=85.1
+@156
+  without.heater=56.2
+  without.temp=84.9
+@157
+  without.heater=56.3
+  without.temp=84.8
+@158
+  without.heater=56.4
+  without.temp=84.6
+@159
+  without.heater=56.5
+  without.temp=84.5
+@160
+  with.heater=60.2
+  without.heater=56.6
+  without.temp=84.4
+@161
+  without.heater=56.7
+  without.temp=84.2
+@162
+  with.temp=79.8
+  without.heater=56.8
+  without.temp=84.1
+@163
+  without.temp=84.0
+@164
+  without.heater=56.9
+  without.temp=83.8
+@165
+  without.heater=57.0
+  without.temp=83.7
+@166
+  without.heater=57.1
+  without.temp=83.6
+@167
+  without.heater=57.2
+  without.temp=83.5
+@168
+  without.temp=83.4
+@169
+  without.heater=57.3
+  without.temp=83.3
+@170
+  without.heater=57.4
+  without.temp=83.2
+@171
+  without.heater=57.5
+  without.temp=83.1
+@172
+  without.temp=83.0
+@173
+  without.heater=57.6
+  without.temp=82.9
+@174
+  without.heater=57.7
+  without.temp=82.8
+@175
+  with.heater=60.1
+  without.temp=82.7
+@176
+  without.heater=57.8
+  without.temp=82.6
+@177
+  with.temp=79.9
+  without.heater=57.9
+  without.temp=82.5
+@179
+  without.heater=58.0
+  without.temp=82.4
+@180
+  without.temp=82.3
+@181
+  without.heater=58.1
+  without.temp=82.2
+@182
+  without.heater=58.2
+@183
+  without.temp=82.1
+@184
+  without.heater=58.3
+  without.temp=82.0
+@185
+  without.temp=81.9
+@186
+  without.heater=58.4
+@187
+  without.temp=81.8
+@188
+  without.heater=58.5
+@189
+  without.temp=81.7
+@190
+  without.heater=58.6
+@191
+  without.temp=81.6
+@192
+  without.heater=58.7
+  without.temp=81.5
+@194
+  without.temp=81.4
+@195
+  without.heater=58.8
+@197
+  without.temp=81.3
+@198
+  without.heater=58.9
+@199
+  without.temp=81.2
+@200
+  without.heater=59.0
+@201
+  without.temp=81.1
+@203
+  without.heater=59.1
+@204
+  without.temp=81.0
+@207
+  with.heater=60.0
+  without.heater=59.2
+  without.temp=80.9
+@209
+  with.temp=80.0
+@210
+  without.temp=80.8
+@211
+  without.heater=59.3
+@214
+  without.temp=80.7
+@215
+  without.heater=59.4
+@218
+  without.temp=80.6
+@220
+  without.heater=59.5
+@223
+  without.temp=80.5
+@226
+  without.heater=59.6
+@229
+  without.temp=80.4
+@234
+  without.heater=59.7
+@237
+  without.temp=80.3
+end @240

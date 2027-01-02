@@ -1,0 +1,970 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 1ms
+---
+field actual.fault bool
+field actual.speed real prec=0 unit=rpm
+field setpoint.speed real prec=0 unit=rpm
+
+@0
+  plc -> drive: setpoint speed=0
+@1
+  drive -> plc: actual fault=0 speed=0
+@4
+  plc -> drive: setpoint speed=0
+@5
+  drive -> plc: actual fault=0 speed=0
+@8
+  plc -> drive: setpoint speed=0
+@9
+  drive -> plc: actual fault=0 speed=0
+@12
+  plc -> drive: setpoint speed=0
+@13
+  drive -> plc: actual fault=0 speed=0
+@16
+  plc -> drive: setpoint speed=0
+@17
+  drive -> plc: actual fault=0 speed=0
+@20
+  plc -> drive: setpoint speed=0
+@21
+  drive -> plc: actual fault=0 speed=0
+@24
+  plc -> drive: setpoint speed=0
+@25
+  drive -> plc: actual fault=0 speed=0
+@28
+  plc -> drive: setpoint speed=0
+@29
+  drive -> plc: actual fault=0 speed=0
+@32
+  plc -> drive: setpoint speed=0
+@33
+  drive -> plc: actual fault=0 speed=0
+@36
+  plc -> drive: setpoint speed=0
+@37
+  drive -> plc: actual fault=0 speed=0
+@40
+  plc -> drive: setpoint speed=0
+@41
+  drive -> plc: actual fault=0 speed=0
+@44
+  plc -> drive: setpoint speed=0
+@45
+  drive -> plc: actual fault=0 speed=0
+@48
+  plc -> drive: setpoint speed=0
+@49
+  drive -> plc: actual fault=0 speed=0
+@52
+  plc -> drive: setpoint speed=0
+@53
+  drive -> plc: actual fault=0 speed=0
+@56
+  plc -> drive: setpoint speed=0
+@57
+  drive -> plc: actual fault=0 speed=0
+@60
+  plc -> drive: setpoint speed=0
+@61
+  drive -> plc: actual fault=0 speed=0
+@64
+  plc -> drive: setpoint speed=0
+@65
+  drive -> plc: actual fault=0 speed=0
+@68
+  plc -> drive: setpoint speed=0
+@69
+  drive -> plc: actual fault=0 speed=0
+@72
+  plc -> drive: setpoint speed=0
+@73
+  drive -> plc: actual fault=0 speed=0
+@76
+  plc -> drive: setpoint speed=0
+@77
+  drive -> plc: actual fault=0 speed=0
+@80
+  plc -> drive: setpoint speed=0
+@81
+  drive -> plc: actual fault=0 speed=0
+@84
+  plc -> drive: setpoint speed=0
+@85
+  drive -> plc: actual fault=0 speed=0
+@88
+  plc -> drive: setpoint speed=0
+@89
+  drive -> plc: actual fault=0 speed=0
+@92
+  plc -> drive: setpoint speed=0
+@93
+  drive -> plc: actual fault=0 speed=0
+@96
+  plc -> drive: setpoint speed=0
+@97
+  drive -> plc: actual fault=0 speed=0
+@100
+  plc -> drive: setpoint speed=1500
+@101
+  drive -> plc: actual fault=0 speed=30
+@104
+  plc -> drive: setpoint speed=1500
+@105
+  drive -> plc: actual fault=0 speed=90
+@108
+  plc -> drive: setpoint speed=1500
+@109
+  drive -> plc: actual fault=0 speed=150
+@112
+  plc -> drive: setpoint speed=1500
+@113
+  drive -> plc: actual fault=0 speed=210
+@116
+  plc -> drive: setpoint speed=1500
+@117
+  drive -> plc: actual fault=0 speed=270
+@120
+  plc -> drive: setpoint speed=1500
+@121
+  drive -> plc: actual fault=0 speed=330
+@124
+  plc -> drive: setpoint speed=1500
+@125
+  drive -> plc: actual fault=0 speed=390
+@128
+  plc -> drive: setpoint speed=1500
+@129
+  drive -> plc: actual fault=0 speed=450
+@132
+  plc -> drive: setpoint speed=1500
+@133
+  drive -> plc: actual fault=0 speed=510
+@136
+  plc -> drive: setpoint speed=1500
+@137
+  drive -> plc: actual fault=0 speed=570
+@140
+  plc -> drive: setpoint speed=1500
+@141
+  drive -> plc: actual fault=0 speed=630
+@144
+  plc -> drive: setpoint speed=1500
+@145
+  drive -> plc: actual fault=0 speed=690
+@148
+  plc -> drive: setpoint speed=1500
+@149
+  drive -> plc: actual fault=0 speed=750
+@152
+  plc -> drive: setpoint speed=1500
+@153
+  drive -> plc: actual fault=0 speed=810
+@156
+  plc -> drive: setpoint speed=1500
+@157
+  drive -> plc: actual fault=0 speed=870
+@160
+  plc -> drive: setpoint speed=1500
+@161
+  drive -> plc: actual fault=0 speed=930
+@164
+  plc -> drive: setpoint speed=1500
+@165
+  drive -> plc: actual fault=0 speed=990
+@168
+  plc -> drive: setpoint speed=1500
+@169
+  drive -> plc: actual fault=0 speed=1050
+@172
+  plc -> drive: setpoint speed=1500
+@173
+  drive -> plc: actual fault=0 speed=1110
+@176
+  plc -> drive: setpoint speed=1500
+@177
+  drive -> plc: actual fault=0 speed=1170
+@180
+  plc -> drive: setpoint speed=1500
+@181
+  drive -> plc: actual fault=0 speed=1230
+@184
+  plc -> drive: setpoint speed=1500
+@185
+  drive -> plc: actual fault=0 speed=1290
+@188
+  plc -> drive: setpoint speed=1500
+@189
+  drive -> plc: actual fault=0 speed=1350
+@192
+  plc -> drive: setpoint speed=1500
+@193
+  drive -> plc: actual fault=0 speed=1410
+@196
+  plc -> drive: setpoint speed=1500
+@197
+  drive -> plc: actual fault=0 speed=1470
+@200
+  plc -> drive: setpoint speed=1500
+@201
+  drive -> plc: actual fault=0 speed=1500
+@204
+  plc -> drive: setpoint speed=1500
+@205
+  drive -> plc: actual fault=0 speed=1500
+@208
+  plc -> drive: setpoint speed=1500
+@209
+  drive -> plc: actual fault=0 speed=1500
+@212
+  plc -> drive: setpoint speed=1500
+@213
+  drive -> plc: actual fault=0 speed=1500
+@216
+  plc -> drive: setpoint speed=1500
+@217
+  drive -> plc: actual fault=0 speed=1500
+@220
+  plc -> drive: setpoint speed=1500
+@221
+  drive -> plc: actual fault=0 speed=1500
+@224
+  plc -> drive: setpoint speed=1500
+@225
+  drive -> plc: actual fault=0 speed=1500
+@228
+  plc -> drive: setpoint speed=1500
+@229
+  drive -> plc: actual fault=0 speed=1500
+@232
+  plc -> drive: setpoint speed=1500
+@233
+  drive -> plc: actual fault=0 speed=1500
+@236
+  plc -> drive: setpoint speed=1500
+@237
+  drive -> plc: actual fault=0 speed=1500
+@240
+  plc -> drive: setpoint speed=1500
+@241
+  drive -> plc: actual fault=0 speed=1500
+@244
+  plc -> drive: setpoint speed=1500
+@245
+  drive -> plc: actual fault=0 speed=1500
+@248
+  plc -> drive: setpoint speed=1500
+@249
+  drive -> plc: actual fault=0 speed=1500
+@252
+  plc -> drive: setpoint speed=1500
+@253
+  drive -> plc: actual fault=0 speed=1500
+@256
+  plc -> drive: setpoint speed=1500
+@257
+  drive -> plc: actual fault=0 speed=1500
+@260
+  plc -> drive: setpoint speed=1500
+@261
+  drive -> plc: actual fault=0 speed=1500
+@264
+  plc -> drive: setpoint speed=1500
+@265
+  drive -> plc: actual fault=0 speed=1500
+@268
+  plc -> drive: setpoint speed=1500
+@269
+  drive -> plc: actual fault=0 speed=1500
+@272
+  plc -> drive: setpoint speed=1500
+@273
+  drive -> plc: actual fault=0 speed=1500
+@276
+  plc -> drive: setpoint speed=1500
+@277
+  drive -> plc: actual fault=0 speed=1500
+@280
+  plc -> drive: setpoint speed=1500
+@281
+  drive -> plc: actual fault=0 speed=1500
+@284
+  plc -> drive: setpoint speed=1500
+@285
+  drive -> plc: actual fault=0 speed=1500
+@288
+  plc -> drive: setpoint speed=1500
+@289
+  drive -> plc: actual fault=0 speed=1500
+@292
+  plc -> drive: setpoint speed=1500
+@293
+  drive -> plc: actual fault=0 speed=1500
+@296
+  plc -> drive: setpoint speed=1500
+@297
+  drive -> plc: actual fault=0 speed=1500
+@304
+  plc -> drive: setpoint speed=1500
+@305
+  drive -> plc: actual fault=0 speed=1500
+@308
+  plc -> drive: setpoint speed=1500
+@309
+  drive -> plc: actual fault=0 speed=1500
+@312
+  plc -> drive: setpoint speed=1500
+@313
+  drive -> plc: actual fault=0 speed=1500
+@316
+  plc -> drive: setpoint speed=1500
+@317
+  drive -> plc: actual fault=0 speed=1500
+@320
+  plc -> drive: setpoint speed=1500
+@321
+  drive -> plc: actual fault=0 speed=1500
+@324
+  plc -> drive: setpoint speed=1500
+@325
+  drive -> plc: actual fault=0 speed=1500
+@328
+  plc -> drive: setpoint speed=1500
+@329
+  drive -> plc: actual fault=0 speed=1500
+@332
+  plc -> drive: setpoint speed=1500
+@333
+  drive -> plc: actual fault=0 speed=1500
+@336
+  plc -> drive: setpoint speed=1500
+@337
+  drive -> plc: actual fault=0 speed=1500
+@340
+  plc -> drive: setpoint speed=1500
+@341
+  drive -> plc: actual fault=0 speed=1500
+@344
+  plc -> drive: setpoint speed=1500
+@345
+  drive -> plc: actual fault=0 speed=1500
+@348
+  plc -> drive: setpoint speed=1500
+@349
+  drive -> plc: actual fault=0 speed=1500
+@352
+  plc -> drive: setpoint speed=1500
+@353
+  drive -> plc: actual fault=0 speed=1500
+@356
+  plc -> drive: setpoint speed=1500
+@357
+  drive -> plc: actual fault=0 speed=1500
+@360
+  plc -> drive: setpoint speed=1500
+@361
+  drive -> plc: actual fault=0 speed=1500
+@364
+  plc -> drive: setpoint speed=1500
+@365
+  drive -> plc: actual fault=0 speed=1500
+@368
+  plc -> drive: setpoint speed=1500
+@369
+  drive -> plc: actual fault=0 speed=1500
+@372
+  plc -> drive: setpoint speed=1500
+@373
+  drive -> plc: actual fault=0 speed=1500
+@376
+  plc -> drive: setpoint speed=1500
+@377
+  drive -> plc: actual fault=0 speed=1500
+@380
+  plc -> drive: setpoint speed=1500
+@381
+  drive -> plc: actual fault=0 speed=1500
+@384
+  plc -> drive: setpoint speed=1500
+@385
+  drive -> plc: actual fault=0 speed=1500
+@388
+  plc -> drive: setpoint speed=1500
+@389
+  drive -> plc: actual fault=0 speed=1500
+@392
+  plc -> drive: setpoint speed=1500
+@393
+  drive -> plc: actual fault=0 speed=1500
+@396
+  plc -> drive: setpoint speed=1500
+@397
+  drive -> plc: actual fault=0 speed=1500
+@400
+  plc -> drive: setpoint speed=1500
+@401
+  drive -> plc: actual fault=0 speed=1500
+@404
+  plc -> drive: setpoint speed=1500
+@405
+  drive -> plc: actual fault=0 speed=1500
+@408
+  plc -> drive: setpoint speed=1500
+@409
+  drive -> plc: actual fault=0 speed=1500
+@412
+  plc -> drive: setpoint speed=1500
+@413
+  drive -> plc: actual fault=0 speed=1500
+@416
+  plc -> drive: setpoint speed=1500
+@417
+  drive -> plc: actual fault=0 speed=1500
+@420
+  plc -> drive: setpoint speed=1500
+@421
+  drive -> plc: actual fault=0 speed=1500
+@424
+  plc -> drive: setpoint speed=1500
+@425
+  drive -> plc: actual fault=0 speed=1500
+@428
+  plc -> drive: setpoint speed=1500
+@429
+  drive -> plc: actual fault=0 speed=1500
+@432
+  plc -> drive: setpoint speed=1500
+@433
+  drive -> plc: actual fault=0 speed=1500
+@436
+  plc -> drive: setpoint speed=1500
+@437
+  drive -> plc: actual fault=0 speed=1500
+@440
+  plc -> drive: setpoint speed=1500
+@441
+  drive -> plc: actual fault=0 speed=1500
+@444
+  plc -> drive: setpoint speed=1500
+@445
+  drive -> plc: actual fault=0 speed=1500
+@448
+  plc -> drive: setpoint speed=1500
+@449
+  drive -> plc: actual fault=0 speed=1500
+@452
+  plc -> drive: setpoint speed=1500
+@453
+  drive -> plc: actual fault=0 speed=1500
+@456
+  plc -> drive: setpoint speed=1500
+@457
+  drive -> plc: actual fault=0 speed=1500
+@460
+  plc -> drive: setpoint speed=1500
+@461
+  drive -> plc: actual fault=0 speed=1500
+@464
+  plc -> drive: setpoint speed=1500
+@465
+  drive -> plc: actual fault=0 speed=1500
+@468
+  plc -> drive: setpoint speed=1500
+@469
+  drive -> plc: actual fault=0 speed=1500
+@472
+  plc -> drive: setpoint speed=1500
+@473
+  drive -> plc: actual fault=0 speed=1500
+@476
+  plc -> drive: setpoint speed=1500
+@477
+  drive -> plc: actual fault=0 speed=1500
+@480
+  plc -> drive: setpoint speed=1500
+@481
+  drive -> plc: actual fault=0 speed=1500
+@484
+  plc -> drive: setpoint speed=1500
+@485
+  drive -> plc: actual fault=0 speed=1500
+@488
+  plc -> drive: setpoint speed=1500
+@489
+  drive -> plc: actual fault=0 speed=1500
+@492
+  plc -> drive: setpoint speed=1500
+@493
+  drive -> plc: actual fault=0 speed=1500
+@496
+  plc -> drive: setpoint speed=1500
+@497
+  drive -> plc: actual fault=0 speed=1500
+@500
+  plc -> drive: setpoint speed=1500
+@501
+  drive -> plc: actual fault=0 speed=1500
+@504
+  plc -> drive: setpoint speed=1500
+@505
+  drive -> plc: actual fault=0 speed=1500
+@508
+  plc -> drive: setpoint speed=1500
+@509
+  drive -> plc: actual fault=0 speed=1500
+@512
+  plc -> drive: setpoint speed=1500
+@513
+  drive -> plc: actual fault=0 speed=1500
+@516
+  plc -> drive: setpoint speed=1500
+@517
+  drive -> plc: actual fault=0 speed=1500
+@520
+  plc -> drive: setpoint speed=1500
+@521
+  drive -> plc: actual fault=0 speed=1500
+@524
+  plc -> drive: setpoint speed=1500
+@525
+  drive -> plc: actual fault=0 speed=1500
+@528
+  plc -> drive: setpoint speed=1500
+@529
+  drive -> plc: actual fault=0 speed=1500
+@532
+  plc -> drive: setpoint speed=1500
+@533
+  drive -> plc: actual fault=0 speed=1500
+@536
+  plc -> drive: setpoint speed=1500
+@537
+  drive -> plc: actual fault=0 speed=1500
+@540
+  plc -> drive: setpoint speed=1500
+@541
+  drive -> plc: actual fault=0 speed=1500
+@544
+  plc -> drive: setpoint speed=1500
+@545
+  drive -> plc: actual fault=0 speed=1500
+@548
+  plc -> drive: setpoint speed=1500
+@549
+  drive -> plc: actual fault=0 speed=1500
+@552
+  plc -> drive: setpoint speed=1500
+@553
+  drive -> plc: actual fault=0 speed=1500
+@556
+  plc -> drive: setpoint speed=1500
+@557
+  drive -> plc: actual fault=0 speed=1500
+@560
+  plc -> drive: setpoint speed=1500
+@561
+  drive -> plc: actual fault=0 speed=1500
+@564
+  plc -> drive: setpoint speed=1500
+@565
+  drive -> plc: actual fault=0 speed=1500
+@568
+  plc -> drive: setpoint speed=1500
+@569
+  drive -> plc: actual fault=0 speed=1500
+@572
+  plc -> drive: setpoint speed=1500
+@573
+  drive -> plc: actual fault=0 speed=1500
+@576
+  plc -> drive: setpoint speed=1500
+@577
+  drive -> plc: actual fault=0 speed=1500
+@580
+  plc -> drive: setpoint speed=1500
+@581
+  drive -> plc: actual fault=0 speed=1500
+@584
+  plc -> drive: setpoint speed=1500
+@585
+  drive -> plc: actual fault=0 speed=1500
+@588
+  plc -> drive: setpoint speed=1500
+@589
+  drive -> plc: actual fault=0 speed=1500
+@592
+  plc -> drive: setpoint speed=1500
+@593
+  drive -> plc: actual fault=0 speed=1500
+@596
+  plc -> drive: setpoint speed=1500
+@597
+  drive -> plc: actual fault=0 speed=1500
+@608
+  * watchdog stops the drive
+@640
+  plc -> drive: setpoint speed=1500
+@641
+  drive -> plc: actual fault=1 speed=990
+@644
+  plc -> drive: setpoint speed=0
+@645
+  drive -> plc: actual fault=1 speed=930
+@648
+  plc -> drive: setpoint speed=0
+@649
+  drive -> plc: actual fault=1 speed=870
+@652
+  plc -> drive: setpoint speed=0
+@653
+  drive -> plc: actual fault=1 speed=810
+@656
+  plc -> drive: setpoint speed=0
+@657
+  drive -> plc: actual fault=1 speed=750
+@660
+  plc -> drive: setpoint speed=0
+@661
+  drive -> plc: actual fault=1 speed=690
+@664
+  plc -> drive: setpoint speed=0
+@665
+  drive -> plc: actual fault=1 speed=630
+@668
+  plc -> drive: setpoint speed=0
+@669
+  drive -> plc: actual fault=1 speed=570
+@672
+  plc -> drive: setpoint speed=0
+@673
+  drive -> plc: actual fault=1 speed=510
+@676
+  plc -> drive: setpoint speed=0
+@677
+  drive -> plc: actual fault=1 speed=450
+@680
+  plc -> drive: setpoint speed=0
+@681
+  drive -> plc: actual fault=1 speed=390
+@684
+  plc -> drive: setpoint speed=0
+@685
+  drive -> plc: actual fault=1 speed=330
+@688
+  plc -> drive: setpoint speed=0
+@689
+  drive -> plc: actual fault=1 speed=270
+@692
+  plc -> drive: setpoint speed=0
+@693
+  drive -> plc: actual fault=1 speed=210
+@696
+  plc -> drive: setpoint speed=0
+@697
+  drive -> plc: actual fault=1 speed=150
+@700
+  plc -> drive: setpoint speed=0
+  plc -> drive: reset
+@701
+  drive -> plc: actual fault=0 speed=90
+@704
+  plc -> drive: setpoint speed=1500
+@705
+  drive -> plc: actual fault=0 speed=90
+@708
+  plc -> drive: setpoint speed=1500
+@709
+  drive -> plc: actual fault=0 speed=150
+@712
+  plc -> drive: setpoint speed=1500
+@713
+  drive -> plc: actual fault=0 speed=210
+@716
+  plc -> drive: setpoint speed=1500
+@717
+  drive -> plc: actual fault=0 speed=270
+@720
+  plc -> drive: setpoint speed=1500
+@721
+  drive -> plc: actual fault=0 speed=330
+@724
+  plc -> drive: setpoint speed=1500
+@725
+  drive -> plc: actual fault=0 speed=390
+@728
+  plc -> drive: setpoint speed=1500
+@729
+  drive -> plc: actual fault=0 speed=450
+@732
+  plc -> drive: setpoint speed=1500
+@733
+  drive -> plc: actual fault=0 speed=510
+@736
+  plc -> drive: setpoint speed=1500
+@737
+  drive -> plc: actual fault=0 speed=570
+@740
+  plc -> drive: setpoint speed=1500
+@741
+  drive -> plc: actual fault=0 speed=630
+@744
+  plc -> drive: setpoint speed=1500
+@745
+  drive -> plc: actual fault=0 speed=690
+@748
+  plc -> drive: setpoint speed=1500
+@749
+  drive -> plc: actual fault=0 speed=750
+@752
+  plc -> drive: setpoint speed=1500
+@753
+  drive -> plc: actual fault=0 speed=810
+@756
+  plc -> drive: setpoint speed=1500
+@757
+  drive -> plc: actual fault=0 speed=870
+@760
+  plc -> drive: setpoint speed=1500
+@761
+  drive -> plc: actual fault=0 speed=930
+@764
+  plc -> drive: setpoint speed=1500
+@765
+  drive -> plc: actual fault=0 speed=990
+@768
+  plc -> drive: setpoint speed=1500
+@769
+  drive -> plc: actual fault=0 speed=1050
+@772
+  plc -> drive: setpoint speed=1500
+@773
+  drive -> plc: actual fault=0 speed=1110
+@776
+  plc -> drive: setpoint speed=1500
+@777
+  drive -> plc: actual fault=0 speed=1170
+@780
+  plc -> drive: setpoint speed=1500
+@781
+  drive -> plc: actual fault=0 speed=1230
+@784
+  plc -> drive: setpoint speed=1500
+@785
+  drive -> plc: actual fault=0 speed=1290
+@788
+  plc -> drive: setpoint speed=1500
+@789
+  drive -> plc: actual fault=0 speed=1350
+@792
+  plc -> drive: setpoint speed=1500
+@793
+  drive -> plc: actual fault=0 speed=1410
+@796
+  plc -> drive: setpoint speed=1500
+@797
+  drive -> plc: actual fault=0 speed=1470
+@800
+  plc -> drive: setpoint speed=1500
+@801
+  drive -> plc: actual fault=0 speed=1500
+@804
+  plc -> drive: setpoint speed=1500
+@805
+  drive -> plc: actual fault=0 speed=1500
+@808
+  plc -> drive: setpoint speed=1500
+@809
+  drive -> plc: actual fault=0 speed=1500
+@812
+  plc -> drive: setpoint speed=1500
+@813
+  drive -> plc: actual fault=0 speed=1500
+@816
+  plc -> drive: setpoint speed=1500
+@817
+  drive -> plc: actual fault=0 speed=1500
+@820
+  plc -> drive: setpoint speed=1500
+@821
+  drive -> plc: actual fault=0 speed=1500
+@824
+  plc -> drive: setpoint speed=1500
+@825
+  drive -> plc: actual fault=0 speed=1500
+@828
+  plc -> drive: setpoint speed=1500
+@829
+  drive -> plc: actual fault=0 speed=1500
+@832
+  plc -> drive: setpoint speed=1500
+@833
+  drive -> plc: actual fault=0 speed=1500
+@836
+  plc -> drive: setpoint speed=1500
+@837
+  drive -> plc: actual fault=0 speed=1500
+@840
+  plc -> drive: setpoint speed=1500
+@841
+  drive -> plc: actual fault=0 speed=1500
+@844
+  plc -> drive: setpoint speed=1500
+@845
+  drive -> plc: actual fault=0 speed=1500
+@848
+  plc -> drive: setpoint speed=1500
+@849
+  drive -> plc: actual fault=0 speed=1500
+@852
+  plc -> drive: setpoint speed=1500
+@853
+  drive -> plc: actual fault=0 speed=1500
+@856
+  plc -> drive: setpoint speed=1500
+@857
+  drive -> plc: actual fault=0 speed=1500
+@860
+  plc -> drive: setpoint speed=1500
+@861
+  drive -> plc: actual fault=0 speed=1500
+@864
+  plc -> drive: setpoint speed=1500
+@865
+  drive -> plc: actual fault=0 speed=1500
+@868
+  plc -> drive: setpoint speed=1500
+@869
+  drive -> plc: actual fault=0 speed=1500
+@872
+  plc -> drive: setpoint speed=1500
+@873
+  drive -> plc: actual fault=0 speed=1500
+@876
+  plc -> drive: setpoint speed=1500
+@877
+  drive -> plc: actual fault=0 speed=1500
+@880
+  plc -> drive: setpoint speed=1500
+@881
+  drive -> plc: actual fault=0 speed=1500
+@884
+  plc -> drive: setpoint speed=1500
+@885
+  drive -> plc: actual fault=0 speed=1500
+@888
+  plc -> drive: setpoint speed=1500
+@889
+  drive -> plc: actual fault=0 speed=1500
+@892
+  plc -> drive: setpoint speed=1500
+@893
+  drive -> plc: actual fault=0 speed=1500
+@896
+  plc -> drive: setpoint speed=1500
+@897
+  drive -> plc: actual fault=0 speed=1500
+@900
+  plc -> drive: setpoint speed=1500
+@901
+  drive -> plc: actual fault=0 speed=1500
+@904
+  plc -> drive: setpoint speed=1500
+@905
+  drive -> plc: actual fault=0 speed=1500
+@908
+  plc -> drive: setpoint speed=1500
+@909
+  drive -> plc: actual fault=0 speed=1500
+@912
+  plc -> drive: setpoint speed=1500
+@913
+  drive -> plc: actual fault=0 speed=1500
+@916
+  plc -> drive: setpoint speed=1500
+@917
+  drive -> plc: actual fault=0 speed=1500
+@920
+  plc -> drive: setpoint speed=1500
+@921
+  drive -> plc: actual fault=0 speed=1500
+@924
+  plc -> drive: setpoint speed=1500
+@925
+  drive -> plc: actual fault=0 speed=1500
+@928
+  plc -> drive: setpoint speed=1500
+@929
+  drive -> plc: actual fault=0 speed=1500
+@932
+  plc -> drive: setpoint speed=1500
+@933
+  drive -> plc: actual fault=0 speed=1500
+@936
+  plc -> drive: setpoint speed=1500
+@937
+  drive -> plc: actual fault=0 speed=1500
+@940
+  plc -> drive: setpoint speed=1500
+@941
+  drive -> plc: actual fault=0 speed=1500
+@944
+  plc -> drive: setpoint speed=1500
+@945
+  drive -> plc: actual fault=0 speed=1500
+@948
+  plc -> drive: setpoint speed=1500
+@949
+  drive -> plc: actual fault=0 speed=1500
+@952
+  plc -> drive: setpoint speed=1500
+@953
+  drive -> plc: actual fault=0 speed=1500
+@956
+  plc -> drive: setpoint speed=1500
+@957
+  drive -> plc: actual fault=0 speed=1500
+@960
+  plc -> drive: setpoint speed=1500
+@961
+  drive -> plc: actual fault=0 speed=1500
+@964
+  plc -> drive: setpoint speed=1500
+@965
+  drive -> plc: actual fault=0 speed=1500
+@968
+  plc -> drive: setpoint speed=1500
+@969
+  drive -> plc: actual fault=0 speed=1500
+@972
+  plc -> drive: setpoint speed=1500
+@973
+  drive -> plc: actual fault=0 speed=1500
+@976
+  plc -> drive: setpoint speed=1500
+@977
+  drive -> plc: actual fault=0 speed=1500
+@980
+  plc -> drive: setpoint speed=1500
+@981
+  drive -> plc: actual fault=0 speed=1500
+@984
+  plc -> drive: setpoint speed=1500
+@985
+  drive -> plc: actual fault=0 speed=1500
+@988
+  plc -> drive: setpoint speed=1500
+@989
+  drive -> plc: actual fault=0 speed=1500
+@992
+  plc -> drive: setpoint speed=1500
+@993
+  drive -> plc: actual fault=0 speed=1500
+@996
+  plc -> drive: setpoint speed=1500
+@997
+  drive -> plc: actual fault=0 speed=1500
+end @1000

@@ -1,0 +1,13 @@
+---
+version: 1
+time-unit: cycle
+period: 2ms
+zero: 1
+---
+signal on bool
+
+@0
+  on=0
+@1
+  on=1
+end @3

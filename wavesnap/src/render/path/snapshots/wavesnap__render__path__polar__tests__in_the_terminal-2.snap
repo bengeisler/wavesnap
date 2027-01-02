@@ -1,0 +1,29 @@
+---
+source: wavesnap/src/render/path/polar.rs
+expression: "terminal_diff(&old, &new, &d, &view(), &plain())"
+---
+far [mm]    accepted       ⣀⠔⠒⠊⠉⠉⠉⠁⠑⠒⠢⣀
+                        ⢀⠖⠉     90°    ⠉⠒⡄
+                       ⡜⠁                ⠈⠠⡀
+                     ⢀⠜                    ⠱⡀
+                     ⡸                      ⢣
+                     ⡇  180°                ⢸
+                     ⡇           +      0°  ⢸
+                     ⢱                      ⡜
+                     ⠈⢢                    ⡰⠁
+                       ⢣                  ⡰⠁
+                        ⠉⢆⡀     270°   ⢀⡠⠋
+                          ⠈⠑⠢⠤⣀⣀⣀⣀⣀⣀⠤⠔⠊⠁
+            new            ⣀⠔⠒⠊⠉⠉⠉⡇⠑⠒⠢⣀
+                        ⢀⠖⠉  90°  ⡇    ⠉⠒⡄
+                       ⡜⠁         ⠓⠤⢄⡀   ⢀⡠⡀
+                     ⢀⠜              ⠈⠢⠔⠊⠁ ⠱⡀
+                     ⡸                      ⢣
+                     ⡇  180°                ⢸
+                     ⡇           +      0°  ⢸
+                     ⢱                      ⡜
+                     ⠈⢢                    ⡰⠁
+                       ⢣                  ⡰⠁
+                        ⠉⢆⡀     270°   ⢀⡠⠋
+                          ⠈⠑⠢⠤⣀⣀⣀⣀⣀⣀⠤⠔⠊⠁
+angle [deg]          0 in the center, 8 at the edge

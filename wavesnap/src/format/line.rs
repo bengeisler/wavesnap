@@ -13,9 +13,11 @@ pub(super) struct HeaderLine<'a> {
     pub(super) value: Token,
 }
 
-/// `signal <path> <kind> <item> <item> …`.
+/// `signal <path> <kind> <item> <item> …`, or the same with `field`.
 #[derive(Debug)]
 pub(super) struct SignalLine<'a> {
+    /// A field of a message.
+    pub(super) is_field: bool,
     pub(super) path: &'a str,
     pub(super) path_span: Span,
     pub(super) kind: &'a str,
@@ -26,9 +28,9 @@ pub(super) struct SignalLine<'a> {
 /// What follows the kind in a declaration.
 #[derive(Debug)]
 pub(super) enum Item<'a> {
-    /// An int width (`u8`) or an enum label.
+    /// An int width (`u8`).
     Positional(Token),
-    /// `name=value`: kind parameters (`prec=2`) and hints (`unit=bar`).
+    /// `name=value`: `prec=2`, `unit=bar`.
     Param {
         name: &'a str,
         name_span: Span,
@@ -36,27 +38,15 @@ pub(super) enum Item<'a> {
     },
 }
 
-/// `marker <label> <event>` or `ruler <label> <from> <to>`.
+/// `tolerance signal <path> <deviation> @<tick> <deviation> ..`, or the same with `field` and `#<message>`. A deviation is a
+/// decimal, a percentage, or both.
 #[derive(Debug)]
-pub(super) struct AnnotationLine<'a> {
-    pub(super) label: Token,
-    pub(super) events: Vec<EventItem<'a>>,
-}
-
-/// `<path>:<edge>` or `<path>=<value>`.
-#[derive(Debug)]
-pub(super) struct EventItem<'a> {
+pub(super) struct ToleranceLine<'a> {
+    pub(super) is_field: bool,
     pub(super) path: &'a str,
     pub(super) path_span: Span,
-    pub(super) edge: EdgeItem<'a>,
-}
-
-#[derive(Debug)]
-pub(super) enum EdgeItem<'a> {
-    /// `rise`, `fall`, `change` (or anything else, rejected by the parser).
-    Named(&'a str, Span),
-    /// The value after `=`.
-    Value(Token),
+    /// The first one applies from 0.
+    pub(super) sections: Vec<(u64, Span, Vec<Token>)>,
 }
 
 /// A line after the declarations.
@@ -72,8 +62,29 @@ pub(super) enum BodyLine<'a> {
     },
     /// `  * <text>`: a log entry, the rest of the line.
     Log(&'a str, Span),
+    /// `  <from> -> <to> @<tick>: <name> <field>=<value> …`
+    Message {
+        from: &'a str,
+        to: &'a str,
+        arrival: Arrival,
+        name: &'a str,
+        /// From the first participant to the name.
+        span: Span,
+        fields: Vec<(&'a str, Span, Token)>,
+    },
     /// `end @<tick>`
     End(u64, Span),
+}
+
+/// When a message arrives.
+#[derive(Debug)]
+pub(super) enum Arrival {
+    /// In the tick in which it is sent: nothing is written.
+    AtOnce,
+    /// ` @<tick>`
+    At(u64, Span),
+    /// ` @never`
+    Never,
 }
 
 /// Characters of a header key; [`Header::insert_extra`](super::Header::insert_extra) checks the
@@ -100,10 +111,13 @@ pub(super) fn header_line(line: &str) -> Result<HeaderLine<'_>, LineError> {
 
 pub(super) fn signal_line(line: &str) -> Result<SignalLine<'_>, LineError> {
     let mut c = Cursor::new(line);
-    c.expect(
-        "signal ",
-        "`signal <path> <kind>`, or a blank line ending the declarations",
-    )?;
+    let is_field = c.eat("field ");
+    if !is_field {
+        c.expect(
+            "signal ",
+            "`signal <path> <kind>`, `field <path> <kind>`, or a blank line ending the declarations",
+        )?;
+    }
     let (path, path_span) = c.take_while(is_bare);
     if path.is_empty() {
         return Err(c.expected("a signal path"));
@@ -138,6 +152,7 @@ pub(super) fn signal_line(line: &str) -> Result<SignalLine<'_>, LineError> {
         }
     }
     Ok(SignalLine {
+        is_field,
         path,
         path_span,
         kind,
@@ -146,45 +161,67 @@ pub(super) fn signal_line(line: &str) -> Result<SignalLine<'_>, LineError> {
     })
 }
 
-/// Whether `line` is an annotation line (as opposed to a `signal` line).
-pub(super) fn is_annotation_line(line: &str) -> bool {
-    line.starts_with("marker ") || line.starts_with("ruler ")
+/// The ticks of `tolerance time <ticks>`; `None` if it is the tolerance of something else.
+pub(super) fn time_tolerance(line: &str) -> Result<Option<u64>, LineError> {
+    let mut c = Cursor::new(line);
+    if !c.eat("tolerance time ") {
+        return Ok(None);
+    }
+    let (ticks, _) = c.number("a number of ticks")?;
+    if c.is_eol() {
+        Ok(Some(ticks))
+    } else {
+        Err(c.expected("end of line"))
+    }
 }
 
-pub(super) fn annotation_line(line: &str) -> Result<AnnotationLine<'_>, LineError> {
+pub(super) fn tolerance_line(line: &str) -> Result<ToleranceLine<'_>, LineError> {
     let mut c = Cursor::new(line);
-    let ruler = c.eat("ruler ");
-    if !ruler {
-        c.expect("marker ", "`marker` or `ruler`")?;
+    c.expect("tolerance ", "`tolerance signal <path> <value>`")?;
+    let is_field = c.eat("field ");
+    if !is_field {
+        c.expect(
+            "signal ",
+            "`signal <path> <value>` or `field <path> <value>`",
+        )?;
     }
-    let label = c.token("a label")?;
-    let mut events = Vec::new();
-    for _ in 0..if ruler { 2 } else { 1 } {
-        c.expect(" ", "a space before the event")?;
-        let (word, span) = c.take_while(is_bare);
-        let event = if c.eat("=") {
-            EventItem {
-                path: word,
-                path_span: span,
-                edge: EdgeItem::Value(c.token("a value")?),
-            }
+    let (path, path_span) = c.take_while(is_bare);
+    if path.is_empty() {
+        return Err(c.expected("a signal path"));
+    }
+    c.expect(" ", "a space after the signal path")?;
+    let mut sections = vec![(0, path_span.clone(), deviation(&mut c)?)];
+    while !c.is_eol() {
+        let (mark, what) = if is_field {
+            (" #", "`#<message> <value>` or end of line")
         } else {
-            let Some(colon) = word.rfind(':') else {
-                return Err(c.expected("an event: `<path>:rise|fall|change` or `<path>=<value>`"));
-            };
-            EventItem {
-                path: &word[..colon],
-                path_span: span.start..span.start + colon,
-                edge: EdgeItem::Named(&word[colon + 1..], span.start + colon + 1..span.end),
-            }
+            (" @", "`@<tick> <value>` or end of line")
         };
-        if event.path.is_empty() {
-            return Err(c.expected("a signal path"));
-        }
-        events.push(event);
+        c.expect(mark, what)?;
+        let (from, span) = c.number("a number")?;
+        c.expect(" ", "a space before the tolerance")?;
+        sections.push((from, span, deviation(&mut c)?));
     }
-    c.expect_eol("end of line")?;
-    Ok(AnnotationLine { label, events })
+    Ok(ToleranceLine {
+        is_field,
+        path,
+        path_span,
+        sections,
+    })
+}
+
+/// `0.05`, `2%` or `0.05 2%`.
+fn deviation(c: &mut Cursor) -> Result<Vec<Token>, LineError> {
+    let mut tokens = vec![c.token("a decimal number")?];
+    let next = c
+        .rest()
+        .strip_prefix(' ')
+        .and_then(|rest| rest.split(' ').next());
+    if !tokens[0].text.ends_with('%') && next.is_some_and(|next| next.ends_with('%')) {
+        c.expect(" ", "a space before the percentage")?;
+        tokens.push(c.token("a percentage")?);
+    }
+    Ok(tokens)
 }
 
 pub(super) fn body_line(line: &str) -> Result<BodyLine<'_>, LineError> {
@@ -199,7 +236,10 @@ pub(super) fn body_line(line: &str) -> Result<BodyLine<'_>, LineError> {
         if path.is_empty() {
             return Err(c.expected("a signal path"));
         }
-        c.expect("=", "`=` after the signal path")?;
+        if c.eat(" -> ") {
+            return message(c, path, path_span.start);
+        }
+        c.expect("=", "`=` after the signal path, or ` -> ` after the sender")?;
         BodyLine::Change {
             path,
             path_span,
@@ -210,9 +250,47 @@ pub(super) fn body_line(line: &str) -> Result<BodyLine<'_>, LineError> {
         BodyLine::End(end, span)
     } else {
         return Err(c.expected(
-            "`@<tick>`, `  <path>=<value>` (two spaces), `  * <log entry>` or `end @<tick>`",
+            "`@<tick>`, `  <path>=<value>` (two spaces), `  <from> -> <to>: <message>`, `  * <log entry>` or `end @<tick>`",
         ));
     };
     c.expect_eol("end of line (values with spaces are quoted)")?;
     Ok(parsed)
+}
+
+/// The rest of a message, after ` -> `.
+fn message<'a>(mut c: Cursor<'a>, from: &'a str, start: usize) -> Result<BodyLine<'a>, LineError> {
+    // The colon after it isn't part of the name.
+    let is_name = |c: char| is_bare(c) && c != ':';
+    let (to, _) = c.take_while(is_name);
+    let arrival = if c.eat(" @never") {
+        Arrival::Never
+    } else if c.eat(" @") {
+        let (tick, span) = c.number("a tick number or `never` after `@`")?;
+        Arrival::At(tick, span.start - 1..span.end)
+    } else {
+        Arrival::AtOnce
+    };
+    c.expect(": ", "a receiver and `: `")?;
+    let (name, span) = c.take_while(is_name);
+    if name.is_empty() {
+        return Err(c.expected("the name of the message"));
+    }
+    let mut fields = Vec::new();
+    while !c.is_eol() {
+        c.expect(" ", "a space")?;
+        let (field, span) = c.take_while(is_bare);
+        if field.is_empty() {
+            return Err(c.expected("a field"));
+        }
+        c.expect("=", "`=` after the field")?;
+        fields.push((field, span, c.token("a value")?));
+    }
+    Ok(BodyLine::Message {
+        from,
+        to,
+        arrival,
+        name,
+        span: start..span.end,
+        fields,
+    })
 }

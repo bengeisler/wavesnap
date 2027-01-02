@@ -1,0 +1,376 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 1s
+---
+signal heater bool
+signal temperature real prec=1 unit=°C
+
+@0
+  heater=0
+  temperature=61.9
+@1
+  temperature=61.8
+@2
+  temperature=61.7
+@3
+  temperature=61.6
+@4
+  temperature=61.5
+@5
+  temperature=61.4
+@6
+  temperature=61.3
+@7
+  temperature=61.2
+@8
+  temperature=61.1
+@9
+  temperature=61.0
+@10
+  temperature=60.9
+@11
+  temperature=60.8
+@12
+  temperature=60.7
+@13
+  temperature=60.6
+@14
+  temperature=60.5
+@15
+  temperature=60.4
+@16
+  temperature=60.3
+@17
+  temperature=60.2
+@18
+  temperature=60.1
+@19
+  temperature=60.0
+@20
+  heater=1
+  temperature=60.2
+@21
+  temperature=60.4
+@22
+  temperature=60.6
+@23
+  temperature=60.8
+@24
+  temperature=61.0
+@25
+  temperature=61.2
+@26
+  temperature=61.4
+@27
+  temperature=61.6
+@28
+  temperature=61.8
+@29
+  temperature=62.0
+@30
+  temperature=62.2
+@31
+  temperature=62.4
+@32
+  temperature=62.6
+@33
+  temperature=62.8
+@34
+  temperature=63.0
+@35
+  temperature=63.2
+@36
+  temperature=63.4
+@37
+  temperature=63.6
+@38
+  temperature=63.8
+@39
+  temperature=64.0
+@40
+  temperature=64.2
+@41
+  temperature=64.4
+@42
+  temperature=64.6
+@43
+  temperature=64.8
+@44
+  temperature=65.0
+@45
+  heater=0
+  temperature=64.9
+@46
+  temperature=64.8
+@47
+  temperature=64.7
+@48
+  temperature=64.6
+@49
+  temperature=64.5
+@50
+  temperature=64.4
+@51
+  temperature=64.3
+@52
+  temperature=64.2
+@53
+  temperature=64.1
+@54
+  temperature=64.0
+@55
+  temperature=63.9
+@56
+  temperature=63.8
+@57
+  temperature=63.7
+@58
+  temperature=63.6
+@59
+  temperature=63.5
+@60
+  temperature=63.4
+@61
+  temperature=63.3
+@62
+  temperature=63.2
+@63
+  temperature=63.1
+@64
+  temperature=63.0
+@65
+  temperature=62.9
+@66
+  temperature=62.8
+@67
+  temperature=62.7
+@68
+  temperature=62.6
+@69
+  temperature=62.5
+@70
+  temperature=62.4
+@71
+  temperature=62.3
+@72
+  temperature=62.2
+@73
+  temperature=62.1
+@74
+  temperature=62.0
+@75
+  temperature=61.9
+@76
+  temperature=61.8
+@77
+  temperature=61.7
+@78
+  temperature=61.6
+@79
+  temperature=61.5
+@80
+  temperature=61.4
+@81
+  temperature=61.3
+@82
+  temperature=61.2
+@83
+  temperature=61.1
+@84
+  temperature=61.0
+@85
+  temperature=60.9
+@86
+  temperature=60.8
+@87
+  temperature=60.7
+@88
+  temperature=60.6
+@89
+  temperature=60.5
+@90
+  temperature=60.4
+@91
+  temperature=60.3
+@92
+  temperature=60.2
+@93
+  temperature=60.1
+@94
+  temperature=60.0
+@95
+  temperature=59.9
+@96
+  heater=1
+  temperature=60.1
+@97
+  temperature=60.3
+@98
+  temperature=60.5
+@99
+  temperature=60.7
+@100
+  temperature=60.9
+@101
+  temperature=61.1
+@102
+  temperature=61.3
+@103
+  temperature=61.5
+@104
+  temperature=61.7
+@105
+  temperature=61.9
+@106
+  temperature=62.1
+@107
+  temperature=62.3
+@108
+  temperature=62.5
+@109
+  temperature=62.7
+@110
+  temperature=62.9
+@111
+  temperature=63.1
+@112
+  temperature=63.3
+@113
+  temperature=63.5
+@114
+  temperature=63.7
+@115
+  temperature=63.9
+@116
+  temperature=64.1
+@117
+  temperature=64.3
+@118
+  temperature=64.5
+@119
+  temperature=64.7
+@120
+  temperature=64.9
+@121
+  temperature=65.1
+@122
+  heater=0
+  temperature=65.0
+@123
+  temperature=64.9
+@124
+  temperature=64.8
+@125
+  temperature=64.7
+@126
+  temperature=64.6
+@127
+  temperature=64.5
+@128
+  temperature=64.4
+@129
+  temperature=64.3
+@130
+  temperature=64.2
+@131
+  temperature=64.1
+@132
+  temperature=64.0
+@133
+  temperature=63.9
+@134
+  temperature=63.8
+@135
+  temperature=63.7
+@136
+  temperature=63.6
+@137
+  temperature=63.5
+@138
+  temperature=63.4
+@139
+  temperature=63.3
+@140
+  temperature=63.2
+@141
+  temperature=63.1
+@142
+  temperature=63.0
+@143
+  temperature=62.9
+@144
+  temperature=62.8
+@145
+  temperature=62.7
+@146
+  temperature=62.6
+@147
+  temperature=62.5
+@148
+  temperature=62.4
+@149
+  temperature=62.3
+@150
+  temperature=62.2
+@151
+  temperature=62.1
+@152
+  temperature=62.0
+@153
+  temperature=61.9
+@154
+  temperature=61.8
+@155
+  temperature=61.7
+@156
+  temperature=61.6
+@157
+  temperature=61.5
+@158
+  temperature=61.4
+@159
+  temperature=61.3
+@160
+  temperature=61.2
+@161
+  temperature=61.1
+@162
+  temperature=61.0
+@163
+  temperature=60.9
+@164
+  temperature=60.8
+@165
+  temperature=60.7
+@166
+  temperature=60.6
+@167
+  temperature=60.5
+@168
+  temperature=60.4
+@169
+  temperature=60.3
+@170
+  temperature=60.2
+@171
+  temperature=60.1
+@172
+  temperature=60.0
+@173
+  temperature=59.9
+@174
+  heater=1
+  temperature=60.1
+@175
+  temperature=60.3
+@176
+  temperature=60.5
+@177
+  temperature=60.7
+@178
+  temperature=60.9
+@179
+  temperature=61.1
+end @180

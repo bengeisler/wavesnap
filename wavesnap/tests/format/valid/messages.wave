@@ -1,0 +1,28 @@
+---
+version: 1
+time-unit: cycle
+period: 100ms
+---
+signal step enum
+field open.mode enum
+field open.position int u8 unit=%
+field open.ramp real prec=0 unit=ms
+field opened.note text
+field opened.position int u8 unit=%
+
+@0
+  step=Idle
+@3
+  step=Fill
+  plc -> line1.valve: open mode=fast position=80 ramp=500
+  * operator: "start" -> now: go
+  line1.valve -> plc: ack
+@9
+  line1.valve -> plc: opened note="a b" position=80
+  plc -> plc: tick
+@12
+  plc -> line1.valve: open position=80
+end @13
+
+tolerance field open.position 2 #4 0
+tolerance field open.ramp 50

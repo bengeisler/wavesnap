@@ -1,0 +1,11 @@
+---
+version: 1
+time-unit: tick
+---
+signal raw int u16
+
+@0
+  raw=1200
+end @1
+
+tolerance signal raw 0.5

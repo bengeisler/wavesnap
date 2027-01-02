@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: invalid distance `0.25`, expected a positive number with the decimal places of the signal
+ --> invalid-every.wave:5:8
+  |
+5 | every: 0.25
+  |        ^^^^

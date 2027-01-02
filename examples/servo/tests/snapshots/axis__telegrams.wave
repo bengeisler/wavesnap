@@ -1,0 +1,810 @@
+---
+version: 1
+source: examples/servo/tests/axis.rs:269
+time-unit: cycle
+period: 1ms
+---
+field actual.position real prec=1 unit=mm
+field setpoint.position real prec=1 unit=mm
+
+@0
+  plc -> drive: setpoint position=0.0
+@1
+  drive -> plc: actual position=0.0
+@4
+  plc -> drive: setpoint position=0.1
+@5
+  drive -> plc: actual position=0.1
+@8
+  plc -> drive: setpoint position=0.2
+@9
+  drive -> plc: actual position=0.1
+@12
+  plc -> drive: setpoint position=0.3
+@13
+  drive -> plc: actual position=0.2
+@16
+  plc -> drive: setpoint position=0.4
+@17
+  drive -> plc: actual position=0.4
+@20
+  plc -> drive: setpoint position=0.6
+@21
+  drive -> plc: actual position=0.5
+@24
+  plc -> drive: setpoint position=0.9
+@25
+  drive -> plc: actual position=0.8
+@28
+  plc -> drive: setpoint position=1.1
+@29
+  drive -> plc: actual position=1.0
+@32
+  plc -> drive: setpoint position=1.4
+@33
+  drive -> plc: actual position=1.3
+@36
+  plc -> drive: setpoint position=1.7
+@37
+  drive -> plc: actual position=1.6
+@40
+  plc -> drive: setpoint position=2.1
+@41
+  drive -> plc: actual position=1.9
+@44
+  plc -> drive: setpoint position=2.4
+@45
+  drive -> plc: actual position=2.3
+@48
+  plc -> drive: setpoint position=2.8
+@49
+  drive -> plc: actual position=2.7
+@52
+  plc -> drive: setpoint position=3.3
+@53
+  drive -> plc: actual position=3.1
+@56
+  plc -> drive: setpoint position=3.8
+@57
+  drive -> plc: actual position=3.6
+@60
+  plc -> drive: setpoint position=4.3
+@61
+  drive -> plc: actual position=4.1
+@64
+  plc -> drive: setpoint position=4.8
+@65
+  drive -> plc: actual position=4.6
+@68
+  plc -> drive: setpoint position=5.4
+@69
+  drive -> plc: actual position=5.2
+@72
+  plc -> drive: setpoint position=6.0
+@73
+  drive -> plc: actual position=5.8
+@76
+  plc -> drive: setpoint position=6.6
+@77
+  drive -> plc: actual position=6.4
+@80
+  plc -> drive: setpoint position=7.3
+@81
+  drive -> plc: actual position=7.1
+@84
+  plc -> drive: setpoint position=8.0
+@85
+  drive -> plc: actual position=7.8
+@88
+  plc -> drive: setpoint position=8.7
+@89
+  drive -> plc: actual position=8.5
+@92
+  plc -> drive: setpoint position=9.5
+@93
+  drive -> plc: actual position=9.3
+@96
+  plc -> drive: setpoint position=10.3
+@97
+  drive -> plc: actual position=10.1
+@100
+  plc -> drive: setpoint position=11.1
+@101
+  drive -> plc: actual position=10.9
+@104
+  plc -> drive: setpoint position=12.0
+@105
+  drive -> plc: actual position=11.7
+@108
+  plc -> drive: setpoint position=12.9
+@109
+  drive -> plc: actual position=12.6
+@112
+  plc -> drive: setpoint position=13.8
+@113
+  drive -> plc: actual position=13.6
+@116
+  plc -> drive: setpoint position=14.7
+@117
+  drive -> plc: actual position=14.5
+@120
+  plc -> drive: setpoint position=15.7
+@121
+  drive -> plc: actual position=15.5
+@124
+  plc -> drive: setpoint position=16.8
+@125
+  drive -> plc: actual position=16.5
+@128
+  plc -> drive: setpoint position=17.8
+@129
+  drive -> plc: actual position=17.5
+@132
+  plc -> drive: setpoint position=18.9
+@133
+  drive -> plc: actual position=18.6
+@136
+  plc -> drive: setpoint position=20.0
+@137
+  drive -> plc: actual position=19.7
+@140
+  plc -> drive: setpoint position=21.2
+@141
+  drive -> plc: actual position=20.9
+@144
+  plc -> drive: setpoint position=22.3
+@145
+  drive -> plc: actual position=22.1
+@148
+  plc -> drive: setpoint position=23.5
+@149
+  drive -> plc: actual position=23.3
+@152
+  plc -> drive: setpoint position=24.8
+@153
+  drive -> plc: actual position=24.5
+@156
+  plc -> drive: setpoint position=26.1
+@157
+  drive -> plc: actual position=25.8
+@160
+  plc -> drive: setpoint position=27.4
+@161
+  drive -> plc: actual position=27.1
+@164
+  plc -> drive: setpoint position=28.7
+@165
+  drive -> plc: actual position=28.4
+@168
+  plc -> drive: setpoint position=30.1
+@169
+  drive -> plc: actual position=29.8
+@172
+  plc -> drive: setpoint position=31.5
+@173
+  drive -> plc: actual position=31.2
+@176
+  plc -> drive: setpoint position=32.9
+@177
+  drive -> plc: actual position=32.6
+@180
+  plc -> drive: setpoint position=34.4
+@181
+  drive -> plc: actual position=34.1
+@184
+  plc -> drive: setpoint position=35.9
+@185
+  drive -> plc: actual position=35.6
+@188
+  plc -> drive: setpoint position=37.4
+@189
+  drive -> plc: actual position=37.1
+@192
+  plc -> drive: setpoint position=39.0
+@193
+  drive -> plc: actual position=38.6
+@196
+  plc -> drive: setpoint position=40.6
+@197
+  drive -> plc: actual position=40.2
+@200
+  plc -> drive: setpoint position=42.2
+@201
+  drive -> plc: actual position=41.8
+@204
+  plc -> drive: setpoint position=43.8
+@205
+  drive -> plc: actual position=43.5
+@208
+  plc -> drive: setpoint position=45.4
+@209
+  drive -> plc: actual position=45.1
+@212
+  plc -> drive: setpoint position=47.0
+@213
+  drive -> plc: actual position=46.7
+@216
+  plc -> drive: setpoint position=48.6
+@217
+  drive -> plc: actual position=48.3
+@220
+  plc -> drive: setpoint position=50.2
+@221
+  drive -> plc: actual position=49.9
+@224
+  plc -> drive: setpoint position=51.8
+@225
+  drive -> plc: actual position=51.5
+@228
+  plc -> drive: setpoint position=53.4
+@229
+  drive -> plc: actual position=53.1
+@232
+  plc -> drive: setpoint position=55.0
+@233
+  drive -> plc: actual position=54.7
+@236
+  plc -> drive: setpoint position=56.6
+@237
+  drive -> plc: actual position=56.3
+@240
+  plc -> drive: setpoint position=58.2
+@241
+  drive -> plc: actual position=57.9
+@244
+  plc -> drive: setpoint position=59.8
+@245
+  drive -> plc: actual position=59.5
+@248
+  plc -> drive: setpoint position=61.4
+@249
+  drive -> plc: actual position=61.1
+@252
+  plc -> drive: setpoint position=63.0
+@253
+  drive -> plc: actual position=62.7
+@256
+  plc -> drive: setpoint position=64.6
+@257
+  drive -> plc: actual position=64.3
+@260
+  plc -> drive: setpoint position=66.2
+@261
+  drive -> plc: actual position=65.9
+@264
+  plc -> drive: setpoint position=67.8
+@265
+  drive -> plc: actual position=67.5
+@268
+  plc -> drive: setpoint position=69.4
+@269
+  drive -> plc: actual position=69.1
+@272
+  plc -> drive: setpoint position=71.0
+@273
+  drive -> plc: actual position=70.7
+@276
+  plc -> drive: setpoint position=72.6
+@277
+  drive -> plc: actual position=72.3
+@280
+  plc -> drive: setpoint position=74.2
+@281
+  drive -> plc: actual position=73.9
+@284
+  plc -> drive: setpoint position=75.8
+@285
+  drive -> plc: actual position=75.5
+@288
+  plc -> drive: setpoint position=77.4
+@289
+  drive -> plc: actual position=77.1
+@292
+  plc -> drive: setpoint position=79.0
+@293
+  drive -> plc: actual position=78.7
+@296
+  plc -> drive: setpoint position=80.6
+@297
+  drive -> plc: actual position=80.3
+@300
+  plc -> drive: setpoint position=82.2
+@301
+  drive -> plc: actual position=81.9
+@304
+  plc -> drive: setpoint position=83.8
+@305
+  drive -> plc: actual position=83.5
+@308
+  plc -> drive: setpoint position=85.4
+@309
+  drive -> plc: actual position=85.1
+@312
+  plc -> drive: setpoint position=87.0
+@313
+  drive -> plc: actual position=86.7
+@316
+  plc -> drive: setpoint position=88.6
+@317
+  drive -> plc: actual position=88.3
+@320
+  plc -> drive: setpoint position=90.2
+@321
+  drive -> plc: actual position=89.9
+@324
+  plc -> drive: setpoint position=91.8
+@325
+  drive -> plc: actual position=91.5
+@328
+  plc -> drive: setpoint position=93.4
+@329
+  drive -> plc: actual position=93.1
+@332
+  plc -> drive: setpoint position=95.0
+@333
+  drive -> plc: actual position=94.7
+@336
+  plc -> drive: setpoint position=96.6
+@337
+  drive -> plc: actual position=96.3
+@340
+  plc -> drive: setpoint position=98.2
+@341
+  drive -> plc: actual position=97.9
+@344
+  plc -> drive: setpoint position=99.8
+@345
+  drive -> plc: actual position=99.5
+@348
+  plc -> drive: setpoint position=101.4
+@349
+  drive -> plc: actual position=101.1
+@352
+  plc -> drive: setpoint position=103.0
+@353
+  drive -> plc: actual position=102.7
+@356
+  plc -> drive: setpoint position=104.6
+@357
+  drive -> plc: actual position=104.3
+@360
+  plc -> drive: setpoint position=106.2
+@361
+  drive -> plc: actual position=105.9
+@364
+  plc -> drive: setpoint position=107.8
+@365
+  drive -> plc: actual position=107.5
+@368
+  plc -> drive: setpoint position=109.4
+@369
+  drive -> plc: actual position=109.1
+@372
+  plc -> drive: setpoint position=111.0
+@373
+  drive -> plc: actual position=110.7
+@376
+  plc -> drive: setpoint position=112.6
+@377
+  drive -> plc: actual position=112.3
+@380
+  plc -> drive: setpoint position=114.2
+@381
+  drive -> plc: actual position=113.9
+@384
+  plc -> drive: setpoint position=115.8
+@385
+  drive -> plc: actual position=115.5
+@388
+  plc -> drive: setpoint position=117.4
+@389
+  drive -> plc: actual position=117.1
+@392
+  plc -> drive: setpoint position=119.0
+@393
+  drive -> plc: actual position=118.7
+@396
+  plc -> drive: setpoint position=120.6
+@397
+  drive -> plc: actual position=120.3
+@400
+  plc -> drive: setpoint position=122.2
+@401
+  drive -> plc: actual position=121.9
+@404
+  plc -> drive: setpoint position=123.8
+@405
+  drive -> plc: actual position=123.5
+@408
+  plc -> drive: setpoint position=125.4
+@409
+  drive -> plc: actual position=125.1
+@412
+  plc -> drive: setpoint position=127.0
+@413
+  drive -> plc: actual position=126.7
+@416
+  plc -> drive: setpoint position=128.6
+@417
+  drive -> plc: actual position=128.3
+@420
+  plc -> drive: setpoint position=130.2
+@421
+  drive -> plc: actual position=129.9
+@424
+  plc -> drive: setpoint position=131.8
+@425
+  drive -> plc: actual position=131.5
+@428
+  plc -> drive: setpoint position=133.4
+@429
+  drive -> plc: actual position=133.1
+@432
+  plc -> drive: setpoint position=135.0
+@433
+  drive -> plc: actual position=134.7
+@436
+  plc -> drive: setpoint position=136.6
+@437
+  drive -> plc: actual position=136.3
+@440
+  plc -> drive: setpoint position=138.2
+@441
+  drive -> plc: actual position=137.9
+@444
+  plc -> drive: setpoint position=139.8
+@445
+  drive -> plc: actual position=139.5
+@448
+  plc -> drive: setpoint position=141.4
+@449
+  drive -> plc: actual position=141.1
+@452
+  plc -> drive: setpoint position=143.0
+@453
+  drive -> plc: actual position=142.7
+@456
+  plc -> drive: setpoint position=144.6
+@457
+  drive -> plc: actual position=144.3
+@460
+  plc -> drive: setpoint position=146.2
+@461
+  drive -> plc: actual position=145.9
+@464
+  plc -> drive: setpoint position=147.8
+@465
+  drive -> plc: actual position=147.5
+@468
+  plc -> drive: setpoint position=149.4
+@469
+  drive -> plc: actual position=149.1
+@472
+  plc -> drive: setpoint position=151.0
+@473
+  drive -> plc: actual position=150.7
+@476
+  plc -> drive: setpoint position=152.6
+@477
+  drive -> plc: actual position=152.3
+@480
+  plc -> drive: setpoint position=154.2
+@481
+  drive -> plc: actual position=153.9
+@484
+  plc -> drive: setpoint position=155.8
+@485
+  drive -> plc: actual position=155.5
+@488
+  plc -> drive: setpoint position=157.4
+@489
+  drive -> plc: actual position=157.1
+@492
+  plc -> drive: setpoint position=159.0
+@493
+  drive -> plc: actual position=158.7
+@496
+  plc -> drive: setpoint position=160.6
+@497
+  drive -> plc: actual position=160.3
+@500
+  plc -> drive: setpoint position=162.2
+@501
+  drive -> plc: actual position=161.9
+@504
+  plc -> drive: setpoint position=163.7
+@505
+  drive -> plc: actual position=163.5
+@508
+  plc -> drive: setpoint position=165.2
+@509
+  drive -> plc: actual position=165.0
+@512
+  plc -> drive: setpoint position=166.7
+@513
+  drive -> plc: actual position=166.5
+@516
+  plc -> drive: setpoint position=168.1
+@517
+  drive -> plc: actual position=167.9
+@520
+  plc -> drive: setpoint position=169.5
+@521
+  drive -> plc: actual position=169.4
+@524
+  plc -> drive: setpoint position=170.9
+@525
+  drive -> plc: actual position=170.8
+@528
+  plc -> drive: setpoint position=172.3
+@529
+  drive -> plc: actual position=172.1
+@532
+  plc -> drive: setpoint position=173.6
+@533
+  drive -> plc: actual position=173.4
+@536
+  plc -> drive: setpoint position=174.9
+@537
+  drive -> plc: actual position=174.7
+@540
+  plc -> drive: setpoint position=176.1
+@541
+  drive -> plc: actual position=176.0
+@544
+  plc -> drive: setpoint position=177.3
+@545
+  drive -> plc: actual position=177.2
+@548
+  plc -> drive: setpoint position=178.5
+@549
+  drive -> plc: actual position=178.4
+@552
+  plc -> drive: setpoint position=179.7
+@553
+  drive -> plc: actual position=179.6
+@556
+  plc -> drive: setpoint position=180.8
+@557
+  drive -> plc: actual position=180.7
+@560
+  plc -> drive: setpoint position=181.9
+@561
+  drive -> plc: actual position=181.8
+@564
+  plc -> drive: setpoint position=183.0
+@565
+  drive -> plc: actual position=182.9
+@568
+  plc -> drive: setpoint position=184.0
+@569
+  drive -> plc: actual position=183.9
+@572
+  plc -> drive: setpoint position=185.0
+@573
+  drive -> plc: actual position=184.9
+@576
+  plc -> drive: setpoint position=185.9
+@577
+  drive -> plc: actual position=185.9
+@580
+  plc -> drive: setpoint position=186.9
+@581
+  drive -> plc: actual position=186.8
+@584
+  plc -> drive: setpoint position=187.8
+@585
+  drive -> plc: actual position=187.7
+@588
+  plc -> drive: setpoint position=188.6
+@589
+  drive -> plc: actual position=188.6
+@592
+  plc -> drive: setpoint position=189.5
+@593
+  drive -> plc: actual position=189.4
+@596
+  plc -> drive: setpoint position=190.3
+@597
+  drive -> plc: actual position=190.2
+@600
+  plc -> drive: setpoint position=191.1
+@601
+  drive -> plc: actual position=191.0
+@604
+  plc -> drive: setpoint position=191.8
+@605
+  drive -> plc: actual position=191.8
+@608
+  plc -> drive: setpoint position=192.5
+@609
+  drive -> plc: actual position=192.5
+@612
+  plc -> drive: setpoint position=193.2
+@613
+  drive -> plc: actual position=193.2
+@616
+  plc -> drive: setpoint position=193.8
+@617
+  drive -> plc: actual position=193.8
+@620
+  plc -> drive: setpoint position=194.4
+@621
+  drive -> plc: actual position=194.4
+@624
+  plc -> drive: setpoint position=195.0
+@625
+  drive -> plc: actual position=195.0
+@628
+  plc -> drive: setpoint position=195.6
+@629
+  drive -> plc: actual position=195.6
+@632
+  plc -> drive: setpoint position=196.1
+@633
+  drive -> plc: actual position=196.1
+@636
+  plc -> drive: setpoint position=196.6
+@637
+  drive -> plc: actual position=196.6
+@640
+  plc -> drive: setpoint position=197.0
+@641
+  drive -> plc: actual position=197.0
+@644
+  plc -> drive: setpoint position=197.4
+@645
+  drive -> plc: actual position=197.5
+@648
+  plc -> drive: setpoint position=197.8
+@649
+  drive -> plc: actual position=197.8
+@652
+  plc -> drive: setpoint position=198.2
+@653
+  drive -> plc: actual position=198.2
+@656
+  plc -> drive: setpoint position=198.5
+@657
+  drive -> plc: actual position=198.5
+@660
+  plc -> drive: setpoint position=198.8
+@661
+  drive -> plc: actual position=198.8
+@664
+  plc -> drive: setpoint position=199.1
+@665
+  drive -> plc: actual position=199.1
+@668
+  plc -> drive: setpoint position=199.3
+@669
+  drive -> plc: actual position=199.3
+@672
+  plc -> drive: setpoint position=199.5
+@673
+  drive -> plc: actual position=199.5
+@676
+  plc -> drive: setpoint position=199.7
+@677
+  drive -> plc: actual position=199.7
+@680
+  plc -> drive: setpoint position=199.8
+@681
+  drive -> plc: actual position=199.8
+@684
+  plc -> drive: setpoint position=199.9
+@685
+  drive -> plc: actual position=200.0
+@688
+  plc -> drive: setpoint position=200.0
+@689
+  drive -> plc: actual position=200.0
+@692
+  plc -> drive: setpoint position=200.0
+@693
+  drive -> plc: actual position=200.1
+@696
+  plc -> drive: setpoint position=200.0
+@697
+  drive -> plc: actual position=200.1
+@700
+  plc -> drive: setpoint position=200.0
+@701
+  drive -> plc: actual position=200.1
+@704
+  plc -> drive: setpoint position=200.0
+@705
+  drive -> plc: actual position=200.1
+@708
+  plc -> drive: setpoint position=200.0
+@709
+  drive -> plc: actual position=200.0
+@712
+  plc -> drive: setpoint position=200.0
+@713
+  drive -> plc: actual position=200.0
+@716
+  plc -> drive: setpoint position=200.0
+@717
+  drive -> plc: actual position=200.0
+@720
+  plc -> drive: setpoint position=200.0
+@721
+  drive -> plc: actual position=200.0
+@724
+  plc -> drive: setpoint position=200.0
+@725
+  drive -> plc: actual position=200.0
+@728
+  plc -> drive: setpoint position=200.0
+@729
+  drive -> plc: actual position=200.0
+@732
+  plc -> drive: setpoint position=200.0
+@733
+  drive -> plc: actual position=200.0
+@736
+  plc -> drive: setpoint position=200.0
+@737
+  drive -> plc: actual position=200.0
+@740
+  plc -> drive: setpoint position=200.0
+@741
+  drive -> plc: actual position=200.0
+@744
+  plc -> drive: setpoint position=200.0
+@745
+  drive -> plc: actual position=200.0
+@748
+  plc -> drive: setpoint position=200.0
+@749
+  drive -> plc: actual position=200.0
+@752
+  plc -> drive: setpoint position=200.0
+@753
+  drive -> plc: actual position=200.0
+@756
+  plc -> drive: setpoint position=200.0
+@757
+  drive -> plc: actual position=200.0
+@760
+  plc -> drive: setpoint position=200.0
+@761
+  drive -> plc: actual position=200.0
+@764
+  plc -> drive: setpoint position=200.0
+@765
+  drive -> plc: actual position=200.0
+@768
+  plc -> drive: setpoint position=200.0
+@769
+  drive -> plc: actual position=200.0
+@772
+  plc -> drive: setpoint position=200.0
+@773
+  drive -> plc: actual position=200.0
+@776
+  plc -> drive: setpoint position=200.0
+@777
+  drive -> plc: actual position=200.0
+@780
+  plc -> drive: setpoint position=200.0
+@781
+  drive -> plc: actual position=200.0
+@784
+  plc -> drive: setpoint position=200.0
+@785
+  drive -> plc: actual position=200.0
+@788
+  plc -> drive: setpoint position=200.0
+@789
+  drive -> plc: actual position=200.0
+@792
+  plc -> drive: setpoint position=200.0
+@793
+  drive -> plc: actual position=200.0
+@796
+  plc -> drive: setpoint position=200.0
+@797
+  drive -> plc: actual position=200.0
+end @800

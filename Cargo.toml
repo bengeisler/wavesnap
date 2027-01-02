@@ -1,19 +1,22 @@
 [workspace]
 resolver = "3"
-members = ["cargo-wavesnap", "wavesnap"]
+members = ["cargo-wavesnap", "examples/over", "examples/servo", "examples/simulation", "wavesnap"]
 
 [workspace.package]
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/bengeisler/wavesnap"
-rust-version = "1.85"
+rust-version = "1.88"
 
 [workspace.dependencies]
 insta = "1.49.0"
+serde_json = "1.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unused_qualifications = "warn"
+# `cargo fuzz` sets it.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }

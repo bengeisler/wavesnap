@@ -1,0 +1,17 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 1ms
+---
+signal state enum
+
+@0
+  state=Off
+@20
+  state=Starting
+  plc -> drive: enable
+@65
+  state=On
+  drive -> plc: ready
+end @101

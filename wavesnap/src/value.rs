@@ -4,16 +4,16 @@
 //! uses floats again, for positions.
 
 use std::fmt;
+use std::time::Duration;
 
+use crate::amount::TIME_UNITS;
 use crate::signal::Kind;
 
-/// The value of a signal at a point in time.
-///
-/// Values are untyped; the signal's [`Kind`] says which variant is valid. Every kind also
-/// accepts [`Value::Undefined`].
+/// The value of a signal at some time. Which variant it has depends on the [`Kind`] of the signal.
 ///
 /// ```
-/// use wavesnap::{Recorder, Tick, Timebase, Value};
+/// use wavesnap::data::Value;
+/// use wavesnap::{Recorder, Tick, Timebase};
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// let pressure = rec.real("pump.pressure", 2);
@@ -21,30 +21,32 @@ use crate::signal::Kind;
 /// rec.tick(1);
 /// rec.set(pressure, 1.25);
 /// rec.set(state, "Run");
-/// let waveform = rec.finish();
+/// let recording = rec.finish();
 ///
-/// // Before the first sample, every signal is undefined.
-/// assert_eq!(waveform.value_at(pressure.id(), Tick(0)), &Value::Undefined);
-/// // Reals are fixed point: 1.25 at prec 2 is stored as 125.
-/// assert_eq!(waveform.value_at(pressure.id(), Tick(1)), &Value::Real(125));
-/// // Enums store the variant index; the label lives in the declaration.
-/// assert_eq!(waveform.value_at(state.id(), Tick(1)), &Value::Enum(1));
+/// // A signal is undefined until it gets its first value.
+/// assert_eq!(recording.value_at(pressure.id(), Tick(0)), &Value::Undefined);
+/// // A number with decimals counts in units of the last one: 1.25 is stored as 125.
+/// assert_eq!(recording.value_at(pressure.id(), Tick(1)), &Value::Real(125));
+/// // A state is the position of its name.
+/// assert_eq!(recording.value_at(state.id(), Tick(1)), &Value::Enum(1));
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum Value {
-    /// No known value: before the first sample, `None`, a fault.
+    /// There is no value: not yet, or because it is `None`, or because of a fault.
     #[default]
     Undefined,
-    /// Value of a [`Kind::Bool`] signal.
+    /// Of a [`Kind::Bool`].
     Bool(bool),
-    /// Value of a [`Kind::Int`] signal.
+    /// Of a [`Kind::Int`].
     Int(i128),
-    /// Value of a [`Kind::Enum`] signal: index into its variants.
+    /// Of a [`Kind::Enum`]: the position of the state in its list of names.
     Enum(u32),
-    /// Value of a [`Kind::Real`] signal: the number × 10^prec.
+    /// Of a [`Kind::Real`]: the number in units of its last decimal place, such as 125 for 1.25.
     Real(i64),
-    /// Value of a [`Kind::Text`] signal.
+    /// Of a [`Kind::Duration`]. At most about 292 years.
+    Duration(Duration),
+    /// Of a [`Kind::Text`].
     Text(Box<str>),
 }
 
@@ -59,6 +61,7 @@ impl Value {
             Value::Int(_) => "int",
             Value::Enum(_) => "enum",
             Value::Real(_) => "real",
+            Value::Duration(_) => "duration",
             Value::Text(_) => "text",
         }
     }
@@ -66,6 +69,27 @@ impl Value {
     /// Whether this is [`Value::Undefined`].
     pub(crate) fn is_undefined(&self) -> bool {
         matches!(self, Value::Undefined)
+    }
+
+    /// A number in units of its last decimal place, or a duration in nanoseconds.
+    pub(crate) fn units(&self) -> Option<i128> {
+        match self {
+            Value::Int(number) => Some(*number),
+            Value::Real(units) => Some(i128::from(*units)),
+            Value::Duration(time) => nanos(*time).map(i128::from),
+            _ => None,
+        }
+    }
+
+    /// The inverse of [`units`](Self::units) for a signal of this kind. Undefined if it is too large.
+    pub(crate) fn of_units(kind: &Kind, units: i128) -> Self {
+        match kind {
+            Kind::Real { .. } => i64::try_from(units).map_or(Value::Undefined, Value::Real),
+            Kind::Duration => u64::try_from(units).map_or(Value::Undefined, |nanos| {
+                Value::Duration(Duration::from_nanos(nanos))
+            }),
+            _ => Value::Int(units),
+        }
     }
 
     /// Checks that this value is valid for `kind`: matching variant, int within the width's
@@ -76,6 +100,10 @@ impl Value {
             | (Kind::Bool, Value::Bool(_))
             | (Kind::Real { .. }, Value::Real(_))
             | (Kind::Text, Value::Text(_)) => Ok(()),
+            (Kind::Duration, Value::Duration(time)) => match nanos(*time) {
+                Some(_) => Ok(()),
+                None => Err(ValueError::TooLong(*time)),
+            },
             (Kind::Int { signed, bits }, Value::Int(v)) => {
                 let (min, max) = int_range(*signed, *bits);
                 if (min..=max).contains(v) {
@@ -139,6 +167,7 @@ pub(crate) enum ValueError {
         index: u32,
         len: usize,
     },
+    TooLong(Duration),
 }
 
 impl fmt::Display for ValueError {
@@ -153,6 +182,7 @@ impl fmt::Display for ValueError {
             ValueError::EnumIndex { index, len } => {
                 write!(f, "enum index {index} out of range, {len} variants")
             }
+            ValueError::TooLong(time) => write!(f, "{} is too long", format_duration(*time)),
         }
     }
 }
@@ -178,18 +208,39 @@ impl fmt::Display for QuantizeError {
 /// Examples at prec 2: `1.25 → 125`, `0.125 → 12` (tie, to even), `0.375 → 38` (tie, to even),
 /// `1.005 → 100` (its binary value is just below 1.005), `-0.0 → 0`.
 ///
-/// Implemented via std float formatting (`{:.prec$}`), which rounds based on the exact binary
-/// value; no `x * 10^prec` multiplication, which would add its own rounding error. The tie tests
-/// pin this behavior in case std ever changes.
+/// A float is a whole number times a power of two. So this needs integers only, and is exact: `x * 10^prec` as a float would add
+/// its own rounding error.
 ///
 /// Errors: `NaN`/`±inf` → `NonFinite`; result outside `i64` → `OutOfRange`.
 pub(crate) fn quantize(x: f64, prec: u8) -> Result<i64, QuantizeError> {
+    const DIGITS: u32 = f64::MANTISSA_DIGITS - 1;
     if !x.is_finite() {
         return Err(QuantizeError::NonFinite);
     }
-    let text = format!("{x:.*}", usize::from(prec));
-    let digits: String = text.chars().filter(|&c| c != '.').collect();
-    digits.parse().map_err(|_| QuantizeError::OutOfRange)
+    let bits = x.to_bits();
+    let fraction = bits & ((1 << DIGITS) - 1);
+    let exponent = (bits >> DIGITS) & 0x7ff;
+    // `x` is `whole * 2^-shift`. Very small numbers have no leading 1.
+    let (whole, shift) = match exponent {
+        0 => (fraction, 1074),
+        _ => (fraction | (1 << DIGITS), 1075 - exponent.cast_signed()),
+    };
+    // At most 53 + 64 bits.
+    let scaled = u128::from(whole) * u128::from(10_u64.pow(u32::from(prec)));
+    let units = match shift {
+        128.. => 0,
+        1.. => {
+            let (units, rest) = (scaled >> shift, scaled & ((1 << shift) - 1));
+            let half = 1 << (shift - 1);
+            units + u128::from(rest > half || (rest == half && units % 2 == 1))
+        }
+        // More is at least 2^64.
+        -11..=0 => scaled << -shift,
+        _ if scaled == 0 => 0,
+        _ => return Err(QuantizeError::OutOfRange),
+    };
+    let units = i128::try_from(units).map_err(|_| QuantizeError::OutOfRange)?;
+    i64::try_from(if x < 0.0 { -units } else { units }).map_err(|_| QuantizeError::OutOfRange)
 }
 
 /// Decimal text of a fixed-point value, as written to snapshot files.
@@ -197,14 +248,29 @@ pub(crate) fn quantize(x: f64, prec: u8) -> Result<i64, QuantizeError> {
 /// `(125, 2)` → `1.25`, `(-5, 2)` → `-0.05`, `(7, 0)` → `7`. Integer math only, so it is exact
 /// for every `i64`, including `i64::MIN`.
 pub(crate) fn format_fixed(value: i64, prec: u8) -> String {
-    let sign = if value < 0 { "-" } else { "" };
-    let abs = value.unsigned_abs();
-    if prec == 0 {
-        return format!("{sign}{abs}");
+    // From the last digit to the first. At most 19 digits, a point and a sign.
+    let mut text = [b'0'; 21];
+    let mut start = text.len();
+    let mut add = |c: u8| {
+        start -= 1;
+        text[start] = c;
+    };
+    let mut rest = value.unsigned_abs();
+    let mut digits = 0;
+    while rest > 0 || digits <= prec {
+        if digits == prec && prec > 0 {
+            add(b'.');
+        }
+        add(b'0' + u8::try_from(rest % 10).expect("a digit"));
+        rest /= 10;
+        digits += 1;
     }
-    let scale = 10u64.pow(u32::from(prec));
-    let width = usize::from(prec);
-    format!("{sign}{}.{:0width$}", abs / scale, abs % scale)
+    if value < 0 {
+        add(b'-');
+    }
+    str::from_utf8(&text[start..])
+        .expect("only ASCII")
+        .to_owned()
 }
 
 /// The value `text` denotes for `kind`; `None` if it doesn't. Accepts what snapshot files contain
@@ -233,8 +299,53 @@ pub(crate) fn value_from_text(kind: &Kind, text: &str) -> Option<Value> {
             .iter()
             .position(|v| **v == *text)
             .map(|i| Value::Enum(u32::try_from(i).expect("variant count fits u32"))),
+        Kind::Duration => parse_duration(text).map(Value::Duration),
         Kind::Text => Some(Value::Text(text.into())),
     }
+}
+
+/// `None` after about 292 years, as it doesn't fit.
+pub(crate) fn nanos(time: Duration) -> Option<i64> {
+    i64::try_from(time.as_nanos()).ok()
+}
+
+/// The unit that fits how long it is, with as many decimal places as it needs: `1s`, `1.99s`, `50.001ms`, `7ns`. Zero is `0s`.
+pub(crate) fn format_duration(time: Duration) -> String {
+    let nanos = time.as_nanos();
+    let fits = |(_, one): &&(&str, i64)| nanos >= u128::from(one.unsigned_abs());
+    let (unit, one) = TIME_UNITS.iter().find(fits).unwrap_or(&TIME_UNITS[0]);
+    let one = u128::from(one.unsigned_abs());
+    let (whole, rest) = (nanos / one, nanos % one);
+    if rest == 0 {
+        return format!("{whole}{unit}");
+    }
+    let digits = one.ilog10() as usize;
+    let rest = format!("{rest:0digits$}");
+    format!("{whole}.{}{unit}", rest.trim_end_matches('0'))
+}
+
+/// The inverse of [`format_duration`]. Also accepts other spellings, such as `1500ms`.
+pub(crate) fn parse_duration(text: &str) -> Option<Duration> {
+    let split = text.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+    let (number, unit) = text.split_at(split);
+    let (_, one) = TIME_UNITS.iter().find(|(name, _)| *name == unit)?;
+    let (whole, rest) = number.split_once('.').unwrap_or((number, "0"));
+    let digits = one.ilog10() as usize;
+    let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let rest = match rest.trim_end_matches('0') {
+        "" if all_digits(rest) => "0",
+        rest => rest,
+    };
+    if !all_digits(whole) || !all_digits(rest) || (rest != "0" && rest.len() > digits) {
+        return None;
+    }
+    let rest = format!("{rest:0<digits$}").parse::<u128>().ok()?;
+    let nanos = (whole.parse::<u128>().ok()?)
+        .checked_mul(one.unsigned_abs().into())?
+        .checked_add(if *one == 1 { 0 } else { rest })?;
+    let secs = u64::try_from(nanos / 1_000_000_000).ok()?;
+    let rest = u32::try_from(nanos % 1_000_000_000).ok()?;
+    Some(Duration::new(secs, rest))
 }
 
 /// Inverse of [`format_fixed`]: `("1.25", 2)` → `125`, `("-0.05", 2)` → `-5`, `("7", 0)` → `7`.
@@ -418,6 +529,15 @@ mod tests {
         fn quantize_round_trips(v in -100_000_000_000_000i64..=100_000_000_000_000, prec in 0u8..=9) {
             let x: f64 = format_fixed(v, prec).parse().unwrap();
             prop_assert_eq!(quantize(x, prec), Ok(v));
+        }
+
+        /// Rust writes the decimals of a float exactly.
+        #[test]
+        fn quantize_is_exact(bits in any::<u64>(), small in -1e6..1e6_f64, eighths in -99_999..99_999_i32, prec in 0_u8..=9) {
+            for x in [f64::from_bits(bits), small, f64::from(eighths) / 8.0] {
+                let text = format!("{x:.*}", usize::from(prec)).replace('.', "");
+                prop_assert_eq!(quantize(x, prec).ok(), text.parse().ok(), "{} prec {}", x, prec);
+            }
         }
 
         #[test]

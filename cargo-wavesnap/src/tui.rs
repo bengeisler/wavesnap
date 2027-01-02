@@ -15,8 +15,11 @@
 //! | `+` `-` `0` | zoom in (around the cursor), out, fit everything (or as much as possible around the cursor) |
 //! | `n` `N` | cursor to the next, previous difference |
 //! | `o` | accepted and new: one plot (overlay) or one above the other |
-//! | `c` | show the signals that don't differ too (context) |
+//! | `c` | show the signals that don't differ too, or all rows of a table (context) |
+//! | `p` | the next picture, if the view has several |
 //! | `?` | help; `q`, Esc, Ctrl-C: quit |
+//!
+//! In a table, `↑` `↓` scroll, and the keys for the time axis do nothing.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -29,14 +32,17 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
+use wavesnap::diff::{Diff, MessageDiff};
 use wavesnap::render::{Drawing, TermOptions, draw, draw_diff};
-use wavesnap::{Diff, Tick, Waveform};
+use wavesnap::{Recording, Tick, View};
 
-use crate::pending::{Pending, Problem, load, parse, read};
+use crate::pending::{Opened, Pending, Problem, read};
 use crate::review::Summary;
 
-/// The library never draws fewer plot columns than this.
-const MIN_PLOT: usize = 10;
+/// Messages that differ are one place if they are at most this many ticks apart.
+const NEAR: u64 = 10;
+/// The most ticks a zoomed view can show: the library draws no more.
+const MOST_TICKS: u64 = 20_000;
 
 /// A key, independent of the terminal library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,10 +71,12 @@ pub(crate) enum State {
     Gone,
 }
 
-/// A loaded snapshot: the new waveform, and the accepted one with the diff if it exists.
+/// A loaded snapshot: the new recording, and the accepted one with the diff if it exists.
 struct Loaded {
-    new: Waveform,
-    old: Option<(Waveform, Diff)>,
+    /// How the test shows it: each picture with its name.
+    pictures: Vec<(Option<String>, View)>,
+    new: Recording,
+    old: Option<(Recording, Diff)>,
     source: Option<String>,
 }
 
@@ -85,22 +93,26 @@ struct Entry {
 impl Entry {
     fn new(pending: Pending) -> Self {
         let is_new = pending.is_new();
-        let shown = pending.shown_new();
-        let text = read(&pending.new, &shown);
-        let new = text.as_ref().map_err(Clone::clone);
-        let loaded = new.and_then(|text| parse(text, &shown)).and_then(|new| {
-            let old = if is_new {
-                None
-            } else {
-                let old = load(&pending.accepted, &pending.shown)?.waveform;
-                let diff = wavesnap::diff(&old, &new.waveform);
-                Some((old, diff))
+        // Read before the recordings: a later change is noticed when accepting.
+        let text = read(&pending.new, &pending.shown_new());
+        let loaded = pending.open().map(|Opened { source, shown }| {
+            let source = source.filter(|_| !pending.is_unchecked());
+            let (old, new) = match shown.old {
+                Some(old) => {
+                    let (old, new) = wavesnap::review::align(&old, &shown.new);
+                    let diff = wavesnap::diff(&old, &new);
+                    (Some((old, diff)), new)
+                }
+                None => (None, shown.new),
             };
-            Ok(Loaded {
-                source: new.header.source.clone(),
-                new: new.waveform,
+            Loaded {
+                source: shown.note.map(str::to_owned).or(source),
+                pictures: (shown.view.pictures())
+                    .map(|(name, view)| (name.map(str::to_owned), view))
+                    .collect(),
+                new,
                 old,
-            })
+            }
         });
         Self {
             pending,
@@ -120,6 +132,8 @@ impl Entry {
 pub(crate) struct App {
     entries: Vec<Entry>,
     selected: usize,
+    /// Which one of its pictures is shown.
+    picture: usize,
     /// Zoomed-in ticks; `None` shows everything (folded, windowed if needed).
     range: Option<Range<Tick>>,
     cursor: Tick,
@@ -134,10 +148,14 @@ pub(crate) struct App {
     message: Option<String>,
     /// Updated by every [`render`]; key handling needs them before the first one too.
     shown: Range<Tick>,
-    /// Paths of the drawn signals and their plot lines.
+    /// Paths of the drawn signals and their plot lines. Tables have none.
     signals: Vec<(String, Range<usize>)>,
-    /// Plot columns: the most ticks a zoomed view can show.
-    capacity: u64,
+    /// How many plot lines or rows there are.
+    lines: usize,
+    /// How many of them are above the time axis. Sequence diagrams of parts follow.
+    timed: Range<usize>,
+    /// Whether a table is shown: rows instead of a time axis.
+    is_table: bool,
     /// Visible plot lines.
     height: usize,
 }
@@ -147,6 +165,7 @@ impl App {
         let mut app = Self {
             entries: pending.into_iter().map(Entry::new).collect(),
             selected: 0,
+            picture: 0,
             range: None,
             cursor: Tick(0),
             signal: 0,
@@ -158,7 +177,9 @@ impl App {
             message: None,
             shown: Tick(0)..Tick(0),
             signals: Vec::new(),
-            capacity: u64::MAX,
+            lines: 0,
+            timed: 0..0,
+            is_table: false,
             height: usize::MAX,
         };
         app.select(0);
@@ -174,6 +195,10 @@ impl App {
         Summary {
             accepted: count(State::Accepted),
             rejected: count(State::Rejected),
+            wrong: (self.entries.iter())
+                .filter(|e| e.state == State::Rejected)
+                .map(|e| e.pending.shown.clone())
+                .collect(),
             skipped: count(State::Pending),
         }
     }
@@ -181,6 +206,7 @@ impl App {
     /// Selects entry `i` and resets the view: whole range, cursor at the first difference.
     fn select(&mut self, i: usize) {
         self.selected = i;
+        self.picture = 0;
         self.range = None;
         self.signal = 0;
         self.scroll = 0;
@@ -197,7 +223,7 @@ impl App {
         self.entry().and_then(|e| e.loaded.as_ref().ok())
     }
 
-    /// All ticks of the selected snapshot (both waveforms).
+    /// All ticks of the selected snapshot (both recordings).
     fn full(&self) -> Range<Tick> {
         self.loaded().map_or(Tick(0)..Tick(0), |l| {
             let end = l
@@ -208,21 +234,25 @@ impl App {
         })
     }
 
-    /// The differing spans of the signals in both waveforms, and the ticks only one of them
+    /// The differing spans of the signals in both recordings, and the ticks only one of them
     /// covers, sorted by start.
     fn spans(&self) -> Vec<Range<Tick>> {
-        let Some((_, diff)) = self.loaded().and_then(|l| l.old.as_ref()) else {
+        let Some(loaded) = self.loaded() else {
+            return Vec::new();
+        };
+        let (new, Some((old, diff))) = (&loaded.new, &loaded.old) else {
             return Vec::new();
         };
         let mut spans: Vec<Range<Tick>> = diff
             .signals
             .iter()
             .filter_map(|s| match &s.change {
-                wavesnap::Change::Changed { spans, .. } => Some(spans.clone()),
+                wavesnap::diff::Change::Changed { spans, .. } => Some(spans.clone()),
                 _ => None,
             })
             .flatten()
             .chain(diff.end.map(|(old, new)| old.min(new)..old.max(new)))
+            .chain(message_spans(old, new, diff))
             .collect();
         spans.sort_by_key(|s| s.start);
         spans
@@ -230,12 +260,16 @@ impl App {
 
     /// The terminal options for a drawing `width` columns wide.
     fn options(&self, width: usize) -> TermOptions {
+        // Two recordings with names start one above the other: in so few rows, one curve would cover the other one.
+        let is_pair = self.entry().is_some_and(|e| e.pending.is_pair());
         TermOptions::default()
             .width(width)
             .color(true)
             .range(self.range.clone())
             .context(self.context)
-            .overlay(self.overlay)
+            .overlay(self.overlay != is_pair)
+            // One can zoom in.
+            .close_ups(false)
     }
 
     pub(crate) fn handle(&mut self, key: Key) {
@@ -247,6 +281,18 @@ impl App {
         if self.help {
             self.help = false;
             return;
+        }
+        if self.is_table {
+            match key {
+                Key::Up => self.scroll = self.scroll.saturating_sub(1),
+                Key::Down => self.scroll += 1,
+                Key::Char('H' | 'L' | '+' | '=' | '-' | '0' | 'n' | 'N' | 'o')
+                | Key::Left
+                | Key::Right
+                | Key::ShiftLeft
+                | Key::ShiftRight => self.message = Some("a table: ↑↓ scroll  c all rows".into()),
+                _ => {}
+            }
         }
         match key {
             Key::Char('q') | Key::Esc => self.quit = true,
@@ -262,14 +308,14 @@ impl App {
                 }
             }
             Key::Char(c @ ('a' | 'r' | 's' | 'A' | 'R')) => self.decide(c),
-            Key::Up => {
+            Key::Up if !self.is_table => {
                 if self.hidden_lines().is_some_and(|l| l.start < self.scroll) {
                     self.scroll = self.scroll.saturating_sub(self.scroll_step());
                 } else {
                     self.signal = self.signal.saturating_sub(1);
                 }
             }
-            Key::Down => {
+            Key::Down if !self.is_table => {
                 if self
                     .hidden_lines()
                     .is_some_and(|l| l.end > self.scroll + self.height)
@@ -279,6 +325,10 @@ impl App {
                     self.signal += 1;
                 }
             }
+            Key::Char('c') => self.context = !self.context,
+            Key::Char('p') => self.show_next_picture(),
+            // The rest is about the time axis and signals.
+            _ if self.is_table => {}
             Key::Left => self.move_cursor(-1),
             Key::Right => self.move_cursor(1),
             Key::Char('H') | Key::ShiftLeft => self.pan(-1),
@@ -289,9 +339,20 @@ impl App {
             Key::Char('n') => self.jump(true),
             Key::Char('N') => self.jump(false),
             Key::Char('o') => self.overlay = !self.overlay,
-            Key::Char('c') => self.context = !self.context,
-            Key::Char(_) | Key::CtrlC => {}
+            Key::Char(_) | Key::CtrlC | Key::Up | Key::Down => {}
         }
+    }
+
+    /// The time stays, as it is the same recording.
+    fn show_next_picture(&mut self) {
+        let count = self.loaded().map_or(0, |loaded| loaded.pictures.len());
+        if count < 2 {
+            self.message = Some("there is only one picture".into());
+            return;
+        }
+        self.picture = (self.picture + 1) % count;
+        (self.signal, self.scroll) = (0, 0);
+        self.signals.clear();
     }
 
     /// The lines of the focused signal if it is taller than the screen.
@@ -320,13 +381,14 @@ impl App {
             if entry.state != State::Pending {
                 continue;
             }
+            let [accepted, rejected] = entry.pending.decisions();
             let (result, state, done) = match key.to_ascii_lowercase() {
                 'a' => (
                     entry.pending.accept(entry.text.as_deref()),
                     State::Accepted,
-                    "accepted",
+                    accepted,
                 ),
-                'r' => (entry.pending.reject(), State::Rejected, "rejected"),
+                'r' => (entry.pending.reject(), State::Rejected, rejected),
                 _ => break,
             };
             match result {
@@ -387,7 +449,7 @@ impl App {
         if self.shown.contains(&self.cursor) {
             return;
         }
-        let len = self.shown_len().min(self.capacity);
+        let len = self.shown_len().min(MOST_TICKS);
         let start = if self.cursor < self.shown.start {
             self.cursor.0
         } else {
@@ -401,12 +463,12 @@ impl App {
         (self.shown.end.0 - self.shown.start.0).max(1)
     }
 
-    /// Zoomed view of `len` ticks from `start`, clamped to the waveform and to what the plot
-    /// can show: a zoomed view has no folds and at least one column per tick.
+    /// Zoomed view of `len` ticks from `start`, clamped to the recording and to what the plot
+    /// can show: a zoomed view has no folds.
     fn set_range(&mut self, start: u64, len: u64) {
         let full = self.full();
         let len = len
-            .min(self.capacity)
+            .min(MOST_TICKS)
             .clamp(1, (full.end.0 - full.start.0).max(1));
         let start = start.clamp(full.start.0, full.end.0.saturating_sub(len));
         self.range = Some(Tick(start)..Tick(start + len));
@@ -417,9 +479,9 @@ impl App {
         if self.shown.is_empty() {
             return;
         }
-        if self.shown_len() > self.capacity {
+        if self.shown_len() > MOST_TICKS {
             // Folded: pan from the unfolded view around the cursor.
-            self.show_around_cursor(self.capacity);
+            self.show_around_cursor(MOST_TICKS);
         } else if self.shown == self.full() {
             return;
         }
@@ -453,7 +515,7 @@ impl App {
         } else {
             self.shown_len().saturating_mul(2)
         };
-        if !zoom_in && (len >= full.end.0 - full.start.0 || len > self.capacity) {
+        if !zoom_in && (len >= full.end.0 - full.start.0 || len > MOST_TICKS) {
             self.range = None;
             self.shown = full;
             return;
@@ -476,13 +538,40 @@ impl App {
             Some(t) => {
                 self.cursor = t;
                 if !self.shown.contains(&t) {
-                    let len = self.shown_len().min(self.capacity);
+                    let len = self.shown_len().min(MOST_TICKS);
                     self.set_range(t.0.saturating_sub(len / 4), len);
                 }
             }
             None => self.message = Some("no more differing values".into()),
         }
     }
+}
+
+/// When messages that differ were sent and arrived. Ticks that follow each other closely are one.
+fn message_spans(old: &Recording, new: &Recording, diff: &Diff) -> Vec<Range<Tick>> {
+    let ends = |w: &Recording, i: usize| {
+        let message = &w.messages()[i];
+        [Some(message.tick), message.arrived]
+            .into_iter()
+            .flatten()
+            .collect()
+    };
+    let mut ticks: Vec<Tick> = (diff.messages.iter())
+        .flat_map(|m| match m {
+            MessageDiff::Missing(i) => ends(old, *i),
+            MessageDiff::Extra(j) => ends(new, *j),
+            MessageDiff::Changed {
+                expected: i,
+                actual: j,
+                ..
+            } => [ends(old, *i), ends(new, *j)].concat(),
+            _ => Vec::new(),
+        })
+        .collect();
+    ticks.sort_unstable();
+    let near = ticks.chunk_by(|a, b| b.0 - a.0 <= NEAR);
+    near.map(|run| run[0]..Tick(run[run.len() - 1].0 + 1))
+        .collect()
 }
 
 /// Runs the app on the real terminal until it quits.
@@ -549,7 +638,15 @@ pub(crate) fn render(app: &mut App, frame: &mut Frame) {
     render_detail(app, frame, detail);
 
     let hints = app.message.clone().unwrap_or_else(|| {
-        "? help  q quit  a/r/s accept/reject/skip  A/R all  j/k snapshot  ↑↓ signal  ←→ cursor  +/- zoom  n/N difference  o overlay  c context".into()
+        let decide = if app.entry().is_some_and(|e| e.pending.compared.is_some()) {
+            "ok/not ok/skip"
+        } else if app.entry().is_some_and(|e| e.pending.is_pair()) {
+            "-/remove/skip"
+        } else {
+            "accept/reject/skip"
+        };
+        let has_several = app.loaded().is_some_and(|l| l.pictures.len() > 1);
+        key_hints(decide, has_several, footer.width.into())
     });
     frame.render_widget(
         Paragraph::new(hints).style(Style::new().add_modifier(Modifier::DIM)),
@@ -558,6 +655,39 @@ pub(crate) fn render(app: &mut App, frame: &mut Frame) {
     if app.help {
         render_help(frame);
     }
+}
+
+/// The most important keys, as many as there is room for. `?` shows all of them.
+fn key_hints(decide: &str, has_several_pictures: bool, width: usize) -> String {
+    let decide = format!("a/r/s {decide}");
+    let hints = [
+        "? help",
+        "q quit",
+        &decide,
+        if has_several_pictures {
+            "p picture"
+        } else {
+            ""
+        },
+        "A/R all",
+        "j/k snapshot",
+        "↑↓ signal",
+        "←→ cursor",
+        "+/- zoom",
+        "n/N difference",
+        "o overlay",
+        "c context",
+    ];
+    let mut line = String::new();
+    for hint in hints.into_iter().filter(|hint| !hint.is_empty()) {
+        let space = if line.is_empty() { "" } else { "  " };
+        if line.chars().count() + space.len() + hint.chars().count() > width {
+            break;
+        }
+        line.push_str(space);
+        line.push_str(hint);
+    }
+    line
 }
 
 /// What the list calls each snapshot: its file name, followed by the directory if several
@@ -593,7 +723,13 @@ fn render_list(app: &App, frame: &mut Frame, area: Rect) {
                 State::Rejected => ("✗", Style::new().fg(Color::Red)),
                 State::Gone => ("-", Style::new().add_modifier(Modifier::DIM)),
             };
-            let status = if e.is_new { "new" } else { "chg" };
+            let status = match e.pending.status() {
+                _ if e.is_new => "new",
+                "unchecked" => "off",
+                "looser" => "tol",
+                "differs" => " ≠ ",
+                _ => "chg",
+            };
             ListItem::new(Line::from(vec![
                 Span::styled(format!("{mark} "), style),
                 Span::styled(
@@ -620,18 +756,34 @@ fn render_list(app: &App, frame: &mut Frame, area: Rect) {
 fn draw_selected(app: &mut App, width: usize) -> Option<Drawing> {
     let draw_now = |app: &App| {
         let opts = app.options(width);
-        app.loaded().map(|loaded| match &loaded.old {
-            Some((old, diff)) => draw_diff(old, &loaded.new, diff, &opts),
-            None => draw(&loaded.new, &opts),
+        app.loaded().map(|loaded| {
+            let (_, view) = &loaded.pictures[app.picture];
+            match &loaded.old {
+                Some((old, diff)) => draw_diff(old, &loaded.new, diff, view, &opts),
+                None => draw(&loaded.new, view, &opts),
+            }
         })
     };
     let mut drawing = draw_now(app)?;
-    app.capacity = width.saturating_sub(drawing.plot_x).max(MIN_PLOT) as u64;
     if !drawing.shown.is_empty() && !drawing.shown.contains(&app.cursor) {
-        app.show_around_cursor(app.capacity);
+        app.show_around_cursor(MOST_TICKS);
         drawing = draw_now(app)?;
     }
     app.shown = drawing.shown.clone();
+    // Paths scroll like the curves, but they have no time.
+    let paths = drawing.paths.len();
+    drawing
+        .plots
+        .splice(0..0, std::mem::take(&mut drawing.paths));
+    for (_, lines) in &mut drawing.signals {
+        *lines = lines.start + paths..lines.end + paths;
+    }
+    app.timed = paths..drawing.plots.len();
+    if !drawing.close_ups.is_empty() {
+        drawing.plots.append(&mut drawing.close_ups);
+        let parts = app.timed.end..drawing.plots.len();
+        drawing.signals.push(("messages".to_owned(), parts));
+    }
     // Other signals may be shown than before (`c`): keep the focus on the same one.
     let focused = app.signals.get(app.signal).map(|(path, _)| path);
     app.signal = focused
@@ -639,6 +791,9 @@ fn draw_selected(app: &mut App, width: usize) -> Option<Drawing> {
         .unwrap_or(app.signal)
         .min(drawing.signals.len().saturating_sub(1));
     app.signals.clone_from(&drawing.signals);
+    app.lines = drawing.plots.len();
+    // Rows have no columns of time.
+    app.is_table = drawing.columns.is_empty() && drawing.signals.is_empty() && app.lines > 0;
     Some(drawing)
 }
 
@@ -661,14 +816,23 @@ fn render_detail(app: &mut App, frame: &mut Frame, area: Rect) {
         frame.render_widget(Paragraph::new("no pending snapshots"), area);
         return;
     };
+    let pictures = entry.loaded.as_ref().map_or(&[][..], |l| &l.pictures);
+    let picture = match pictures {
+        [] | [_] => String::new(),
+        all => {
+            let name = all[app.picture].0.as_ref();
+            let name = name.map_or_else(String::new, |name| format!(": {name}"));
+            format!(" picture {}/{}{name} ", app.picture + 1, all.len())
+        }
+    };
     let title = format!(
-        " {} ({}) ",
+        " {} ({}) {picture}",
         entry.pending.shown,
         match entry.state {
             State::Pending if entry.is_new => "new",
-            State::Pending => "changed",
-            State::Accepted => "accepted",
-            State::Rejected => "rejected",
+            State::Pending => entry.pending.status(),
+            State::Accepted => entry.pending.decisions()[0],
+            State::Rejected => entry.pending.decisions()[1],
             State::Gone => "no longer pending",
         }
     );
@@ -683,6 +847,12 @@ fn render_detail(app: &mut App, frame: &mut Frame, area: Rect) {
         }
     };
     let source = loaded.source.clone().unwrap_or_default();
+    // What is checked less than before comes first.
+    let less = entry.pending.checks_less().iter();
+    let less: Vec<Line> = less
+        .map(|line| Line::styled(line.clone(), Style::new().fg(Color::Red)))
+        .chain(entry.pending.tolerance_note().map(Line::from))
+        .collect();
     let is_diff = loaded.old.is_some();
     let Some(drawing) = draw_selected(app, usize::from(inner.width).saturating_sub(1)) else {
         return;
@@ -690,7 +860,7 @@ fn render_detail(app: &mut App, frame: &mut Frame, area: Rect) {
     let readout = readout(app, &drawing);
 
     let notes = notes_that_fit(&drawing.notes, usize::from(inner.height / 3).max(3));
-    let header = usize::from(drawing.description.is_some()) + drawing.lanes.len();
+    let header = usize::from(drawing.title.is_some()) + drawing.legend.len() + drawing.lanes.len();
     let [
         source_area,
         header_area,
@@ -699,7 +869,7 @@ fn render_detail(app: &mut App, frame: &mut Frame, area: Rect) {
         readout_area,
         notes_area,
     ] = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(u16::try_from(less.len() + 1).unwrap_or(1)),
         Constraint::Length(u16::try_from(header).unwrap_or(0)),
         Constraint::Min(1),
         Constraint::Length(u16::try_from(drawing.axis.len()).unwrap_or(2)),
@@ -708,7 +878,14 @@ fn render_detail(app: &mut App, frame: &mut Frame, area: Rect) {
     ])
     .areas(inner);
     frame.render_widget(
-        Paragraph::new(source).style(Style::new().add_modifier(Modifier::DIM)),
+        Paragraph::new(
+            less.into_iter()
+                .chain([Line::styled(
+                    source,
+                    Style::new().add_modifier(Modifier::DIM),
+                )])
+                .collect::<Vec<_>>(),
+        ),
         source_area,
     );
 
@@ -755,6 +932,9 @@ fn render_plots(
             app.scroll = lines.end.saturating_sub(height).min(lines.start);
         }
     }
+    if app.is_table {
+        app.scroll = app.scroll.min(app.lines.saturating_sub(height));
+    }
     let focused = drawing.signals.get(app.signal).map(|(_, l)| l.clone());
     let lines: Vec<Line> = drawing
         .plots
@@ -764,10 +944,15 @@ fn render_plots(
         .take(height)
         .map(|(i, line)| {
             let label_focus = focused.as_ref().is_some_and(|l| l.start == i);
-            styled(line, cursor_columns, label_focus.then_some(drawing.plot_x))
+            let cursor = if app.timed.contains(&i) {
+                cursor_columns
+            } else {
+                &[]
+            };
+            styled(line, cursor, label_focus.then_some(drawing.plot_x))
         })
         .collect();
-    if drawing.signals.is_empty() {
+    if drawing.signals.is_empty() && !app.is_table {
         let text = match (is_diff, app.context) {
             (true, false) => "no signal differs, see below (c: show all signals)",
             _ => "no signals",
@@ -780,19 +965,20 @@ fn render_plots(
 
 /// Notes below the readout, dimmed.
 fn render_notes(frame: &mut Frame, notes: &[String], area: Rect) {
-    let lines: Vec<Line> = notes.iter().map(|n| Line::raw(n.clone())).collect();
+    let lines: Vec<Line> = notes.iter().map(|n| styled(n, &[], None)).collect();
     frame.render_widget(
         Paragraph::new(lines).style(Style::new().add_modifier(Modifier::DIM)),
         area,
     );
 }
 
-/// The description, then the marker and ruler lanes with the cursor column.
+/// The title, then the marker and ruler lanes with the cursor column.
 fn header_lines(drawing: &Drawing, cursor_columns: &[usize]) -> Vec<Line<'static>> {
     drawing
-        .description
+        .title
         .iter()
-        .map(|d| Line::raw(d.clone()))
+        .chain(&drawing.legend)
+        .map(|line| styled(line, &[], None))
         .chain(
             drawing
                 .lanes
@@ -802,12 +988,27 @@ fn header_lines(drawing: &Drawing, cursor_columns: &[usize]) -> Vec<Line<'static
         .collect()
 }
 
+/// `@12`, or `12.5 mm` if it is recorded over another signal than the time.
+fn position(loaded: &Loaded, cursor: Tick) -> String {
+    let old = loaded.old.as_ref().map(|(old, _)| old);
+    // At the end, only one of them may go on.
+    let recordings = [Some(&loaded.new), old].into_iter().flatten();
+    let position = recordings.filter(|w| cursor < w.end()).find_map(|w| {
+        let id = w.over()?;
+        let decl = w.decl(id);
+        let value = decl.format_value(w.value_at(id, cursor));
+        let unit = decl.unit.as_deref().unwrap_or_default();
+        Some(format!("{value} {unit}").trim_end().to_owned())
+    });
+    position.unwrap_or_else(|| cursor.to_string())
+}
+
 /// The focused signal's values at the cursor: `pump.level @12  accepted 120  new 40`.
 fn readout(app: &App, drawing: &Drawing) -> Line<'static> {
     let (Some((path, _)), Some(loaded)) = (drawing.signals.get(app.signal), app.loaded()) else {
         return Line::default();
     };
-    let value = |w: &Waveform| {
+    let value = |w: &Recording| {
         w.lookup(path).map(|id| {
             let decl = w.decl(id);
             if app.cursor < w.end() {
@@ -819,25 +1020,37 @@ fn readout(app: &App, drawing: &Drawing) -> Line<'static> {
     };
     let mut spans = vec![
         Span::styled(path.clone(), Style::new().add_modifier(Modifier::BOLD)),
-        Span::raw(format!(" {}  ", app.cursor)),
+        Span::raw(format!(" {}  ", position(loaded, app.cursor))),
     ];
     let new = value(&loaded.new);
+    let is_known = |w: &Recording| w.lookup(path).is_some();
+    if !is_known(&loaded.new) && !loaded.old.as_ref().is_some_and(|(old, _)| is_known(old)) {
+        // Made from messages.
+        return Line::from(spans);
+    }
     match &loaded.old {
         Some((old, _)) => {
             let old = value(old);
             let differs = old != new;
-            spans.push(Span::raw(format!(
-                "accepted {}  ",
-                old.unwrap_or_else(|| "—".into())
-            )));
-            let style = if differs {
-                Style::new().fg(Color::Red).add_modifier(Modifier::BOLD)
-            } else {
-                Style::new()
+            // Red is gone, green is new, as in the plots.
+            let style = |color| {
+                if differs {
+                    Style::new().fg(color).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::new()
+                }
+            };
+            let (names, colors) = match wavesnap::review::names(&loaded.pictures[app.picture].1) {
+                Some(names) => (names, [Color::LightBlue, Color::Magenta]),
+                None => (["accepted", "new"], [Color::Red, Color::Green]),
             };
             spans.push(Span::styled(
-                format!("new {}", new.unwrap_or_else(|| "—".into())),
-                style,
+                format!("{} {}  ", names[0], old.unwrap_or_else(|| "—".into())),
+                style(colors[0]),
+            ));
+            spans.push(Span::styled(
+                format!("{} {}", names[1], new.unwrap_or_else(|| "—".into())),
+                style(colors[1]),
             ));
         }
         None => spans.push(Span::raw(new.unwrap_or_default())),
@@ -845,7 +1058,7 @@ fn readout(app: &App, drawing: &Drawing) -> Line<'static> {
     Line::from(spans)
 }
 
-/// One drawing line as styled spans: our ANSI codes (dim, red, reset) become styles, cursor
+/// One drawing line as styled spans: our ANSI codes (dim and a few colors) become styles, cursor
 /// columns are reversed, and with `focus_until` the label part is bold and underlined.
 fn styled(line: &str, cursor: &[usize], focus_until: Option<usize>) -> Line<'static> {
     let mut cells: Vec<(char, Style)> = Vec::new();
@@ -863,6 +1076,10 @@ fn styled(line: &str, cursor: &[usize], focus_until: Option<usize>) -> Line<'sta
             style = match code.as_str() {
                 "[2" => Style::new().add_modifier(Modifier::DIM),
                 "[31" => Style::new().fg(Color::Red),
+                "[32" => Style::new().fg(Color::Green),
+                "[33" => Style::new().fg(Color::Yellow),
+                "[35" => Style::new().fg(Color::Magenta),
+                "[94" => Style::new().fg(Color::LightBlue),
                 _ => Style::new(),
             };
         } else {
@@ -911,13 +1128,14 @@ H  L        pan by half a view (also Shift+←/→)
 +  -  0     zoom in, out, fit everything
 n  N        next, previous differing value
 o           overlay accepted and new / one above the other
-c           show unchanged signals too
+c           show unchanged signals or rows too
+p           next picture, if there are several
 q  Esc      quit (also Ctrl-C)
 
 any key closes this help";
     let area = frame.area();
     let width = 58.min(area.width);
-    let height = 15.min(area.height);
+    let height = 16.min(area.height);
     let popup = Rect {
         x: area.x + (area.width - width) / 2,
         y: area.y + (area.height - height) / 2,
@@ -1007,6 +1225,230 @@ mod tests {
         dir
     }
 
+    /// Many rows, of which two differ.
+    fn table_app(dir: &TempDir) -> App {
+        let count = |odd: u64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let (n, x) = (rec.int::<u64>("n"), rec.bool("x"));
+            for t in 0..60 {
+                rec.tick(t);
+                rec.set(n, t);
+                rec.set(x, t == odd);
+            }
+            rec.finish()
+        };
+        let (old, new) = (count(10), count(40));
+        let view = View::of(wavesnap::Table::of(["n", "x"])).title("counting");
+        dir.write("s/a.wave", &Snapshot::new(old.clone()).to_string());
+        dir.write("s/a.wave.new", &Snapshot::new(new.clone()).to_string());
+        dir.write(
+            "s/a.review",
+            &wavesnap::review::write(&view, Some(&old), &new),
+        );
+        App::new(find(&dir.0).unwrap())
+    }
+
+    #[test]
+    fn key_hints_are_never_cut_off() {
+        for has_several in [false, true] {
+            let all = key_hints("accept/reject/skip", has_several, 200);
+            assert!(
+                all.starts_with("? help  q quit  a/r/s accept/reject/skip")
+                    && all.ends_with("  c context")
+            );
+            for width in 0..all.chars().count() {
+                let some = key_hints("accept/reject/skip", has_several, width);
+                assert!(
+                    some.chars().count() <= width && all.starts_with(&some),
+                    "{some}"
+                );
+                assert!(
+                    some.is_empty() || all[some.len()..].starts_with("  "),
+                    "{some}"
+                );
+            }
+            assert_eq!(all.contains("p picture"), has_several);
+        }
+    }
+
+    #[test]
+    fn several_pictures() {
+        let dir = TempDir::new("pictures");
+        let record = |start: u64| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            let on = rec.bool("on");
+            for t in 0..30 {
+                rec.tick(t);
+                rec.set(on, t >= start);
+                if t == start {
+                    rec.message("plc", "pump", "start");
+                }
+            }
+            rec.finish()
+        };
+        let (old, new) = (record(10), record(14));
+        let view = View::of(wavesnap::Plot::all())
+            .also("steps", wavesnap::Table::of(["on"]))
+            .also("messages", wavesnap::SequenceDiagram::all());
+        for (name, view) in [("a", view), ("b", View::default())] {
+            dir.write(
+                &format!("s/{name}.wave"),
+                &Snapshot::new(old.clone()).to_string(),
+            );
+            dir.write(
+                &format!("s/{name}.wave.new"),
+                &Snapshot::new(new.clone()).to_string(),
+            );
+            let review = wavesnap::review::write(&view, Some(&old), &new);
+            dir.write(&format!("s/{name}.review"), &review);
+        }
+        let mut app = App::new(find(&dir.0).unwrap());
+        let first = screen(&mut app, 100, 24);
+        assert!(first.contains("s/a.wave (changed)  picture 1/3"), "{first}");
+        assert!(first.contains("p picture") && !app.is_table, "{first}");
+        app.handle(Key::Right);
+        let cursor = app.cursor;
+        app.handle(Key::Char('p'));
+        let second = screen(&mut app, 100, 24);
+        assert!(second.contains("picture 2/3: steps"), "{second}");
+        assert!(second.contains("for [tick]") && app.is_table, "{second}");
+        app.handle(Key::Char('p'));
+        let third = screen(&mut app, 100, 24);
+        assert!(
+            third.contains("picture 3/3: messages") && third.contains("start"),
+            "{third}"
+        );
+        app.handle(Key::Char('p'));
+        screen(&mut app, 100, 24);
+        assert_eq!((app.picture, app.cursor), (0, cursor));
+        // The next snapshot starts with its first one.
+        app.handle(Key::Char('p'));
+        app.handle(Key::Char('j'));
+        let other = screen(&mut app, 100, 24);
+        assert!(!other.contains("picture 1/"), "{other}");
+        app.handle(Key::Char('p'));
+        assert_eq!(app.message.as_deref(), Some("there is only one picture"));
+    }
+
+    #[test]
+    fn messages_that_arrive_at_another_time() {
+        let sent = |arrives: Option<u64>| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            rec.tick(100);
+            let ask = rec.send("plc", "drive", "ask");
+            if let Some(tick) = arrives {
+                rec.tick(tick);
+                rec.arrive(ask);
+            }
+            rec.tick(1999);
+            rec.finish()
+        };
+        let spans = |a: &Recording, b: &Recording| message_spans(a, b, &wavesnap::diff(a, b));
+        let (soon, late, never) = (sent(Some(500)), sent(Some(900)), sent(None));
+        let [start, old, new] = [100, 500, 900].map(|t| Tick(t)..Tick(t + 1));
+        assert_eq!(spans(&soon, &late), [start.clone(), old.clone(), new]);
+        assert_eq!(spans(&soon, &never), [start, old]);
+    }
+
+    /// The sequence diagrams follow the curves, and `n` goes to the messages that differ.
+    #[test]
+    fn very_many_messages() {
+        let polled = |lost: &[u64]| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            for t in (0..2000).step_by(10).filter(|t| !lost.contains(t)) {
+                rec.tick(t);
+                rec.message("plc", "drive", "ask");
+            }
+            rec.tick(1999);
+            rec.finish()
+        };
+        let (old, new) = (polled(&[]), polled(&[500, 1500]));
+        let view = View::of(wavesnap::SequenceDiagram::all());
+        let dir = TempDir::new("tui-messages");
+        dir.write("s/a.wave", &Snapshot::new(old.clone()).to_string());
+        dir.write("s/a.wave.new", &Snapshot::new(new.clone()).to_string());
+        let review = wavesnap::review::write(&view, Some(&old), &new);
+        dir.write("s/a.review", &review);
+        let mut app = App::new(find(&dir.0).unwrap());
+        assert_eq!(app.cursor, Tick(500));
+        let text = screen(&mut app, 90, 16);
+        assert!(
+            text.contains("ask Δ [tick]") && !text.contains("- 500"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("accepted —"),
+            "a curve has no recorded value\n{text}"
+        );
+        app.handle(Key::Char('n'));
+        assert_eq!(app.cursor, Tick(1500));
+        app.handle(Key::Char('+'));
+        let text = screen(&mut app, 90, 16);
+        assert!(app.shown.contains(&Tick(1500)) && app.shown.end.0 - app.shown.start.0 <= 1000);
+        assert!(text.contains("ask Δ [tick]"), "{text}");
+        for _ in 0..10 {
+            app.handle(Key::Down);
+            let _ = screen(&mut app, 90, 16);
+        }
+        let text = screen(&mut app, 90, 16);
+        assert!(text.contains("- 500") && text.contains("ask ──"), "{text}");
+    }
+
+    #[test]
+    fn a_table_is_shown_as_in_the_test_and_scrolls() {
+        let dir = TempDir::new("tui-table");
+        let mut app = table_app(&dir);
+        let text = screen(&mut app, 70, 16);
+        for part in [
+            "counting",
+            "@ [tick]  for [tick]",
+            "│      10           1  10 ",
+            "1 → 0",
+            "0 → 1",
+            "⋯ 8 unchanged rows",
+        ] {
+            assert!(text.contains(part), "{part}\n{text}");
+        }
+        assert!(!text.contains("│20 "), "far from a difference\n{text}");
+
+        app.handle(Key::Char('c'));
+        // The number of the first row on the screen.
+        let rows = |app: &mut App| -> u64 {
+            let text = screen(app, 70, 16);
+            assert!(
+                text.contains("@ [tick]  for [tick]"),
+                "the headings stay\n{text}"
+            );
+            let mut lines = text.lines().skip_while(|l| !l.contains("@ [tick]"));
+            let (_, row) = lines.nth(1).unwrap().split_once('│').unwrap();
+            row.split_whitespace().next().unwrap().parse().unwrap()
+        };
+        assert_eq!(rows(&mut app), 0);
+        app.handle(Key::Up);
+        assert_eq!(rows(&mut app), 0);
+        app.handle(Key::Down);
+        app.handle(Key::Down);
+        assert_eq!(rows(&mut app), 2);
+        app.handle(Key::Up);
+        assert_eq!(rows(&mut app), 1);
+        for _ in 0..100 {
+            app.handle(Key::Down);
+        }
+        let end = rows(&mut app);
+        assert!((40..59).contains(&end), "{end}");
+        app.handle(Key::Up);
+        assert_eq!(rows(&mut app), end - 1, "no scrolling beyond the end");
+
+        for key in [Key::Char('+'), Key::Left, Key::Char('n'), Key::ShiftRight] {
+            app.handle(key);
+            assert_eq!(app.range, None);
+            assert!(app.message.as_deref().unwrap().starts_with("a table"));
+        }
+        app.handle(Key::Char('a'));
+        assert_eq!(app.summary().accepted, 1);
+        assert!(!dir.0.join("s/a.review").exists());
+    }
+
     #[test]
     fn screen_shows_list_diff_axis_and_readout() {
         let dir = two_pending();
@@ -1062,7 +1504,7 @@ mod tests {
     }
 
     #[test]
-    fn the_cursor_stays_visible_in_long_waveforms() {
+    fn the_cursor_stays_visible_in_long_recordings() {
         let dir = TempDir::new("tui-long");
         dir.write("s/a.wave", &long(5000, &[]));
         dir.write("s/a.wave.new", &long(5000, &[2500, 4500]));
@@ -1093,7 +1535,7 @@ mod tests {
     }
 
     #[test]
-    fn huge_waveforms_dont_overflow() {
+    fn huge_recordings_dont_overflow() {
         let dir = TempDir::new("tui-huge");
         let mut rec = Recorder::new(Timebase::ticks());
         let on = rec.bool("on");
@@ -1193,10 +1635,11 @@ mod tests {
     fn tall_signals_scroll() {
         let dir = TempDir::new("tui-tall");
         let mut rec = Recorder::new(Timebase::ticks());
-        let labels = ["v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7"];
-        let state = rec.enumeration("state", labels);
+        // Too many short ones for a strip.
+        let labels = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| format!("state{i}"));
+        let state = rec.enumeration("state", &labels);
         let on = rec.bool("on");
-        for (t, label) in (0..).zip(labels) {
+        for (t, label) in (0..).zip(&labels) {
             rec.tick(t);
             rec.set(state, label);
             rec.set(on, true);
@@ -1253,7 +1696,8 @@ mod tests {
             Summary {
                 accepted: 1,
                 rejected: 1,
-                skipped: 0
+                skipped: 0,
+                wrong: vec!["s/a.wave".to_owned()],
             }
         );
         assert_eq!(find(&dir.0).unwrap(), []);
@@ -1276,19 +1720,19 @@ mod tests {
         let screen_text = screen(&mut app, 110, 30);
         assert_eq!(
             paths(&app),
-            ["pump.on", "pump.level"],
+            ["pump.level", "pump.on"],
             "differing signals only"
         );
-        assert!(screen_text.contains("pump.on @10"), "{screen_text}");
-        app.handle(Key::Down);
-        let screen_text = screen(&mut app, 110, 30);
         assert!(
             screen_text.contains("pump.level @10  accepted 0  new 0"),
             "{screen_text}"
         );
+        app.handle(Key::Down);
+        let screen_text = screen(&mut app, 110, 30);
+        assert!(screen_text.contains("pump.on @10"), "{screen_text}");
         app.handle(Key::Char('c'));
         let _ = screen(&mut app, 110, 30);
-        assert_eq!(paths(&app), ["pump.on", "pump.level", "pump.state"]);
+        assert_eq!(paths(&app), ["pump.level", "pump.on", "pump.state"]);
         app.handle(Key::Char('?'));
         assert!(screen(&mut app, 110, 30).contains("any key closes this help"));
         app.handle(Key::Char('x'));

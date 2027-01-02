@@ -1,0 +1,68 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 10ms
+---
+signal et duration
+signal in bool
+signal pt duration
+signal q bool
+
+@0
+  et=0s
+  in=0
+  pt=30ms
+  q=0
+@1
+  in=1
+  q=1
+@2
+  et=10ms
+@3
+  et=20ms
+  in=0
+@4
+  et=0s
+  q=0
+@9
+  pt=50ms
+@10
+  in=1
+  q=1
+@11
+  et=10ms
+@12
+  et=20ms
+@13
+  et=30ms
+@14
+  et=40ms
+@15
+  et=50ms
+  q=0
+@17
+  et=0s
+  in=0
+@19
+  pt=70ms
+@20
+  in=1
+  q=1
+@21
+  et=10ms
+@22
+  et=20ms
+  in=0
+@23
+  et=30ms
+@24
+  et=40ms
+@25
+  et=50ms
+@26
+  et=60ms
+@27
+  et=0s
+  q=0
+end @30

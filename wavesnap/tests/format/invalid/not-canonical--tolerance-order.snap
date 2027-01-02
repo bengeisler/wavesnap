@@ -1,0 +1,9 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: not in canonical form (the way wavesnap writes it)
+  --> not-canonical--tolerance-order.wave:10:1
+   |
+10 | tolerance signal b 0.5
+   | ^^^^^^^^^^^^^^^^^^^^^^
+   = help: expected `tolerance signal a 0.5`

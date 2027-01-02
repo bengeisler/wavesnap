@@ -12,6 +12,8 @@ pub(crate) struct Summary {
     pub(crate) accepted: usize,
     pub(crate) rejected: usize,
     pub(crate) skipped: usize,
+    /// Those that were rejected.
+    pub(crate) wrong: Vec<String>,
 }
 
 /// Where answers come from: single keys on a terminal, lines otherwise.
@@ -79,9 +81,16 @@ pub(crate) fn review(
                 Err(e) => writeln!(out, "{e}")?,
             }
             loop {
+                let keys = if p.compared.is_some() {
+                    "[a] ok [r] not ok"
+                } else if p.is_pair() {
+                    "can't be accepted, [r]emove these files"
+                } else {
+                    "[a]ccept [r]eject"
+                };
                 write!(
                     out,
-                    "\n[a]ccept [r]eject [s]kip [q]uit (A/R/S: this and all remaining) "
+                    "\n{keys} [s]kip [q]uit (A/R/S: this and all remaining) "
                 )?;
                 out.flush()?;
                 let Some(key) = answers.next()? else {
@@ -106,9 +115,10 @@ pub(crate) fn review(
                 break decision;
             }
         };
+        let [accepted, rejected] = p.decisions();
         let (result, done, count) = match decision {
-            Decision::Accept => (p.accept(seen.as_deref()), "accepted", &mut summary.accepted),
-            Decision::Reject => (p.reject(), "rejected", &mut summary.rejected),
+            Decision::Accept => (p.accept(seen.as_deref()), accepted, &mut summary.accepted),
+            Decision::Reject => (p.reject(), rejected, &mut summary.rejected),
             Decision::Skip => {
                 summary.skipped += 1;
                 continue;
@@ -117,6 +127,9 @@ pub(crate) fn review(
         match result {
             Ok(()) => {
                 *count += 1;
+                if decision == Decision::Reject {
+                    summary.wrong.push(p.shown.clone());
+                }
                 writeln!(out, "{done} {}", p.shown)?;
             }
             Err(e) => {
@@ -175,7 +188,8 @@ mod tests {
             Summary {
                 accepted: 1,
                 rejected: 1,
-                skipped: 1
+                skipped: 1,
+                wrong: vec!["s/b.wave".to_owned()],
             }
         );
         assert!(out.contains("[1/3] s/a.wave (changed)"), "{out}");
@@ -200,7 +214,8 @@ mod tests {
             Summary {
                 accepted: 2,
                 rejected: 0,
-                skipped: 1
+                skipped: 1,
+                ..Summary::default()
             }
         );
         assert!(!out.contains("[3/3]"), "not asked again: {out}");

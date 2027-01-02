@@ -1,0 +1,67 @@
+---
+version: 1
+source: "a doctest"
+time-unit: tick
+over: order
+---
+signal current real prec=1 unit=%
+signal order int u8
+
+@0
+  current=0.0
+  order=0
+@1
+  current=100.0
+  order=1
+@2
+  current=0.0
+  order=2
+@3
+  order=3
+@4
+  order=4
+@5
+  current=31.0
+  order=5
+@6
+  current=0.0
+  order=6
+@7
+  current=18.5
+  order=7
+@8
+  current=0.0
+  order=8
+@9
+  order=9
+@10
+  order=10
+@11
+  current=8.0
+  order=11
+@12
+  current=0.0
+  order=12
+@13
+  current=6.5
+  order=13
+@14
+  current=0.0
+  order=14
+@15
+  order=15
+@16
+  order=16
+@17
+  current=4.0
+  order=17
+@18
+  current=0.0
+  order=18
+@19
+  current=3.0
+  order=19
+@20
+  current=0.0
+  order=20
+end @21

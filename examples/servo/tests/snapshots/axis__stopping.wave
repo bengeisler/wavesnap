@@ -1,0 +1,24 @@
+---
+version: 1
+source: examples/servo/tests/axis.rs:287
+time-unit: cycle
+period: 1ms
+zero: 20
+---
+signal brake_opens bool
+signal position real prec=2 unit=mm
+signal step enum
+signal torque real prec=0 unit=%
+
+@0
+  brake_opens=1
+  position=200.00
+  step=InPosition
+  torque=30
+@20
+  step=Stopped
+@21
+  brake_opens=0
+@61
+  torque=0
+end @101

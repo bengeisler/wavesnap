@@ -1,0 +1,12 @@
+---
+source: wavesnap/src/render/diagram.rs
+expression: "crate::render::terminal(&old, &view, &opts)"
+---
+@ [ms]  state   plc         drive
+2       off      │── status ─►│
+6       ready    │── status ─►│    ┄◂ ready  ┄┄┄◂ the brake opens  ┄┄┄] ramp  2 ms
+10      ready    │── status ─►│
+14      ready    │── status ─►│
+18               ┴            ┴
+not shown: brake
+not found: it jams

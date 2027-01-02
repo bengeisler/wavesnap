@@ -1,0 +1,114 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 1s
+---
+signal motor_left.current real prec=1 unit=A
+signal motor_right.current real prec=1 unit=A
+
+@0
+  motor_left.current=5.0
+  motor_right.current=5.0
+@1
+  motor_left.current=6.0
+  motor_right.current=5.1
+@2
+  motor_left.current=6.9
+  motor_right.current=5.2
+@3
+  motor_left.current=7.7
+  motor_right.current=5.3
+@4
+  motor_left.current=8.4
+@5
+  motor_left.current=8.8
+  motor_right.current=5.4
+@6
+  motor_left.current=9.0
+@7
+  motor_left.current=8.9
+@8
+  motor_left.current=8.6
+@9
+  motor_left.current=8.1
+  motor_right.current=5.3
+@10
+  motor_left.current=7.4
+  motor_right.current=5.2
+@11
+  motor_left.current=6.5
+@12
+  motor_left.current=5.6
+  motor_right.current=5.1
+@13
+  motor_left.current=4.6
+  motor_right.current=5.0
+@14
+  motor_left.current=3.6
+  motor_right.current=4.9
+@15
+  motor_left.current=2.7
+  motor_right.current=4.8
+@16
+  motor_left.current=2.0
+  motor_right.current=4.7
+@17
+  motor_left.current=1.4
+  motor_right.current=4.6
+@18
+  motor_left.current=1.1
+@19
+  motor_left.current=1.0
+@20
+  motor_left.current=1.2
+@21
+  motor_left.current=1.6
+  motor_right.current=4.7
+@22
+  motor_left.current=2.2
+@23
+  motor_left.current=3.0
+  motor_right.current=4.8
+@24
+  motor_left.current=3.9
+  motor_right.current=4.9
+@25
+  motor_left.current=4.9
+  motor_right.current=5.0
+@26
+  motor_left.current=5.9
+  motor_right.current=5.1
+@27
+  motor_left.current=6.8
+  motor_right.current=5.2
+@28
+  motor_left.current=7.6
+  motor_right.current=5.3
+@29
+  motor_left.current=8.3
+@30
+  motor_left.current=8.8
+  motor_right.current=5.4
+@31
+  motor_left.current=9.0
+@33
+  motor_left.current=8.7
+@34
+  motor_left.current=8.2
+  motor_right.current=5.3
+@35
+  motor_left.current=7.5
+  motor_right.current=5.2
+@36
+  motor_left.current=6.6
+@37
+  motor_left.current=5.7
+  motor_right.current=5.1
+@38
+  motor_left.current=4.7
+  motor_right.current=5.0
+@39
+  motor_left.current=3.7
+  motor_right.current=4.9
+end @40

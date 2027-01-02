@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: unexpected parameter `Idle`
+ --> invalid-param--enum-labels.wave:5:15
+  |
+5 | signal e enum Idle Run
+  |               ^^^^

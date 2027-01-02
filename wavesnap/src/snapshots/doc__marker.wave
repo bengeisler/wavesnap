@@ -1,0 +1,18 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 100ms
+---
+signal door_closed bool
+signal motor bool
+
+@0
+  door_closed=1
+  motor=0
+@4
+  motor=1
+@18
+  door_closed=0
+  motor=0
+end @30

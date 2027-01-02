@@ -1,8 +1,0 @@
----
-source: wavesnap/tests/format.rs
----
-error: `radix` only applies to int signals
- --> invalid-param--radix-on-real.wave:5:22
-  |
-5 | signal r real prec=2 radix=hex
-  |                      ^^^^^

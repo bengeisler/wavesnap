@@ -1,0 +1,15 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 10ms
+---
+field open.position int u8 unit=%
+
+@30
+  plc -> valve: open position=80
+@32
+  valve -> plc: moving
+@90
+  valve -> plc: opened
+end @101

@@ -1,0 +1,18 @@
+---
+version: 1
+source: "a doctest"
+time-unit: tick
+---
+signal inputs int u8
+signal status int u16
+
+@0
+  inputs=0
+  status=592
+@1
+  inputs=4
+  status=561
+@2
+  inputs=5
+  status=567
+end @3

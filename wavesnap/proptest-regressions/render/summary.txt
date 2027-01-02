@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d156cc460ccf8aa837f6646553d97756155c41784f110cc8f0937ea44b237257 # shrinks to (old, new) = (Recording { timebase: Timebase { unit: Tick, period: None }, end: Tick(4), signals: [SignalDecl { path: SignalPath("sig0"), kind: Bool, unit: None, tolerance: Tolerance { changes: [] } }], traces: [Trace { changes: [(Tick(2), Bool(false)), (Tick(3), Bool(true))] }], log: [LogEntry { tick: Tick(0), text: "x" }], messages: [], fields: None }, Recording { timebase: Timebase { unit: Tick, period: None }, end: Tick(4), signals: [SignalDecl { path: SignalPath("sig0"), kind: Bool, unit: None, tolerance: Tolerance { changes: [] } }], traces: [Trace { changes: [(Tick(2), Bool(false)), (Tick(3), Bool(true))] }], log: [], messages: [], fields: None })

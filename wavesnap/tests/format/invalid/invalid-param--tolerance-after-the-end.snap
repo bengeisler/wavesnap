@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: a tolerance must change after the one before and before the end
+ --> invalid-param--tolerance-after-the-end.wave:9:26
+  |
+9 | tolerance signal r 0.50 @99 0.20
+  |                          ^^

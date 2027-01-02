@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: `open.position` is set twice
+ --> duplicate-change--field.wave:8:34
+  |
+8 |   plc -> valve: open position=80 position=80
+  |                                  ^^^^^^^^

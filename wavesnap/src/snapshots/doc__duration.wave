@@ -1,0 +1,33 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 10ms
+---
+signal elapsed duration
+signal start bool
+
+@0
+  elapsed=0s
+  start=0
+@2
+  start=1
+@3
+  elapsed=10ms
+@4
+  elapsed=20ms
+@5
+  elapsed=30ms
+@6
+  elapsed=40ms
+@7
+  elapsed=50ms
+@8
+  elapsed=60ms
+@9
+  elapsed=70ms
+@10
+  elapsed=80ms
+end @14
+
+tolerance signal elapsed 1ms

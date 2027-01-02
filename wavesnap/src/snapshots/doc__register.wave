@@ -1,0 +1,19 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 1ms
+---
+signal statusword int u16
+
+@0
+  statusword=592
+@20
+  statusword=561
+@40
+  statusword=563
+@60
+  statusword=567
+@95
+  statusword=536
+end @121

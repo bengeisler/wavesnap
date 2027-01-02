@@ -1,0 +1,14 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 1ms
+---
+
+@0
+  plc -> drive @4: target
+@2
+  drive -> plc @3: actual
+@8
+  plc -> drive @never: heartbeat
+end @13

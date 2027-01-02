@@ -1,0 +1,9 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: not in canonical form (the way wavesnap writes it)
+ --> not-canonical--field-order.wave:9:1
+  |
+9 |   plc -> valve: open b=1 a=1
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: expected `  plc -> valve: open a=1 b=1`

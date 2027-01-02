@@ -1,0 +1,9 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: not in canonical form (the way wavesnap writes it)
+ --> not-canonical--tolerance-percent.wave:9:1
+  |
+9 | tolerance signal r 0.10 2.50%
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: expected `tolerance signal r 0.10 2.5%`

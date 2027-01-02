@@ -39,26 +39,19 @@ jobs:
       - run: cargo doc --workspace --no-deps
       # What `cargo publish` would upload builds on its own. In a new directory: cargo would
       # reuse an older copy of wavesnap with the same version.
-      - run: cargo package --workspace --target-dir "$(mktemp -d)"
+      - run: cargo package --workspace --exclude over --exclude servo --target-dir "$(mktemp -d)"
 
   msrv:
-    name: Minimum Rust version (${{ matrix.package }}, ${{ matrix.rust }})
+    name: Minimum Rust version
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        # Keep in sync with `rust-version` in the manifests and with the README.
-        include:
-          - { package: wavesnap, rust: "1.85" }
-          - { package: cargo-wavesnap, rust: "1.88" }
     env:
-      # Wins over rust-toolchain.toml.
-      RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+      # Wins over rust-toolchain.toml. Keep in sync with `rust-version` in Cargo.toml and the READMEs.
+      RUSTUP_TOOLCHAIN: "1.88"
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install ${{ matrix.rust }} --profile minimal
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check -p ${{ matrix.package }} --locked
+      - run: cargo check --workspace --locked
 
   deny:
     name: Security advisories, licenses, sources

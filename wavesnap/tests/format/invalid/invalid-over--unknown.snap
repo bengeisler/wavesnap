@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: can't compare over `gone`: it has to be a signal that is an int or real
+ --> invalid-over--unknown.wave:4:7
+  |
+4 | over: gone
+  |       ^^^^

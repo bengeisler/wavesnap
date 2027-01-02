@@ -1,44 +1,40 @@
-//! Signal declarations: names, kinds and hints.
+//! Signal declarations: names, kinds, units.
 
 use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::fmt;
 use std::str::FromStr;
 
-/// Maximum number of decimal places of a [`Kind::Real`] signal.
-///
-/// Reals are stored as `i64` (value × 10^prec). With at most 9 decimal places, at least 9 digits
-/// remain for the integer part (up to ±9 223 372 036.854775807 at prec 9).
+use crate::register::Register;
+use crate::time::Tick;
+use crate::view::Radix;
+
+/// The largest number of decimal places that a signal can have. With it, values can still be as large as 9 billion.
 pub const MAX_PREC: u8 = 9;
 
-/// A validated signal name: `[A-Za-z0-9_]+` segments joined by `.`.
-///
-/// Dots group signals in renders: `pump.motor.on` belongs to the groups `pump` and `pump.motor`.
-/// Array elements are plain numeric segments: `valves.0`, `valves.1`, …
+/// The name of a signal, such as `pump.motor.on`. It consists of letters, digits and `_`, and dots form groups: this signal
+/// is in the group `pump.motor`, which is in the group `pump`. The elements of a list have numbers, such as `valves.0`.
 ///
 /// ```
-/// use wavesnap::{PathError, SignalPath};
+/// use wavesnap::data::{PathError, SignalPath};
 ///
 /// let path = SignalPath::new("pump.motor.on")?;
 /// assert_eq!(path.segments().collect::<Vec<_>>(), ["pump", "motor", "on"]);
-/// assert_eq!(path.to_string(), "pump.motor.on");
 ///
-/// assert!(SignalPath::new("valves.0").is_ok());
 /// assert_eq!(SignalPath::new("pump..on"), Err(PathError::EmptySegment));
 /// assert_eq!(SignalPath::new("pump-on"), Err(PathError::InvalidChar('-')));
 /// # Ok::<(), PathError>(())
 /// ```
 ///
-/// Within one waveform, a path can't be both a signal and a group: declaring `pump` and
-/// `pump.on` is rejected, because `pump` couldn't be shown as both a row and a group.
+/// A name can't be a signal and a group at once. If there is a signal `pump`, there can't be a signal `pump.on`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SignalPath(Box<str>);
 
 impl SignalPath {
-    /// Validates and creates a path.
+    /// Checks a name.
     ///
     /// # Errors
-    /// If the path is empty, has an empty segment or contains a character outside `[A-Za-z0-9_.]`.
+    /// If the name is empty, has an empty part, or contains other characters than `A-Z a-z 0-9 _ .`.
     pub fn new(path: &str) -> Result<Self, PathError> {
         if path.is_empty() {
             return Err(PathError::Empty);
@@ -57,13 +53,18 @@ impl SignalPath {
         Ok(Self(path.into()))
     }
 
-    /// The path as a string.
+    /// The name as text.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// The dot-separated segments, outermost first.
+    /// The path of a part, whose name has to be valid.
+    pub(crate) fn child(&self, name: &str) -> Self {
+        Self(format!("{self}.{name}").into())
+    }
+
+    /// The parts between the dots, from left to right.
     pub fn segments(&self) -> impl Iterator<Item = &str> {
         self.0.split('.')
     }
@@ -101,15 +102,15 @@ impl Borrow<str> for SignalPath {
     }
 }
 
-/// Why a string is not a valid [`SignalPath`].
+/// Why a text can't be a [`SignalPath`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PathError {
-    /// The path is empty.
+    /// It is empty.
     Empty,
-    /// The path starts or ends with `.` or contains `..`.
+    /// It starts or ends with a dot, or has two dots next to each other.
     EmptySegment,
-    /// The path contains a character outside `[A-Za-z0-9_.]`.
+    /// It contains this character, which isn't allowed.
     InvalidChar(char),
 }
 
@@ -125,7 +126,7 @@ impl fmt::Display for PathError {
 
 impl std::error::Error for PathError {}
 
-/// The type of a signal. Determines which [`Value`](crate::Value) variant it holds.
+/// The type of a signal. It decides which values the signal can have:
 ///
 /// | Kind | Value | Recorder |
 /// |---|---|---|
@@ -133,47 +134,52 @@ impl std::error::Error for PathError {}
 /// | `Int` | `Value::Int` | [`Recorder::int`](crate::Recorder::int) |
 /// | `Enum` | `Value::Enum` (index into `variants`) | [`Recorder::enumeration`](crate::Recorder::enumeration) |
 /// | `Real` | `Value::Real` (fixed point) | [`Recorder::real`](crate::Recorder::real) |
+/// | `Duration` | `Value::Duration` | [`Recorder::duration`](crate::Recorder::duration) |
 /// | `Text` | `Value::Text` | [`Recorder::text`](crate::Recorder::text) |
 ///
-/// Any kind can additionally be [`Value::Undefined`](crate::Value::Undefined).
+/// Each of them can also be [undefined](crate::data::Value::Undefined).
 ///
 /// ```
-/// use wavesnap::{Kind, Recorder, Timebase};
+/// use wavesnap::data::Kind;
+/// use wavesnap::{Recorder, Timebase};
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// let level = rec.int::<u8>("tank.level");
-/// let waveform = rec.finish();
-/// assert_eq!(waveform.decl(level.id()).kind, Kind::Int { signed: false, bits: 8 });
-/// assert_eq!(waveform.decl(level.id()).kind.keyword(), "int");
+/// let recording = rec.finish();
+/// assert_eq!(recording.decl(level.id()).kind, Kind::Int { signed: false, bits: 8 });
+/// assert_eq!(recording.decl(level.id()).kind.keyword(), "int");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Kind {
-    /// A digital line.
+    /// On or off.
     Bool,
-    /// An integer of the given width. Signed: 1..=128 bits, unsigned: 1..=127 bits.
+    /// A whole number.
     Int {
-        /// Two's complement range if `true`, `0..2^bits` otherwise.
+        /// Whether it can be negative.
         signed: bool,
-        /// Width in bits.
+        /// How many bits it has: at most 128, or 127 if it can't be negative.
         bits: u8,
     },
-    /// Named states. Values refer to variants by index.
+    /// States with names. A value is the position of its name.
     Enum {
-        /// Variant labels, unique and non-empty.
+        /// The names.
         variants: Vec<Box<str>>,
     },
-    /// A fixed-point number with `prec` decimal places (at most [`MAX_PREC`]).
+    /// A number with decimals.
     Real {
-        /// Decimal places.
+        /// The number of decimal places, at most [`MAX_PREC`].
         prec: u8,
     },
-    /// Free text.
+    /// How long something takes, such as the preset time of a timer. It is exact to the nanosecond, and has no unit: in a file,
+    /// each value has its own one.
+    Duration,
+    /// A text.
     Text,
 }
 
 impl Kind {
-    /// The keyword used in snapshot files: `bool`, `int`, `enum`, `real` or `text`.
+    /// What it is called in a `.wave` file: `bool`, `int`, `enum`, `real`, `duration` or `text`.
     #[must_use]
     pub fn keyword(&self) -> &'static str {
         match self {
@@ -181,13 +187,29 @@ impl Kind {
             Kind::Int { .. } => "int",
             Kind::Enum { .. } => "enum",
             Kind::Real { .. } => "real",
+            Kind::Duration => "duration",
             Kind::Text => "text",
         }
     }
 
+    /// The decimal places of a number, 0 for ints; `None` if it isn't one. A duration counts as seconds with nine of them.
+    pub(crate) fn decimals(&self) -> Option<u8> {
+        match self {
+            Kind::Int { .. } => Some(0),
+            Kind::Real { prec } => Some(*prec),
+            Kind::Duration => Some(MAX_PREC),
+            Kind::Bool | Kind::Enum { .. } | Kind::Text => None,
+        }
+    }
+
+    /// Whether its values lie on a scale without steps, so that they can change steadily from one to the next.
+    pub(crate) fn can_be_steady(&self) -> bool {
+        matches!(self, Kind::Real { .. } | Kind::Duration)
+    }
+
     /// Checks the kind's limits: int widths, `prec ≤ MAX_PREC`, enum labels non-empty and unique.
     ///
-    /// Called by the builder on every declaration and by `Waveform::check_invariants`.
+    /// Called by the builder on every declaration and by `Recording::check_invariants`.
     pub(crate) fn validate(&self) -> Result<(), KindError> {
         match self {
             Kind::Int { signed, bits } => {
@@ -209,7 +231,7 @@ impl Kind {
                     }
                 }
             }
-            Kind::Bool | Kind::Real { .. } | Kind::Text => {}
+            Kind::Bool | Kind::Real { .. } | Kind::Duration | Kind::Text => {}
         }
         Ok(())
     }
@@ -251,214 +273,256 @@ impl fmt::Display for KindError {
     }
 }
 
-/// How integers are shown in renders. Display only; files always store decimal.
-///
-/// Set with [`Recorder::radix`](crate::Recorder::radix).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-pub enum Radix {
-    /// Decimal.
-    #[default]
-    Dec,
-    /// Hexadecimal.
-    Hex,
-    /// Binary.
-    Bin,
-}
-
-/// The y-axis of int and real plots. Display only.
-///
-/// Set with [`Recorder::scale`](crate::Recorder::scale) or the sampler's
-/// [`Field::scale`](crate::Field::scale).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-pub enum Scale {
-    /// Evenly spaced values.
-    #[default]
-    Linear,
-    /// Symmetric log: linear within ±1, logarithmic beyond, so zero and negative values still
-    /// work. For values spanning several orders of magnitude.
-    SymLog,
-}
-
-/// How the plot of an int or real signal connects its values.
+/// How far a value may be from the expected one.
 ///
 /// ```
-/// use wavesnap::{Interpolation, Recorder, Timebase};
+/// use wavesnap::{Recorder, Tick, Timebase};
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
-/// let voltage = rec.real("sensor.voltage", 2);
-/// rec.interpolation(voltage, Interpolation::Linear);
-/// assert_eq!(rec.finish().decl(voltage.id()).display.interpolation, Interpolation::Linear);
+/// let speed = rec.real("speed", 1);
+/// rec.tolerance(speed, 5.0);
+/// rec.tolerance_percent(speed, 2.0);
+/// let recording = rec.finish();
+///
+/// let deviation = recording.decl(speed.id()).tolerance.at(Tick(0));
+/// assert_eq!((deviation.units, deviation.percent()), (50, 2.0));
+/// // At 100.0, it is 5.0, and at 1000.0, it is 20.0.
+/// assert_eq!((deviation.around(1000), deviation.around(10_000)), (50, 200));
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum Interpolation {
-    /// Each value holds until the next: a staircase. Right for values a program computes once
-    /// per cycle.
-    #[default]
-    Step,
-    /// Straight lines between the values. For samples of a continuous signal, e.g. a sensor.
-    Linear,
+pub struct Deviation {
+    /// In units of the last decimal place. For a signal with 2 decimal places, 5 means 0.05. For a
+    /// duration, they are nanoseconds.
+    pub units: i64,
+    /// Hundredths of a percent of the expected value.
+    pub(crate) hundredths: u16,
 }
 
-/// How a signal's values are shown. Doesn't affect which values are equal, but a changed hint is
-/// a difference ([`Note::Hints`](crate::Note::Hints)): the snapshot file changes with it.
+/// All of a value, in hundredths of a percent.
+const WHOLE: i128 = 10_000;
+
+impl Deviation {
+    pub(crate) fn of_units(units: i64) -> Self {
+        Self {
+            units,
+            hundredths: 0,
+        }
+    }
+
+    /// Percent of the expected value.
+    #[must_use]
+    pub fn percent(&self) -> f64 {
+        f64::from(self.hundredths) / 100.0
+    }
+
+    /// Whether the value has to be the same.
+    #[must_use]
+    pub fn is_zero(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// How far a value may be from `expected`: by [`units`](Self::units) or by [`percent`](Self::percent), whatever is
+    /// more. Both count in units of the last decimal place. It is rounded down.
+    #[must_use]
+    pub fn around(&self, expected: i128) -> i128 {
+        self.around_scaled(expected, 1)
+    }
+
+    /// The same for an expected value with more decimal places: `scale` is how many of its units are one of the tolerance.
+    pub(crate) fn around_scaled(self, expected: i128, scale: i128) -> i128 {
+        let (size, part) = (expected.saturating_abs(), i128::from(self.hundredths));
+        // In two steps, as very large numbers would overflow.
+        let share = size / WHOLE * part + size % WHOLE * part / WHOLE;
+        share.max(i128::from(self.units).saturating_mul(scale))
+    }
+
+    /// `2%`, `0.5%`; `None` without a percentage.
+    pub(crate) fn percent_text(self) -> Option<String> {
+        let text = format!("{}.{:02}", self.hundredths / 100, self.hundredths % 100);
+        let text = text.trim_end_matches('0').trim_end_matches('.');
+        (self.hundredths > 0).then(|| format!("{text}%"))
+    }
+}
+
+/// How much the values of a signal may differ from the accepted ones. It can change during the recording. You set it with
+/// [`Recorder::tolerance`](crate::Recorder::tolerance) and
+/// [`Recorder::tolerance_percent`](crate::Recorder::tolerance_percent).
 ///
 /// ```
-/// use wavesnap::{Radix, Recorder, Timebase};
+/// use wavesnap::{Recorder, Tick, Timebase};
 ///
 /// let mut rec = Recorder::new(Timebase::ticks());
-/// let pressure = rec.real("pump.pressure", 2);
-/// let status = rec.int::<u16>("plc.status_word");
-/// rec.unit(pressure, "bar");
-/// rec.radix(status, Radix::Hex);
-/// let waveform = rec.finish();
+/// let pressure = rec.real("pressure", 2);
+/// rec.set(pressure, 0.2);
+/// rec.tolerance(pressure, 0.05);
+/// rec.tick(4);
+/// rec.tolerance(pressure, 0.2);
+/// let recording = rec.finish();
 ///
-/// assert_eq!(waveform.decl(pressure.id()).display.unit.as_deref(), Some("bar"));
-/// assert_eq!(waveform.decl(status.id()).display.radix, Radix::Hex);
+/// let tolerance = &recording.decl(pressure.id()).tolerance;
+/// // In units of the last decimal place.
+/// assert_eq!((tolerance.at(Tick(3)).units, tolerance.at(Tick(4)).units), (5, 20));
+/// assert_eq!(tolerance.changes().len(), 2);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-pub struct DisplayHint {
-    /// Radix for integers.
-    pub radix: Radix,
-    /// Physical unit, e.g. `bar`.
-    pub unit: Option<Box<str>>,
-    /// Y-axis of int and real plots.
-    pub scale: Scale,
-    /// How int and real plots connect their values.
-    pub interpolation: Interpolation,
-    /// Draw this int or real signal as a guide line in the plot of the signal at this path
-    /// (e.g. a limit in the plot of the measured value) instead of in its own plot. Ignored if
-    /// that signal doesn't exist, isn't an int or real, or is a guide itself.
-    pub guide: Option<SignalPath>,
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Tolerance {
+    /// Strictly increasing ticks, no value equal to the one before, which is 0 at the start.
+    changes: Vec<(Tick, Deviation)>,
 }
 
-/// How a signal is compared.
-///
-/// The authority is the test code: when a test compares against a snapshot, the hints of the
-/// newly recorded waveform are used. Snapshot files echo them so `cargo wavesnap` can show the
-/// same diff, but accepting a snapshot can never loosen a tolerance.
-///
-/// ```
-/// use wavesnap::{Recorder, Timebase};
-///
-/// let mut rec = Recorder::new(Timebase::ticks());
-/// let pressure = rec.real("pump.pressure", 2);
-/// rec.tolerance(pressure, 0.05); // ±0.05, i.e. ±5 units of the last decimal place
-/// let waveform = rec.finish();
-/// assert_eq!(waveform.decl(pressure.id()).compare.tolerance, 5);
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-pub struct CompareHint {
-    /// Allowed absolute difference of [`Kind::Real`] values, in units of the last decimal place.
-    pub tolerance: i64,
+impl Tolerance {
+    /// The tolerance at `tick`.
+    #[must_use]
+    pub fn at(&self, tick: Tick) -> Deviation {
+        let after = self.changes.partition_point(|(t, _)| *t <= tick);
+        (after.checked_sub(1)).map_or_else(Deviation::default, |i| self.changes[i].1)
+    }
+
+    /// When it changes, and to what. This is empty if there is no tolerance.
+    #[must_use]
+    pub fn changes(&self) -> &[(Tick, Deviation)] {
+        &self.changes
+    }
+
+    /// The changes without percentages.
+    #[cfg(test)]
+    pub(crate) fn in_units(&self) -> Vec<(Tick, i64)> {
+        self.changes.iter().map(|(t, d)| (*t, d.units)).collect()
+    }
+
+    /// Whether there is no tolerance, so that all values have to be the same.
+    #[must_use]
+    pub fn is_zero(&self) -> bool {
+        self.changes.is_empty()
+    }
+
+    /// Applies `deviation` from `tick` on, in place of what applied from there.
+    pub(crate) fn set_from(&mut self, tick: Tick, deviation: Deviation) {
+        self.changes.retain(|(t, _)| *t < tick);
+        if self.at(tick) != deviation {
+            self.changes.push((tick, deviation));
+        }
+    }
+
+    /// Forgets what applies from `end` on.
+    pub(crate) fn end_at(&mut self, end: Tick) {
+        self.changes.retain(|(tick, _)| *tick < end);
+    }
+
+    /// The same with other units.
+    pub(crate) fn map_units(&mut self, convert: impl Fn(i64) -> i64) {
+        for (_, deviation) in &mut self.changes {
+            deviation.units = convert(deviation.units);
+        }
+    }
 }
 
-/// A signal's name, type and hints, as stored in a [`Waveform`](crate::Waveform).
-///
-/// Usually created by the [`Recorder`](crate::Recorder); read via
-/// [`Waveform::signals`](crate::Waveform::signals) or [`Waveform::decl`](crate::Waveform::decl).
+/// Describes a signal: its name, type, unit and tolerance. You get it from
+/// [`Recording::signals`](crate::Recording::signals) or [`Recording::decl`](crate::Recording::decl).
 ///
 /// ```
-/// use wavesnap::{Kind, SignalDecl, SignalPath};
+/// use wavesnap::data::{Kind, SignalDecl, SignalPath};
 ///
 /// let decl = SignalDecl::new(SignalPath::new("pump.on")?, Kind::Bool);
 /// assert_eq!(decl.path.as_str(), "pump.on");
-/// assert_eq!(decl.compare.tolerance, 0);
-/// # Ok::<(), wavesnap::PathError>(())
+/// assert!(decl.unit.is_none() && decl.tolerance.is_zero());
+/// # Ok::<(), wavesnap::data::PathError>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct SignalDecl {
-    /// Name.
+    /// Its name.
     pub path: SignalPath,
-    /// Type.
+    /// Its type.
     pub kind: Kind,
-    /// Display hints.
-    pub display: DisplayHint,
-    /// Compare hints.
-    pub compare: CompareHint,
+    /// Its unit, such as `bar`. It is compared, because 2 s isn't the same as 2 ms.
+    pub unit: Option<Box<str>>,
+    /// How much its values may differ from the accepted ones, if it is a number.
+    ///
+    /// The tolerance that counts is always the one in the test. The `.wave` file also has it, but only so that
+    /// `cargo wavesnap` can show the same differences. A different tolerance alone doesn't make a test fail.
+    pub tolerance: Tolerance,
+    /// Whether it changes steadily between two values, or jumps, if this is known. It isn't in the file: like the tolerance,
+    /// it comes from the test.
+    pub(crate) steady: Option<bool>,
+    /// What its bits mean, if the test says it. It isn't in the file either.
+    pub(crate) register: Option<Register>,
+    /// Whether it is a duration that has got a unit for a picture, see [`crate::render`].
+    pub(crate) was_duration: bool,
 }
 
 impl SignalDecl {
-    /// A declaration with default hints.
+    /// A signal without unit and tolerance.
     #[must_use]
     pub fn new(path: SignalPath, kind: Kind) -> Self {
         Self {
             path,
             kind,
-            display: DisplayHint::default(),
-            compare: CompareHint::default(),
+            unit: None,
+            tolerance: Tolerance::default(),
+            steady: None,
+            register: None,
+            was_duration: false,
         }
     }
 
-    /// Checks that the hints fit the kind. Snapshot files can't express others.
-    pub(crate) fn check_hints(&self) -> Result<(), String> {
-        let is_int = matches!(self.kind, Kind::Int { .. });
-        let is_real = matches!(self.kind, Kind::Real { .. });
-        let DisplayHint {
-            radix,
-            unit: _,
-            scale,
-            interpolation,
-            guide,
-        } = &self.display;
-        let misfit = if *radix != Radix::default() && !is_int {
-            Some(("radix", "an int"))
-        } else if *scale != Scale::default() && !(is_int || is_real) {
-            Some(("scale", "an int or real"))
-        } else if *interpolation != Interpolation::default() && !(is_int || is_real) {
-            Some(("interpolation", "an int or real"))
-        } else if guide.is_some() && !(is_int || is_real) {
-            Some(("guide", "an int or real"))
-        } else if self.compare.tolerance != 0 && !is_real {
-            Some(("tolerance", "a real"))
-        } else {
-            None
-        };
-        if let Some((hint, needed)) = misfit {
-            let kind = self.kind.keyword();
-            return Err(format!("{hint} needs {needed} signal, this one is {kind}"));
-        }
-        Ok(())
+    pub(crate) fn is_duration(&self) -> bool {
+        self.was_duration || self.kind == Kind::Duration
     }
 
-    /// A value as wavesnap shows it in plots and readouts: ints in the signal's
-    /// [radix](DisplayHint::radix), reals with their precision, enum values as their label,
-    /// texts quoted where snapshot files quote them, `x` for undefined. A value that doesn't fit
-    /// the signal's kind is shown in its `Debug` form.
+    /// Checks that only numbers have a tolerance. Snapshot files can't express others.
+    pub(crate) fn check_tolerance(&self) -> Result<(), String> {
+        match self.kind.decimals() {
+            _ if self.tolerance.is_zero() => Ok(()),
+            Some(_) if self.tolerance.changes.iter().any(|(_, d)| d.units < 0) => {
+                Err("negative tolerance".to_owned())
+            }
+            Some(_) if (self.tolerance.changes.iter()).any(|(_, d)| d.hundredths > 10_000) => {
+                Err("a tolerance of more than 100 %".to_owned())
+            }
+            Some(_) => Ok(()),
+            None => Err(format!(
+                "only numbers have a tolerance, this one is {}",
+                self.kind.keyword()
+            )),
+        }
+    }
+
+    /// Writes a value as in a `.wave` file: a number with its decimal places, a state by its name, and `x` if it is
+    /// undefined.
     ///
     /// ```
-    /// use wavesnap::{Radix, Recorder, Tick, Timebase};
+    /// use wavesnap::{Recorder, Tick, Timebase};
     ///
     /// let mut rec = Recorder::new(Timebase::ticks());
-    /// let status = rec.int::<u16>("plc.status");
     /// let pressure = rec.real("pump.pressure", 2);
-    /// rec.radix(status, Radix::Hex);
-    /// rec.set(status, 0x8001);
     /// rec.set(pressure, 1.5);
     /// let w = rec.finish();
     ///
-    /// let shown = |id| w.decl(id).format_value(w.value_at(id, Tick(0)));
-    /// assert_eq!(shown(status.id()), "0x8001");
-    /// assert_eq!(shown(pressure.id()), "1.50");
+    /// let id = pressure.id();
+    /// assert_eq!(w.decl(id).format_value(w.value_at(id, Tick(0))), "1.50");
     /// ```
     #[must_use]
-    pub fn format_value(&self, value: &crate::Value) -> String {
+    pub fn format_value(&self, value: &crate::data::Value) -> String {
         if self.kind.validate().is_err() || value.check_fits(&self.kind).is_err() {
             return format!("{value:?}");
         }
-        crate::render::value_text(self, value)
+        crate::render::value_text(self, Radix::Dec, value)
+    }
+
+    /// The bits of a register stand out in hexadecimal.
+    pub(crate) fn usual_radix(&self) -> Radix {
+        match self.register {
+            Some(_) => Radix::Hex,
+            None => Radix::Dec,
+        }
     }
 }
 
-/// Index of a signal within a waveform, in declaration order.
-///
-/// Get it from a [`Signal`](crate::Signal) handle or [`Waveform::lookup`](crate::Waveform::lookup).
-/// Ids are only meaningful for the waveform they came from.
+/// Stands for a signal in a recording, so that you can ask for its values. You get it from
+/// [`Signal::id`](crate::record::Signal::id) or [`Recording::lookup`](crate::Recording::lookup). It is only valid for this
+/// recording.
 ///
 /// ```
 /// use wavesnap::{Recorder, Timebase};
@@ -466,16 +530,16 @@ impl SignalDecl {
 /// let mut rec = Recorder::new(Timebase::ticks());
 /// let a = rec.bool("a");
 /// let b = rec.bool("b");
-/// let waveform = rec.finish();
+/// let recording = rec.finish();
 /// assert_eq!(a.id().index(), 0);
 /// assert_eq!(b.id().index(), 1);
-/// assert_eq!(waveform.lookup("b"), Some(b.id()));
+/// assert_eq!(recording.lookup("b"), Some(b.id()));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SignalId(u32);
 
 impl SignalId {
-    /// Position in declaration order.
+    /// The position of the signal in [`Recording::signals`](crate::Recording::signals).
     #[must_use]
     pub fn index(self) -> usize {
         self.0 as usize
@@ -489,6 +553,20 @@ impl SignalId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whatever_is_more_counts() {
+        let d = |units, hundredths| Deviation { units, hundredths };
+        assert_eq!(d(5, 0).around(1_000_000), 5);
+        assert_eq!(d(0, 200).around(1000), 20);
+        assert_eq!(d(0, 200).around(-1049), 20, "rounded down");
+        assert_eq!((d(5, 200).around(100), d(5, 200).around(1000)), (5, 20));
+        assert_eq!(d(5, 200).around_scaled(10_000, 10), 200);
+        assert_eq!(d(0, 10_000).around(i128::MIN), i128::MAX);
+        let texts = [200, 250, 5, 10_000].map(|h| d(0, h).percent_text().unwrap());
+        assert_eq!(texts, ["2%", "2.5%", "0.05%", "100%"]);
+        assert_eq!(d(1, 0).percent_text(), None);
+    }
 
     #[test]
     fn valid_paths() {

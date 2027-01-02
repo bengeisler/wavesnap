@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: expected a tick number or `never` after `@`
+ --> expected--arrival.wave:7:17
+  |
+7 |   plc -> valve @soon: open
+  |                 ^

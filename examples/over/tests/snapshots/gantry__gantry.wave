@@ -1,0 +1,1165 @@
+---
+version: 1
+source: examples/over/tests/gantry.rs:44
+time-unit: tick
+over: distance
+every: 1.0
+---
+signal distance real prec=1 unit=mm
+signal x real prec=1 unit=mm
+signal y real prec=1 unit=mm
+
+@0
+  distance=0.0
+  x=0.0
+  y=0.0
+@1
+  distance=1.0
+  x=1.0
+@2
+  distance=2.0
+  x=2.0
+@3
+  distance=3.0
+  x=3.0
+@4
+  distance=4.0
+  x=4.0
+@5
+  distance=5.0
+  x=5.0
+@6
+  distance=6.0
+  x=6.0
+@7
+  distance=7.0
+  x=7.0
+@8
+  distance=8.0
+  x=8.0
+@9
+  distance=9.0
+  x=9.0
+@10
+  distance=10.0
+  x=10.0
+@11
+  distance=11.0
+  x=11.0
+@12
+  distance=12.0
+  x=12.0
+@13
+  distance=13.0
+  x=13.0
+@14
+  distance=14.0
+  x=14.0
+@15
+  distance=15.0
+  x=15.0
+@16
+  distance=16.0
+  x=16.0
+@17
+  distance=17.0
+  x=17.0
+@18
+  distance=18.0
+  x=18.0
+@19
+  distance=19.0
+  x=19.0
+@20
+  distance=20.0
+  x=20.0
+@21
+  distance=21.0
+  x=21.0
+@22
+  distance=22.0
+  x=22.0
+@23
+  distance=23.0
+  x=23.0
+@24
+  distance=24.0
+  x=24.0
+@25
+  distance=25.0
+  x=25.0
+@26
+  distance=26.0
+  x=26.0
+@27
+  distance=27.0
+  x=27.0
+@28
+  distance=28.0
+  x=28.0
+@29
+  distance=29.0
+  x=29.0
+@30
+  distance=30.0
+  x=30.0
+@31
+  distance=31.0
+  x=31.0
+@32
+  distance=32.0
+  x=32.0
+@33
+  distance=33.0
+  x=33.0
+@34
+  distance=34.0
+  x=34.0
+@35
+  distance=35.0
+  x=35.0
+@36
+  distance=36.0
+  x=36.0
+@37
+  distance=37.0
+  x=37.0
+@38
+  distance=38.0
+  x=38.0
+@39
+  distance=39.0
+  x=39.0
+@40
+  distance=40.0
+  x=40.0
+@41
+  distance=41.0
+  x=41.0
+@42
+  distance=42.0
+  x=42.0
+@43
+  distance=43.0
+  x=43.0
+@44
+  distance=44.0
+  x=44.0
+@45
+  distance=45.0
+  x=45.0
+@46
+  distance=46.0
+  x=46.0
+@47
+  distance=47.0
+  x=47.0
+@48
+  distance=48.0
+  x=48.0
+@49
+  distance=49.0
+  x=49.0
+@50
+  distance=50.0
+  x=50.0
+@51
+  distance=51.0
+  x=51.0
+@52
+  distance=52.0
+  x=52.0
+@53
+  distance=53.0
+  x=53.0
+@54
+  distance=54.0
+  x=54.0
+@55
+  distance=55.0
+  x=55.0
+@56
+  distance=56.0
+  x=56.0
+@57
+  distance=57.0
+  x=57.0
+@58
+  distance=58.0
+  x=58.0
+@59
+  distance=59.0
+  x=59.0
+@60
+  distance=60.0
+  x=60.0
+@61
+  distance=61.0
+  x=61.0
+@62
+  distance=62.0
+  x=62.0
+@63
+  distance=63.0
+  x=63.0
+@64
+  distance=64.0
+  x=64.0
+@65
+  distance=65.0
+  x=65.0
+@66
+  distance=66.0
+  x=66.0
+@67
+  distance=67.0
+  x=67.0
+@68
+  distance=68.0
+  x=68.0
+@69
+  distance=69.0
+  x=69.0
+@70
+  distance=70.0
+  x=70.0
+@71
+  distance=71.0
+  x=71.0
+@72
+  distance=72.0
+  x=72.0
+@73
+  distance=73.0
+  x=73.0
+@74
+  distance=74.0
+  x=74.0
+@75
+  distance=75.0
+  x=75.0
+@76
+  distance=76.0
+  x=76.0
+@77
+  distance=77.0
+  x=77.0
+@78
+  distance=78.0
+  x=78.0
+@79
+  distance=79.0
+  x=79.0
+@80
+  distance=80.0
+  x=80.0
+@81
+  distance=81.0
+  x=81.0
+@82
+  distance=82.0
+  x=82.0
+@83
+  distance=83.0
+  x=83.0
+@84
+  distance=84.0
+  x=84.0
+@85
+  distance=85.0
+  x=85.0
+@86
+  distance=86.0
+  x=86.0
+@87
+  distance=87.0
+  x=87.0
+@88
+  distance=88.0
+  x=88.0
+@89
+  distance=89.0
+  x=89.0
+@90
+  distance=90.0
+  x=90.0
+@91
+  distance=91.0
+  x=91.0
+@92
+  distance=92.0
+  x=92.0
+@93
+  distance=93.0
+  x=93.0
+@94
+  distance=94.0
+  x=94.0
+@95
+  distance=95.0
+  x=95.0
+@96
+  distance=96.0
+  x=96.0
+@97
+  distance=97.0
+  x=97.0
+@98
+  distance=98.0
+  x=98.0
+@99
+  distance=99.0
+  x=99.0
+@100
+  distance=100.0
+  x=100.0
+@101
+  distance=101.0
+  x=101.0
+@102
+  distance=102.0
+  x=102.0
+@103
+  distance=103.0
+  x=103.0
+@104
+  distance=104.0
+  x=104.0
+@105
+  distance=105.0
+  x=105.0
+@106
+  distance=106.0
+  x=106.0
+@107
+  distance=107.0
+  x=107.0
+@108
+  distance=108.0
+  x=108.0
+@109
+  distance=109.0
+  x=109.0
+@110
+  distance=110.0
+  x=110.0
+@111
+  distance=111.0
+  x=111.0
+@112
+  distance=112.0
+  x=112.0
+@113
+  distance=113.0
+  x=113.0
+@114
+  distance=114.0
+  x=114.0
+@115
+  distance=115.0
+  x=115.0
+@116
+  distance=116.0
+  x=116.0
+@117
+  distance=117.0
+  x=117.0
+@118
+  distance=118.0
+  x=118.0
+@119
+  distance=119.0
+  x=119.0
+@120
+  distance=120.0
+  x=119.7
+  y=0.2
+@121
+  distance=121.0
+  x=120.0
+  y=1.0
+@122
+  distance=122.0
+  y=2.0
+@123
+  distance=123.0
+  y=3.0
+@124
+  distance=124.0
+  y=4.0
+@125
+  distance=125.0
+  y=5.0
+@126
+  distance=126.0
+  y=6.0
+@127
+  distance=127.0
+  y=7.0
+@128
+  distance=128.0
+  y=8.0
+@129
+  distance=129.0
+  y=9.0
+@130
+  distance=130.0
+  y=10.0
+@131
+  distance=131.0
+  y=11.0
+@132
+  distance=132.0
+  y=12.0
+@133
+  distance=133.0
+  y=13.0
+@134
+  distance=134.0
+  y=14.0
+@135
+  distance=135.0
+  y=15.0
+@136
+  distance=136.0
+  y=16.0
+@137
+  distance=137.0
+  y=17.0
+@138
+  distance=138.0
+  y=18.0
+@139
+  distance=139.0
+  y=19.0
+@140
+  distance=140.0
+  y=20.0
+@141
+  distance=141.0
+  y=21.0
+@142
+  distance=142.0
+  y=22.0
+@143
+  distance=143.0
+  y=23.0
+@144
+  distance=144.0
+  y=24.0
+@145
+  distance=145.0
+  y=25.0
+@146
+  distance=146.0
+  y=26.0
+@147
+  distance=147.0
+  y=27.0
+@148
+  distance=148.0
+  y=28.0
+@149
+  distance=149.0
+  y=29.0
+@150
+  distance=150.0
+  y=30.0
+@151
+  distance=151.0
+  y=31.0
+@152
+  distance=152.0
+  y=32.0
+@153
+  distance=153.0
+  y=33.0
+@154
+  distance=154.0
+  y=34.0
+@155
+  distance=155.0
+  y=35.0
+@156
+  distance=156.0
+  y=36.0
+@157
+  distance=157.0
+  y=37.0
+@158
+  distance=158.0
+  y=38.0
+@159
+  distance=159.0
+  y=39.0
+@160
+  distance=160.0
+  y=40.0
+@161
+  distance=161.0
+  y=41.0
+@162
+  distance=162.0
+  y=42.0
+@163
+  distance=163.0
+  y=43.0
+@164
+  distance=164.0
+  y=44.0
+@165
+  distance=165.0
+  y=45.0
+@166
+  distance=166.0
+  y=46.0
+@167
+  distance=167.0
+  y=47.0
+@168
+  distance=168.0
+  y=48.0
+@169
+  distance=169.0
+  y=49.0
+@170
+  distance=170.0
+  y=50.0
+@171
+  distance=171.0
+  y=51.0
+@172
+  distance=172.0
+  y=52.0
+@173
+  distance=173.0
+  y=53.0
+@174
+  distance=174.0
+  y=54.0
+@175
+  distance=175.0
+  y=55.0
+@176
+  distance=176.0
+  y=56.0
+@177
+  distance=177.0
+  y=57.0
+@178
+  distance=178.0
+  y=58.0
+@179
+  distance=179.0
+  y=59.0
+@180
+  distance=180.0
+  y=60.0
+@181
+  distance=181.0
+  y=61.0
+@182
+  distance=182.0
+  y=62.0
+@183
+  distance=183.0
+  y=63.0
+@184
+  distance=184.0
+  y=64.0
+@185
+  distance=185.0
+  y=65.0
+@186
+  distance=186.0
+  y=66.0
+@187
+  distance=187.0
+  y=67.0
+@188
+  distance=188.0
+  y=68.0
+@189
+  distance=189.0
+  y=69.0
+@190
+  distance=190.0
+  x=119.7
+  y=69.8
+@191
+  distance=191.0
+  x=119.0
+  y=70.0
+@192
+  distance=192.0
+  x=118.0
+@193
+  distance=193.0
+  x=117.0
+@194
+  distance=194.0
+  x=116.0
+@195
+  distance=195.0
+  x=115.0
+@196
+  distance=196.0
+  x=114.0
+@197
+  distance=197.0
+  x=113.0
+@198
+  distance=198.0
+  x=112.0
+@199
+  distance=199.0
+  x=111.0
+@200
+  distance=200.0
+  x=110.0
+@201
+  distance=201.0
+  x=109.0
+@202
+  distance=202.0
+  x=108.0
+@203
+  distance=203.0
+  x=107.0
+@204
+  distance=204.0
+  x=106.0
+@205
+  distance=205.0
+  x=105.0
+@206
+  distance=206.0
+  x=104.0
+@207
+  distance=207.0
+  x=103.0
+@208
+  distance=208.0
+  x=102.0
+@209
+  distance=209.0
+  x=101.0
+@210
+  distance=210.0
+  x=100.0
+@211
+  distance=211.0
+  x=99.0
+@212
+  distance=212.0
+  x=98.0
+@213
+  distance=213.0
+  x=97.0
+@214
+  distance=214.0
+  x=96.0
+@215
+  distance=215.0
+  x=95.0
+@216
+  distance=216.0
+  x=94.0
+@217
+  distance=217.0
+  x=93.0
+@218
+  distance=218.0
+  x=92.0
+@219
+  distance=219.0
+  x=91.0
+@220
+  distance=220.0
+  x=90.0
+@221
+  distance=221.0
+  x=89.0
+@222
+  distance=222.0
+  x=88.0
+@223
+  distance=223.0
+  x=87.0
+@224
+  distance=224.0
+  x=86.0
+@225
+  distance=225.0
+  x=85.0
+@226
+  distance=226.0
+  x=84.0
+@227
+  distance=227.0
+  x=83.0
+@228
+  distance=228.0
+  x=82.0
+@229
+  distance=229.0
+  x=81.0
+@230
+  distance=230.0
+  x=80.0
+@231
+  distance=231.0
+  x=79.0
+@232
+  distance=232.0
+  x=78.0
+@233
+  distance=233.0
+  x=77.0
+@234
+  distance=234.0
+  x=76.0
+@235
+  distance=235.0
+  x=75.0
+@236
+  distance=236.0
+  x=74.0
+@237
+  distance=237.0
+  x=73.0
+@238
+  distance=238.0
+  x=72.0
+@239
+  distance=239.0
+  x=71.0
+@240
+  distance=240.0
+  x=70.0
+@241
+  distance=241.0
+  x=69.0
+@242
+  distance=242.0
+  x=68.0
+@243
+  distance=243.0
+  x=67.0
+@244
+  distance=244.0
+  x=66.0
+@245
+  distance=245.0
+  x=65.0
+@246
+  distance=246.0
+  x=64.0
+@247
+  distance=247.0
+  x=63.0
+@248
+  distance=248.0
+  x=62.0
+@249
+  distance=249.0
+  x=61.0
+@250
+  distance=250.0
+  x=60.0
+@251
+  distance=251.0
+  x=59.0
+@252
+  distance=252.0
+  x=58.0
+@253
+  distance=253.0
+  x=57.0
+@254
+  distance=254.0
+  x=56.0
+@255
+  distance=255.0
+  x=55.0
+@256
+  distance=256.0
+  x=54.0
+@257
+  distance=257.0
+  x=53.0
+@258
+  distance=258.0
+  x=52.0
+@259
+  distance=259.0
+  x=51.0
+@260
+  distance=260.0
+  x=50.0
+@261
+  distance=261.0
+  x=49.0
+@262
+  distance=262.0
+  x=48.0
+@263
+  distance=263.0
+  x=47.0
+@264
+  distance=264.0
+  x=46.0
+@265
+  distance=265.0
+  x=45.0
+@266
+  distance=266.0
+  x=44.0
+@267
+  distance=267.0
+  x=43.0
+@268
+  distance=268.0
+  x=42.0
+@269
+  distance=269.0
+  x=41.0
+@270
+  distance=270.0
+  x=40.0
+@271
+  distance=271.0
+  x=39.0
+@272
+  distance=272.0
+  x=38.0
+@273
+  distance=273.0
+  x=37.0
+@274
+  distance=274.0
+  x=36.0
+@275
+  distance=275.0
+  x=35.0
+@276
+  distance=276.0
+  x=34.0
+@277
+  distance=277.0
+  x=33.0
+@278
+  distance=278.0
+  x=32.0
+@279
+  distance=279.0
+  x=31.0
+@280
+  distance=280.0
+  x=30.0
+@281
+  distance=281.0
+  x=29.0
+@282
+  distance=282.0
+  x=28.0
+@283
+  distance=283.0
+  x=27.0
+@284
+  distance=284.0
+  x=26.0
+@285
+  distance=285.0
+  x=25.0
+@286
+  distance=286.0
+  x=24.0
+@287
+  distance=287.0
+  x=23.0
+@288
+  distance=288.0
+  x=22.0
+@289
+  distance=289.0
+  x=21.0
+@290
+  distance=290.0
+  x=20.0
+@291
+  distance=291.0
+  x=19.0
+@292
+  distance=292.0
+  x=18.0
+@293
+  distance=293.0
+  x=17.0
+@294
+  distance=294.0
+  x=16.0
+@295
+  distance=295.0
+  x=15.0
+@296
+  distance=296.0
+  x=14.0
+@297
+  distance=297.0
+  x=13.0
+@298
+  distance=298.0
+  x=12.0
+@299
+  distance=299.0
+  x=11.0
+@300
+  distance=300.0
+  x=10.0
+@301
+  distance=301.0
+  x=9.0
+@302
+  distance=302.0
+  x=8.0
+@303
+  distance=303.0
+  x=7.0
+@304
+  distance=304.0
+  x=6.0
+@305
+  distance=305.0
+  x=5.0
+@306
+  distance=306.0
+  x=4.0
+@307
+  distance=307.0
+  x=3.0
+@308
+  distance=308.0
+  x=2.0
+@309
+  distance=309.0
+  x=1.0
+@310
+  distance=310.0
+  x=0.2
+  y=69.7
+@311
+  distance=311.0
+  x=0.0
+  y=69.0
+@312
+  distance=312.0
+  y=68.0
+@313
+  distance=313.0
+  y=67.0
+@314
+  distance=314.0
+  y=66.0
+@315
+  distance=315.0
+  y=65.0
+@316
+  distance=316.0
+  y=64.0
+@317
+  distance=317.0
+  y=63.0
+@318
+  distance=318.0
+  y=62.0
+@319
+  distance=319.0
+  y=61.0
+@320
+  distance=320.0
+  y=60.0
+@321
+  distance=321.0
+  y=59.0
+@322
+  distance=322.0
+  y=58.0
+@323
+  distance=323.0
+  y=57.0
+@324
+  distance=324.0
+  y=56.0
+@325
+  distance=325.0
+  y=55.0
+@326
+  distance=326.0
+  y=54.0
+@327
+  distance=327.0
+  y=53.0
+@328
+  distance=328.0
+  y=52.0
+@329
+  distance=329.0
+  y=51.0
+@330
+  distance=330.0
+  y=50.0
+@331
+  distance=331.0
+  y=49.0
+@332
+  distance=332.0
+  y=48.0
+@333
+  distance=333.0
+  y=47.0
+@334
+  distance=334.0
+  y=46.0
+@335
+  distance=335.0
+  y=45.0
+@336
+  distance=336.0
+  y=44.0
+@337
+  distance=337.0
+  y=43.0
+@338
+  distance=338.0
+  y=42.0
+@339
+  distance=339.0
+  y=41.0
+@340
+  distance=340.0
+  y=40.0
+@341
+  distance=341.0
+  y=39.0
+@342
+  distance=342.0
+  y=38.0
+@343
+  distance=343.0
+  y=37.0
+@344
+  distance=344.0
+  y=36.0
+@345
+  distance=345.0
+  y=35.0
+@346
+  distance=346.0
+  y=34.0
+@347
+  distance=347.0
+  y=33.0
+@348
+  distance=348.0
+  y=32.0
+@349
+  distance=349.0
+  y=31.0
+@350
+  distance=350.0
+  y=30.0
+@351
+  distance=351.0
+  y=29.0
+@352
+  distance=352.0
+  y=28.0
+@353
+  distance=353.0
+  y=27.0
+@354
+  distance=354.0
+  y=26.0
+@355
+  distance=355.0
+  y=25.0
+@356
+  distance=356.0
+  y=24.0
+@357
+  distance=357.0
+  y=23.0
+@358
+  distance=358.0
+  y=22.0
+@359
+  distance=359.0
+  y=21.0
+@360
+  distance=360.0
+  y=20.0
+@361
+  distance=361.0
+  y=19.0
+@362
+  distance=362.0
+  y=18.0
+@363
+  distance=363.0
+  y=17.0
+@364
+  distance=364.0
+  y=16.0
+@365
+  distance=365.0
+  y=15.0
+@366
+  distance=366.0
+  y=14.0
+@367
+  distance=367.0
+  y=13.0
+@368
+  distance=368.0
+  y=12.0
+@369
+  distance=369.0
+  y=11.0
+@370
+  distance=370.0
+  y=10.0
+@371
+  distance=371.0
+  y=9.0
+@372
+  distance=372.0
+  y=8.0
+@373
+  distance=373.0
+  y=7.0
+@374
+  distance=374.0
+  y=6.0
+@375
+  distance=375.0
+  y=5.0
+@376
+  distance=376.0
+  y=4.0
+@377
+  distance=377.0
+  y=3.0
+@378
+  distance=378.0
+  y=2.0
+@379
+  distance=379.0
+  y=1.0
+@380
+  distance=380.0
+  y=0.0
+end @381
+
+tolerance signal x 0.5
+tolerance signal y 0.5

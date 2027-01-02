@@ -1,0 +1,46 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 600s
+---
+signal linear int u32
+signal logarithmic int u32
+
+@0
+  linear=0
+  logarithmic=0
+@1
+  linear=1
+  logarithmic=1
+@2
+  linear=3
+  logarithmic=3
+@3
+  linear=10
+  logarithmic=10
+@4
+  linear=40
+  logarithmic=40
+@5
+  linear=200
+  logarithmic=200
+@6
+  linear=900
+  logarithmic=900
+@7
+  linear=4000
+  logarithmic=4000
+@8
+  linear=12000
+  logarithmic=12000
+@9
+  linear=30000
+  logarithmic=30000
+@10
+  linear=60000
+  logarithmic=60000
+@11
+  linear=80000
+  logarithmic=80000
+end @12

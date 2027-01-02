@@ -1,0 +1,20 @@
+---
+version: 1
+source: examples/simulation/tests/drive.rs:64
+time-unit: cycle
+period: 2ms
+zero: 25
+expected: measured
+actual: simulated
+---
+signal setpoint real prec=0 unit=rpm
+signal speed real prec=0 unit=rpm
+signal state text
+signal torque real prec=2 unit=Nm
+
+end @326
+
+tolerance time 2
+tolerance signal setpoint 20
+tolerance signal speed 20 2%
+tolerance signal torque 0.40

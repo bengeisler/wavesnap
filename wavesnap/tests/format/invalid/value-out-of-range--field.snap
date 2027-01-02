@@ -1,0 +1,8 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: signal `open.position`: int value 300 out of range 0..=255
+ --> value-out-of-range--field.wave:8:31
+  |
+8 |   plc -> valve: open position=300
+  |                               ^^^

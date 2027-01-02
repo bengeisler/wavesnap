@@ -1,0 +1,12 @@
+---
+version: 1
+source: "a doctest"
+time-unit: tick
+---
+field refused.reason int u8
+
+@0
+  plc -> drive: start
+@2
+  drive -> plc: refused reason=7
+end @3

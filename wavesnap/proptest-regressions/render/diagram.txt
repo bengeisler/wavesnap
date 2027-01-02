@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f7b986543d9bdf6277efbb74d3447b974ef37bb42ef2b47b4ccf5a5856b559a3 # shrinks to lens = [(2, 3, 0), (2, 0, 4), (0, 4, 0)], short = true
+cc 89a540db1ecacbe8cbc07b8782791f13288af65354a82f5b7baac05422bcc211 # shrinks to (old, new) = (Recording { timebase: Timebase { unit: Tick, period: None }, end: Tick(0), signals: [], traces: [], log: [], messages: [], fields: None }, Recording { timebase: Timebase { unit: Tick, period: None }, end: Tick(1), signals: [], traces: [], log: [], messages: [], fields: None }), all = false

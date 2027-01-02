@@ -1,0 +1,9 @@
+---
+source: wavesnap/tests/format.rs
+---
+error: not in canonical form (the way wavesnap writes it)
+ --> not-canonical--signal-order.wave:5:1
+  |
+5 | signal b bool
+  | ^^^^^^^^^^^^^
+  = help: expected `signal a bool`

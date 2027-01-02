@@ -1,0 +1,14 @@
+---
+version: 1
+source: "a doctest"
+time-unit: tick
+---
+signal conveyor.infeed.actual_speed int u16 unit=rpm
+
+@0
+  conveyor.infeed.actual_speed=0
+@1
+  conveyor.infeed.actual_speed=700
+@2
+  conveyor.infeed.actual_speed=1450
+end @3

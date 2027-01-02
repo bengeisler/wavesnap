@@ -1,68 +1,50 @@
 //! The writer: [`Snapshot`] → `.wave` text. See the [format docs](super) for the layout.
 //!
-//! Output is a pure function of the data: fixed header key order, signals in declaration order,
-//! changes merged by tick and within a tick in declaration order. Reals are written from their
-//! fixed-point integer, so no float formatting is involved anywhere.
+//! Output is a pure function of the data: fixed header key order, signals and fields sorted by path,
+//! changes merged by tick and within a tick sorted by path. Reals are written from their fixed-point
+//! integer, so no float formatting is involved anywhere.
 
 use std::fmt::{self, Write};
-use std::time::Duration;
 
 use super::escape::write_escaped;
 use super::{FORMAT_VERSION, Snapshot};
-use crate::annotation::{Annotation, AnnotationKind, Edge};
-use crate::signal::{Interpolation, Kind, Radix, Scale, SignalDecl};
+use crate::recording::{Event, Message, Recording};
+use crate::signal::{Kind, SignalDecl, SignalId};
 use crate::time::Tick;
-use crate::value::{Value, format_fixed};
-use crate::waveform::Waveform;
+use crate::value::{Value, format_duration, format_fixed};
 
 /// Writes the whole file.
 pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::Result {
     let header = &snapshot.header;
-    let w = &snapshot.waveform;
+    let w = &snapshot.recording;
 
     out.write_str("---\n")?;
-    // The lowest version that has what the file uses, so older readers read what they can.
-    let version = if !w.log().is_empty() {
-        FORMAT_VERSION
-    } else if !w.annotations().is_empty() {
-        2
-    } else {
-        1
-    };
-    writeln!(out, "version: {version}")?;
-    let optional = [
-        ("source", header.source.as_deref()),
-        ("expression", header.expression.as_deref()),
-        ("description", w.description()),
-    ];
-    for (key, value) in optional {
-        if let Some(value) = value {
-            write_kv(out, key, value)?;
-        }
+    writeln!(out, "version: {FORMAT_VERSION}")?;
+    if let Some(source) = &header.source {
+        write_kv(out, "source", source)?;
     }
-    write_kv(out, "time-unit", w.timebase().unit.as_str())?;
-    if let Some(period) = w.timebase().period {
-        write_kv(out, "period", &format_duration(period))?;
-    }
+    write_axis(out, w)?;
     for (key, value) in header.extra() {
         write_kv(out, key, value)?;
     }
     out.write_str("---\n")?;
 
-    for decl in w.signals() {
-        write_decl(out, decl)?;
+    let ids = sorted_ids(w);
+    let mut fields: Vec<&SignalDecl> = w.fields().iter().collect();
+    fields.sort_by(|a, b| a.path.cmp(&b.path));
+    for &id in &ids {
+        write_decl(out, "signal", w.decl(id))?;
     }
-    for annotation in w.annotations() {
-        out.write_str(&annotation_line(w, annotation))?;
-        out.write_char('\n')?;
+    for decl in &fields {
+        write_decl(out, "field", decl)?;
     }
     out.write_char('\n')?;
 
-    // Merge the per-signal traces and the log into one time-ordered list; the stable sort keeps
-    // declaration order within a tick, and the log after the changes, in its order.
-    let mut lines: Vec<(Tick, BodyItem)> = w
-        .ids()
-        .flat_map(|id| {
+    // Merge the per-signal traces and the events into one time-ordered list; the stable sort keeps
+    // the order of signals within a tick, and the events after the changes, in their order.
+    let mut lines: Vec<(Tick, BodyItem)> = ids
+        .iter()
+        .flat_map(|&id| {
             let decl = w.decl(id);
             w.trace(id)
                 .changes()
@@ -70,8 +52,8 @@ pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::
                 .map(move |(tick, value)| (*tick, BodyItem::Change(decl, value)))
         })
         .collect();
-    lines.extend(w.log().iter().map(|e| (e.tick, BodyItem::Log(&e.text))));
-    lines.sort_by_key(|(tick, item)| (*tick, matches!(item, BodyItem::Log(_))));
+    lines.extend((w.events().into_iter()).map(|e| (e.tick(), BodyItem::Event(e))));
+    lines.sort_by_key(|(tick, item)| (*tick, matches!(item, BodyItem::Event(_))));
 
     let mut current = None;
     for (tick, item) in lines {
@@ -84,43 +66,106 @@ pub(super) fn write_snapshot(out: &mut impl Write, snapshot: &Snapshot) -> fmt::
                 write!(out, "  {}=", decl.path)?;
                 write_value(out, decl, value)?;
             }
-            BodyItem::Log(text) => write!(out, "  * {text}")?,
+            BodyItem::Event(Event::Log(e)) => write!(out, "  * {}", e.text)?,
+            BodyItem::Event(Event::Message(i, message)) => {
+                out.write_str("  ")?;
+                write_message(out, w, i, message)?;
+            }
         }
         out.write_char('\n')?;
     }
-    writeln!(out, "end {}", w.end())
+    writeln!(out, "end {}", w.end())?;
+
+    let mut first = true;
+    if w.time_tolerance() > 0 {
+        write!(out, "\ntolerance time {}\n", w.time_tolerance())?;
+        first = false;
+    }
+    let signals = ids.iter().map(|&id| ("signal", w.decl(id)));
+    for (what, decl) in signals.chain(fields.into_iter().map(|decl| ("field", decl))) {
+        if let [(start, _), ..] = decl.tolerance.changes() {
+            let text = |units: i64| decl.format_value(&Value::of_units(&decl.kind, units.into()));
+            if first {
+                out.write_char('\n')?;
+                first = false;
+            }
+            write!(out, "tolerance {what} {}", decl.path)?;
+            if *start > Tick(0) {
+                write!(out, " {}", text(0))?;
+            }
+            for (tick, deviation) in decl.tolerance.changes() {
+                match (tick, what) {
+                    (Tick(0), _) => {}
+                    (Tick(index), "field") => write!(out, " #{index}")?,
+                    _ => write!(out, " {tick}")?,
+                }
+                let percent = deviation.percent_text();
+                if deviation.units != 0 || percent.is_none() {
+                    write!(out, " {}", text(deviation.units))?;
+                }
+                if let Some(percent) = percent {
+                    write!(out, " {percent}")?;
+                }
+            }
+            out.write_char('\n')?;
+        }
+    }
+    Ok(())
+}
+
+/// What its ticks stand for.
+fn write_axis(out: &mut impl Write, w: &Recording) -> fmt::Result {
+    write_kv(out, "time-unit", w.timebase().unit.as_str())?;
+    if let Some(period) = w.timebase().period {
+        write_kv(out, "period", &format_duration(period))?;
+    }
+    if w.zero() > Tick(0) {
+        write_kv(out, "zero", &w.zero().0.to_string())?;
+    }
+    if let Some(over) = w.over() {
+        write_kv(out, "over", w.decl(over).path.as_str())?;
+        if let Some(step) = w.step_text() {
+            write_kv(out, "every", &step)?;
+        }
+    }
+    Ok(())
+}
+
+/// `plc -> valve @32: open position=80 ramp=500`, with the fields sorted. Without the tick if it arrives at once.
+pub(crate) fn write_message(
+    out: &mut impl Write,
+    w: &Recording,
+    index: usize,
+    message: &Message,
+) -> fmt::Result {
+    let Message { from, to, name, .. } = message;
+    write!(out, "{from} -> {to}")?;
+    match message.arrived {
+        Some(tick) if tick == message.tick => {}
+        Some(tick) => write!(out, " {tick}")?,
+        None => out.write_str(" @never")?,
+    }
+    write!(out, ": {name}")?;
+    let mut fields = w.message_fields(index);
+    fields.sort_by(|(a, _), (b, _)| a.path.cmp(&b.path));
+    for (decl, value) in fields {
+        write!(out, " {}=", &decl.path.as_str()[name.len() + 1..])?;
+        write_value(out, decl, value)?;
+    }
+    Ok(())
+}
+
+/// All signals sorted by path. The order in which a test declares them is not data.
+pub(super) fn sorted_ids(w: &Recording) -> Vec<SignalId> {
+    let mut ids: Vec<SignalId> = w.ids().collect();
+    ids.sort_by(|a, b| w.decl(*a).path.cmp(&w.decl(*b).path));
+    ids
 }
 
 /// A line under a tick.
 enum BodyItem<'a> {
     Change(&'a SignalDecl, &'a Value),
-    Log(&'a str),
-}
-
-/// `marker <label> <event>` or `ruler <label> <from> <to>`, without line break.
-pub(crate) fn annotation_line(w: &Waveform, annotation: &Annotation) -> String {
-    let mut line = String::new();
-    let (keyword, triggers) = match &annotation.kind {
-        AnnotationKind::Marker(at) => ("marker", vec![at]),
-        AnnotationKind::Ruler(from, to) => ("ruler", vec![from, to]),
-    };
-    line.push_str(keyword);
-    line.push(' ');
-    write_escaped(&mut line, &annotation.label).expect("writing to a String");
-    for trigger in triggers {
-        let decl = w.decl(trigger.id);
-        let _ = write!(line, " {}", decl.path);
-        match &trigger.edge {
-            Edge::Rise => line.push_str(":rise"),
-            Edge::Fall => line.push_str(":fall"),
-            Edge::Change => line.push_str(":change"),
-            Edge::Becomes(value) => {
-                line.push('=');
-                write_value(&mut line, decl, value).expect("writing to a String");
-            }
-        }
-    }
-    line
+    Event(Event<'a>),
 }
 
 /// `key: value` with the value quoted as needed.
@@ -130,44 +175,17 @@ fn write_kv(out: &mut impl Write, key: &str, value: &str) -> fmt::Result {
     out.write_char('\n')
 }
 
-/// `signal <path> <kind> [params] [hints]`.
-fn write_decl(out: &mut impl Write, decl: &SignalDecl) -> fmt::Result {
-    write!(out, "signal {} {}", decl.path, decl.kind.keyword())?;
+/// `signal <path> <kind> [params] [unit]`, or the same with `field`.
+fn write_decl(out: &mut impl Write, what: &str, decl: &SignalDecl) -> fmt::Result {
+    write!(out, "{what} {} {}", decl.path, decl.kind.keyword())?;
     match &decl.kind {
         Kind::Int { signed, bits } => write!(out, " {}{bits}", if *signed { 'i' } else { 'u' })?,
-        Kind::Enum { variants } => {
-            for label in variants {
-                out.write_char(' ')?;
-                write_escaped(out, label)?;
-            }
-        }
         Kind::Real { prec } => write!(out, " prec={prec}")?,
-        Kind::Bool | Kind::Text => {}
+        Kind::Bool | Kind::Enum { .. } | Kind::Duration | Kind::Text => {}
     }
-    if let Some(unit) = &decl.display.unit {
+    if let Some(unit) = &decl.unit {
         out.write_str(" unit=")?;
         write_escaped(out, unit)?;
-    }
-    match decl.display.radix {
-        Radix::Dec => {}
-        Radix::Hex => out.write_str(" radix=hex")?,
-        Radix::Bin => out.write_str(" radix=bin")?,
-    }
-    match decl.display.scale {
-        Scale::Linear => {}
-        Scale::SymLog => out.write_str(" scale=symlog")?,
-    }
-    match decl.display.interpolation {
-        Interpolation::Step => {}
-        Interpolation::Linear => out.write_str(" interp=linear")?,
-    }
-    if let Some(target) = &decl.display.guide {
-        write!(out, " guide={target}")?;
-    }
-    if let Kind::Real { prec } = decl.kind {
-        if decl.compare.tolerance != 0 {
-            write!(out, " tol={}", format_fixed(decl.compare.tolerance, prec))?;
-        }
     }
     out.write_char('\n')
 }
@@ -180,29 +198,19 @@ fn write_value(out: &mut impl Write, decl: &SignalDecl, value: &Value) -> fmt::R
         Value::Int(i) => write!(out, "{i}"),
         Value::Enum(index) => {
             let Kind::Enum { variants } = &decl.kind else {
-                unreachable!("waveform invariant: enum values only on enum signals")
+                unreachable!("recording invariant: enum values only on enum signals")
             };
             write_escaped(out, &variants[*index as usize])
         }
         Value::Real(v) => {
             let Kind::Real { prec } = decl.kind else {
-                unreachable!("waveform invariant: real values only on real signals")
+                unreachable!("recording invariant: real values only on real signals")
             };
             out.write_str(&format_fixed(*v, prec))
         }
+        Value::Duration(time) => out.write_str(&format_duration(*time)),
         Value::Text(text) => write_escaped(out, text),
     }
-}
-
-/// The largest unit that represents `d` exactly: `10ms`, `1500us`, `7ns`; zero is `0s`.
-pub(crate) fn format_duration(d: Duration) -> String {
-    let ns = d.as_nanos();
-    for (unit, scale) in [("s", 1_000_000_000), ("ms", 1_000_000), ("us", 1_000)] {
-        if ns % scale == 0 {
-            return format!("{}{unit}", ns / scale);
-        }
-    }
-    format!("{ns}ns")
 }
 
 #[cfg(test)]
@@ -212,10 +220,10 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::Event;
     use crate::format::Header;
-    use crate::waveform::arbitrary;
-    use crate::{Radix, Recorder, Timebase, Waveform};
+    use crate::recording::arbitrary;
+    use crate::value::parse_duration;
+    use crate::{Recorder, Recording, Timebase};
 
     #[test]
     fn module_doc_example_is_accurate() {
@@ -224,16 +232,8 @@ mod tests {
         let level = rec.int::<u8>("pump.level");
         let pressure = rec.real("pump.pressure", 2);
         let state = rec.enumeration("pump.state", ["Idle", "Run"]);
-        rec.radix(level, Radix::Hex);
         rec.unit(pressure, "bar");
         rec.tolerance(pressure, 0.05);
-        rec.describe("pump starts after 3 cycles");
-        rec.marker("start", Event::rise("pump.on"));
-        rec.ruler(
-            "spin-up",
-            Event::rise("pump.on"),
-            Event::becomes("pump.state", "Run"),
-        );
         for t in 0..10 {
             rec.tick(t);
             let running = t >= 3;
@@ -260,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_waveform() {
+    fn empty_recording() {
         let w = Recorder::new(Timebase::ticks()).finish();
         assert_eq!(
             Snapshot::new(w).to_string(),
@@ -268,7 +268,7 @@ mod tests {
         );
     }
 
-    fn decl_lines(w: &Waveform) -> Vec<String> {
+    fn decl_lines(w: &Recording) -> Vec<String> {
         Snapshot::new(w.clone())
             .to_string()
             .lines()
@@ -285,10 +285,7 @@ mod tests {
         let c = rec.real("c", 0);
         rec.text("d");
         rec.enumeration("e", ["Idle", "x", "a b", "k=v"]);
-        rec.enumeration("f", [] as [&str; 0]);
-        let g = rec.int::<u8>("g");
         rec.unit(c, "m s");
-        rec.radix(g, Radix::Bin);
         assert_eq!(
             decl_lines(&rec.finish()),
             [
@@ -296,9 +293,7 @@ mod tests {
                 "signal b int u64",
                 r#"signal c real prec=0 unit="m s""#,
                 "signal d text",
-                r#"signal e enum Idle "x" "a b" "k=v""#,
-                "signal f enum",
-                "signal g int u8 radix=bin",
+                "signal e enum",
             ]
         );
     }
@@ -327,57 +322,64 @@ mod tests {
             [
                 "@0",
                 "  b=1",
+                r#"  e="a b""#,
                 "  i=-170141183460469231731687303715884105728",
                 "  r=-0.05",
                 r#"  t="x""#,
-                r#"  e="a b""#,
                 "@1",
                 "  b=x",
-                r#"  t="""#,
                 "  e=Störung",
+                r#"  t="""#,
                 "end @2",
             ]
         );
     }
 
     #[test]
-    fn within_a_tick_declaration_order_wins() {
-        let mut rec = Recorder::new(Timebase::ticks());
-        let a = rec.bool("a");
-        let b = rec.bool("b");
-        rec.set(b, true);
-        rec.set(a, true);
-        let text = Snapshot::new(rec.finish()).to_string();
-        assert!(text.contains("@0\n  a=1\n  b=1\n"), "{text}");
+    fn the_order_of_declarations_is_not_in_the_file() {
+        let record = |paths: [&str; 3]| {
+            let mut rec = Recorder::new(Timebase::ticks());
+            for path in paths {
+                let signal = rec.real(path, 1);
+                rec.tolerance(signal, 0.5);
+                rec.set(signal, 1.0);
+            }
+            Snapshot::new(rec.finish()).to_string()
+        };
+        let text = record(["b", "a.b", "c"]);
+        assert_eq!(text, record(["a.b", "c", "b"]));
+        let (_, rest) = text.split_once("signal ").unwrap();
+        assert_eq!(
+            rest,
+            "a.b real prec=1\nsignal b real prec=1\nsignal c real prec=1\n\n\
+             @0\n  a.b=1.0\n  b=1.0\n  c=1.0\nend @1\n\n\
+             tolerance signal a.b 0.5\ntolerance signal b 0.5\ntolerance signal c 0.5\n"
+        );
     }
 
     #[test]
     fn header_order_and_quoting() {
         let mut header = Header {
             source: Some("tests/a b.rs:1".into()),
-            expression: Some("multi\nline".into()),
             ..Header::default()
         };
-        header.insert_extra("zeta", "1").unwrap();
+        header.insert_extra("zeta", "multi\nline").unwrap();
         header.insert_extra("alpha", "").unwrap();
-        let mut rec = Recorder::new(Timebase::ticks());
-        rec.describe("what it shows");
+        let rec = Recorder::new(Timebase::ticks());
         let snapshot = Snapshot {
             header,
-            waveform: rec.finish(),
+            recording: rec.finish(),
         };
         let text = snapshot.to_string();
-        let head: Vec<_> = text.lines().take(8).collect();
+        let head: Vec<_> = text.lines().take(6).collect();
         assert_eq!(
             head,
             [
                 "---",
                 "version: 1",
                 r#"source: "tests/a b.rs:1""#,
-                r#"expression: "multi\nline""#,
-                r#"description: "what it shows""#,
                 "time-unit: tick",
-                "zeta: 1",
+                r#"zeta: "multi\nline""#,
                 r#"alpha: """#,
             ]
         );
@@ -388,13 +390,15 @@ mod tests {
         let cases = [
             (Duration::from_millis(10), "10ms"),
             (Duration::from_secs(2), "2s"),
-            (Duration::from_micros(1500), "1500us"),
+            (Duration::from_micros(1500), "1.5ms"),
+            (Duration::from_millis(1990), "1.99s"),
             (Duration::from_nanos(7), "7ns"),
-            (Duration::from_nanos(1_000_001), "1000001ns"),
+            (Duration::from_nanos(1_000_001), "1.000001ms"),
             (Duration::ZERO, "0s"),
         ];
         for (d, want) in cases {
             assert_eq!(format_duration(d), want, "{d:?}");
+            assert_eq!(parse_duration(want), Some(d));
         }
         for period in [Duration::MAX, Duration::new(18_446_744_074, 1)] {
             let snapshot = Snapshot::new(Recorder::new(Timebase::cycles(period)).finish());
@@ -402,7 +406,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn what_is_no_duration() {
+        for text in [
+            "",
+            "5",
+            "ms",
+            ".5s",
+            "1.s",
+            "-1s",
+            "1 ms",
+            "1.5ns",
+            "0.0000000001s",
+            "1min",
+        ] {
+            assert_eq!(parse_duration(text), None, "{text}");
+        }
+        for (text, nanos) in [("1500ms", 1_500_000_000), ("0.50us", 500), ("7.0ns", 7)] {
+            assert_eq!(parse_duration(text), Some(Duration::from_nanos(nanos)));
+        }
+    }
+
     proptest! {
+        #[test]
+        fn durations_have_one_spelling(nanos in any::<u64>(), digits in 0_u32..20) {
+            let time = Duration::from_nanos(nanos / 10_u64.pow(digits));
+            prop_assert_eq!(parse_duration(&format_duration(time)), Some(time));
+        }
+
         /// Structural rules every written file follows.
         #[test]
         fn output_is_well_formed(snapshot in arbitrary::snapshot()) {
@@ -416,24 +447,24 @@ mod tests {
             for line in &lines {
                 prop_assert!(!line.ends_with(' '), "trailing space: {line:?}");
             }
-            // Signals first, then markers and rulers.
-            let annotations = lines[close + 1..blank]
-                .iter()
-                .position(|l| !l.starts_with("signal "))
-                .map_or(blank, |i| close + 1 + i);
-            for line in &lines[close + 1..annotations] {
-                prop_assert!(line.starts_with("signal "), "{line:?}");
+            for line in &lines[close + 1..blank] {
+                prop_assert!(line.starts_with("signal ") || line.starts_with("field "), "{line:?}");
             }
-            for line in &lines[annotations..blank] {
-                prop_assert!(line.starts_with("marker ") || line.starts_with("ruler "), "{line:?}");
+            // The body, then the tolerances after another blank line.
+            let end = lines.iter().position(|l| l.starts_with("end @")).unwrap();
+            if let Some((blank, tolerances)) = lines[end + 1..].split_first() {
+                prop_assert!(blank.is_empty() && !tolerances.is_empty());
+                for line in tolerances {
+                    let rest = line.strip_prefix("tolerance ").unwrap_or_default();
+                    prop_assert!(rest.starts_with("signal ") || rest.starts_with("field "), "{line:?}");
+                }
             }
-            let (last, body) = lines[blank + 1..].split_last().unwrap();
-            prop_assert!(last.starts_with("end @"), "{last:?}");
-            for line in body {
+            for line in &lines[blank + 1..end] {
                 let tick = line.strip_prefix('@').is_some_and(|t| t.parse::<u64>().is_ok());
                 let change = line.strip_prefix("  ").is_some_and(|c| c.contains('='));
                 let log = line.strip_prefix("  * ").is_some_and(|t| !t.is_empty());
-                prop_assert!(tick || change || log, "{line:?}");
+                let message = line.split_once(": ").is_some_and(|(who, _)| who.contains(" -> "));
+                prop_assert!(tick || change || log || message, "{line:?}");
             }
         }
 
@@ -441,7 +472,7 @@ mod tests {
         /// (the guiding rule of the format). Counting lines alone would miss a writer that puts
         /// all changes of a tick on one line.
         #[test]
-        fn one_change_is_one_line((w, signal, index, value) in arbitrary::waveform_with_one_change()) {
+        fn one_change_is_one_line((w, signal, index, value) in arbitrary::recording_with_one_change()) {
             let decl = w.decl(signal);
             let mut expected = format!("  {}=", decl.path);
             write_value(&mut expected, decl, &value).unwrap();

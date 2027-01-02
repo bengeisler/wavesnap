@@ -4,14 +4,14 @@ source: tests/pump.rs:42
 time-unit: cycle
 period: 10ms
 ---
+signal pump.level int u8
 signal pump.on bool
-signal pump.level int u8 radix=hex
-signal pump.pressure real prec=2 unit=bar tol=0.05
-signal pump.state enum Idle Run
+signal pump.pressure real prec=2 unit=bar
+signal pump.state enum
 
 @0
-  pump.on=0
   pump.level=0
+  pump.on=0
   pump.pressure=0.00
   pump.state=Idle
 @3
@@ -19,3 +19,5 @@ signal pump.state enum Idle Run
   pump.pressure=1.50
   pump.state=Run
 end @10
+
+tolerance signal pump.pressure 0.05

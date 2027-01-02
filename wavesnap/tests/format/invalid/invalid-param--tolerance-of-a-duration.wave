@@ -1,0 +1,11 @@
+---
+version: 1
+time-unit: tick
+---
+signal t duration
+
+@0
+  t=50ms
+end @1
+
+tolerance signal t 5

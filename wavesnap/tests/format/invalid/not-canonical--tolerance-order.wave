@@ -1,0 +1,11 @@
+---
+version: 1
+time-unit: tick
+---
+signal a real prec=1
+signal b real prec=1
+
+end @1
+
+tolerance signal b 0.5
+tolerance signal a 0.5

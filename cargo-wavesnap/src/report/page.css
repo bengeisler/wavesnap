@@ -1,0 +1,383 @@
+:root {
+  --top: 44px; /* the height of the head, set by the page */
+  --bg: #fff;
+  --fg: #1f2328;
+  --muted: #656d76;
+  --line: #d0d7de;
+  --soft: #f6f8fa;
+  --marked: #eaeef2;
+  --same: #6e7781;
+  --old: #c62f30;
+  --new: #0b7a1e;
+  --moved: #b35900;
+  --blue: #2370cd;
+  --del: #ffebe9;
+  --add: #e2f8e7;
+  --place: #ddf4ff;
+  --band: rgba(84, 130, 190, 0.17);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --strong-old: 1;
+  --strong-new: 1;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117;
+    --fg: #e6edf3;
+    --muted: #8d96a0;
+    --line: #30363d;
+    --soft: #161b22;
+    --marked: #21262d;
+    --same: #8d96a0;
+    --old: #f07f80;
+    --new: #3fbf52;
+    --moved: #f0a050;
+    --blue: #519ced;
+    --del: #3a1d20;
+    --add: #14301c;
+    --place: #13233a;
+    --band: rgba(110, 160, 230, 0.2);
+  }
+}
+/* Two recordings that are compared with each other: none of them is gone or new. */
+.named {
+  --old: #1f66bd;
+  --new: #b5179e;
+  --del: #fff3cf;
+  --add: #fff3cf;
+  --band: #dfe9f7;
+}
+@media (prefers-color-scheme: dark) {
+  .named {
+    --old: #58a6ff;
+    --new: #ea6ad6;
+    --del: #2e2708;
+    --add: #2e2708;
+    --band: #1d2c42;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+/* The page itself keeps the current snapshot in place. */
+html { scroll-padding-top: var(--top); overflow-y: scroll; overflow-anchor: none; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/20px system-ui, sans-serif; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+
+/* The head has a second line for the legend, unless the window is wide. */
+.top {
+  position: sticky; top: 0; z-index: 3; min-height: 44px; padding: 0 24px;
+  display: grid; grid-template-columns: auto 1fr auto; align-items: center; column-gap: 16px;
+  background: var(--bg); border-bottom: 1px solid var(--line); font-size: 12px;
+}
+.top > .left, .top > .right { display: flex; align-items: center; gap: 16px; height: 44px; white-space: nowrap; }
+.toggle-list, .help { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 5px; color: var(--muted); }
+.toggle-list { margin: 0 -4px; }
+.help { border: 1px solid var(--line); }
+.toggle-list:hover, .help:hover { background: var(--soft); color: var(--fg); }
+code, .counts, .count { font: 12px var(--mono); color: var(--muted); }
+.counts { display: flex; gap: 12px; }
+.old { color: var(--old); }
+.new { color: var(--new); }
+.A { color: var(--new); }
+.D, .tolerance { color: var(--old); }
+.R { color: var(--moved); }
+.views { display: flex; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; line-height: 22px; }
+.views button { padding: 0 10px; color: var(--muted); }
+.views button + button { border-left: 1px solid var(--line); }
+.views button[aria-pressed="true"] { background: var(--marked); color: var(--fg); }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 20px; justify-content: center; }
+.legend span { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.legend svg { display: block; }
+.legend b { font: 12px var(--mono); }
+.legend input { width: 120px; margin: 0; accent-color: var(--muted); }
+.legend :is(.key-old, .key-new) { padding: 2px 6px; margin: 0 -6px; border-radius: 5px; color: inherit; }
+.key-old.alone { background: var(--del); font-weight: 600; }
+.key-new.alone { background: var(--add); font-weight: 600; }
+@media (max-width: 1599px) {
+  .top { grid-template-columns: 1fr auto; padding-bottom: 8px; }
+  .legend { grid-row: 2; grid-column: 1 / 3; justify-content: start; min-height: 24px; }
+}
+
+.page { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 24px; padding: 16px 24px calc(100vh - 100px); }
+nav {
+  position: sticky; top: calc(var(--top) + 16px); align-self: start; max-height: calc(100vh - var(--top) - 32px);
+  overflow: auto; font: 12px/24px var(--mono);
+}
+.without-list nav { display: none; }
+.without-list .page { grid-template-columns: minmax(0, 1fr); }
+nav div { color: var(--muted); overflow-wrap: anywhere; }
+nav div:not(:first-child) { margin-top: 8px; }
+nav a { position: relative; display: flex; gap: 8px; padding: 0 8px 0 24px; border-radius: 4px; color: inherit; text-decoration: none; }
+nav a:hover { background: var(--soft); }
+nav a.current { background: var(--marked); }
+nav a span { margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+nav a.viewed span { color: var(--muted); }
+nav a.viewed::before { content: "✓"; position: absolute; left: 8px; font-weight: 700; }
+nav i { font-style: normal; }
+nav i.M { color: var(--muted); }
+
+section { border: 1px solid var(--line); border-radius: 6px; margin-bottom: 16px; }
+h2 {
+  position: sticky; top: var(--top); z-index: 2; display: flex; align-items: center; gap: 8px;
+  height: 40px; margin: 0; padding: 0 12px; font: 12px var(--mono); white-space: nowrap;
+  background: var(--soft); border-bottom: 1px solid var(--line); border-radius: 5px 5px 0 0;
+}
+h2 b { font-weight: 600; }
+h2 span { color: var(--muted); }
+h2 .title { margin-left: 8px; overflow: hidden; text-overflow: ellipsis; }
+h2 label { display: flex; align-items: center; gap: 6px; height: 40px; padding-right: 16px; cursor: pointer; }
+h2 input { margin: 0; }
+h2 label, h2 .right { font: 12px system-ui, sans-serif; }
+h2 .right { margin-left: auto; display: flex; gap: 8px; }
+h2 .right button, .close-up button, .elsewhere button { color: var(--fg); }
+h2 .right button:hover, .close-up button:hover, .elsewhere button:hover { text-decoration: underline; }
+.elsewhere { padding: 2px 12px 2px 24px; font: 12px/24px var(--mono); background: color-mix(in srgb, var(--muted) 10%, transparent); color: var(--muted); }
+.elsewhere button { margin-left: 2ch; }
+h2 .copy { border: 1px solid var(--line); border-radius: 5px; padding: 1px 8px; background: var(--bg); }
+section.viewed > :not(h2) { display: none; }
+section.viewed > h2 { border-bottom: 0; border-radius: 5px; }
+.wave { display: none; padding-bottom: 8px; }
+section.as-data:not(.viewed) > .wave { display: block; }
+section.as-data > :is(.body, .terms, .line, .error, .name) { display: none; }
+
+.line { display: flex; padding: 0 12px 0 8px; font: 12px/20px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.line b { width: 16px; flex: none; font-weight: 400; }
+.line.add b { color: var(--new); }
+.line.del b { color: var(--old); }
+.add { background: var(--add); }
+.del { background: var(--del); }
+.line.place, .close-up { padding: 0 12px 0 24px; font: 12px/28px var(--mono); background: var(--place); color: var(--muted); }
+.close-up { display: flex; justify-content: space-between; }
+.close-up.name { background: var(--soft); color: var(--fg); font-weight: 700; border-block: 1px solid var(--line); }
+.error { margin: 0; padding: 12px 24px; font: 12px/18px var(--mono); overflow-x: auto; color: var(--old); }
+.note { margin: 0; padding: 4px 24px; font: 12px/18px var(--mono); color: var(--muted); border-top: 1px solid var(--marked); overflow-wrap: anywhere; }
+.note:last-child { padding-bottom: 8px; }
+.terms { display: grid; gap: 8px; padding: 8px 24px; border-bottom: 1px solid var(--marked); }
+.terms dl {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(0, calc(var(--term) + var(--meaning) + 1ch)));
+  gap: 0 4ch; margin: 0; font: 12px/20px var(--mono);
+}
+.terms dl > div { display: grid; grid-template-columns: var(--term) 1fr; gap: 1ch; }
+.terms dd { margin: 0; color: var(--muted); }
+
+/* Plots */
+.plot { display: block; cursor: crosshair; user-select: none; -webkit-user-select: none; touch-action: pan-y; }
+.line + .body > .plot:first-child { border-top: 1px solid var(--line); box-sizing: content-box; }
+.legend svg { cursor: auto; }
+.plot text { font: 12px var(--mono); fill: var(--fg); }
+.plot text.m { fill: var(--muted); }
+.plot text.g { fill: var(--old); }
+.plot text.f { fill: var(--new); }
+.plot path { fill: none; stroke-width: 1.5; stroke-linejoin: round; }
+.plot .same { stroke: var(--same); }
+.plot .gone { stroke: var(--old); }
+.plot .fresh { stroke: var(--new); }
+.plot .main { stroke-width: 2; }
+.plot .reference { stroke-width: 1; }
+.plot .base { stroke-width: 1; }
+.plot .stem { stroke-width: 2; }
+.plot .dot { stroke-width: 6; stroke-linecap: round; }
+.mostly-old .plot .if-new, :root:not(.mostly-old) .plot .if-old { display: none; }
+.plot .same.behind { stroke: var(--muted); stroke-width: 1; stroke-opacity: 0.4; }
+.plot .same.reference { stroke: var(--muted); stroke-opacity: 0.7; }
+.plot .dashed { stroke-dasharray: 4 3; }
+.plot .height { stroke: none; }
+.plot :is(.height, .tip).same { fill: var(--same); }
+.plot :is(.height, .tip).gone { fill: var(--old); }
+.plot :is(.height, .tip).fresh { fill: var(--new); }
+.plot .event:not(.gone, .fresh) { stroke: var(--fg); }
+.plot .tip { stroke: none; }
+.plot .tip:not(.gone, .fresh) { fill: var(--fg); }
+.plot .around { stroke: var(--bg); stroke-width: 5; }
+.plot .mark { stroke-width: 1; stroke-opacity: 0.6; }
+.plot path.band, .plot rect.band { fill: var(--band); stroke: none; }
+.plot .row { stroke: var(--line); }
+.plot .grid { stroke: var(--muted); stroke-opacity: 0.55; stroke-dasharray: 1 3; }
+.plot .now { stroke: var(--fg); }
+:is(.plot, .path) .selected { fill: var(--fg); fill-opacity: 0.08; }
+.plot .add { fill: var(--add); }
+.plot .del { fill: var(--del); }
+.plot .paper { fill: var(--bg); }
+.plot .note { fill: var(--bg); stroke: var(--line); }
+.overlay .plot .old { opacity: var(--strong-old); }
+.overlay .plot .new { opacity: var(--strong-new); }
+.one-side .plot .dashed { stroke-dasharray: none; }
+.mostly-old .plot .fail { fill: var(--del); }
+
+/* Diagrams and tables, as wavesnap draws them. What is gone and what is new can fade. */
+.stills { display: grid; grid-template-columns: minmax(0, 1fr); } /* not wider than the page */
+.still { padding: 16px 12px 16px 24px; }
+.still.wide { overflow-x: auto; }
+.still.new { display: none; }
+.still { --is-old: 1; --is-new: 1; color: inherit; }
+.overlay .can-differ .still { --is-old: var(--strong-old); --is-new: var(--strong-new); }
+.split .can-differ .stills { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.split .can-differ .still.old { --is-new: 0; }
+.split .can-differ .still.new { display: block; --is-old: 0; border-left: 1px solid var(--line); }
+.still svg { display: block; max-width: 100%; height: auto; margin: -12px 0 -4px -12px; }
+.still svg.wavesnap {
+  --ws-bg: transparent !important; --ws-fg: var(--fg) !important; --ws-muted: var(--muted) !important;
+  --ws-grid: var(--marked) !important; --ws-data: var(--same) !important; --ws-gone: var(--old) !important;
+  --ws-fresh: var(--new) !important;
+}
+.still svg .area.gone { fill: var(--del) !important; fill-opacity: 1 !important; }
+.still svg .area.fresh { fill: var(--add) !important; fill-opacity: 1 !important; }
+.still svg .mark { display: none; }
+.still svg .gone { opacity: var(--is-old); }
+.still svg .fresh { opacity: var(--is-new); }
+/* From an accepted point to the new one. */
+.split .can-differ .still .move { display: none; }
+.still svg .without-gone { opacity: calc(1 - var(--is-old)); }
+.still svg .without-fresh { opacity: calc(1 - var(--is-new)); }
+.still .alone { display: none; }
+/* One signal over another, and next to it the time and the values under the mouse. */
+.still .path { display: flex; gap: 8px; }
+.still .path > svg { min-width: 0; cursor: crosshair; user-select: none; -webkit-user-select: none; touch-action: pan-y; }
+.still .path svg svg { max-width: none; margin: 0; }
+.still .path.is-new > svg { --ws-data: var(--new) !important; }
+/* Next to each other if there is room. What the values say doesn't change that. */
+.paths { display: flex; flex-wrap: wrap; }
+.paths > * { flex: 1 1 auto; max-width: 100%; }
+.split .can-differ .paths > * { flex-basis: 100%; }
+.path .values { flex: 1 0 180px; contain: inline-size; padding-top: 12px; font: 13px/20px var(--mono); white-space: pre; }
+.split .can-differ .still .path { flex-direction: column; }
+.split .can-differ .path .values { flex: none; min-height: 84px; }
+.path .values .gone { color: var(--old); opacity: var(--is-old); }
+.path .values .fresh { color: var(--new); opacity: var(--is-new); }
+.path .point { fill: var(--fg); stroke: var(--bg); stroke-width: 1.5; pointer-events: none; }
+.path .point.gone { fill: var(--old); }
+.path .point.fresh { fill: var(--new); }
+.path .between { stroke: var(--muted); pointer-events: none; }
+/* What is left out, and the buttons that show more of it. */
+.still .fold { --gap: color-mix(in srgb, var(--muted) 10%, transparent); fill: var(--gap); }
+.still tr.fold td { background: var(--gap); color: var(--muted); }
+.still .step { cursor: pointer; }
+.still g.step rect { fill: transparent; }
+.still g.step text { fill: var(--fg); }
+.still g.step:is(:hover, :focus-visible) { outline: none; }
+.still g.step:is(:hover, :focus-visible) rect { fill: color-mix(in srgb, var(--muted) 25%, transparent); }
+.still button.step { margin-left: 12px; padding: 0 6px; border-radius: 4px; color: var(--fg); }
+.still button.step:is(:hover, :focus-visible) { outline: none; background: color-mix(in srgb, var(--muted) 25%, transparent); }
+.still table { border-collapse: collapse; border-bottom: 1px solid var(--marked); font: 13px/20px var(--mono); }
+.still :is(th, td) { text-align: left; padding: 3px 20px 3px 8px; border-top: 1px solid var(--marked); white-space: pre; vertical-align: top; }
+/* Borders would scroll away, but a shadow stays. */
+.still th { color: var(--muted); font-weight: 400; border: 0; box-shadow: inset 0 -1px var(--muted); }
+.still tr:first-child + tr > td { border-top: 0; }
+.still .n { text-align: right; }
+/* The same as in the row above: the cell stays open. */
+.still tr:not([data-full]) > .repeated { border-top-color: transparent; color: transparent; }
+/* While one scrolls through a table, its headings stay below the head of the snapshot, and the value of a tall cell below them.
+   Not if it is too wide: then it scrolls on its own. */
+.still [rowspan] { vertical-align: top; }
+.still:not(.wide) th { position: sticky; top: calc(var(--top) + 40px); z-index: 2; background: var(--bg); }
+.still:not(.wide) .stays { position: sticky; top: calc(var(--top) + 40px + 30px); }
+/* Brackets and markers next to the rows. */
+.still table:has(.beside) { position: relative; isolation: isolate; border: 0; }
+.still table:has(.beside) tr:last-child td:not(.beside) { border-bottom: 1px solid var(--marked); }
+.still tr:is(*, .fold) > .beside { padding: 0 0 0 14px; border: 0; background: var(--bg); box-shadow: none; vertical-align: middle; }
+.still .beside:not(.gone, .fresh) { color: var(--fg); }
+.still .beside.gone { color: var(--old); }
+.still .beside.fresh { color: var(--new); }
+.still tr:not(.gone) > .beside.gone { opacity: var(--is-old); }
+.still tr:not(.fresh) > .beside.fresh { opacity: var(--is-new); }
+.still .beside div { position: relative; z-index: 1; width: max-content; margin-left: 20px; background: var(--bg); }
+.still:not(.wide) .beside div { position: sticky; top: calc(var(--top) + 40px + 34px); bottom: 8px; }
+.still .beside b { margin-right: 4px; padding: 2px 6px; border-radius: 3px; font-weight: 400; background: color-mix(in srgb, var(--blue) 10%, transparent); }
+.still .beside.gone b { background: var(--del); }
+.still .beside.fresh b { background: var(--add); }
+.still .ruler { position: relative; }
+.still .ruler i { position: absolute; left: 14px; top: 4px; bottom: 4px; width: 8px; border: 1.5px solid; border-left: 0; }
+.still .starts-within i { top: 12px; }
+.still .ends-within i { bottom: 12px; }
+.still .starts-within.ends-within[rowspan="1"] i { top: 8px; bottom: 8px; }
+.still .open-start i { border-top: 0; }
+.still .open-end i { border-bottom: 0; }
+.still .ruler i::after { position: absolute; right: -5px; font: 10px/10px sans-serif; }
+.still .open-start i::after { content: "▲"; top: -4px; }
+.still .open-end i::after { content: "▼"; bottom: -4px; }
+.still tr:is(*, .fold) > .marker { padding-top: 3px; vertical-align: top; }
+.still .marker i { position: absolute; left: 0; width: 100%; margin-top: -4px; border-top: 1.5px solid var(--blue); }
+.still .marker.starts-within i { display: none; }
+.still .marker div { margin-left: 0; }
+.still .marker div::before { content: "◂ "; color: var(--blue); }
+.still .marker:not(.gone, .fresh) b { padding: 0; background: none; }
+/* What was logged in a row. */
+.still .log div { width: max-content; margin-left: -4px; padding: 0 4px; border-radius: 3px; }
+.still .log .gone { color: var(--old); background: var(--del); opacity: var(--is-old); }
+.still .log .fresh { color: var(--new); background: var(--add); opacity: var(--is-new); }
+/* A value that changes within a row. */
+.still .way { padding: 0; }
+.still td:has(+ .way) { padding-right: 10px; }
+.still .way svg { margin: 0; max-width: none; }
+.still .way path { fill: none; stroke: var(--same); stroke-width: 1.5; }
+.still .way .gone { stroke: var(--old); stroke-dasharray: 3 2; }
+.still .way .fresh { stroke: var(--new); }
+.named .still .way .gone { stroke-dasharray: none; }
+/* A bar in front of a number. */
+.still .bar { display: inline-block; width: 72px; height: 8px; margin: 0; fill: var(--same); }
+.still .bar .track { fill: var(--line); }
+.still .gone .bar, .still del .bar { fill: var(--old); }
+.still .fresh .bar, .still ins .bar { fill: var(--new); }
+.still td.muted, .still .muted { color: var(--muted); }
+.still :is(del, ins) { padding: 1px 4px; border-radius: 3px; }
+.still :is(del, tr.gone) { color: var(--old); }
+.still :is(ins, tr.fresh) { color: var(--new); text-decoration: none; }
+.still ins { font-weight: 600; }
+.still .fails del, .still tr.gone { background: var(--del); }
+.still .fails ins, .still tr.fresh { background: var(--add); }
+.still :is(tr.gone, tr.fresh) :is(del, ins) { padding: 0; font-weight: 400; text-decoration: none; }
+.still .pair ins { margin-left: 1ch; }
+.named .still :is(del, ins) { text-decoration: none; }
+.named .still .agrees :is(del, ins) { color: var(--same); font-weight: 400; }
+.named .dashed { stroke-dasharray: none; }
+html:not(.data) .legend.named :is(.key-old, .key-new) b { display: none; }
+.named .wave .line { background: none; }
+.still :is(.pair del, tr.gone) { opacity: var(--is-old); }
+.still :is(.pair ins, tr.fresh) { opacity: var(--is-new); }
+
+/* It is at the mouse, and would take it away from a number below. */
+svg .cursor { pointer-events: none; }
+
+/* What the bits of a number mean. */
+.still [data-bits] { cursor: help; }
+.bits {
+  position: fixed; z-index: 4; pointer-events: none; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--bg); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15); font: 12px/18px var(--mono); white-space: pre;
+}
+.bits table { border-collapse: collapse; }
+.bits td { padding: 0 0 0 8px; }
+.bits td:first-child { padding: 0 8px 0 0; }
+.bits .places td:not(:first-child) { color: var(--muted); font-size: 10px; }
+.bits .old { color: var(--old); }
+.bits .new { color: var(--new); }
+.bits .parts {
+  display: grid; grid: repeat(var(--lines), auto) / auto-flow; column-gap: 32px; margin-top: 6px; padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.bits .parts div { display: grid; grid-template-columns: var(--width) 1fr auto; column-gap: 12px; }
+.bits .parts div > :is(:first-child, :last-child) { text-align: right; }
+.bits .parts div > :first-child, .bits .muted { color: var(--muted); }
+.bits :is(del, ins) { padding: 0 4px; border-radius: 3px; }
+.bits del { color: var(--old); background: var(--del); }
+.bits ins { color: var(--new); background: var(--add); font-weight: 600; text-decoration: none; }
+.named .bits del { text-decoration: none; }
+.bits td :is(del, ins) { padding: 0; border-radius: 2px; text-decoration: none; font-weight: 600; }
+
+/* If only one side is shown, or one is faint, both values have the same place. */
+:is(.one-side, .split) .can-differ .still svg .fresh { transform: translateX(var(--back, 0)); }
+:is(.one-side, .split) .can-differ .still svg .gone { text-decoration: none !important; stroke-dasharray: none !important; }
+:is(.one-side, .split) .can-differ .still .alone { display: inline; }
+:is(.one-side, .split) .can-differ .still .pair { display: inline-grid; }
+:is(.one-side, .split) .can-differ .still .pair > * { grid-area: 1 / 1; margin: 0; padding: 0; text-decoration: none; }
+.one-side .can-differ .still .sign, .one-side .can-differ .still :is(tr.gone, tr.fresh) > td:first-child { visibility: hidden; }
+.split .can-differ .still :is(th, td) { padding-right: 8px; }
+
+dialog { max-width: min(1080px, calc(100vw - 32px)); padding: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
+dialog:focus { outline: 0; }
+dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
+dialog form { display: flex; justify-content: space-between; padding: 10px 16px; background: var(--soft); border-bottom: 1px solid var(--line); }
+dialog form button { color: var(--muted); padding: 0 4px; }
+.keys { display: flex; flex-wrap: wrap; gap: 8px 32px; padding: 8px 16px 16px; }
+.keys h3 { margin: 8px 0 4px; font-size: 12px; font-weight: 400; color: var(--muted); }
+.keys dl { display: grid; grid-template-columns: auto auto; justify-content: start; gap: 6px 16px; margin: 0; font-size: 13px; }
+.keys dd { margin: 0; }
+kbd { padding: 1px 5px; font: 12px var(--mono); background: var(--soft); border: 1px solid var(--line); border-radius: 4px; }

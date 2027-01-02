@@ -1,0 +1,23 @@
+---
+version: 1
+time-unit: tick
+---
+signal flow real prec=1 unit=l
+signal level int u8
+signal pressure real prec=2
+signal speed real prec=0
+field set.speed real prec=0
+
+@0
+  flow=0.0
+  level=0
+  pressure=0.00
+  speed=0
+  a -> b: set speed=1000
+end @9
+
+tolerance signal flow 0.0 @2 0.5%
+tolerance signal level 1 2% @4 0 @6 3
+tolerance signal pressure 0.05 2.25%
+tolerance signal speed 100%
+tolerance field set.speed 2%

@@ -1,0 +1,205 @@
+---
+version: 1
+source: examples/servo/tests/axis.rs:98
+time-unit: cycle
+period: 1ms
+---
+signal controller.control int u16
+signal controller.setpoint real prec=1 unit=mm
+signal controller.speed real prec=0 unit=mm/s
+signal controller.step enum
+signal drive.brake_opens bool
+signal drive.position real prec=1 unit=mm
+signal drive.speed real prec=0 unit=mm/s
+signal drive.state enum
+signal drive.torque real prec=0 unit=%
+
+@0
+  controller.control=15
+  controller.setpoint=102.2
+  controller.speed=400
+  controller.step=Move
+  drive.brake_opens=1
+  drive.position=101.5
+  drive.speed=400
+  drive.state=OperationEnabled
+  drive.torque=30
+@1
+  controller.setpoint=102.6
+  drive.position=101.9
+@2
+  controller.setpoint=103.0
+  drive.position=102.3
+@3
+  controller.setpoint=103.4
+  drive.position=102.7
+@4
+  controller.setpoint=103.8
+  drive.position=103.1
+@5
+  controller.setpoint=104.2
+  drive.position=103.5
+@6
+  controller.setpoint=104.6
+  drive.position=103.9
+@7
+  controller.setpoint=105.0
+  drive.position=104.3
+@8
+  controller.setpoint=105.4
+  drive.position=104.7
+@9
+  controller.setpoint=105.8
+  drive.position=105.1
+@10
+  controller.setpoint=106.2
+  drive.position=105.5
+@11
+  controller.setpoint=106.6
+  drive.position=105.9
+@12
+  controller.setpoint=107.0
+  drive.position=106.3
+@13
+  controller.setpoint=107.4
+  drive.position=106.7
+@14
+  controller.setpoint=107.8
+  drive.position=107.1
+@15
+  controller.setpoint=108.2
+  drive.position=107.5
+@16
+  controller.setpoint=108.6
+  drive.position=107.9
+@17
+  controller.setpoint=109.0
+  drive.position=108.3
+@18
+  controller.setpoint=109.4
+  drive.position=108.7
+@19
+  controller.setpoint=109.8
+  drive.position=109.1
+@20
+  controller.setpoint=110.2
+  drive.position=109.5
+@21
+  controller.setpoint=110.6
+  drive.position=109.9
+@22
+  controller.setpoint=111.0
+  drive.position=110.3
+@23
+  controller.setpoint=111.4
+  drive.position=110.7
+@24
+  controller.setpoint=111.8
+  drive.position=111.1
+@25
+  controller.setpoint=112.2
+  drive.position=111.5
+@26
+  controller.setpoint=112.6
+  drive.position=111.9
+@27
+  controller.setpoint=113.0
+  drive.position=112.3
+@28
+  controller.setpoint=113.4
+  drive.position=112.7
+@29
+  controller.setpoint=113.8
+  drive.position=113.1
+@30
+  controller.setpoint=114.2
+  drive.position=113.5
+@31
+  controller.setpoint=114.6
+  drive.position=113.9
+@32
+  controller.setpoint=115.0
+  drive.position=114.3
+@33
+  controller.setpoint=115.4
+  drive.position=114.7
+@34
+  controller.setpoint=115.8
+  drive.position=115.1
+@35
+  controller.setpoint=116.2
+  drive.position=115.5
+@36
+  controller.setpoint=116.6
+  drive.position=115.9
+@37
+  controller.setpoint=117.0
+  drive.position=116.3
+@38
+  controller.setpoint=117.4
+  drive.position=116.7
+@39
+  controller.setpoint=117.8
+  drive.position=117.1
+@40
+  controller.setpoint=118.2
+  drive.position=117.5
+@41
+  controller.setpoint=118.6
+  drive.position=117.9
+@42
+  controller.setpoint=119.0
+  drive.position=118.3
+@43
+  controller.setpoint=119.4
+  drive.position=118.7
+@44
+  controller.setpoint=119.8
+  drive.position=119.1
+@45
+  controller.setpoint=120.2
+  drive.position=119.5
+@46
+  controller.setpoint=120.6
+  drive.position=119.9
+@47
+  controller.setpoint=121.0
+  drive.position=120.0
+  drive.speed=0
+@48
+  controller.setpoint=121.4
+  drive.torque=200
+@49
+  controller.setpoint=121.8
+@50
+  controller.setpoint=122.2
+@51
+  controller.setpoint=122.6
+@52
+  controller.setpoint=123.0
+@53
+  controller.setpoint=123.4
+@54
+  controller.setpoint=123.8
+@55
+  controller.setpoint=124.2
+@56
+  controller.setpoint=124.6
+@57
+  controller.setpoint=125.0
+@58
+  controller.setpoint=125.4
+@59
+  controller.control=6
+  controller.setpoint=120.0
+  controller.speed=0
+  controller.step=Stopped
+  drive.brake_opens=0
+  drive.state=FaultReactionActive
+@60
+  drive.torque=30
+@99
+  drive.torque=0
+@100
+  drive.state=Fault
+end @150

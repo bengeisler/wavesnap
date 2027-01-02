@@ -1,0 +1,14 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 10ms
+---
+
+@0
+  plc -> safety: request
+@2
+  plc -> drive: set_speed
+@13
+  safety -> plc: granted
+end @14

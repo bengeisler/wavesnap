@@ -1,0 +1,1880 @@
+---
+version: 1
+source: examples/servo/tests/axis.rs:176
+time-unit: cycle
+period: 1ms
+---
+signal following_error real prec=3 unit=mm
+signal position real prec=1 unit=mm
+
+@0
+  following_error=0.017
+  position=0.0
+@1
+  following_error=0.010
+@2
+  following_error=0.012
+@3
+  following_error=0.016
+@4
+  following_error=0.021
+@5
+  following_error=0.026
+  position=0.1
+@6
+  following_error=0.033
+@7
+  following_error=0.040
+@8
+  following_error=0.047
+@9
+  following_error=0.054
+@10
+  following_error=0.061
+  position=0.2
+@11
+  following_error=0.068
+@12
+  following_error=0.075
+@13
+  following_error=0.082
+@14
+  following_error=0.089
+  position=0.3
+@15
+  following_error=0.096
+@16
+  following_error=0.103
+@17
+  following_error=0.109
+  position=0.4
+@18
+  following_error=0.115
+@19
+  following_error=0.121
+  position=0.5
+@20
+  following_error=0.127
+@21
+  following_error=0.133
+@22
+  following_error=0.138
+  position=0.6
+@23
+  following_error=0.144
+@24
+  following_error=0.149
+  position=0.7
+@25
+  following_error=0.154
+  position=0.8
+@26
+  following_error=0.159
+@27
+  following_error=0.164
+  position=0.9
+@28
+  following_error=0.168
+@29
+  following_error=0.173
+  position=1.0
+@30
+  following_error=0.178
+  position=1.1
+@31
+  following_error=0.182
+@32
+  following_error=0.186
+  position=1.2
+@33
+  following_error=0.191
+  position=1.3
+@34
+  following_error=0.195
+@35
+  following_error=0.199
+  position=1.4
+@36
+  following_error=0.203
+  position=1.5
+@37
+  following_error=0.207
+  position=1.6
+@38
+  following_error=0.211
+  position=1.7
+@39
+  following_error=0.215
+@40
+  following_error=0.219
+  position=1.8
+@41
+  following_error=0.222
+  position=1.9
+@42
+  following_error=0.226
+  position=2.0
+@43
+  following_error=0.230
+  position=2.1
+@44
+  following_error=0.234
+  position=2.2
+@45
+  following_error=0.237
+  position=2.3
+@46
+  following_error=0.241
+  position=2.4
+@47
+  following_error=0.245
+  position=2.5
+@48
+  following_error=0.248
+  position=2.6
+@49
+  following_error=0.252
+  position=2.7
+@50
+  following_error=0.255
+  position=2.8
+@51
+  following_error=0.259
+  position=2.9
+@52
+  following_error=0.262
+  position=3.0
+@53
+  following_error=0.266
+  position=3.1
+@54
+  following_error=0.269
+  position=3.2
+@55
+  following_error=0.273
+  position=3.4
+@56
+  following_error=0.276
+  position=3.5
+@57
+  following_error=0.280
+  position=3.6
+@58
+  following_error=0.283
+  position=3.7
+@59
+  following_error=0.287
+  position=3.8
+@60
+  following_error=0.290
+  position=4.0
+@61
+  following_error=0.293
+  position=4.1
+@62
+  following_error=0.297
+  position=4.2
+@63
+  following_error=0.300
+  position=4.4
+@64
+  following_error=0.304
+  position=4.5
+@65
+  following_error=0.307
+  position=4.6
+@66
+  following_error=0.310
+  position=4.8
+@67
+  following_error=0.314
+  position=4.9
+@68
+  following_error=0.317
+  position=5.1
+@69
+  following_error=0.321
+  position=5.2
+@70
+  following_error=0.324
+  position=5.4
+@71
+  following_error=0.327
+  position=5.5
+@72
+  following_error=0.331
+  position=5.7
+@73
+  following_error=0.334
+  position=5.8
+@74
+  following_error=0.337
+  position=6.0
+@75
+  following_error=0.341
+  position=6.1
+@76
+  following_error=0.344
+  position=6.3
+@77
+  following_error=0.348
+  position=6.4
+@78
+  following_error=0.351
+  position=6.6
+@79
+  following_error=0.354
+  position=6.8
+@80
+  following_error=0.358
+  position=6.9
+@81
+  following_error=0.361
+  position=7.1
+@82
+  following_error=0.364
+  position=7.3
+@83
+  following_error=0.368
+  position=7.4
+@84
+  following_error=0.371
+  position=7.6
+@85
+  following_error=0.374
+  position=7.8
+@86
+  following_error=0.378
+  position=8.0
+@87
+  following_error=0.381
+  position=8.2
+@88
+  following_error=0.384
+  position=8.3
+@89
+  following_error=0.388
+  position=8.5
+@90
+  following_error=0.391
+  position=8.7
+@91
+  following_error=0.394
+  position=8.9
+@92
+  following_error=0.398
+  position=9.1
+@93
+  following_error=0.401
+  position=9.3
+@94
+  following_error=0.404
+  position=9.5
+@95
+  following_error=0.408
+  position=9.7
+@96
+  following_error=0.411
+  position=9.9
+@97
+  following_error=0.414
+  position=10.1
+@98
+  following_error=0.418
+  position=10.3
+@99
+  following_error=0.421
+  position=10.5
+@100
+  following_error=0.424
+  position=10.7
+@101
+  following_error=0.428
+  position=10.9
+@102
+  following_error=0.431
+  position=11.1
+@103
+  following_error=0.434
+  position=11.3
+@104
+  following_error=0.438
+  position=11.5
+@105
+  following_error=0.441
+  position=11.7
+@106
+  following_error=0.444
+  position=12.0
+@107
+  following_error=0.448
+  position=12.2
+@108
+  following_error=0.451
+  position=12.4
+@109
+  following_error=0.454
+  position=12.6
+@110
+  following_error=0.458
+  position=12.9
+@111
+  following_error=0.461
+  position=13.1
+@112
+  following_error=0.464
+  position=13.3
+@113
+  following_error=0.468
+  position=13.6
+@114
+  following_error=0.471
+  position=13.8
+@115
+  following_error=0.474
+  position=14.0
+@116
+  following_error=0.478
+  position=14.3
+@117
+  following_error=0.481
+  position=14.5
+@118
+  following_error=0.484
+  position=14.7
+@119
+  following_error=0.488
+  position=15.0
+@120
+  following_error=0.491
+  position=15.2
+@121
+  following_error=0.494
+  position=15.5
+@122
+  following_error=0.498
+  position=15.7
+@123
+  following_error=0.501
+  position=16.0
+@124
+  following_error=0.504
+  position=16.2
+@125
+  following_error=0.508
+  position=16.5
+@126
+  following_error=0.511
+  position=16.8
+@127
+  following_error=0.514
+  position=17.0
+@128
+  following_error=0.518
+  position=17.3
+@129
+  following_error=0.521
+  position=17.5
+@130
+  following_error=0.524
+  position=17.8
+@131
+  following_error=0.528
+  position=18.1
+@132
+  following_error=0.531
+  position=18.4
+@133
+  following_error=0.534
+  position=18.6
+@134
+  following_error=0.538
+  position=18.9
+@135
+  following_error=0.541
+  position=19.2
+@136
+  following_error=0.544
+  position=19.5
+@137
+  following_error=0.548
+  position=19.7
+@138
+  following_error=0.551
+  position=20.0
+@139
+  following_error=0.554
+  position=20.3
+@140
+  following_error=0.558
+  position=20.6
+@141
+  following_error=0.561
+  position=20.9
+@142
+  following_error=0.564
+  position=21.2
+@143
+  following_error=0.568
+  position=21.5
+@144
+  following_error=0.571
+  position=21.8
+@145
+  following_error=0.574
+  position=22.1
+@146
+  following_error=0.578
+  position=22.4
+@147
+  following_error=0.581
+  position=22.7
+@148
+  following_error=0.584
+  position=23.0
+@149
+  following_error=0.588
+  position=23.3
+@150
+  following_error=0.591
+  position=23.6
+@151
+  following_error=0.594
+  position=23.9
+@152
+  following_error=0.598
+  position=24.2
+@153
+  following_error=0.601
+  position=24.5
+@154
+  following_error=0.604
+  position=24.8
+@155
+  following_error=0.608
+  position=25.1
+@156
+  following_error=0.611
+  position=25.4
+@157
+  following_error=0.614
+  position=25.8
+@158
+  following_error=0.618
+  position=26.1
+@159
+  following_error=0.621
+  position=26.4
+@160
+  following_error=0.624
+  position=26.7
+@161
+  following_error=0.628
+  position=27.1
+@162
+  following_error=0.631
+  position=27.4
+@163
+  following_error=0.634
+  position=27.7
+@164
+  following_error=0.638
+  position=28.1
+@165
+  following_error=0.641
+  position=28.4
+@166
+  following_error=0.644
+  position=28.7
+@167
+  following_error=0.648
+  position=29.1
+@168
+  following_error=0.651
+  position=29.4
+@169
+  following_error=0.654
+  position=29.8
+@170
+  following_error=0.658
+  position=30.1
+@171
+  following_error=0.661
+  position=30.5
+@172
+  following_error=0.664
+  position=30.8
+@173
+  following_error=0.668
+  position=31.2
+@174
+  following_error=0.671
+  position=31.5
+@175
+  following_error=0.674
+  position=31.9
+@176
+  following_error=0.678
+  position=32.2
+@177
+  following_error=0.681
+  position=32.6
+@178
+  following_error=0.684
+  position=33.0
+@179
+  following_error=0.688
+  position=33.3
+@180
+  following_error=0.691
+  position=33.7
+@181
+  following_error=0.694
+  position=34.1
+@182
+  following_error=0.698
+  position=34.4
+@183
+  following_error=0.701
+  position=34.8
+@184
+  following_error=0.704
+  position=35.2
+@185
+  following_error=0.708
+  position=35.6
+@186
+  following_error=0.711
+  position=35.9
+@187
+  following_error=0.714
+  position=36.3
+@188
+  following_error=0.718
+  position=36.7
+@189
+  following_error=0.721
+  position=37.1
+@190
+  following_error=0.724
+  position=37.5
+@191
+  following_error=0.728
+  position=37.9
+@192
+  following_error=0.731
+  position=38.3
+@193
+  following_error=0.734
+  position=38.6
+@194
+  following_error=0.738
+  position=39.0
+@195
+  following_error=0.741
+  position=39.4
+@196
+  following_error=0.744
+  position=39.8
+@197
+  following_error=0.746
+  position=40.2
+@198
+  position=40.6
+@199
+  following_error=0.744
+  position=41.0
+@200
+  following_error=0.742
+  position=41.4
+@201
+  following_error=0.739
+  position=41.8
+@202
+  following_error=0.736
+  position=42.2
+@203
+  following_error=0.733
+  position=42.7
+@204
+  following_error=0.729
+  position=43.1
+@205
+  following_error=0.726
+  position=43.5
+@206
+  following_error=0.722
+  position=43.9
+@207
+  following_error=0.719
+  position=44.3
+@208
+  following_error=0.715
+  position=44.7
+@209
+  following_error=0.712
+  position=45.1
+@210
+  following_error=0.709
+  position=45.5
+@211
+  following_error=0.706
+  position=45.9
+@212
+  following_error=0.703
+  position=46.3
+@213
+  following_error=0.700
+  position=46.7
+@214
+  following_error=0.698
+  position=47.1
+@215
+  following_error=0.695
+  position=47.5
+@216
+  following_error=0.693
+  position=47.9
+@217
+  following_error=0.691
+  position=48.3
+@218
+  following_error=0.689
+  position=48.7
+@219
+  following_error=0.687
+  position=49.1
+@220
+  following_error=0.686
+  position=49.5
+@221
+  following_error=0.684
+  position=49.9
+@222
+  following_error=0.683
+  position=50.3
+@223
+  following_error=0.682
+  position=50.7
+@224
+  following_error=0.680
+  position=51.1
+@225
+  following_error=0.679
+  position=51.5
+@226
+  following_error=0.678
+  position=51.9
+@227
+  following_error=0.677
+  position=52.3
+@228
+  position=52.7
+@229
+  following_error=0.676
+  position=53.1
+@230
+  following_error=0.675
+  position=53.5
+@231
+  following_error=0.674
+  position=53.9
+@232
+  position=54.3
+@233
+  following_error=0.673
+  position=54.7
+@234
+  position=55.1
+@235
+  following_error=0.672
+  position=55.5
+@236
+  position=55.9
+@237
+  following_error=0.671
+  position=56.3
+@238
+  position=56.7
+@239
+  position=57.1
+@240
+  following_error=0.670
+  position=57.5
+@241
+  position=57.9
+@242
+  position=58.3
+@243
+  following_error=0.669
+  position=58.7
+@244
+  position=59.1
+@245
+  position=59.5
+@246
+  position=59.9
+@247
+  position=60.3
+@248
+  following_error=0.668
+  position=60.7
+@249
+  position=61.1
+@250
+  position=61.5
+@251
+  position=61.9
+@252
+  position=62.3
+@253
+  position=62.7
+@254
+  position=63.1
+@255
+  position=63.5
+@256
+  position=63.9
+@257
+  position=64.3
+@258
+  following_error=0.667
+  position=64.7
+@259
+  position=65.1
+@260
+  position=65.5
+@261
+  position=65.9
+@262
+  position=66.3
+@263
+  position=66.7
+@264
+  position=67.1
+@265
+  position=67.5
+@266
+  position=67.9
+@267
+  position=68.3
+@268
+  position=68.7
+@269
+  position=69.1
+@270
+  position=69.5
+@271
+  position=69.9
+@272
+  position=70.3
+@273
+  position=70.7
+@274
+  position=71.1
+@275
+  position=71.5
+@276
+  position=71.9
+@277
+  position=72.3
+@278
+  position=72.7
+@279
+  position=73.1
+@280
+  position=73.5
+@281
+  position=73.9
+@282
+  position=74.3
+@283
+  position=74.7
+@284
+  position=75.1
+@285
+  position=75.5
+@286
+  position=75.9
+@287
+  position=76.3
+@288
+  position=76.7
+@289
+  position=77.1
+@290
+  position=77.5
+@291
+  position=77.9
+@292
+  position=78.3
+@293
+  position=78.7
+@294
+  position=79.1
+@295
+  position=79.5
+@296
+  position=79.9
+@297
+  position=80.3
+@298
+  position=80.7
+@299
+  position=81.1
+@300
+  position=81.5
+@301
+  position=81.9
+@302
+  position=82.3
+@303
+  position=82.7
+@304
+  position=83.1
+@305
+  position=83.5
+@306
+  position=83.9
+@307
+  position=84.3
+@308
+  position=84.7
+@309
+  position=85.1
+@310
+  position=85.5
+@311
+  position=85.9
+@312
+  position=86.3
+@313
+  position=86.7
+@314
+  position=87.1
+@315
+  position=87.5
+@316
+  position=87.9
+@317
+  position=88.3
+@318
+  position=88.7
+@319
+  position=89.1
+@320
+  position=89.5
+@321
+  position=89.9
+@322
+  position=90.3
+@323
+  position=90.7
+@324
+  position=91.1
+@325
+  position=91.5
+@326
+  position=91.9
+@327
+  position=92.3
+@328
+  position=92.7
+@329
+  position=93.1
+@330
+  position=93.5
+@331
+  position=93.9
+@332
+  position=94.3
+@333
+  position=94.7
+@334
+  position=95.1
+@335
+  position=95.5
+@336
+  position=95.9
+@337
+  position=96.3
+@338
+  position=96.7
+@339
+  position=97.1
+@340
+  position=97.5
+@341
+  position=97.9
+@342
+  position=98.3
+@343
+  position=98.7
+@344
+  position=99.1
+@345
+  position=99.5
+@346
+  position=99.9
+@347
+  position=100.3
+@348
+  position=100.7
+@349
+  position=101.1
+@350
+  position=101.5
+@351
+  position=101.9
+@352
+  position=102.3
+@353
+  position=102.7
+@354
+  position=103.1
+@355
+  position=103.5
+@356
+  position=103.9
+@357
+  position=104.3
+@358
+  position=104.7
+@359
+  position=105.1
+@360
+  position=105.5
+@361
+  position=105.9
+@362
+  position=106.3
+@363
+  position=106.7
+@364
+  position=107.1
+@365
+  position=107.5
+@366
+  position=107.9
+@367
+  position=108.3
+@368
+  position=108.7
+@369
+  position=109.1
+@370
+  position=109.5
+@371
+  position=109.9
+@372
+  position=110.3
+@373
+  position=110.7
+@374
+  position=111.1
+@375
+  position=111.5
+@376
+  position=111.9
+@377
+  position=112.3
+@378
+  position=112.7
+@379
+  position=113.1
+@380
+  position=113.5
+@381
+  position=113.9
+@382
+  position=114.3
+@383
+  position=114.7
+@384
+  position=115.1
+@385
+  position=115.5
+@386
+  position=115.9
+@387
+  position=116.3
+@388
+  position=116.7
+@389
+  position=117.1
+@390
+  position=117.5
+@391
+  position=117.9
+@392
+  position=118.3
+@393
+  position=118.7
+@394
+  position=119.1
+@395
+  position=119.5
+@396
+  position=119.9
+@397
+  position=120.3
+@398
+  position=120.7
+@399
+  position=121.1
+@400
+  position=121.5
+@401
+  position=121.9
+@402
+  position=122.3
+@403
+  position=122.7
+@404
+  position=123.1
+@405
+  position=123.5
+@406
+  position=123.9
+@407
+  position=124.3
+@408
+  position=124.7
+@409
+  position=125.1
+@410
+  position=125.5
+@411
+  position=125.9
+@412
+  position=126.3
+@413
+  position=126.7
+@414
+  position=127.1
+@415
+  position=127.5
+@416
+  position=127.9
+@417
+  position=128.3
+@418
+  position=128.7
+@419
+  position=129.1
+@420
+  position=129.5
+@421
+  position=129.9
+@422
+  position=130.3
+@423
+  position=130.7
+@424
+  position=131.1
+@425
+  position=131.5
+@426
+  position=131.9
+@427
+  position=132.3
+@428
+  position=132.7
+@429
+  position=133.1
+@430
+  position=133.5
+@431
+  position=133.9
+@432
+  position=134.3
+@433
+  position=134.7
+@434
+  position=135.1
+@435
+  position=135.5
+@436
+  position=135.9
+@437
+  position=136.3
+@438
+  position=136.7
+@439
+  position=137.1
+@440
+  position=137.5
+@441
+  position=137.9
+@442
+  position=138.3
+@443
+  position=138.7
+@444
+  position=139.1
+@445
+  position=139.5
+@446
+  position=139.9
+@447
+  position=140.3
+@448
+  position=140.7
+@449
+  position=141.1
+@450
+  position=141.5
+@451
+  position=141.9
+@452
+  position=142.3
+@453
+  position=142.7
+@454
+  position=143.1
+@455
+  position=143.5
+@456
+  position=143.9
+@457
+  position=144.3
+@458
+  position=144.7
+@459
+  position=145.1
+@460
+  position=145.5
+@461
+  position=145.9
+@462
+  position=146.3
+@463
+  position=146.7
+@464
+  position=147.1
+@465
+  position=147.5
+@466
+  position=147.9
+@467
+  position=148.3
+@468
+  position=148.7
+@469
+  position=149.1
+@470
+  position=149.5
+@471
+  position=149.9
+@472
+  position=150.3
+@473
+  position=150.7
+@474
+  position=151.1
+@475
+  position=151.5
+@476
+  position=151.9
+@477
+  position=152.3
+@478
+  position=152.7
+@479
+  position=153.1
+@480
+  position=153.5
+@481
+  position=153.9
+@482
+  position=154.3
+@483
+  position=154.7
+@484
+  position=155.1
+@485
+  position=155.5
+@486
+  position=155.9
+@487
+  position=156.3
+@488
+  position=156.7
+@489
+  position=157.1
+@490
+  position=157.5
+@491
+  position=157.9
+@492
+  position=158.3
+@493
+  position=158.7
+@494
+  position=159.1
+@495
+  position=159.5
+@496
+  position=159.9
+@497
+  following_error=0.665
+  position=160.3
+@498
+  following_error=0.661
+  position=160.7
+@499
+  following_error=0.657
+  position=161.1
+@500
+  following_error=0.651
+  position=161.5
+@501
+  following_error=0.645
+  position=161.9
+@502
+  following_error=0.639
+  position=162.3
+@503
+  following_error=0.632
+  position=162.7
+@504
+  following_error=0.625
+  position=163.1
+@505
+  following_error=0.618
+  position=163.5
+@506
+  following_error=0.611
+  position=163.8
+@507
+  following_error=0.604
+  position=164.2
+@508
+  following_error=0.598
+  position=164.6
+@509
+  following_error=0.591
+  position=165.0
+@510
+  following_error=0.585
+  position=165.4
+@511
+  following_error=0.578
+  position=165.7
+@512
+  following_error=0.572
+  position=166.1
+@513
+  following_error=0.566
+  position=166.5
+@514
+  following_error=0.560
+  position=166.8
+@515
+  following_error=0.555
+  position=167.2
+@516
+  following_error=0.549
+  position=167.6
+@517
+  following_error=0.544
+  position=167.9
+@518
+  following_error=0.538
+  position=168.3
+@519
+  following_error=0.533
+  position=168.7
+@520
+  following_error=0.528
+  position=169.0
+@521
+  following_error=0.523
+  position=169.4
+@522
+  following_error=0.519
+  position=169.7
+@523
+  following_error=0.514
+  position=170.1
+@524
+  following_error=0.510
+  position=170.4
+@525
+  following_error=0.505
+  position=170.8
+@526
+  following_error=0.501
+  position=171.1
+@527
+  following_error=0.497
+  position=171.4
+@528
+  following_error=0.492
+  position=171.8
+@529
+  following_error=0.488
+  position=172.1
+@530
+  following_error=0.484
+  position=172.4
+@531
+  following_error=0.480
+  position=172.8
+@532
+  following_error=0.476
+  position=173.1
+@533
+  following_error=0.472
+  position=173.4
+@534
+  following_error=0.468
+  position=173.8
+@535
+  following_error=0.465
+  position=174.1
+@536
+  following_error=0.461
+  position=174.4
+@537
+  following_error=0.457
+  position=174.7
+@538
+  following_error=0.453
+  position=175.0
+@539
+  following_error=0.450
+  position=175.4
+@540
+  following_error=0.446
+  position=175.7
+@541
+  following_error=0.442
+  position=176.0
+@542
+  following_error=0.439
+  position=176.3
+@543
+  following_error=0.435
+  position=176.6
+@544
+  following_error=0.432
+  position=176.9
+@545
+  following_error=0.428
+  position=177.2
+@546
+  following_error=0.425
+  position=177.5
+@547
+  following_error=0.421
+  position=177.8
+@548
+  following_error=0.418
+  position=178.1
+@549
+  following_error=0.414
+  position=178.4
+@550
+  following_error=0.411
+  position=178.7
+@551
+  following_error=0.407
+  position=179.0
+@552
+  following_error=0.404
+  position=179.3
+@553
+  following_error=0.400
+  position=179.6
+@554
+  following_error=0.397
+  position=179.9
+@555
+  following_error=0.393
+  position=180.1
+@556
+  following_error=0.390
+  position=180.4
+@557
+  following_error=0.387
+  position=180.7
+@558
+  following_error=0.383
+  position=181.0
+@559
+  following_error=0.380
+  position=181.3
+@560
+  following_error=0.376
+  position=181.5
+@561
+  following_error=0.373
+  position=181.8
+@562
+  following_error=0.370
+  position=182.1
+@563
+  following_error=0.366
+  position=182.3
+@564
+  following_error=0.363
+  position=182.6
+@565
+  following_error=0.359
+  position=182.9
+@566
+  following_error=0.356
+  position=183.1
+@567
+  following_error=0.353
+  position=183.4
+@568
+  following_error=0.349
+  position=183.6
+@569
+  following_error=0.346
+  position=183.9
+@570
+  following_error=0.343
+  position=184.1
+@571
+  following_error=0.339
+  position=184.4
+@572
+  following_error=0.336
+  position=184.6
+@573
+  following_error=0.333
+  position=184.9
+@574
+  following_error=0.329
+  position=185.1
+@575
+  following_error=0.326
+  position=185.4
+@576
+  following_error=0.323
+  position=185.6
+@577
+  following_error=0.319
+  position=185.9
+@578
+  following_error=0.316
+  position=186.1
+@579
+  following_error=0.313
+  position=186.3
+@580
+  following_error=0.309
+  position=186.6
+@581
+  following_error=0.306
+  position=186.8
+@582
+  following_error=0.302
+  position=187.0
+@583
+  following_error=0.299
+  position=187.3
+@584
+  following_error=0.296
+  position=187.5
+@585
+  following_error=0.292
+  position=187.7
+@586
+  following_error=0.289
+  position=187.9
+@587
+  following_error=0.286
+  position=188.2
+@588
+  following_error=0.282
+  position=188.4
+@589
+  following_error=0.279
+  position=188.6
+@590
+  following_error=0.276
+  position=188.8
+@591
+  following_error=0.272
+  position=189.0
+@592
+  following_error=0.269
+  position=189.2
+@593
+  following_error=0.266
+  position=189.4
+@594
+  following_error=0.262
+  position=189.6
+@595
+  following_error=0.259
+  position=189.8
+@596
+  following_error=0.256
+  position=190.0
+@597
+  following_error=0.252
+  position=190.2
+@598
+  following_error=0.249
+  position=190.4
+@599
+  following_error=0.246
+  position=190.6
+@600
+  following_error=0.242
+  position=190.8
+@601
+  following_error=0.239
+  position=191.0
+@602
+  following_error=0.236
+  position=191.2
+@603
+  following_error=0.232
+  position=191.4
+@604
+  following_error=0.229
+  position=191.6
+@605
+  following_error=0.226
+  position=191.8
+@606
+  following_error=0.222
+  position=191.9
+@607
+  following_error=0.219
+  position=192.1
+@608
+  following_error=0.216
+  position=192.3
+@609
+  following_error=0.212
+  position=192.5
+@610
+  following_error=0.209
+  position=192.6
+@611
+  following_error=0.206
+  position=192.8
+@612
+  following_error=0.202
+  position=193.0
+@613
+  following_error=0.199
+  position=193.2
+@614
+  following_error=0.196
+  position=193.3
+@615
+  following_error=0.192
+  position=193.5
+@616
+  following_error=0.189
+  position=193.6
+@617
+  following_error=0.186
+  position=193.8
+@618
+  following_error=0.182
+  position=194.0
+@619
+  following_error=0.179
+  position=194.1
+@620
+  following_error=0.176
+  position=194.3
+@621
+  following_error=0.172
+  position=194.4
+@622
+  following_error=0.169
+  position=194.6
+@623
+  following_error=0.166
+  position=194.7
+@624
+  following_error=0.162
+  position=194.9
+@625
+  following_error=0.159
+  position=195.0
+@626
+  following_error=0.156
+  position=195.1
+@627
+  following_error=0.152
+  position=195.3
+@628
+  following_error=0.149
+  position=195.4
+@629
+  following_error=0.146
+  position=195.6
+@630
+  following_error=0.142
+  position=195.7
+@631
+  following_error=0.139
+  position=195.8
+@632
+  following_error=0.136
+  position=196.0
+@633
+  following_error=0.132
+  position=196.1
+@634
+  following_error=0.129
+  position=196.2
+@635
+  following_error=0.126
+  position=196.3
+@636
+  following_error=0.122
+  position=196.5
+@637
+  following_error=0.119
+  position=196.6
+@638
+  following_error=0.116
+  position=196.7
+@639
+  following_error=0.112
+  position=196.8
+@640
+  following_error=0.109
+  position=196.9
+@641
+  following_error=0.106
+  position=197.0
+@642
+  following_error=0.102
+  position=197.1
+@643
+  following_error=0.099
+  position=197.2
+@644
+  following_error=0.096
+  position=197.4
+@645
+  following_error=0.092
+  position=197.5
+@646
+  following_error=0.089
+  position=197.6
+@647
+  following_error=0.086
+  position=197.7
+@648
+  following_error=0.082
+  position=197.8
+@649
+  following_error=0.079
+@650
+  following_error=0.076
+  position=197.9
+@651
+  following_error=0.072
+  position=198.0
+@652
+  following_error=0.069
+  position=198.1
+@653
+  following_error=0.066
+  position=198.2
+@654
+  following_error=0.062
+  position=198.3
+@655
+  following_error=0.059
+  position=198.4
+@656
+  following_error=0.056
+  position=198.5
+@657
+  following_error=0.052
+@658
+  following_error=0.049
+  position=198.6
+@659
+  following_error=0.046
+  position=198.7
+@660
+  following_error=0.042
+  position=198.8
+@661
+  following_error=0.039
+@662
+  following_error=0.036
+  position=198.9
+@663
+  following_error=0.032
+  position=199.0
+@664
+  following_error=0.029
+@665
+  following_error=0.026
+  position=199.1
+@666
+  following_error=0.022
+  position=199.2
+@667
+  following_error=0.019
+@668
+  following_error=0.016
+  position=199.3
+@669
+  following_error=0.012
+@670
+  following_error=0.009
+  position=199.4
+@671
+  following_error=0.006
+@672
+  following_error=0.002
+  position=199.5
+@673
+  following_error=-0.001
+@674
+  following_error=-0.004
+  position=199.6
+@675
+  following_error=-0.008
+@676
+  following_error=-0.011
+  position=199.7
+@677
+  following_error=-0.014
+@678
+  following_error=-0.018
+@679
+  following_error=-0.021
+  position=199.8
+@680
+  following_error=-0.024
+@681
+  following_error=-0.028
+@682
+  following_error=-0.031
+  position=199.9
+@683
+  following_error=-0.034
+@684
+  following_error=-0.038
+@685
+  following_error=-0.041
+  position=200.0
+@686
+  following_error=-0.044
+@687
+  following_error=-0.048
+@688
+  following_error=-0.051
+@689
+  following_error=-0.054
+@690
+  following_error=-0.058
+@691
+  following_error=-0.061
+  position=200.1
+@692
+  following_error=-0.064
+@693
+  following_error=-0.068
+@694
+  following_error=-0.071
+@695
+  following_error=-0.074
+@696
+  following_error=-0.078
+@697
+  following_error=-0.079
+@699
+  following_error=-0.078
+@700
+  following_error=-0.076
+@701
+  following_error=-0.073
+@702
+  following_error=-0.070
+@703
+  following_error=-0.066
+@704
+  following_error=-0.063
+@705
+  following_error=-0.059
+@706
+  following_error=-0.056
+@707
+  following_error=-0.052
+  position=200.0
+@708
+  following_error=-0.049
+@709
+  following_error=-0.045
+@710
+  following_error=-0.042
+@711
+  following_error=-0.039
+@712
+  following_error=-0.036
+@713
+  following_error=-0.034
+@714
+  following_error=-0.031
+@715
+  following_error=-0.029
+@716
+  following_error=-0.027
+@717
+  following_error=-0.025
+@718
+  following_error=-0.023
+@719
+  following_error=-0.021
+@720
+  following_error=-0.019
+@721
+  following_error=-0.018
+@722
+  following_error=-0.016
+@723
+  following_error=-0.015
+@724
+  following_error=-0.014
+@725
+  following_error=-0.013
+@726
+  following_error=-0.012
+@727
+  following_error=-0.011
+@728
+  following_error=-0.010
+@729
+  following_error=-0.009
+@730
+  following_error=-0.008
+@732
+  following_error=-0.007
+@733
+  following_error=-0.006
+@735
+  following_error=-0.005
+@738
+  following_error=-0.004
+@741
+  following_error=-0.003
+@745
+  following_error=-0.002
+@751
+  following_error=-0.001
+@764
+  following_error=0.000
+end @800
+
+tolerance signal following_error 0.150 @695 0.050
+tolerance signal position 1.0

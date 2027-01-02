@@ -1,0 +1,11 @@
+---
+version: 1
+time-unit: tick
+---
+signal n int u8
+
+@0
+  n=0
+end @1
+
+tolerance time 2ms

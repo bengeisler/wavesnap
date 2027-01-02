@@ -1,0 +1,9 @@
+---
+version: 1
+time-unit: tick
+---
+signal e enum Idle Run
+
+@0
+  e=Idle
+end @1

@@ -1,0 +1,8 @@
+---
+version: 1
+time-unit: tick
+---
+
+@0
+  plc -> : open
+end @1

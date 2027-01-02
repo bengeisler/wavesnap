@@ -1,0 +1,15 @@
+---
+version: 1
+time-unit: cycle
+period: 2ms
+---
+signal speed real prec=0 unit=rpm
+
+@0
+  speed=0
+@1
+  speed=100
+end @2
+
+tolerance time 2
+tolerance signal speed 5

@@ -4,9 +4,9 @@ use std::fmt;
 use std::ops::Range;
 
 use super::{FORMAT_VERSION, HeaderKeyError};
+use crate::recording::builder::BuildError;
 use crate::signal::PathError;
 use crate::time::Tick;
-use crate::waveform::builder::BuildError;
 
 /// Why a snapshot file could not be read, with the position of the problem.
 ///
@@ -29,7 +29,7 @@ use crate::waveform::builder::BuildError;
 /// let err = text.parse::<Snapshot>().unwrap_err().with_path("pump.wave");
 /// assert_eq!((err.line(), err.column()), (8, 3));
 /// assert_eq!(err.to_string(), "\
-/// error: unknown signal `pump.of`
+/// error: `pump.of` is not declared
 ///  --> pump.wave:8:3
 ///   |
 /// 8 |   pump.of=1
@@ -114,7 +114,7 @@ impl ParseError {
     /// let err = "---\nversion: 9\n".parse::<Snapshot>().unwrap_err();
     /// assert_eq!(
     ///     err.message(),
-    ///     "file format version 9 is from a newer wavesnap; this one reads up to version 3, \
+    ///     "file format version 9 is from a newer wavesnap; this one reads up to version 1, \
     ///      please upgrade"
     /// );
     /// ```
@@ -206,12 +206,14 @@ pub(crate) enum ErrorKind {
     InvalidKey(HeaderKeyError),
     InvalidTimeUnit(String),
     InvalidPeriod(String),
+    InvalidEvery(String),
+    InvalidZero(String),
     InvalidPath(PathError),
     UnknownKind(String),
     UnknownParam(String),
-    /// A kind parameter or hint that doesn't fit; the text is the full message.
+    /// A kind parameter, unit or tolerance that doesn't fit; the text is the full message.
     InvalidParam(String),
-    /// Rejected by the [`WaveformBuilder`](crate::waveform::builder::WaveformBuilder).
+    /// Rejected by the [`RecordingBuilder`](crate::recording::builder::RecordingBuilder).
     Build(BuildError),
     ChangeBeforeTick,
     EmptyTick(Tick),
@@ -229,11 +231,9 @@ pub(crate) enum ErrorKind {
         path: String,
         expected: String,
     },
-    UnknownLabel {
-        path: String,
-        label: String,
-    },
     UnchangedValue(String),
+    /// A message that doesn't arrive after this tick, in which it is sent.
+    ArrivalNotLater(Tick),
     TrailingContent,
     MissingFinalNewline,
     /// Valid content, but not spelled the way the writer spells it. `expected` is the writer's
@@ -262,6 +262,8 @@ impl ErrorKind {
             ErrorKind::InvalidKey(_) => "invalid-key",
             ErrorKind::InvalidTimeUnit(_) => "invalid-time-unit",
             ErrorKind::InvalidPeriod(_) => "invalid-period",
+            ErrorKind::InvalidEvery(_) => "invalid-every",
+            ErrorKind::InvalidZero(_) => "invalid-zero",
             ErrorKind::InvalidPath(_) => "invalid-path",
             ErrorKind::UnknownKind(_) => "unknown-kind",
             ErrorKind::UnknownParam(_) => "unknown-param",
@@ -271,14 +273,17 @@ impl ErrorKind {
                 BuildError::PathConflict { .. } => "path-conflict",
                 BuildError::Kind { .. } => "invalid-kind",
                 BuildError::Value { .. } => "value-out-of-range",
+                BuildError::Over(_) => "invalid-over",
                 BuildError::EndTooEarly { .. } => "end-too-early",
-                BuildError::Annotation { .. } => "invalid-edge",
                 BuildError::Log(_) => "invalid-log",
-                // Prevented by earlier checks: ids come from lookup, hints and ticks are checked
+                BuildError::Message { .. } => "invalid-message",
+                // Prevented by earlier checks: ids come from lookup, tolerances and ticks are checked
                 // first.
-                BuildError::Hint { .. }
+                BuildError::Tolerance { .. }
                 | BuildError::UnknownSignal(_)
                 | BuildError::NotEnum(_)
+                | BuildError::Arrived { .. }
+                | BuildError::UnknownMessage
                 | BuildError::TickBackwards { .. } => "unreachable",
             },
             ErrorKind::ChangeBeforeTick => "change-before-tick",
@@ -288,8 +293,8 @@ impl ErrorKind {
             ErrorKind::DuplicateChange(_) => "duplicate-change",
             ErrorKind::OutOfOrder { .. } => "out-of-order",
             ErrorKind::InvalidValue { .. } => "invalid-value",
-            ErrorKind::UnknownLabel { .. } => "unknown-label",
             ErrorKind::UnchangedValue(_) => "unchanged-value",
+            ErrorKind::ArrivalNotLater(_) => "arrival-not-later",
             ErrorKind::TrailingContent => "trailing-content",
             ErrorKind::MissingFinalNewline => "missing-final-newline",
             ErrorKind::NotCanonical { .. } => "not-canonical",
@@ -321,15 +326,15 @@ impl ErrorKind {
         "value-out-of-range",
         "end-too-early",
         "invalid-log",
-        "invalid-edge",
+        "invalid-message",
         "change-before-tick",
         "empty-tick",
         "tick-not-increasing",
         "unknown-signal",
         "duplicate-change",
+        "arrival-not-later",
         "out-of-order",
         "invalid-value",
-        "unknown-label",
         "unchanged-value",
         "trailing-content",
         "missing-final-newline",
@@ -343,7 +348,7 @@ impl ErrorKind {
                 Some("remove this line, or accept a fresh snapshot".to_owned())
             }
             ErrorKind::OutOfOrder { .. } => {
-                Some("changes within a tick are listed in declaration order".to_owned())
+                Some("changes within a tick are sorted by signal".to_owned())
             }
             _ => None,
         }
@@ -371,7 +376,7 @@ impl fmt::Display for ErrorKind {
             ErrorKind::InvalidVersion => {
                 write!(
                     f,
-                    "invalid file format version, expected `1` to `{FORMAT_VERSION}`"
+                    "invalid file format version, expected a number up to {FORMAT_VERSION}"
                 )
             }
             ErrorKind::DuplicateKey(key) => write!(f, "header key `{key}` appears twice"),
@@ -383,33 +388,46 @@ impl fmt::Display for ErrorKind {
                 f,
                 "invalid period `{p}`, expected a whole number with unit s, ms, us or ns, like `10ms`"
             ),
+            ErrorKind::InvalidEvery(text) => write!(
+                f,
+                "invalid distance `{text}`, expected a positive number with the decimal places of the signal"
+            ),
+            ErrorKind::InvalidZero(text) => {
+                write!(
+                    f,
+                    "invalid tick `{text}` of the trigger, expected a whole number"
+                )
+            }
             ErrorKind::InvalidPath(e) => write!(f, "invalid signal path: {e}"),
             ErrorKind::UnknownKind(kind) => write!(
                 f,
-                "unknown signal kind `{kind}`, expected bool, int, enum, real or text"
+                "unknown signal kind `{kind}`, expected bool, int, enum, real, duration or text"
             ),
             ErrorKind::UnknownParam(name) => write!(f, "unknown parameter `{name}`"),
             ErrorKind::InvalidParam(message) => f.write_str(message),
             ErrorKind::Build(e) => e.fmt(f),
             ErrorKind::ChangeBeforeTick => f.write_str("change before the first `@<tick>` line"),
-            ErrorKind::EmptyTick(tick) => write!(f, "tick {tick} has no changes or log entries"),
+            ErrorKind::EmptyTick(tick) => {
+                write!(f, "tick {tick} has no changes, messages or log entries")
+            }
             ErrorKind::TickNotIncreasing { prev, tick } => {
                 write!(f, "tick {tick} must be after the previous tick {prev}")
             }
-            ErrorKind::UnknownSignal(path) => write!(f, "unknown signal `{path}`"),
-            ErrorKind::DuplicateChange(path) => write!(f, "`{path}` changes twice in one tick"),
+            ErrorKind::UnknownSignal(path) => write!(f, "`{path}` is not declared"),
+            ErrorKind::DuplicateChange(path) => write!(f, "`{path}` is set twice"),
             ErrorKind::OutOfOrder { path, after } => {
                 write!(f, "`{path}` must come before `{after}`")
             }
             ErrorKind::InvalidValue { path, expected } => {
                 write!(f, "invalid value for `{path}`, expected {expected}")
             }
-            ErrorKind::UnknownLabel { path, label } => {
-                write!(f, "`{label}` is not a variant of enum `{path}`")
-            }
             ErrorKind::UnchangedValue(path) => write!(
                 f,
                 "`{path}` already has this value; files store changes only"
+            ),
+            ErrorKind::ArrivalNotLater(sent) => write!(
+                f,
+                "a message sent at {sent} has to arrive later; if it arrives at once, no tick is written"
             ),
             ErrorKind::TrailingContent => f.write_str("unexpected content after `end`"),
             ErrorKind::MissingFinalNewline => f.write_str("missing newline at end of file"),

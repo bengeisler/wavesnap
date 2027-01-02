@@ -1,0 +1,9 @@
+---
+version: 1
+time-unit: tick
+---
+field open.position int u8
+
+@0
+  plc -> valve: open position=80 position=80
+end @1

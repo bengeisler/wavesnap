@@ -1,0 +1,17 @@
+---
+version: 1
+source: "a doctest"
+time-unit: cycle
+period: 100ms
+---
+signal step enum
+
+@0
+  step=Idle
+@20
+  step=Fill
+@50
+  step=Heat
+@90
+  step=Drain
+end @120

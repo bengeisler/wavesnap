@@ -1,0 +1,9 @@
+---
+version: 1
+time-unit: tick
+---
+signal r real prec=2
+
+end @4
+
+tolerance signal r 0.50 0.20
