@@ -1,0 +1,2278 @@
+---
+version: 1
+source: examples/cia402/tests/ch09_envelope_and_position.rs:77
+time-unit: cycle
+period: 1ms
+---
+signal position real prec=1 unit=mm
+signal torque real prec=1 unit=%
+signal torque_limit real prec=1 unit=%
+signal velocity real prec=1 unit=mm/s
+
+@0
+  position=0.0
+  torque=30.0
+  torque_limit=140.0
+  velocity=0.0
+@11
+  torque=31.6
+  torque_limit=139.9
+  velocity=0.5
+@12
+  torque=32.8
+  torque_limit=139.8
+  velocity=1.4
+@13
+  torque=33.9
+  torque_limit=139.7
+  velocity=2.7
+@14
+  torque=34.7
+  torque_limit=139.5
+  velocity=4.2
+@15
+  torque=35.3
+  torque_limit=139.3
+  velocity=6.0
+@16
+  torque=35.8
+  torque_limit=139.1
+  velocity=7.9
+@17
+  torque=36.2
+  torque_limit=138.8
+  velocity=9.9
+@18
+  torque=36.5
+  torque_limit=138.6
+  velocity=12.0
+@19
+  position=0.1
+  torque=36.7
+  torque_limit=138.3
+  velocity=14.2
+@20
+  torque=36.8
+  torque_limit=138.0
+  velocity=16.4
+@21
+  torque=36.9
+  torque_limit=137.8
+  velocity=18.7
+@22
+  torque=37.0
+  torque_limit=137.5
+  velocity=20.9
+@23
+  torque_limit=137.2
+  velocity=23.2
+@24
+  position=0.2
+  torque_limit=136.9
+  velocity=25.5
+@25
+  torque_limit=136.7
+  velocity=27.8
+@26
+  torque=36.9
+  torque_limit=136.4
+  velocity=30.0
+@27
+  position=0.3
+  torque_limit=136.1
+  velocity=32.3
+@28
+  torque=36.8
+  torque_limit=135.9
+  velocity=34.5
+@29
+  torque_limit=135.6
+  velocity=36.8
+@30
+  position=0.4
+  torque_limit=135.3
+  velocity=39.0
+@31
+  torque=36.7
+  torque_limit=135.1
+  velocity=41.2
+@32
+  torque_limit=134.8
+  velocity=43.3
+@33
+  position=0.5
+  torque=36.6
+  torque_limit=134.5
+  velocity=45.5
+@34
+  torque_limit=134.3
+  velocity=47.6
+@35
+  position=0.6
+  torque=36.5
+  torque_limit=134.0
+  velocity=49.8
+@36
+  torque_limit=133.8
+  velocity=51.9
+@37
+  position=0.7
+  torque=36.4
+  torque_limit=133.5
+  velocity=54.0
+@38
+  position=0.8
+  torque_limit=133.3
+  velocity=56.1
+@39
+  torque_limit=133.0
+  velocity=58.2
+@40
+  position=0.9
+  torque=36.3
+  torque_limit=132.8
+  velocity=60.2
+@41
+  torque_limit=132.5
+  velocity=62.3
+@42
+  position=1.0
+  torque_limit=132.3
+  velocity=64.4
+@43
+  position=1.1
+  torque_limit=132.0
+  velocity=66.4
+@44
+  torque_limit=131.8
+  velocity=68.5
+@45
+  position=1.2
+  torque=36.2
+  torque_limit=131.5
+  velocity=70.5
+@46
+  position=1.3
+  torque_limit=131.3
+  velocity=72.5
+@47
+  position=1.4
+  torque_limit=131.1
+  velocity=74.6
+@48
+  torque_limit=130.8
+  velocity=76.6
+@49
+  position=1.5
+  torque_limit=130.6
+  velocity=78.6
+@50
+  position=1.6
+  torque_limit=130.3
+  velocity=80.6
+@51
+  position=1.7
+  torque_limit=130.1
+  velocity=82.7
+@52
+  position=1.8
+  torque_limit=129.8
+  velocity=84.7
+@53
+  torque_limit=129.6
+  velocity=86.7
+@54
+  position=1.9
+  torque=36.1
+  torque_limit=129.4
+  velocity=88.7
+@55
+  position=2.0
+  torque_limit=129.1
+  velocity=90.7
+@56
+  position=2.1
+  torque_limit=128.9
+  velocity=92.7
+@57
+  position=2.2
+  torque_limit=128.6
+  velocity=94.7
+@58
+  position=2.3
+  torque_limit=128.4
+  velocity=96.7
+@59
+  position=2.4
+  torque_limit=128.2
+  velocity=98.7
+@60
+  position=2.5
+  torque_limit=127.9
+  velocity=100.7
+@61
+  position=2.6
+  torque_limit=127.7
+  velocity=102.7
+@62
+  position=2.7
+  torque_limit=127.4
+  velocity=104.7
+@63
+  position=2.8
+  torque_limit=127.2
+  velocity=106.7
+@64
+  position=2.9
+  torque_limit=127.0
+  velocity=108.7
+@65
+  position=3.0
+  torque_limit=126.7
+  velocity=110.7
+@66
+  position=3.2
+  torque_limit=126.5
+  velocity=112.7
+@67
+  position=3.3
+  torque_limit=126.2
+  velocity=114.7
+@68
+  position=3.4
+  torque_limit=126.0
+  velocity=116.7
+@69
+  position=3.5
+  torque_limit=125.8
+  velocity=118.7
+@70
+  position=3.6
+  torque_limit=125.5
+  velocity=120.7
+@71
+  position=3.7
+  torque_limit=125.3
+  velocity=122.7
+@72
+  position=3.9
+  torque_limit=125.0
+  velocity=124.7
+@73
+  position=4.0
+  torque_limit=124.8
+  velocity=126.7
+@74
+  position=4.1
+  torque_limit=124.6
+  velocity=128.7
+@75
+  position=4.3
+  torque_limit=124.3
+  velocity=130.8
+@76
+  position=4.4
+  torque_limit=124.1
+  velocity=132.8
+@77
+  position=4.5
+  torque_limit=123.8
+  velocity=134.8
+@78
+  position=4.7
+  torque_limit=123.6
+  velocity=136.8
+@79
+  position=4.8
+  torque_limit=123.3
+  velocity=138.8
+@80
+  position=4.9
+  torque_limit=123.1
+  velocity=140.8
+@81
+  position=5.1
+  torque_limit=122.9
+  velocity=142.8
+@82
+  position=5.2
+  torque_limit=122.6
+  velocity=144.8
+@83
+  position=5.4
+  torque_limit=122.4
+  velocity=146.8
+@84
+  position=5.5
+  torque_limit=122.1
+  velocity=148.8
+@85
+  position=5.7
+  torque_limit=121.9
+  velocity=150.8
+@86
+  position=5.8
+  torque_limit=121.7
+  velocity=152.8
+@87
+  position=6.0
+  torque_limit=121.4
+  velocity=154.8
+@88
+  position=6.1
+  torque_limit=121.2
+  velocity=156.8
+@89
+  position=6.3
+  torque_limit=120.9
+  velocity=158.8
+@90
+  position=6.5
+  torque_limit=120.7
+  velocity=160.8
+@91
+  position=6.6
+  torque_limit=120.5
+  velocity=162.8
+@92
+  position=6.8
+  torque_limit=120.2
+  velocity=164.8
+@93
+  position=7.0
+  torque_limit=120.0
+  velocity=166.8
+@94
+  position=7.1
+  torque_limit=119.7
+  velocity=168.8
+@95
+  position=7.3
+  torque_limit=119.5
+  velocity=170.8
+@96
+  position=7.5
+  torque_limit=119.3
+  velocity=172.8
+@97
+  position=7.6
+  torque_limit=119.0
+  velocity=174.8
+@98
+  position=7.8
+  torque_limit=118.8
+  velocity=176.8
+@99
+  position=8.0
+  torque_limit=118.5
+  velocity=178.8
+@100
+  position=8.2
+  torque_limit=118.3
+  velocity=180.8
+@101
+  position=8.4
+  torque_limit=118.1
+  velocity=182.8
+@102
+  position=8.5
+  torque_limit=117.8
+  velocity=184.8
+@103
+  position=8.7
+  torque_limit=117.6
+  velocity=186.8
+@104
+  position=8.9
+  torque_limit=117.3
+  velocity=188.8
+@105
+  position=9.1
+  torque_limit=117.1
+  velocity=190.8
+@106
+  position=9.3
+  torque_limit=116.9
+  velocity=192.8
+@107
+  position=9.5
+  torque_limit=116.6
+  velocity=194.8
+@108
+  position=9.7
+  torque_limit=116.4
+  velocity=196.8
+@109
+  position=9.9
+  torque_limit=116.1
+  velocity=198.8
+@110
+  position=10.1
+  torque_limit=115.9
+  velocity=200.8
+@111
+  position=10.3
+  torque_limit=115.7
+  velocity=202.8
+@112
+  position=10.5
+  torque_limit=115.4
+  velocity=204.8
+@113
+  position=10.7
+  torque_limit=115.2
+  velocity=206.8
+@114
+  position=10.9
+  torque_limit=114.9
+  velocity=208.8
+@115
+  position=11.1
+  torque_limit=114.7
+  velocity=210.8
+@116
+  position=11.3
+  torque_limit=114.5
+  velocity=212.8
+@117
+  position=11.6
+  torque_limit=114.2
+  velocity=214.8
+@118
+  position=11.8
+  torque_limit=114.0
+  velocity=216.8
+@119
+  position=12.0
+  torque_limit=113.7
+  velocity=218.8
+@120
+  position=12.2
+  torque_limit=113.5
+  velocity=220.8
+@121
+  position=12.4
+  torque_limit=113.3
+  velocity=222.8
+@122
+  position=12.7
+  torque_limit=113.0
+  velocity=224.8
+@123
+  position=12.9
+  torque_limit=112.8
+  velocity=226.8
+@124
+  position=13.1
+  torque_limit=112.5
+  velocity=228.8
+@125
+  position=13.3
+  torque_limit=112.3
+  velocity=230.8
+@126
+  position=13.6
+  torque_limit=112.1
+  velocity=232.8
+@127
+  position=13.8
+  torque_limit=111.8
+  velocity=234.8
+@128
+  position=14.0
+  torque_limit=111.6
+  velocity=236.8
+@129
+  position=14.3
+  torque_limit=111.3
+  velocity=238.8
+@130
+  position=14.5
+  torque_limit=111.1
+  velocity=240.8
+@131
+  position=14.8
+  torque_limit=110.9
+  velocity=242.8
+@132
+  position=15.0
+  torque_limit=110.6
+  velocity=244.8
+@133
+  position=15.3
+  torque_limit=110.4
+  velocity=246.8
+@134
+  position=15.5
+  torque_limit=110.1
+  velocity=248.8
+@135
+  position=15.8
+  torque_limit=109.9
+  velocity=250.8
+@136
+  position=16.0
+  torque_limit=109.7
+  velocity=252.8
+@137
+  position=16.3
+  torque_limit=109.4
+  velocity=254.8
+@138
+  position=16.5
+  torque_limit=109.2
+  velocity=256.8
+@139
+  position=16.8
+  torque_limit=109.0
+  velocity=258.7
+@140
+  position=17.0
+  torque_limit=108.7
+  velocity=260.7
+@141
+  position=17.3
+  torque_limit=108.5
+  velocity=262.7
+@142
+  position=17.6
+  torque_limit=108.2
+  velocity=264.7
+@143
+  position=17.8
+  torque_limit=108.0
+  velocity=266.7
+@144
+  position=18.1
+  torque_limit=107.8
+  velocity=268.7
+@145
+  position=18.4
+  torque_limit=107.5
+  velocity=270.7
+@146
+  position=18.7
+  torque_limit=107.3
+  velocity=272.7
+@147
+  position=18.9
+  torque_limit=107.0
+  velocity=274.7
+@148
+  position=19.2
+  torque_limit=106.8
+  velocity=276.7
+@149
+  position=19.5
+  torque_limit=106.6
+  velocity=278.7
+@150
+  position=19.8
+  torque_limit=106.3
+  velocity=280.7
+@151
+  position=20.0
+  torque_limit=106.1
+  velocity=282.7
+@152
+  position=20.3
+  torque_limit=105.8
+  velocity=284.7
+@153
+  position=20.6
+  torque_limit=105.6
+  velocity=286.7
+@154
+  position=20.9
+  torque_limit=105.4
+  velocity=288.7
+@155
+  position=21.2
+  torque_limit=105.1
+  velocity=290.7
+@156
+  position=21.5
+  torque_limit=104.9
+  velocity=292.7
+@157
+  position=21.8
+  torque_limit=104.6
+  velocity=294.7
+@158
+  position=22.1
+  torque_limit=104.4
+  velocity=296.7
+@159
+  position=22.4
+  torque_limit=104.2
+  velocity=298.7
+@160
+  position=22.7
+  torque_limit=103.9
+  velocity=300.7
+@161
+  position=23.0
+  torque_limit=103.7
+  velocity=302.7
+@162
+  position=23.3
+  torque_limit=103.4
+  velocity=304.7
+@163
+  position=23.6
+  torque_limit=103.2
+  velocity=306.7
+@164
+  position=23.9
+  torque_limit=103.0
+  velocity=308.7
+@165
+  position=24.2
+  torque_limit=102.7
+  velocity=310.7
+@166
+  position=24.5
+  torque_limit=102.5
+  velocity=312.7
+@167
+  position=24.8
+  torque_limit=102.2
+  velocity=314.7
+@168
+  position=25.2
+  torque_limit=102.0
+  velocity=316.7
+@169
+  position=25.5
+  torque_limit=101.8
+  velocity=318.7
+@170
+  position=25.8
+  torque_limit=101.5
+  velocity=320.7
+@171
+  position=26.1
+  torque_limit=101.3
+  velocity=322.7
+@172
+  position=26.4
+  torque_limit=101.0
+  velocity=324.7
+@173
+  position=26.8
+  torque_limit=100.8
+  velocity=326.7
+@174
+  position=27.1
+  torque_limit=100.6
+  velocity=328.7
+@175
+  position=27.4
+  torque_limit=100.3
+  velocity=330.7
+@176
+  position=27.8
+  torque_limit=100.1
+  velocity=332.7
+@177
+  position=28.1
+  torque_limit=99.8
+  velocity=334.7
+@178
+  position=28.4
+  torque_limit=99.6
+  velocity=336.7
+@179
+  position=28.8
+  torque_limit=99.4
+  velocity=338.7
+@180
+  position=29.1
+  torque_limit=99.1
+  velocity=340.7
+@181
+  position=29.5
+  torque_limit=98.9
+  velocity=342.7
+@182
+  position=29.8
+  torque_limit=98.6
+  velocity=344.7
+@183
+  position=30.1
+  torque_limit=98.4
+  velocity=346.7
+@184
+  position=30.5
+  torque_limit=98.2
+  velocity=348.7
+@185
+  position=30.8
+  torque_limit=97.9
+  velocity=350.7
+@186
+  position=31.2
+  torque_limit=97.7
+  velocity=352.7
+@187
+  position=31.6
+  torque_limit=97.4
+  velocity=354.7
+@188
+  position=31.9
+  torque_limit=97.2
+  velocity=356.7
+@189
+  position=32.3
+  torque_limit=97.0
+  velocity=358.7
+@190
+  position=32.6
+  torque_limit=96.7
+  velocity=360.7
+@191
+  position=33.0
+  torque_limit=96.5
+  velocity=362.7
+@192
+  position=33.4
+  torque_limit=96.2
+  velocity=364.7
+@193
+  position=33.7
+  torque_limit=96.0
+  velocity=366.7
+@194
+  position=34.1
+  torque_limit=95.8
+  velocity=368.7
+@195
+  position=34.5
+  torque_limit=95.5
+  velocity=370.7
+@196
+  position=34.8
+  torque_limit=95.3
+  velocity=372.7
+@197
+  position=35.2
+  torque_limit=95.0
+  velocity=374.7
+@198
+  position=35.6
+  torque_limit=94.8
+  velocity=376.7
+@199
+  position=36.0
+  torque_limit=94.6
+  velocity=378.7
+@200
+  position=36.3
+  torque_limit=94.3
+  velocity=380.7
+@201
+  position=36.7
+  torque_limit=94.1
+  velocity=382.7
+@202
+  position=37.1
+  torque_limit=93.8
+  velocity=384.7
+@203
+  position=37.5
+  torque_limit=93.6
+  velocity=386.7
+@204
+  position=37.9
+  torque_limit=93.3
+  velocity=388.8
+@205
+  position=38.3
+  torque_limit=93.1
+  velocity=390.8
+@206
+  position=38.7
+  torque_limit=92.9
+  velocity=392.8
+@207
+  position=39.1
+  torque_limit=92.6
+  velocity=394.8
+@208
+  position=39.5
+  torque_limit=92.4
+  velocity=396.8
+@209
+  position=39.9
+  torque_limit=92.1
+  velocity=398.8
+@210
+  position=40.3
+  torque_limit=91.9
+  velocity=400.8
+@211
+  position=40.7
+  torque=34.5
+  torque_limit=91.7
+  velocity=402.2
+@212
+  position=41.1
+  torque=33.3
+  torque_limit=91.6
+  velocity=403.3
+@213
+  position=41.5
+  torque=32.2
+  torque_limit=91.5
+  velocity=404.0
+@214
+  position=41.9
+  torque=31.4
+  velocity=404.5
+@215
+  position=42.3
+  torque=30.8
+  torque_limit=91.4
+  velocity=404.8
+@216
+  position=42.7
+  torque=30.3
+  velocity=404.9
+@217
+  position=43.1
+  torque=29.9
+@218
+  position=43.5
+  torque=29.7
+  velocity=404.7
+@219
+  position=43.9
+  torque=29.5
+  torque_limit=91.5
+  velocity=404.6
+@220
+  position=44.3
+  torque=29.3
+  velocity=404.3
+@221
+  position=44.7
+  torque=29.2
+  velocity=404.1
+@222
+  position=45.1
+  velocity=403.8
+@223
+  position=45.5
+  torque=29.1
+  torque_limit=91.6
+  velocity=403.5
+@224
+  position=45.9
+  velocity=403.2
+@225
+  position=46.3
+  torque=29.2
+  velocity=403.0
+@226
+  position=46.7
+  torque_limit=91.7
+  velocity=402.7
+@227
+  position=47.1
+  velocity=402.4
+@228
+  position=47.5
+  torque=29.3
+  velocity=402.2
+@229
+  position=47.9
+  torque_limit=91.8
+  velocity=402.0
+@230
+  position=48.3
+  torque=29.4
+  velocity=401.8
+@231
+  position=48.7
+  velocity=401.6
+@232
+  position=49.1
+  torque=29.5
+  velocity=401.4
+@233
+  position=49.5
+  velocity=401.3
+@234
+  position=49.9
+  torque=29.6
+  torque_limit=91.9
+  velocity=401.1
+@235
+  position=50.3
+  velocity=401.0
+@236
+  position=50.7
+  velocity=400.9
+@237
+  position=51.1
+  torque=29.7
+  velocity=400.8
+@238
+  position=51.5
+  velocity=400.7
+@239
+  position=51.9
+  velocity=400.6
+@240
+  position=52.3
+  torque=29.8
+  velocity=400.5
+@241
+  position=52.7
+  velocity=400.4
+@242
+  position=53.1
+  torque_limit=92.0
+@243
+  position=53.5
+  velocity=400.3
+@244
+  position=53.9
+  torque=29.9
+@245
+  position=54.3
+  velocity=400.2
+@246
+  position=54.7
+@247
+  position=55.1
+@248
+  position=55.5
+@249
+  position=55.9
+  velocity=400.1
+@250
+  position=56.3
+@251
+  position=56.7
+@252
+  position=57.1
+  torque=30.0
+@253
+  position=57.5
+@254
+  position=57.9
+@255
+  position=58.3
+  velocity=400.0
+@256
+  position=58.7
+@257
+  position=59.1
+@258
+  position=59.5
+@259
+  position=59.9
+@260
+  position=60.3
+@261
+  position=60.7
+@262
+  position=61.1
+@263
+  position=61.5
+@264
+  position=61.9
+@265
+  position=62.3
+@266
+  position=62.7
+@267
+  position=63.2
+@268
+  position=63.6
+@269
+  position=64.0
+@270
+  position=64.4
+@271
+  position=64.8
+@272
+  position=65.2
+@273
+  position=65.6
+@274
+  position=66.0
+@275
+  position=66.4
+@276
+  position=66.8
+@277
+  position=67.2
+@278
+  position=67.6
+@279
+  position=68.0
+@280
+  position=68.4
+@281
+  position=68.8
+@282
+  position=69.2
+@283
+  position=69.6
+@284
+  position=70.0
+@285
+  position=70.4
+@286
+  position=70.8
+@287
+  position=71.2
+@288
+  position=71.6
+@289
+  position=72.0
+@290
+  position=72.4
+@291
+  position=72.8
+@292
+  position=73.2
+@293
+  position=73.6
+@294
+  position=74.0
+@295
+  position=74.4
+@296
+  position=74.8
+@297
+  position=75.2
+@298
+  position=75.6
+@299
+  position=76.0
+@300
+  position=76.4
+@301
+  position=76.8
+@302
+  position=77.2
+@303
+  position=77.6
+@304
+  position=78.0
+@305
+  position=78.4
+@306
+  position=78.8
+@307
+  position=79.2
+@308
+  position=79.6
+@309
+  position=80.0
+@310
+  position=80.4
+@311
+  position=80.8
+@312
+  position=81.2
+@313
+  position=81.6
+@314
+  position=82.0
+@315
+  position=82.4
+@316
+  position=82.8
+@317
+  position=83.2
+@318
+  position=83.6
+@319
+  position=84.0
+@320
+  position=84.4
+@321
+  position=84.8
+@322
+  position=85.2
+@323
+  position=85.6
+@324
+  position=86.0
+@325
+  position=86.4
+@326
+  position=86.8
+@327
+  position=87.2
+@328
+  position=87.6
+@329
+  position=88.0
+@330
+  position=88.4
+@331
+  position=88.8
+@332
+  position=89.1
+@333
+  position=89.5
+@334
+  position=89.9
+@335
+  position=90.3
+@336
+  position=90.7
+@337
+  position=91.1
+@338
+  position=91.5
+@339
+  position=91.9
+@340
+  position=92.3
+@341
+  position=92.7
+@342
+  position=93.1
+@343
+  position=93.5
+@344
+  position=93.9
+@345
+  position=94.3
+@346
+  position=94.7
+@347
+  position=95.1
+@348
+  position=95.5
+@349
+  position=95.9
+@350
+  position=96.3
+@351
+  position=96.7
+@352
+  position=97.1
+@353
+  position=97.5
+@354
+  position=97.9
+@355
+  position=98.3
+@356
+  position=98.7
+@357
+  position=99.1
+@358
+  position=99.5
+@359
+  position=99.9
+@360
+  position=100.3
+@361
+  position=100.7
+@362
+  position=101.1
+@363
+  position=101.5
+@364
+  position=101.9
+@365
+  position=102.3
+@366
+  position=102.7
+@367
+  position=103.1
+@368
+  position=103.5
+@369
+  position=103.9
+@370
+  position=104.3
+@371
+  position=104.7
+@372
+  position=105.1
+@373
+  position=105.5
+@374
+  position=105.9
+@375
+  position=106.3
+@376
+  position=106.7
+@377
+  position=107.1
+@378
+  position=107.5
+@379
+  position=107.9
+@380
+  position=108.3
+@381
+  position=108.7
+@382
+  position=109.1
+@383
+  position=109.5
+@384
+  position=109.9
+@385
+  position=110.3
+@386
+  position=110.7
+@387
+  position=111.1
+@388
+  position=111.5
+@389
+  position=112.0
+@390
+  position=112.4
+@391
+  position=112.8
+@392
+  position=113.2
+@393
+  position=113.6
+@394
+  position=114.0
+@395
+  position=114.4
+@396
+  position=114.8
+@397
+  position=115.2
+@398
+  position=115.6
+@399
+  position=116.0
+@400
+  position=116.4
+@401
+  position=116.8
+@402
+  position=117.2
+@403
+  position=117.6
+@404
+  position=118.0
+@405
+  position=118.4
+@406
+  position=118.8
+@407
+  position=119.2
+@408
+  position=119.6
+@409
+  position=120.0
+@410
+  position=120.4
+@411
+  position=120.8
+@412
+  position=121.2
+@413
+  position=121.6
+@414
+  position=122.0
+@415
+  position=122.4
+@416
+  position=122.8
+@417
+  position=123.2
+@418
+  position=123.6
+@419
+  position=124.0
+@420
+  position=124.4
+@421
+  position=124.8
+@422
+  position=125.2
+@423
+  position=125.6
+@424
+  position=126.0
+@425
+  position=126.4
+@426
+  position=126.8
+@427
+  position=127.2
+@428
+  position=127.6
+@429
+  position=128.0
+@430
+  position=128.4
+@431
+  position=128.8
+@432
+  position=129.2
+@433
+  position=129.6
+@434
+  position=130.0
+@435
+  position=130.4
+@436
+  position=130.8
+@437
+  position=131.2
+@438
+  position=131.6
+@439
+  position=132.0
+@440
+  position=132.4
+@441
+  position=132.8
+@442
+  position=133.2
+@443
+  position=133.6
+@444
+  position=134.0
+@445
+  position=134.4
+@446
+  position=134.8
+@447
+  position=135.2
+@448
+  position=135.6
+@449
+  position=136.0
+@450
+  position=136.4
+@451
+  position=136.8
+@452
+  position=137.2
+@453
+  position=137.6
+@454
+  position=138.0
+@455
+  position=138.4
+@456
+  position=138.8
+@457
+  position=139.2
+@458
+  position=139.6
+@459
+  position=140.0
+@460
+  position=140.4
+@461
+  position=140.7
+  torque=28.4
+  torque_limit=92.1
+  velocity=399.5
+@462
+  position=141.1
+  torque=27.2
+  torque_limit=92.2
+  velocity=398.6
+@463
+  position=141.5
+  torque=26.1
+  torque_limit=92.3
+  velocity=397.3
+@464
+  position=141.9
+  torque=25.3
+  torque_limit=92.5
+  velocity=395.8
+@465
+  position=142.3
+  torque=24.7
+  torque_limit=92.7
+  velocity=394.0
+@466
+  position=142.7
+  torque=24.2
+  torque_limit=92.9
+  velocity=392.1
+@467
+  position=143.1
+  torque=23.8
+  torque_limit=93.2
+  velocity=390.1
+@468
+  position=143.5
+  torque=23.5
+  torque_limit=93.4
+  velocity=388.0
+@469
+  position=143.9
+  torque=23.3
+  torque_limit=93.7
+  velocity=385.8
+@470
+  position=144.3
+  torque=23.2
+  torque_limit=94.0
+  velocity=383.6
+@471
+  position=144.7
+  torque=23.1
+  torque_limit=94.2
+  velocity=381.3
+@472
+  position=145.0
+  torque=23.0
+  torque_limit=94.5
+  velocity=379.1
+@473
+  position=145.4
+  torque_limit=94.8
+  velocity=376.8
+@474
+  position=145.8
+  torque_limit=95.1
+  velocity=374.5
+@475
+  position=146.2
+  torque_limit=95.3
+  velocity=372.2
+@476
+  position=146.5
+  torque=23.1
+  torque_limit=95.6
+  velocity=370.0
+@477
+  position=146.9
+  torque_limit=95.9
+  velocity=367.7
+@478
+  position=147.3
+  torque=23.2
+  torque_limit=96.1
+  velocity=365.5
+@479
+  position=147.6
+  torque_limit=96.4
+  velocity=363.2
+@480
+  position=148.0
+  torque_limit=96.7
+  velocity=361.0
+@481
+  position=148.3
+  torque=23.3
+  torque_limit=96.9
+  velocity=358.8
+@482
+  position=148.7
+  torque_limit=97.2
+  velocity=356.7
+@483
+  position=149.1
+  torque=23.4
+  torque_limit=97.5
+  velocity=354.5
+@484
+  position=149.4
+  torque_limit=97.7
+  velocity=352.4
+@485
+  position=149.8
+  torque=23.5
+  torque_limit=98.0
+  velocity=350.2
+@486
+  position=150.1
+  torque_limit=98.2
+  velocity=348.1
+@487
+  position=150.5
+  torque=23.6
+  torque_limit=98.5
+  velocity=346.0
+@488
+  position=150.8
+  torque_limit=98.7
+  velocity=343.9
+@489
+  position=151.1
+  torque_limit=99.0
+  velocity=341.8
+@490
+  position=151.5
+  torque=23.7
+  torque_limit=99.2
+  velocity=339.8
+@491
+  position=151.8
+  torque_limit=99.5
+  velocity=337.7
+@492
+  position=152.2
+  torque_limit=99.7
+  velocity=335.6
+@493
+  position=152.5
+  torque_limit=100.0
+  velocity=333.6
+@494
+  position=152.8
+  torque_limit=100.2
+  velocity=331.5
+@495
+  position=153.1
+  torque=23.8
+  torque_limit=100.5
+  velocity=329.5
+@496
+  position=153.5
+  torque_limit=100.7
+  velocity=327.5
+@497
+  position=153.8
+  torque_limit=100.9
+  velocity=325.4
+@498
+  position=154.1
+  torque_limit=101.2
+  velocity=323.4
+@499
+  position=154.4
+  torque_limit=101.4
+  velocity=321.4
+@500
+  position=154.8
+  torque_limit=101.7
+  velocity=319.4
+@501
+  position=155.1
+  torque_limit=101.9
+  velocity=317.3
+@502
+  position=155.4
+  torque_limit=102.2
+  velocity=315.3
+@503
+  position=155.7
+  torque_limit=102.4
+  velocity=313.3
+@504
+  position=156.0
+  torque=23.9
+  torque_limit=102.6
+  velocity=311.3
+@505
+  position=156.3
+  torque_limit=102.9
+  velocity=309.3
+@506
+  position=156.6
+  torque_limit=103.1
+  velocity=307.3
+@507
+  position=156.9
+  torque_limit=103.4
+  velocity=305.3
+@508
+  position=157.2
+  torque_limit=103.6
+  velocity=303.3
+@509
+  position=157.5
+  torque_limit=103.8
+  velocity=301.3
+@510
+  position=157.8
+  torque_limit=104.1
+  velocity=299.3
+@511
+  position=158.1
+  torque_limit=104.3
+  velocity=297.3
+@512
+  position=158.4
+  torque_limit=104.6
+  velocity=295.3
+@513
+  position=158.7
+  torque_limit=104.8
+  velocity=293.3
+@514
+  position=159.0
+  torque_limit=105.0
+  velocity=291.3
+@515
+  position=159.3
+  torque_limit=105.3
+  velocity=289.3
+@516
+  position=159.6
+  torque_limit=105.5
+  velocity=287.3
+@517
+  position=159.9
+  torque_limit=105.8
+  velocity=285.3
+@518
+  position=160.2
+  torque_limit=106.0
+  velocity=283.3
+@519
+  position=160.4
+  torque_limit=106.2
+  velocity=281.3
+@520
+  position=160.7
+  torque_limit=106.5
+  velocity=279.3
+@521
+  position=161.0
+  torque_limit=106.7
+  velocity=277.3
+@522
+  position=161.3
+  torque_limit=107.0
+  velocity=275.3
+@523
+  position=161.6
+  torque_limit=107.2
+  velocity=273.3
+@524
+  position=161.8
+  torque_limit=107.4
+  velocity=271.3
+@525
+  position=162.1
+  torque_limit=107.7
+  velocity=269.2
+@526
+  position=162.4
+  torque_limit=107.9
+  velocity=267.2
+@527
+  position=162.6
+  torque_limit=108.2
+  velocity=265.2
+@528
+  position=162.9
+  torque_limit=108.4
+  velocity=263.2
+@529
+  position=163.2
+  torque_limit=108.7
+  velocity=261.2
+@530
+  position=163.4
+  torque_limit=108.9
+  velocity=259.2
+@531
+  position=163.7
+  torque_limit=109.1
+  velocity=257.2
+@532
+  position=163.9
+  torque_limit=109.4
+  velocity=255.2
+@533
+  position=164.2
+  torque_limit=109.6
+  velocity=253.2
+@534
+  position=164.4
+  torque_limit=109.9
+  velocity=251.2
+@535
+  position=164.7
+  torque_limit=110.1
+  velocity=249.2
+@536
+  position=164.9
+  torque_limit=110.3
+  velocity=247.2
+@537
+  position=165.2
+  torque_limit=110.6
+  velocity=245.2
+@538
+  position=165.4
+  torque_limit=110.8
+  velocity=243.2
+@539
+  position=165.7
+  torque_limit=111.1
+  velocity=241.2
+@540
+  position=165.9
+  torque_limit=111.3
+  velocity=239.2
+@541
+  position=166.1
+  torque_limit=111.5
+  velocity=237.2
+@542
+  position=166.4
+  torque_limit=111.8
+  velocity=235.2
+@543
+  position=166.6
+  torque_limit=112.0
+  velocity=233.2
+@544
+  position=166.8
+  torque_limit=112.3
+  velocity=231.2
+@545
+  position=167.1
+  torque_limit=112.5
+  velocity=229.2
+@546
+  position=167.3
+  torque_limit=112.7
+  velocity=227.2
+@547
+  position=167.5
+  torque_limit=113.0
+  velocity=225.2
+@548
+  position=167.7
+  torque_limit=113.2
+  velocity=223.2
+@549
+  position=168.0
+  torque_limit=113.5
+  velocity=221.2
+@550
+  position=168.2
+  torque_limit=113.7
+  velocity=219.2
+@551
+  position=168.4
+  torque_limit=113.9
+  velocity=217.2
+@552
+  position=168.6
+  torque_limit=114.2
+  velocity=215.2
+@553
+  position=168.8
+  torque_limit=114.4
+  velocity=213.2
+@554
+  position=169.0
+  torque_limit=114.7
+  velocity=211.2
+@555
+  position=169.2
+  torque_limit=114.9
+  velocity=209.2
+@556
+  position=169.4
+  torque_limit=115.1
+  velocity=207.2
+@557
+  position=169.7
+  torque_limit=115.4
+  velocity=205.2
+@558
+  position=169.9
+  torque_limit=115.6
+  velocity=203.2
+@559
+  position=170.1
+  torque_limit=115.9
+  velocity=201.2
+@560
+  position=170.3
+  torque_limit=116.1
+  velocity=199.2
+@561
+  position=170.5
+  torque_limit=116.3
+  velocity=197.2
+@562
+  position=170.7
+  torque_limit=116.6
+  velocity=195.2
+@563
+  position=170.8
+  torque_limit=116.8
+  velocity=193.2
+@564
+  position=171.0
+  torque_limit=117.1
+  velocity=191.2
+@565
+  position=171.2
+  torque_limit=117.3
+  velocity=189.2
+@566
+  position=171.4
+  torque_limit=117.5
+  velocity=187.2
+@567
+  position=171.6
+  torque_limit=117.8
+  velocity=185.2
+@568
+  position=171.8
+  torque_limit=118.0
+  velocity=183.2
+@569
+  position=172.0
+  torque_limit=118.3
+  velocity=181.2
+@570
+  position=172.1
+  torque_limit=118.5
+  velocity=179.2
+@571
+  position=172.3
+  torque_limit=118.7
+  velocity=177.2
+@572
+  position=172.5
+  torque_limit=119.0
+  velocity=175.2
+@573
+  position=172.7
+  torque_limit=119.2
+  velocity=173.2
+@574
+  position=172.8
+  torque_limit=119.5
+  velocity=171.2
+@575
+  position=173.0
+  torque_limit=119.7
+  velocity=169.2
+@576
+  position=173.2
+  torque_limit=119.9
+  velocity=167.2
+@577
+  position=173.3
+  torque_limit=120.2
+  velocity=165.2
+@578
+  position=173.5
+  torque_limit=120.4
+  velocity=163.2
+@579
+  position=173.7
+  torque_limit=120.7
+  velocity=161.2
+@580
+  position=173.8
+  torque_limit=120.9
+  velocity=159.2
+@581
+  position=174.0
+  torque_limit=121.1
+  velocity=157.2
+@582
+  position=174.1
+  torque_limit=121.4
+  velocity=155.2
+@583
+  position=174.3
+  torque_limit=121.6
+  velocity=153.2
+@584
+  position=174.4
+  torque_limit=121.9
+  velocity=151.2
+@585
+  position=174.6
+  torque_limit=122.1
+  velocity=149.2
+@586
+  position=174.7
+  torque_limit=122.3
+  velocity=147.2
+@587
+  position=174.9
+  torque_limit=122.6
+  velocity=145.2
+@588
+  position=175.0
+  torque_limit=122.8
+  velocity=143.2
+@589
+  position=175.2
+  torque_limit=123.0
+  velocity=141.3
+@590
+  position=175.3
+  torque_limit=123.3
+  velocity=139.3
+@591
+  position=175.4
+  torque_limit=123.5
+  velocity=137.3
+@592
+  position=175.6
+  torque_limit=123.8
+  velocity=135.3
+@593
+  position=175.7
+  torque_limit=124.0
+  velocity=133.3
+@594
+  position=175.8
+  torque_limit=124.2
+  velocity=131.3
+@595
+  position=176.0
+  torque_limit=124.5
+  velocity=129.3
+@596
+  position=176.1
+  torque_limit=124.7
+  velocity=127.3
+@597
+  position=176.2
+  torque_limit=125.0
+  velocity=125.3
+@598
+  position=176.3
+  torque_limit=125.2
+  velocity=123.3
+@599
+  position=176.5
+  torque_limit=125.4
+  velocity=121.3
+@600
+  position=176.6
+  torque_limit=125.7
+  velocity=119.3
+@601
+  position=176.7
+  torque_limit=125.9
+  velocity=117.3
+@602
+  position=176.8
+  torque_limit=126.2
+  velocity=115.3
+@603
+  position=176.9
+  torque_limit=126.4
+  velocity=113.3
+@604
+  position=177.0
+  torque_limit=126.6
+  velocity=111.3
+@605
+  position=177.2
+  torque_limit=126.9
+  velocity=109.3
+@606
+  position=177.3
+  torque_limit=127.1
+  velocity=107.3
+@607
+  position=177.4
+  torque_limit=127.4
+  velocity=105.3
+@608
+  position=177.5
+  torque_limit=127.6
+  velocity=103.3
+@609
+  position=177.6
+  torque_limit=127.8
+  velocity=101.3
+@610
+  position=177.7
+  torque_limit=128.1
+  velocity=99.3
+@611
+  position=177.8
+  torque_limit=128.3
+  velocity=97.3
+@612
+  position=177.9
+  torque_limit=128.6
+  velocity=95.3
+@613
+  position=178.0
+  torque_limit=128.8
+  velocity=93.3
+@614
+  torque_limit=129.0
+  velocity=91.3
+@615
+  position=178.1
+  torque_limit=129.3
+  velocity=89.3
+@616
+  position=178.2
+  torque_limit=129.5
+  velocity=87.3
+@617
+  position=178.3
+  torque_limit=129.8
+  velocity=85.3
+@618
+  position=178.4
+  torque_limit=130.0
+  velocity=83.3
+@619
+  position=178.5
+  torque_limit=130.2
+  velocity=81.3
+@620
+  position=178.6
+  torque_limit=130.5
+  velocity=79.3
+@621
+  torque_limit=130.7
+  velocity=77.3
+@622
+  position=178.7
+  torque_limit=131.0
+  velocity=75.3
+@623
+  position=178.8
+  torque_limit=131.2
+  velocity=73.3
+@624
+  position=178.9
+  torque_limit=131.4
+  velocity=71.3
+@625
+  torque_limit=131.7
+  velocity=69.3
+@626
+  position=179.0
+  torque_limit=131.9
+  velocity=67.3
+@627
+  position=179.1
+  torque_limit=132.2
+  velocity=65.3
+@628
+  torque_limit=132.4
+  velocity=63.3
+@629
+  position=179.2
+  torque_limit=132.6
+  velocity=61.3
+@630
+  torque_limit=132.9
+  velocity=59.3
+@631
+  position=179.3
+  torque_limit=133.1
+  velocity=57.3
+@632
+  torque_limit=133.4
+  velocity=55.3
+@633
+  position=179.4
+  torque_limit=133.6
+  velocity=53.3
+@634
+  position=179.5
+  torque_limit=133.8
+  velocity=51.3
+@635
+  torque_limit=134.1
+  velocity=49.3
+@636
+  torque_limit=134.3
+  velocity=47.3
+@637
+  position=179.6
+  torque_limit=134.6
+  velocity=45.3
+@638
+  torque_limit=134.8
+  velocity=43.3
+@639
+  position=179.7
+  torque_limit=135.0
+  velocity=41.3
+@640
+  torque_limit=135.3
+  velocity=39.3
+@641
+  position=179.8
+  torque_limit=135.5
+  velocity=37.3
+@642
+  torque_limit=135.8
+  velocity=35.3
+@643
+  torque_limit=136.0
+  velocity=33.3
+@644
+  position=179.9
+  torque_limit=136.2
+  velocity=31.3
+@645
+  torque_limit=136.5
+  velocity=29.3
+@646
+  torque_limit=136.7
+  velocity=27.3
+@647
+  torque_limit=137.0
+  velocity=25.3
+@648
+  position=180.0
+  torque_limit=137.2
+  velocity=23.3
+@649
+  torque_limit=137.4
+  velocity=21.3
+@650
+  torque_limit=137.7
+  velocity=19.2
+@651
+  torque_limit=137.9
+  velocity=17.2
+@652
+  torque_limit=138.2
+  velocity=15.2
+@653
+  torque_limit=138.4
+  velocity=13.2
+@654
+  position=180.1
+  torque_limit=138.7
+  velocity=11.2
+@655
+  torque_limit=138.9
+  velocity=9.2
+@656
+  torque_limit=139.1
+  velocity=7.2
+@657
+  torque_limit=139.4
+  velocity=5.2
+@658
+  torque_limit=139.6
+  velocity=3.2
+@659
+  torque_limit=139.9
+  velocity=1.2
+@660
+  velocity=-0.8
+@661
+  torque=25.5
+  torque_limit=139.7
+  velocity=-2.2
+@662
+  torque=26.7
+  torque_limit=139.6
+  velocity=-3.3
+@663
+  torque=27.8
+  torque_limit=139.5
+  velocity=-4.0
+@664
+  torque=28.6
+  velocity=-4.5
+@665
+  torque=29.2
+  torque_limit=139.4
+  velocity=-4.8
+@666
+  torque=29.7
+  velocity=-4.9
+@667
+  torque=30.1
+@668
+  torque=30.3
+  velocity=-4.7
+@669
+  position=180.0
+  torque=30.5
+  torque_limit=139.5
+  velocity=-4.6
+@670
+  torque=30.7
+  velocity=-4.3
+@671
+  torque=30.8
+  velocity=-4.1
+@672
+  velocity=-3.8
+@673
+  torque=30.9
+  torque_limit=139.6
+  velocity=-3.5
+@674
+  velocity=-3.2
+@675
+  torque=30.8
+  velocity=-3.0
+@676
+  torque_limit=139.7
+  velocity=-2.7
+@677
+  velocity=-2.4
+@678
+  torque=30.7
+  velocity=-2.2
+@679
+  torque_limit=139.8
+  velocity=-2.0
+@680
+  torque=30.6
+  velocity=-1.8
+@681
+  velocity=-1.6
+@682
+  torque=30.5
+  velocity=-1.4
+@683
+  velocity=-1.3
+@684
+  torque=30.4
+  torque_limit=139.9
+  velocity=-1.1
+@685
+  velocity=-1.0
+@686
+  velocity=-0.9
+@687
+  torque=30.3
+  velocity=-0.8
+@688
+  velocity=-0.7
+@689
+  velocity=-0.6
+@690
+  torque=30.2
+  velocity=-0.5
+@691
+  velocity=-0.4
+@692
+  torque_limit=140.0
+@693
+  velocity=-0.3
+@694
+  torque=30.1
+@695
+  velocity=-0.2
+@699
+  velocity=-0.1
+@702
+  torque=30.0
+@705
+  velocity=0.0
+end @720
+
+tolerance signal torque 2.0

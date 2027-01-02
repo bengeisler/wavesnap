@@ -1,0 +1,230 @@
+---
+version: 1
+source: examples/cia402/tests/ch09_envelope_and_position.rs:176
+time-unit: tick
+over: angle
+every: 10.0
+---
+signal angle real prec=1 unit=°
+signal torque real prec=1 unit=%
+
+@0
+  angle=0.0
+  torque=20.0
+@1
+  angle=10.0
+  torque=21.4
+@2
+  angle=20.0
+  torque=22.8
+@3
+  angle=30.0
+  torque=24.0
+@4
+  angle=40.0
+  torque=25.2
+@5
+  angle=50.0
+  torque=26.1
+@6
+  angle=60.0
+  torque=26.9
+@7
+  angle=70.0
+  torque=27.5
+@8
+  angle=80.0
+  torque=27.9
+@9
+  angle=90.0
+  torque=28.0
+@10
+  angle=100.0
+  torque=27.9
+@11
+  angle=110.0
+  torque=27.5
+@12
+  angle=120.0
+  torque=26.9
+@13
+  angle=130.0
+  torque=26.1
+@14
+  angle=140.0
+  torque=25.2
+@15
+  angle=150.0
+  torque=24.0
+@16
+  angle=160.0
+  torque=22.8
+@17
+  angle=170.0
+  torque=21.4
+@18
+  angle=180.0
+  torque=20.0
+@19
+  angle=190.0
+  torque=18.6
+@20
+  angle=200.0
+  torque=17.2
+@21
+  angle=210.0
+  torque=16.0
+@22
+  angle=220.0
+  torque=14.8
+@23
+  angle=230.0
+  torque=13.9
+@24
+  angle=240.0
+  torque=13.1
+@25
+  angle=250.0
+  torque=12.5
+@26
+  angle=260.0
+  torque=12.1
+@27
+  angle=270.0
+  torque=12.0
+@28
+  angle=280.0
+  torque=12.1
+@29
+  angle=290.0
+  torque=12.5
+@30
+  angle=300.0
+  torque=13.1
+@31
+  angle=310.0
+  torque=13.9
+@32
+  angle=320.0
+  torque=14.8
+@33
+  angle=330.0
+  torque=16.0
+@34
+  angle=340.0
+  torque=17.2
+@35
+  angle=350.0
+  torque=18.6
+@36
+  angle=0.0
+  torque=20.0
+@37
+  angle=10.0
+  torque=21.4
+@38
+  angle=20.0
+  torque=22.8
+@39
+  angle=30.0
+  torque=24.0
+@40
+  angle=40.0
+  torque=25.2
+@41
+  angle=50.0
+  torque=26.1
+@42
+  angle=60.0
+  torque=26.9
+@43
+  angle=70.0
+  torque=27.5
+@44
+  angle=80.0
+  torque=27.9
+@45
+  angle=90.0
+  torque=28.0
+@46
+  angle=100.0
+  torque=27.9
+@47
+  angle=110.0
+  torque=27.5
+@48
+  angle=120.0
+  torque=26.9
+@49
+  angle=130.0
+  torque=26.1
+@50
+  angle=140.0
+  torque=25.2
+@51
+  angle=150.0
+  torque=24.0
+@52
+  angle=160.0
+  torque=22.8
+@53
+  angle=170.0
+  torque=21.4
+@54
+  angle=180.0
+  torque=20.0
+@55
+  angle=190.0
+  torque=18.6
+@56
+  angle=200.0
+  torque=17.2
+@57
+  angle=210.0
+  torque=16.0
+@58
+  angle=220.0
+  torque=14.8
+@59
+  angle=230.0
+  torque=13.9
+@60
+  angle=240.0
+  torque=13.1
+@61
+  angle=250.0
+  torque=12.5
+@62
+  angle=260.0
+  torque=12.1
+@63
+  angle=270.0
+  torque=12.0
+@64
+  angle=280.0
+  torque=12.1
+@65
+  angle=290.0
+  torque=12.5
+@66
+  angle=300.0
+  torque=13.1
+@67
+  angle=310.0
+  torque=13.9
+@68
+  angle=320.0
+  torque=14.8
+@69
+  angle=330.0
+  torque=16.0
+@70
+  angle=340.0
+  torque=17.2
+@71
+  angle=350.0
+  torque=18.6
+end @72
+
+tolerance signal angle 1.0
+tolerance signal torque 2.0

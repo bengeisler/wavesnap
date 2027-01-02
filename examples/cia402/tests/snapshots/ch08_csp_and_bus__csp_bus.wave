@@ -1,0 +1,653 @@
+---
+version: 1
+source: examples/cia402/tests/ch08_csp_and_bus.rs:195
+time-unit: cycle
+period: 1ms
+---
+signal state enum
+field rx_pdo.0x607A real prec=1 unit=mm
+field tx_pdo.0x6064 real prec=1 unit=mm
+field tx_pdo.err real prec=2 unit=mm
+
+@0
+  state=OperationEnabled
+  plc -> drive: rx_pdo 0x607A=0.0
+@1
+  drive -> plc: tx_pdo 0x6064=0.0 err=0.00
+@2
+  plc -> drive: rx_pdo 0x607A=0.0
+@3
+  drive -> plc: tx_pdo 0x6064=0.0 err=0.00
+@4
+  plc -> drive: rx_pdo 0x607A=0.0
+@5
+  drive -> plc: tx_pdo 0x6064=0.0 err=0.01
+@6
+  plc -> drive: rx_pdo 0x607A=0.1
+@7
+  drive -> plc: tx_pdo 0x6064=0.0 err=0.02
+@8
+  plc -> drive: rx_pdo 0x607A=0.1
+@9
+  drive -> plc: tx_pdo 0x6064=0.1 err=0.03
+@10
+  plc -> drive: rx_pdo 0x607A=0.1
+@11
+  drive -> plc: tx_pdo 0x6064=0.1 err=0.03
+@12
+  plc -> drive: rx_pdo 0x607A=0.2
+@13
+  drive -> plc: tx_pdo 0x6064=0.1 err=0.04
+@14
+  plc -> drive: rx_pdo 0x607A=0.2
+@15
+  drive -> plc: tx_pdo 0x6064=0.2 err=0.05
+@16
+  plc -> drive: rx_pdo 0x607A=0.3
+@17
+  drive -> plc: tx_pdo 0x6064=0.3 err=0.05
+@18
+  plc -> drive: rx_pdo 0x607A=0.4
+@19
+  drive -> plc: tx_pdo 0x6064=0.3 err=0.05
+@20
+  plc -> drive: rx_pdo 0x607A=0.5
+@21
+  drive -> plc: tx_pdo 0x6064=0.4 err=0.06
+@22
+  plc -> drive: rx_pdo 0x607A=0.6
+@23
+  drive -> plc: tx_pdo 0x6064=0.5 err=0.06
+@24
+  plc -> drive: rx_pdo 0x607A=0.7
+@25
+  drive -> plc: tx_pdo 0x6064=0.6 err=0.06
+@26
+  plc -> drive: rx_pdo 0x607A=0.8
+@27
+  drive -> plc: tx_pdo 0x6064=0.7 err=0.06
+@28
+  plc -> drive: rx_pdo 0x607A=0.9
+@29
+  drive -> plc: tx_pdo 0x6064=0.8 err=0.06
+@30
+  plc -> drive: rx_pdo 0x607A=1.0
+@31
+  drive -> plc: tx_pdo 0x6064=0.9 err=0.06
+@32
+  plc -> drive: rx_pdo 0x607A=1.1
+@33
+  drive -> plc: tx_pdo 0x6064=1.1 err=0.06
+@34
+  plc -> drive: rx_pdo 0x607A=1.3
+@35
+  drive -> plc: tx_pdo 0x6064=1.2 err=0.06
+@36
+  plc -> drive: rx_pdo 0x607A=1.4
+@37
+  drive -> plc: tx_pdo 0x6064=1.4 err=0.06
+@38
+  plc -> drive: rx_pdo 0x607A=1.6
+@39
+  drive -> plc: tx_pdo 0x6064=1.5 err=0.05
+@40
+  plc -> drive: rx_pdo 0x607A=1.7
+@41
+  drive -> plc: tx_pdo 0x6064=1.7 err=0.05
+@42
+  plc -> drive: rx_pdo 0x607A=1.9
+@43
+  drive -> plc: tx_pdo 0x6064=1.8 err=0.05
+@44
+  plc -> drive: rx_pdo 0x607A=2.1
+@45
+  drive -> plc: tx_pdo 0x6064=2.0 err=0.05
+@46
+  plc -> drive: rx_pdo 0x607A=2.3
+@47
+  drive -> plc: tx_pdo 0x6064=2.2 err=0.05
+@48
+  plc -> drive: rx_pdo 0x607A=2.5
+@49
+  drive -> plc: tx_pdo 0x6064=2.4 err=0.05
+@50
+  plc -> drive: rx_pdo 0x607A=2.7
+@51
+  drive -> plc: tx_pdo 0x6064=2.6 err=0.05
+@52
+  plc -> drive: rx_pdo 0x607A=2.9
+@53
+  drive -> plc: tx_pdo 0x6064=2.8 err=0.04
+@54
+  plc -> drive: rx_pdo 0x607A=3.1
+@55
+  drive -> plc: tx_pdo 0x6064=3.0 err=0.04
+@56
+  plc -> drive: rx_pdo 0x607A=3.3
+@57
+  drive -> plc: tx_pdo 0x6064=3.3 err=0.04
+@58
+  plc -> drive: rx_pdo 0x607A=3.5
+@59
+  drive -> plc: tx_pdo 0x6064=3.5 err=0.04
+@60
+  plc -> drive: rx_pdo 0x607A=3.8
+@61
+  drive -> plc: tx_pdo 0x6064=3.7 err=0.04
+@62
+  plc -> drive: rx_pdo 0x607A=4.0
+@63
+  drive -> plc: tx_pdo 0x6064=4.0 err=0.04
+@64
+  plc -> drive: rx_pdo 0x607A=4.3
+@65
+  drive -> plc: tx_pdo 0x6064=4.3 err=0.04
+@66
+  plc -> drive: rx_pdo 0x607A=4.6
+@67
+  drive -> plc: tx_pdo 0x6064=4.5 err=0.03
+@68
+  plc -> drive: rx_pdo 0x607A=4.8
+@69
+  drive -> plc: tx_pdo 0x6064=4.8 err=0.03
+@70
+  plc -> drive: rx_pdo 0x607A=5.1
+@71
+  drive -> plc: tx_pdo 0x6064=5.1 err=0.03
+@72
+  plc -> drive: rx_pdo 0x607A=5.4
+@73
+  drive -> plc: tx_pdo 0x6064=5.4 err=0.03
+@74
+  plc -> drive: rx_pdo 0x607A=5.7
+@75
+  drive -> plc: tx_pdo 0x6064=5.7 err=0.03
+@76
+  plc -> drive: rx_pdo 0x607A=6.0
+@77
+  drive -> plc: tx_pdo 0x6064=6.0 err=0.03
+@78
+  plc -> drive: rx_pdo 0x607A=6.3
+@79
+  drive -> plc: tx_pdo 0x6064=6.3 err=0.03
+@80
+  plc -> drive: rx_pdo 0x607A=6.6
+@81
+  drive -> plc: tx_pdo 0x6064=6.6 err=0.02
+@82
+  plc -> drive: rx_pdo 0x607A=7.0
+@83
+  drive -> plc: tx_pdo 0x6064=7.0 err=0.02
+@84
+  plc -> drive: rx_pdo 0x607A=7.3
+@85
+  drive -> plc: tx_pdo 0x6064=7.3 err=0.02
+@86
+  plc -> drive: rx_pdo 0x607A=7.7
+@87
+  drive -> plc: tx_pdo 0x6064=7.6 err=0.02
+@88
+  plc -> drive: rx_pdo 0x607A=8.0
+@89
+  drive -> plc: tx_pdo 0x6064=8.0 err=0.02
+@90
+  plc -> drive: rx_pdo 0x607A=8.4
+@91
+  drive -> plc: tx_pdo 0x6064=8.4 err=0.02
+@92
+  plc -> drive: rx_pdo 0x607A=8.7
+@93
+  drive -> plc: tx_pdo 0x6064=8.7 err=0.01
+@94
+  plc -> drive: rx_pdo 0x607A=9.1
+@95
+  drive -> plc: tx_pdo 0x6064=9.1 err=0.01
+@96
+  plc -> drive: rx_pdo 0x607A=9.5
+@97
+  drive -> plc: tx_pdo 0x6064=9.5 err=0.01
+@98
+  plc -> drive: rx_pdo 0x607A=9.9
+@99
+  drive -> plc: tx_pdo 0x6064=9.9 err=0.01
+@100
+  plc -> drive: rx_pdo 0x607A=10.3
+@101
+  drive -> plc: tx_pdo 0x6064=10.3 err=0.01
+@102
+  plc -> drive: rx_pdo 0x607A=10.7
+@103
+  drive -> plc: tx_pdo 0x6064=10.7 err=0.01
+@104
+  plc -> drive: rx_pdo 0x607A=11.1
+@105
+  drive -> plc: tx_pdo 0x6064=11.1 err=0.01
+@106
+  plc -> drive: rx_pdo 0x607A=11.6
+@107
+  drive -> plc: tx_pdo 0x6064=11.6 err=0.00
+@108
+  plc -> drive: rx_pdo 0x607A=12.0
+@109
+  drive -> plc: tx_pdo 0x6064=12.0 err=0.00
+@110
+  plc -> drive: rx_pdo 0x607A=12.4
+@111
+  drive -> plc: tx_pdo 0x6064=12.4 err=0.00
+@112
+  plc -> drive: rx_pdo 0x607A=12.9
+@113
+  drive -> plc: tx_pdo 0x6064=12.9 err=0.00
+@114
+  plc -> drive: rx_pdo 0x607A=13.3
+@115
+  drive -> plc: tx_pdo 0x6064=13.3 err=0.00
+@116
+  plc -> drive: rx_pdo 0x607A=13.8
+@117
+  drive -> plc: tx_pdo 0x6064=13.8 err=0.00
+@118
+  plc -> drive: rx_pdo 0x607A=14.3
+@119
+  drive -> plc: tx_pdo 0x6064=14.3 err=0.00
+@120
+  plc -> drive: rx_pdo 0x607A=14.8
+@121
+  drive -> plc: tx_pdo 0x6064=14.8 err=-0.01
+@122
+  plc -> drive: rx_pdo 0x607A=15.3
+@123
+  drive -> plc: tx_pdo 0x6064=15.3 err=-0.01
+@124
+  plc -> drive: rx_pdo 0x607A=15.8
+@125
+  drive -> plc: tx_pdo 0x6064=15.8 err=-0.01
+@126
+  plc -> drive: rx_pdo 0x607A=16.3
+@127
+  drive -> plc: tx_pdo 0x6064=16.3 err=-0.01
+@128
+  plc -> drive: rx_pdo 0x607A=16.8
+@129
+  drive -> plc: tx_pdo 0x6064=16.8 err=-0.01
+@130
+  plc -> drive: rx_pdo 0x607A=17.3
+@131
+  drive -> plc: tx_pdo 0x6064=17.3 err=-0.01
+@132
+  plc -> drive: rx_pdo 0x607A=17.8
+@133
+  drive -> plc: tx_pdo 0x6064=17.8 err=-0.02
+@134
+  plc -> drive: rx_pdo 0x607A=18.4
+@135
+  drive -> plc: tx_pdo 0x6064=18.4 err=-0.02
+@136
+  plc -> drive: rx_pdo 0x607A=18.9
+@137
+  drive -> plc: tx_pdo 0x6064=18.9 err=-0.02
+@138
+  plc -> drive: rx_pdo 0x607A=19.5
+@139
+  drive -> plc: tx_pdo 0x6064=19.5 err=-0.02
+@140
+  plc -> drive: rx_pdo 0x607A=20.0
+@141
+  drive -> plc: tx_pdo 0x6064=20.0 err=-0.02
+@142
+  plc -> drive: rx_pdo 0x607A=20.6
+@143
+  drive -> plc: tx_pdo 0x6064=20.6 err=-0.02
+@144
+  plc -> drive: rx_pdo 0x607A=21.2
+@145
+  drive -> plc: tx_pdo 0x6064=21.2 err=-0.02
+@146
+  plc -> drive: rx_pdo 0x607A=21.8
+@147
+  drive -> plc: tx_pdo 0x6064=21.8 err=-0.03
+@148
+  plc -> drive: rx_pdo 0x607A=22.4
+@149
+  drive -> plc: tx_pdo 0x6064=22.4 err=-0.03
+@150
+  plc -> drive: rx_pdo 0x607A=23.0
+@151
+  drive -> plc: tx_pdo 0x6064=23.0 err=-0.03
+@152
+  plc -> drive: rx_pdo 0x607A=23.6
+@153
+  drive -> plc: tx_pdo 0x6064=23.6 err=-0.03
+@154
+  plc -> drive: rx_pdo 0x607A=24.2
+@155
+  drive -> plc: tx_pdo 0x6064=24.2 err=-0.03
+@156
+  plc -> drive: rx_pdo 0x607A=24.8
+@157
+  drive -> plc: tx_pdo 0x6064=24.8 err=-0.03
+@158
+  plc -> drive: rx_pdo 0x607A=25.4
+@159
+  drive -> plc: tx_pdo 0x6064=25.5 err=-0.03
+@160
+  plc -> drive: rx_pdo 0x607A=26.1
+@161
+  drive -> plc: tx_pdo 0x6064=26.1 err=-0.04
+@162
+  plc -> drive: rx_pdo 0x607A=26.7
+@163
+  drive -> plc: tx_pdo 0x6064=26.8 err=-0.04
+@164
+  plc -> drive: rx_pdo 0x607A=27.4
+@165
+  drive -> plc: tx_pdo 0x6064=27.4 err=-0.04
+@166
+  plc -> drive: rx_pdo 0x607A=28.1
+@167
+  drive -> plc: tx_pdo 0x6064=28.1 err=-0.04
+@168
+  plc -> drive: rx_pdo 0x607A=28.7
+@169
+  drive -> plc: tx_pdo 0x6064=28.8 err=-0.04
+@170
+  plc -> drive: rx_pdo 0x607A=29.4
+@171
+  drive -> plc: tx_pdo 0x6064=29.5 err=-0.04
+@172
+  plc -> drive: rx_pdo 0x607A=30.1
+@173
+  drive -> plc: tx_pdo 0x6064=30.1 err=-0.05
+@174
+  plc -> drive: rx_pdo 0x607A=30.8
+@175
+  drive -> plc: tx_pdo 0x6064=30.8 err=-0.05
+@176
+  plc -> drive: rx_pdo 0x607A=31.5
+@177
+  drive -> plc: tx_pdo 0x6064=31.6 err=-0.05
+@178
+  plc -> drive: rx_pdo 0x607A=32.2
+@179
+  drive -> plc: tx_pdo 0x6064=32.3 err=-0.05
+@180
+  plc -> drive: rx_pdo 0x607A=32.9
+@181
+  drive -> plc: tx_pdo 0x6064=33.0 err=-0.05
+@182
+  plc -> drive: rx_pdo 0x607A=33.7
+@183
+  drive -> plc: tx_pdo 0x6064=33.7 err=-0.05
+@184
+  plc -> drive: rx_pdo 0x607A=34.4
+@185
+  drive -> plc: tx_pdo 0x6064=34.5 err=-0.05
+@186
+  plc -> drive: rx_pdo 0x607A=35.2
+@187
+  drive -> plc: tx_pdo 0x6064=35.2 err=-0.06
+@188
+  plc -> drive: rx_pdo 0x607A=35.9
+@189
+  drive -> plc: tx_pdo 0x6064=36.0 err=-0.06
+@190
+  plc -> drive: rx_pdo 0x607A=36.7
+@191
+  drive -> plc: tx_pdo 0x6064=36.7 err=-0.06
+@192
+  plc -> drive: rx_pdo 0x607A=37.4
+@193
+  drive -> plc: tx_pdo 0x6064=37.5 err=-0.06
+@194
+  plc -> drive: rx_pdo 0x607A=38.2
+@195
+  drive -> plc: tx_pdo 0x6064=38.3 err=-0.06
+@196
+  plc -> drive: rx_pdo 0x607A=39.0
+@197
+  drive -> plc: tx_pdo 0x6064=39.1 err=-0.06
+@198
+  plc -> drive: rx_pdo 0x607A=39.8
+@199
+  drive -> plc: tx_pdo 0x6064=39.9 err=-0.06
+@200
+  plc -> drive: rx_pdo 0x607A=40.6
+@201
+  drive -> plc: tx_pdo 0x6064=40.7 err=-0.07
+@202
+  plc -> drive: rx_pdo 0x607A=41.4
+@203
+  drive -> plc: tx_pdo 0x6064=41.5 err=-0.07
+@204
+  plc -> drive: rx_pdo 0x607A=42.2
+@205
+  drive -> plc: tx_pdo 0x6064=42.3 err=-0.08
+@206
+  plc -> drive: rx_pdo 0x607A=43.0
+@207
+  drive -> plc: tx_pdo 0x6064=43.1 err=-0.09
+@208
+  plc -> drive: rx_pdo 0x607A=43.8
+@209
+  drive -> plc: tx_pdo 0x6064=43.9 err=-0.10
+@210
+  plc -> drive: rx_pdo 0x607A=44.6
+@211
+  drive -> plc: tx_pdo 0x6064=44.7 err=-0.11
+@212
+  plc -> drive: rx_pdo 0x607A=45.4
+@213
+  drive -> plc: tx_pdo 0x6064=45.5 err=-0.12
+@214
+  plc -> drive: rx_pdo 0x607A=46.2
+@215
+  drive -> plc: tx_pdo 0x6064=46.3 err=-0.12
+@216
+  plc -> drive: rx_pdo 0x607A=47.0
+@217
+  drive -> plc: tx_pdo 0x6064=47.1 err=-0.13
+@218
+  plc -> drive: rx_pdo 0x607A=47.8
+@219
+  drive -> plc: tx_pdo 0x6064=47.9 err=-0.13
+@220
+  plc -> drive: rx_pdo 0x607A=48.6
+@221
+  drive -> plc: tx_pdo 0x6064=48.7 err=-0.14
+@222
+  plc -> drive: rx_pdo 0x607A=49.4
+@223
+  drive -> plc: tx_pdo 0x6064=49.5 err=-0.14
+@224
+  plc -> drive: rx_pdo 0x607A=50.2
+@225
+  drive -> plc: tx_pdo 0x6064=50.3 err=-0.14
+@226
+  plc -> drive: rx_pdo 0x607A=51.0
+@227
+  drive -> plc: tx_pdo 0x6064=51.1 err=-0.14
+@228
+  plc -> drive: rx_pdo 0x607A=51.8
+@229
+  drive -> plc: tx_pdo 0x6064=51.9 err=-0.15
+@230
+  plc -> drive: rx_pdo 0x607A=52.6
+@231
+  drive -> plc: tx_pdo 0x6064=52.7 err=-0.15
+@232
+  plc -> drive: rx_pdo 0x607A=53.4
+@233
+  drive -> plc: tx_pdo 0x6064=53.5 err=-0.15
+@234
+  plc -> drive: rx_pdo 0x607A=54.2
+@235
+  drive -> plc: tx_pdo 0x6064=54.3 err=-0.15
+@236
+  plc -> drive: rx_pdo 0x607A=55.0
+@237
+  drive -> plc: tx_pdo 0x6064=55.1 err=-0.15
+@238
+  plc -> drive: rx_pdo 0x607A=55.8
+@239
+  drive -> plc: tx_pdo 0x6064=55.9 err=-0.15
+@240
+  plc -> drive: rx_pdo 0x607A=56.6
+@241
+  drive -> plc: tx_pdo 0x6064=56.7 err=-0.15
+@242
+  plc -> drive: rx_pdo 0x607A=57.4
+@243
+  drive -> plc: tx_pdo 0x6064=57.5 err=-0.15
+@244
+  plc -> drive: rx_pdo 0x607A=58.2
+@245
+  drive -> plc: tx_pdo 0x6064=58.3 err=-0.15
+@246
+  plc -> drive: rx_pdo 0x607A=59.0
+@247
+  drive -> plc: tx_pdo 0x6064=59.1 err=-0.15
+@248
+  plc -> drive: rx_pdo 0x607A=59.8
+@249
+  drive -> plc: tx_pdo 0x6064=59.9 err=-0.15
+@250
+  plc -> drive: rx_pdo 0x607A=60.6
+@251
+  drive -> plc: tx_pdo 0x6064=60.7 err=-0.15
+@252
+  plc -> drive: rx_pdo 0x607A=61.4
+@253
+  drive -> plc: tx_pdo 0x6064=61.5 err=-0.15
+@254
+  plc -> drive: rx_pdo 0x607A=62.2
+@255
+  drive -> plc: tx_pdo 0x6064=62.3 err=-0.15
+@256
+  plc -> drive: rx_pdo 0x607A=63.0
+@257
+  drive -> plc: tx_pdo 0x6064=63.2 err=-0.15
+@258
+  plc -> drive: rx_pdo 0x607A=63.8
+@259
+  drive -> plc: tx_pdo 0x6064=64.0 err=-0.15
+@260
+  plc -> drive: rx_pdo 0x607A=64.6
+@261
+  drive -> plc: tx_pdo 0x6064=64.8 err=-0.15
+@262
+  plc -> drive: rx_pdo 0x607A=65.4
+@263
+  drive -> plc: tx_pdo 0x6064=65.6 err=-0.15
+@264
+  plc -> drive: rx_pdo 0x607A=66.2
+@265
+  drive -> plc: tx_pdo 0x6064=66.4 err=-0.15
+@266
+  plc -> drive: rx_pdo 0x607A=67.0
+@267
+  drive -> plc: tx_pdo 0x6064=67.2 err=-0.15
+@268
+  plc -> drive: rx_pdo 0x607A=67.8
+@269
+  drive -> plc: tx_pdo 0x6064=68.0 err=-0.15
+@270
+  plc -> drive: rx_pdo 0x607A=68.6
+@271
+  drive -> plc: tx_pdo 0x6064=68.8 err=-0.15
+@272
+  plc -> drive: rx_pdo 0x607A=69.4
+@273
+  drive -> plc: tx_pdo 0x6064=69.6 err=-0.15
+@274
+  plc -> drive: rx_pdo 0x607A=70.2
+@275
+  drive -> plc: tx_pdo 0x6064=70.4 err=-0.15
+@276
+  plc -> drive: rx_pdo 0x607A=71.0
+@277
+  drive -> plc: tx_pdo 0x6064=71.2 err=-0.15
+@278
+  plc -> drive: rx_pdo 0x607A=71.8
+@279
+  drive -> plc: tx_pdo 0x6064=72.0 err=-0.15
+@280
+  plc -> drive: rx_pdo 0x607A=72.6
+@281
+  drive -> plc: tx_pdo 0x6064=72.8 err=-0.15
+@282
+  plc -> drive: rx_pdo 0x607A=73.4
+@283
+  drive -> plc: tx_pdo 0x6064=73.6 err=-0.15
+@284
+  plc -> drive: rx_pdo 0x607A=74.2
+@285
+  drive -> plc: tx_pdo 0x6064=74.4 err=-0.15
+@286
+  plc -> drive: rx_pdo 0x607A=75.0
+@287
+  drive -> plc: tx_pdo 0x6064=75.2 err=-0.15
+@288
+  plc -> drive: rx_pdo 0x607A=75.8
+@289
+  drive -> plc: tx_pdo 0x6064=76.0 err=-0.15
+@290
+  plc -> drive: rx_pdo 0x607A=76.6
+@291
+  drive -> plc: tx_pdo 0x6064=76.8 err=-0.15
+@292
+  plc -> drive: rx_pdo 0x607A=77.4
+@293
+  drive -> plc: tx_pdo 0x6064=77.6 err=-0.15
+@294
+  plc -> drive: rx_pdo 0x607A=78.2
+@295
+  drive -> plc: tx_pdo 0x6064=78.4 err=-0.15
+@296
+  plc -> drive: rx_pdo 0x607A=79.0
+@297
+  drive -> plc: tx_pdo 0x6064=79.2 err=-0.15
+@298
+  plc -> drive: rx_pdo 0x607A=79.8
+@299
+  drive -> plc: tx_pdo 0x6064=80.0 err=-0.15
+@300
+  plc -> drive: rx_pdo 0x607A=80.6
+@301
+  drive -> plc: tx_pdo 0x6064=80.8 err=-0.15
+@302
+  plc -> drive: rx_pdo 0x607A=81.4
+@303
+  drive -> plc: tx_pdo 0x6064=81.6 err=-0.15
+@304
+  plc -> drive: rx_pdo 0x607A=82.2
+@305
+  drive -> plc: tx_pdo 0x6064=82.4 err=-0.15
+@306
+  plc -> drive: rx_pdo 0x607A=83.0
+@307
+  drive -> plc: tx_pdo 0x6064=83.2 err=-0.15
+@308
+  plc -> drive: rx_pdo 0x607A=83.8
+@309
+  drive -> plc: tx_pdo 0x6064=84.0 err=-0.15
+@310
+  plc -> drive: rx_pdo 0x607A=84.6
+@311
+  drive -> plc: tx_pdo 0x6064=84.8 err=-0.15
+@312
+  plc -> drive: rx_pdo 0x607A=85.4
+@313
+  drive -> plc: tx_pdo 0x6064=85.6 err=-0.15
+@314
+  plc -> drive: rx_pdo 0x607A=86.2
+@315
+  drive -> plc: tx_pdo 0x6064=86.4 err=-0.15
+@316
+  plc -> drive: rx_pdo 0x607A=87.0
+@317
+  drive -> plc: tx_pdo 0x6064=87.2 err=-0.15
+@318
+  plc -> drive: rx_pdo 0x607A=87.8
+@319
+  drive -> plc: tx_pdo 0x6064=88.0 err=-0.15
+end @320

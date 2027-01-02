@@ -1,0 +1,1274 @@
+---
+version: 1
+source: examples/cia402/tests/ch03_faults_and_brake.rs:182
+time-unit: cycle
+period: 1ms
+---
+signal brake_opens bool
+signal position real prec=2 unit=mm
+signal state enum
+signal torque real prec=0 unit=%
+
+@0
+  brake_opens=0
+  position=0.00
+  state=NotReadyToSwitchOn
+  torque=0
+@19
+  state=SwitchOnDisabled
+@21
+  state=ReadyToSwitchOn
+@31
+  state=SwitchedOn
+@33
+  torque=1
+@34
+  torque=2
+@36
+  torque=3
+@37
+  torque=4
+@39
+  torque=5
+@40
+  torque=6
+@41
+  torque=7
+@42
+  torque=8
+@44
+  torque=9
+@45
+  torque=10
+@47
+  torque=11
+@48
+  torque=12
+@49
+  torque=13
+@50
+  torque=14
+@52
+  torque=15
+@53
+  torque=16
+@55
+  torque=17
+@56
+  torque=18
+@57
+  torque=19
+@58
+  torque=20
+@60
+  torque=21
+@61
+  torque=22
+@63
+  torque=23
+@64
+  torque=24
+@65
+  torque=25
+@66
+  torque=26
+@68
+  torque=27
+@69
+  torque=28
+@71
+  torque=29
+@72
+  torque=30
+@73
+  brake_opens=1
+@93
+  state=OperationEnabled
+@105
+  torque=32
+@106
+  torque=33
+@107
+  torque=34
+@108
+  position=0.01
+  torque=35
+@110
+  position=0.02
+  torque=36
+@111
+  position=0.03
+@112
+  position=0.04
+@113
+  position=0.06
+  torque=37
+@114
+  position=0.08
+@115
+  position=0.09
+@116
+  position=0.11
+@117
+  position=0.14
+@118
+  position=0.16
+@119
+  position=0.19
+@120
+  position=0.22
+@121
+  position=0.25
+@122
+  position=0.29
+@123
+  position=0.33
+@124
+  position=0.36
+@125
+  position=0.41
+@126
+  position=0.45
+@127
+  position=0.49
+@128
+  position=0.54
+@129
+  position=0.59
+@130
+  position=0.64
+  torque=36
+@131
+  position=0.70
+@132
+  position=0.75
+@133
+  position=0.81
+@134
+  position=0.87
+@135
+  position=0.93
+@136
+  position=1.00
+@137
+  position=1.06
+@138
+  position=1.13
+@139
+  position=1.20
+@140
+  position=1.28
+@141
+  position=1.35
+@142
+  position=1.43
+@143
+  position=1.51
+@144
+  position=1.59
+@145
+  position=1.67
+@146
+  position=1.75
+@147
+  position=1.84
+@148
+  position=1.93
+@149
+  position=2.02
+@150
+  position=2.11
+@151
+  position=2.21
+@152
+  position=2.30
+@153
+  position=2.40
+@154
+  position=2.50
+@155
+  position=2.61
+@156
+  position=2.71
+@157
+  position=2.82
+@158
+  position=2.93
+@159
+  position=3.04
+@160
+  position=3.15
+@161
+  position=3.27
+@162
+  position=3.38
+@163
+  position=3.50
+@164
+  position=3.62
+@165
+  position=3.74
+@166
+  position=3.87
+@167
+  position=4.00
+@168
+  position=4.12
+@169
+  position=4.26
+@170
+  position=4.39
+@171
+  position=4.52
+@172
+  position=4.66
+@173
+  position=4.80
+@174
+  position=4.94
+@175
+  position=5.08
+@176
+  position=5.23
+@177
+  position=5.37
+@178
+  position=5.52
+@179
+  position=5.67
+@180
+  position=5.83
+@181
+  position=5.98
+@182
+  position=6.14
+@183
+  position=6.30
+@184
+  position=6.46
+@185
+  position=6.62
+@186
+  position=6.78
+@187
+  position=6.95
+@188
+  position=7.12
+@189
+  position=7.29
+@190
+  position=7.46
+@191
+  position=7.64
+@192
+  position=7.81
+@193
+  position=7.99
+@194
+  position=8.17
+@195
+  position=8.36
+@196
+  position=8.54
+@197
+  position=8.73
+@198
+  position=8.92
+@199
+  position=9.11
+@200
+  position=9.30
+@201
+  position=9.50
+@202
+  position=9.69
+@203
+  position=9.89
+@204
+  position=10.09
+@205
+  position=10.29
+@206
+  position=10.50
+@207
+  position=10.71
+@208
+  position=10.91
+@209
+  position=11.13
+@210
+  position=11.34
+@211
+  position=11.55
+@212
+  position=11.77
+@213
+  position=11.99
+@214
+  position=12.21
+@215
+  position=12.43
+@216
+  position=12.66
+@217
+  position=12.88
+@218
+  position=13.11
+@219
+  position=13.34
+@220
+  position=13.58
+@221
+  position=13.81
+@222
+  position=14.05
+@223
+  position=14.29
+@224
+  position=14.53
+@225
+  position=14.77
+@226
+  position=15.01
+@227
+  position=15.26
+@228
+  position=15.51
+@229
+  position=15.76
+@230
+  position=16.01
+@231
+  position=16.27
+@232
+  position=16.52
+@233
+  position=16.78
+@234
+  position=17.04
+@235
+  position=17.31
+@236
+  position=17.57
+@237
+  position=17.84
+@238
+  position=18.11
+@239
+  position=18.38
+@240
+  position=18.65
+@241
+  position=18.93
+@242
+  position=19.20
+@243
+  position=19.48
+@244
+  position=19.76
+@245
+  position=20.04
+@246
+  position=20.33
+@247
+  position=20.62
+@248
+  position=20.90
+@249
+  position=21.20
+@250
+  position=21.49
+@251
+  position=21.78
+@252
+  position=22.08
+@253
+  position=22.38
+@254
+  position=22.68
+@255
+  position=22.98
+@256
+  position=23.29
+@257
+  position=23.59
+@258
+  position=23.90
+@259
+  position=24.21
+@260
+  position=24.53
+@261
+  position=24.84
+@262
+  position=25.16
+@263
+  position=25.48
+@264
+  position=25.80
+@265
+  position=26.12
+@266
+  position=26.44
+@267
+  position=26.77
+@268
+  position=27.10
+@269
+  position=27.43
+@270
+  position=27.76
+@271
+  position=28.10
+@272
+  position=28.43
+@273
+  position=28.77
+@274
+  position=29.11
+@275
+  position=29.46
+@276
+  position=29.80
+@277
+  position=30.15
+@278
+  position=30.50
+@279
+  position=30.85
+@280
+  position=31.20
+@281
+  position=31.56
+@282
+  position=31.91
+@283
+  position=32.27
+@284
+  position=32.63
+@285
+  position=32.99
+@286
+  position=33.36
+@287
+  position=33.73
+@288
+  position=34.09
+@289
+  position=34.47
+@290
+  position=34.84
+@291
+  position=35.21
+@292
+  position=35.59
+@293
+  position=35.97
+@294
+  position=36.35
+@295
+  position=36.73
+@296
+  position=37.12
+@297
+  position=37.50
+@298
+  position=37.89
+@299
+  position=38.28
+@300
+  position=38.68
+@301
+  position=39.07
+@302
+  position=39.47
+@303
+  position=39.87
+@304
+  position=40.27
+@305
+  position=40.67
+  torque=35
+@306
+  position=41.07
+  torque=33
+@307
+  position=41.48
+  torque=32
+@308
+  position=41.88
+  torque=31
+@309
+  position=42.29
+@310
+  position=42.69
+  torque=30
+@311
+  position=43.09
+@312
+  position=43.50
+@313
+  position=43.90
+  torque=29
+@314
+  position=44.31
+@315
+  position=44.71
+@316
+  position=45.12
+@317
+  position=45.52
+@318
+  position=45.92
+@319
+  position=46.33
+@320
+  position=46.73
+@321
+  position=47.13
+@322
+  position=47.53
+@323
+  position=47.94
+@324
+  position=48.34
+@325
+  position=48.74
+@326
+  position=49.14
+@327
+  position=49.54
+  torque=30
+@328
+  position=49.94
+@329
+  position=50.34
+@330
+  position=50.74
+@331
+  position=51.15
+@332
+  position=51.55
+@333
+  position=51.95
+@334
+  position=52.35
+@335
+  position=52.75
+@336
+  position=53.15
+@337
+  position=53.55
+@338
+  position=53.95
+@339
+  position=54.35
+@340
+  position=54.75
+@341
+  position=55.15
+@342
+  position=55.55
+@343
+  position=55.95
+@344
+  position=56.35
+@345
+  position=56.75
+@346
+  position=57.15
+@347
+  position=57.55
+@348
+  position=57.95
+@349
+  position=58.35
+@350
+  position=58.75
+@351
+  position=59.15
+@352
+  position=59.55
+@353
+  position=59.95
+@354
+  position=60.35
+@355
+  position=60.75
+@356
+  position=61.15
+@357
+  position=61.55
+@358
+  position=61.95
+@359
+  position=62.35
+@360
+  position=62.75
+@361
+  position=63.15
+@362
+  position=63.55
+@363
+  position=63.95
+@364
+  position=64.35
+@365
+  position=64.75
+@366
+  position=65.15
+@367
+  position=65.55
+@368
+  position=65.95
+@369
+  position=66.35
+@370
+  position=66.75
+@371
+  position=67.15
+@372
+  position=67.55
+@373
+  position=67.95
+@374
+  position=68.35
+@375
+  position=68.75
+@376
+  position=69.15
+@377
+  position=69.55
+@378
+  position=69.95
+@379
+  position=70.35
+@380
+  position=70.75
+@381
+  position=71.15
+@382
+  position=71.55
+@383
+  position=71.95
+@384
+  position=72.35
+@385
+  position=72.75
+@386
+  position=73.15
+@387
+  position=73.55
+@388
+  position=73.95
+@389
+  position=74.35
+@390
+  position=74.75
+@391
+  position=75.15
+@392
+  position=75.55
+@393
+  position=75.95
+@394
+  position=76.35
+@395
+  position=76.75
+@396
+  position=77.15
+@397
+  position=77.55
+@398
+  position=77.95
+@399
+  position=78.35
+@400
+  position=78.75
+@401
+  position=79.15
+@402
+  position=79.55
+@403
+  position=79.95
+@404
+  position=80.35
+@405
+  position=80.75
+@406
+  position=81.15
+@407
+  position=81.55
+@408
+  position=81.95
+@409
+  position=82.35
+@410
+  position=82.75
+@411
+  position=83.15
+@412
+  position=83.55
+@413
+  position=83.95
+@414
+  position=84.35
+@415
+  position=84.75
+@416
+  position=85.15
+@417
+  position=85.55
+@418
+  position=85.95
+@419
+  position=86.35
+@420
+  position=86.75
+@421
+  position=87.15
+@422
+  position=87.55
+@423
+  position=87.95
+@424
+  position=88.35
+@425
+  position=88.75
+@426
+  position=89.15
+@427
+  position=89.55
+@428
+  position=89.95
+@429
+  position=90.35
+@430
+  position=90.75
+@431
+  position=91.15
+@432
+  position=91.55
+@433
+  position=91.95
+@434
+  position=92.35
+@435
+  position=92.75
+@436
+  position=93.15
+@437
+  position=93.55
+@438
+  position=93.95
+@439
+  position=94.35
+@440
+  position=94.75
+@441
+  position=95.15
+@442
+  position=95.55
+@443
+  position=95.95
+@444
+  position=96.35
+@445
+  position=96.75
+@446
+  position=97.15
+@447
+  position=97.55
+@448
+  position=97.95
+@449
+  position=98.35
+@450
+  position=98.75
+@451
+  position=99.15
+@452
+  position=99.55
+@453
+  position=99.95
+@454
+  position=100.35
+@455
+  position=100.75
+@456
+  position=101.15
+@457
+  position=101.55
+@458
+  position=101.95
+@459
+  position=102.35
+@460
+  position=102.75
+@461
+  position=103.15
+@462
+  position=103.55
+@463
+  position=103.95
+@464
+  position=104.35
+@465
+  position=104.75
+@466
+  position=105.15
+@467
+  position=105.55
+@468
+  position=105.95
+@469
+  position=106.35
+@470
+  position=106.75
+@471
+  position=107.15
+@472
+  position=107.55
+@473
+  position=107.95
+@474
+  position=108.35
+@475
+  position=108.75
+@476
+  position=109.15
+@477
+  position=109.55
+@478
+  position=109.95
+@479
+  position=110.35
+@480
+  position=110.75
+  torque=28
+@481
+  position=111.15
+  torque=27
+@482
+  position=111.55
+  torque=26
+@483
+  position=111.94
+  torque=25
+@484
+  position=112.34
+@485
+  position=112.73
+  torque=24
+@486
+  position=113.12
+@487
+  position=113.51
+@488
+  position=113.89
+  torque=23
+@489
+  position=114.27
+@490
+  position=114.66
+@491
+  position=115.04
+@492
+  position=115.41
+@493
+  position=115.79
+@494
+  position=116.16
+@495
+  position=116.53
+@496
+  position=116.90
+@497
+  position=117.26
+@498
+  position=117.62
+@499
+  position=117.99
+@500
+  position=118.34
+@501
+  position=118.70
+@502
+  position=119.06
+@503
+  position=119.41
+@504
+  position=119.76
+@505
+  position=120.11
+  torque=24
+@506
+  position=120.45
+@507
+  position=120.80
+@508
+  position=121.14
+@509
+  position=121.48
+@510
+  position=121.82
+@511
+  position=122.15
+@512
+  position=122.49
+@513
+  position=122.82
+@514
+  position=123.15
+@515
+  position=123.47
+@516
+  position=123.80
+@517
+  position=124.12
+@518
+  position=124.44
+@519
+  position=124.76
+@520
+  position=125.08
+@521
+  position=125.40
+@522
+  position=125.71
+@523
+  position=126.02
+@524
+  position=126.33
+@525
+  position=126.64
+@526
+  position=126.94
+@527
+  position=127.25
+@528
+  position=127.55
+@529
+  position=127.85
+@530
+  position=128.14
+@531
+  position=128.44
+@532
+  position=128.73
+@533
+  position=129.02
+@534
+  position=129.31
+@535
+  position=129.60
+@536
+  position=129.88
+@537
+  position=130.17
+@538
+  position=130.45
+@539
+  position=130.73
+@540
+  position=131.01
+@541
+  position=131.28
+@542
+  position=131.55
+@543
+  position=131.83
+@544
+  position=132.09
+@545
+  position=132.36
+@546
+  position=132.63
+@547
+  position=132.89
+@548
+  position=133.15
+@549
+  position=133.41
+@550
+  position=133.67
+@551
+  position=133.92
+@552
+  position=134.18
+@553
+  position=134.43
+@554
+  position=134.68
+@555
+  position=134.92
+@556
+  position=135.17
+@557
+  position=135.41
+@558
+  position=135.65
+@559
+  position=135.89
+@560
+  position=136.13
+@561
+  position=136.37
+@562
+  position=136.60
+@563
+  position=136.83
+@564
+  position=137.06
+@565
+  position=137.29
+@566
+  position=137.51
+@567
+  position=137.74
+@568
+  position=137.96
+@569
+  position=138.18
+@570
+  position=138.39
+@571
+  position=138.61
+@572
+  position=138.82
+@573
+  position=139.03
+@574
+  position=139.24
+@575
+  position=139.45
+@576
+  position=139.65
+@577
+  position=139.86
+@578
+  position=140.06
+@579
+  position=140.26
+@580
+  position=140.46
+@581
+  position=140.65
+@582
+  position=140.84
+@583
+  position=141.04
+@584
+  position=141.22
+@585
+  position=141.41
+@586
+  position=141.60
+@587
+  position=141.78
+@588
+  position=141.96
+@589
+  position=142.14
+@590
+  position=142.32
+@591
+  position=142.49
+@592
+  position=142.67
+@593
+  position=142.84
+@594
+  position=143.01
+@595
+  position=143.17
+@596
+  position=143.34
+@597
+  position=143.50
+@598
+  position=143.66
+@599
+  position=143.82
+@600
+  position=143.98
+@601
+  position=144.14
+@602
+  position=144.29
+@603
+  position=144.44
+@604
+  position=144.59
+@605
+  position=144.74
+@606
+  position=144.88
+@607
+  position=145.03
+@608
+  position=145.17
+@609
+  position=145.31
+@610
+  position=145.44
+@611
+  position=145.58
+@612
+  position=145.71
+@613
+  position=145.84
+@614
+  position=145.97
+@615
+  position=146.10
+@616
+  position=146.22
+@617
+  position=146.35
+@618
+  position=146.47
+@619
+  position=146.59
+@620
+  position=146.71
+@621
+  position=146.82
+@622
+  position=146.93
+@623
+  position=147.05
+@624
+  position=147.15
+@625
+  position=147.26
+@626
+  position=147.37
+@627
+  position=147.47
+@628
+  position=147.57
+@629
+  position=147.67
+@630
+  position=147.77
+@631
+  position=147.86
+@632
+  position=147.96
+@633
+  position=148.05
+@634
+  position=148.14
+@635
+  position=148.22
+@636
+  position=148.31
+@637
+  position=148.39
+@638
+  position=148.47
+@639
+  position=148.55
+@640
+  position=148.63
+@641
+  position=148.71
+@642
+  position=148.78
+@643
+  position=148.85
+@644
+  position=148.92
+@645
+  position=148.99
+@646
+  position=149.05
+@647
+  position=149.12
+@648
+  position=149.18
+@649
+  position=149.24
+@650
+  position=149.29
+@651
+  position=149.35
+@652
+  position=149.40
+@653
+  position=149.45
+@654
+  position=149.50
+@655
+  position=149.55
+@656
+  position=149.59
+@657
+  position=149.64
+@658
+  position=149.68
+@659
+  position=149.72
+@660
+  position=149.76
+@661
+  position=149.79
+@662
+  position=149.82
+@663
+  position=149.86
+@664
+  position=149.88
+@665
+  position=149.91
+@666
+  position=149.94
+@667
+  position=149.96
+@668
+  position=149.98
+@669
+  position=150.00
+@670
+  position=150.02
+@671
+  position=150.03
+@672
+  position=150.05
+@673
+  position=150.06
+@674
+  position=150.07
+@676
+  position=150.08
+@680
+  torque=25
+@681
+  torque=27
+@682
+  position=150.07
+  torque=28
+@683
+  torque=29
+@684
+  position=150.06
+@685
+  torque=30
+@687
+  position=150.05
+@688
+  torque=31
+@689
+  position=150.04
+@691
+  position=150.03
+@694
+  position=150.02
+@698
+  position=150.01
+@702
+  torque=30
+@706
+  position=150.00
+end @800

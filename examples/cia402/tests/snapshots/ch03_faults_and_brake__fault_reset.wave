@@ -1,0 +1,74 @@
+---
+version: 1
+source: examples/cia402/tests/ch03_faults_and_brake.rs:117
+time-unit: cycle
+period: 1ms
+zero: 15
+---
+signal brake_opens bool
+signal controlword int u16
+signal following_error real prec=1 unit=mm
+signal state enum
+signal statusword int u16
+signal torque real prec=0 unit=%
+
+@0
+  brake_opens=1
+  controlword=15
+  following_error=3.0
+  state=OperationEnabled
+  statusword=567
+  torque=200
+@1
+  following_error=3.4
+@2
+  following_error=3.8
+@3
+  following_error=4.2
+@4
+  following_error=4.6
+@5
+  following_error=5.0
+@6
+  following_error=5.4
+  statusword=8759
+@7
+  following_error=5.8
+@8
+  following_error=6.2
+@9
+  following_error=6.6
+@10
+  following_error=7.0
+@11
+  following_error=7.4
+@12
+  following_error=7.8
+@13
+  following_error=8.2
+@14
+  following_error=8.6
+@15
+  brake_opens=0
+  following_error=9.0
+  state=FaultReactionActive
+  statusword=543
+  * 0x603F fault 0x8611
+@16
+  controlword=0
+  following_error=0.0
+@45
+  torque=30
+@55
+  torque=0
+@56
+  state=Fault
+  statusword=536
+@76
+  controlword=128
+@77
+  state=SwitchOnDisabled
+  statusword=592
+@78
+  controlword=0
+end @116

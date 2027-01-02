@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["cargo-wavesnap", "examples/over", "examples/servo", "examples/simulation", "wavesnap"]
+members = ["cargo-wavesnap", "examples/cia402", "examples/over", "examples/servo", "examples/simulation", "wavesnap"]
 
 [workspace.package]
 edition = "2024"

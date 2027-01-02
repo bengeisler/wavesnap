@@ -1,0 +1,48 @@
+---
+version: 1
+source: examples/cia402/tests/ch02_handshake.rs:119
+time-unit: cycle
+period: 1ms
+---
+signal brake_opens bool
+signal controlword int u16
+signal state enum
+signal statusword int u16
+field rx_pdo.cw int u16
+field tx_pdo.sw int u16
+
+@0
+  brake_opens=0
+  controlword=0
+  state=NotReadyToSwitchOn
+  statusword=528
+  plc -> drive @1: rx_pdo cw=0
+  drive -> plc @1: tx_pdo sw=528
+@19
+  state=SwitchOnDisabled
+  statusword=592
+  drive -> plc @20: tx_pdo sw=592
+@20
+  controlword=6
+  plc -> drive @21: rx_pdo cw=6
+@21
+  state=ReadyToSwitchOn
+  statusword=561
+  drive -> plc @22: tx_pdo sw=561
+@22
+  controlword=7
+  plc -> drive @23: rx_pdo cw=7
+@31
+  state=SwitchedOn
+  statusword=563
+  drive -> plc @32: tx_pdo sw=563
+@32
+  controlword=15
+  plc -> drive @33: rx_pdo cw=15
+@73
+  brake_opens=1
+@93
+  state=OperationEnabled
+  statusword=1591
+  drive -> plc @94: tx_pdo sw=1591
+end @120
