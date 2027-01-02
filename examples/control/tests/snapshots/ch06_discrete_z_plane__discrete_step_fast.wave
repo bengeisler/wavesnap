@@ -1,0 +1,89 @@
+---
+version: 1
+source: examples/control/tests/ch06_discrete_z_plane.rs:110
+time-unit: cycle
+period: 10ms
+---
+signal output real prec=3
+signal setpoint real prec=2
+
+@0
+  output=0.000
+  setpoint=0.00
+@5
+  setpoint=1.00
+@6
+  output=0.640
+@8
+  output=0.814
+@10
+  output=0.868
+@12
+  output=0.890
+@14
+  output=0.903
+@16
+  output=0.913
+@18
+  output=0.922
+@20
+  output=0.929
+@22
+  output=0.936
+@24
+  output=0.942
+@26
+  output=0.948
+@28
+  output=0.953
+@30
+  output=0.958
+@32
+  output=0.962
+@34
+  output=0.965
+@36
+  output=0.969
+@38
+  output=0.972
+@40
+  output=0.975
+@42
+  output=0.977
+@44
+  output=0.979
+@46
+  output=0.981
+@48
+  output=0.983
+@50
+  output=0.985
+@52
+  output=0.986
+@54
+  output=0.988
+@56
+  output=0.989
+@58
+  output=0.990
+@60
+  output=0.991
+@62
+  output=0.992
+@66
+  output=0.993
+@68
+  output=0.994
+@72
+  output=0.995
+@76
+  output=0.996
+@80
+  output=0.997
+@86
+  output=0.998
+@96
+  output=0.999
+@118
+  output=1.000
+end @121

@@ -1,0 +1,305 @@
+---
+version: 1
+source: examples/control/tests/ch07_four_views.rs:115
+time-unit: tick
+---
+signal p0.im real prec=3
+signal p0.re real prec=3
+signal p1.im real prec=3
+signal p1.re real prec=3
+signal unit.im real prec=3
+signal unit.re real prec=3
+signal z0.im real prec=3
+signal z0.re real prec=3
+signal z1.im real prec=3
+signal z1.re real prec=3
+
+@0
+  p0.im=0.336
+  p0.re=0.706
+  p1.im=-0.336
+  p1.re=0.706
+  unit.im=0.000
+  unit.re=1.000
+  z0.im=0.470
+  z0.re=0.856
+  z1.im=-0.470
+  z1.re=0.856
+@1
+  unit.im=0.070
+  unit.re=0.998
+@2
+  unit.im=0.139
+  unit.re=0.990
+@3
+  unit.im=0.208
+  unit.re=0.978
+@4
+  unit.im=0.276
+  unit.re=0.961
+@5
+  unit.im=0.342
+  unit.re=0.940
+@6
+  unit.im=0.407
+  unit.re=0.914
+@7
+  unit.im=0.469
+  unit.re=0.883
+@8
+  unit.im=0.530
+  unit.re=0.848
+@9
+  unit.im=0.588
+  unit.re=0.809
+@10
+  unit.im=0.643
+  unit.re=0.766
+@11
+  unit.im=0.695
+  unit.re=0.719
+@12
+  unit.im=0.743
+  unit.re=0.669
+@13
+  unit.im=0.788
+  unit.re=0.616
+@14
+  unit.im=0.829
+  unit.re=0.559
+@15
+  unit.im=0.866
+  unit.re=0.500
+@16
+  unit.im=0.899
+  unit.re=0.438
+@17
+  unit.im=0.927
+  unit.re=0.375
+@18
+  unit.im=0.951
+  unit.re=0.309
+@19
+  unit.im=0.970
+  unit.re=0.242
+@20
+  unit.im=0.985
+  unit.re=0.174
+@21
+  unit.im=0.995
+  unit.re=0.105
+@22
+  unit.im=0.999
+  unit.re=0.035
+@23
+  unit.re=-0.035
+@24
+  unit.im=0.995
+  unit.re=-0.105
+@25
+  unit.im=0.985
+  unit.re=-0.174
+@26
+  unit.im=0.970
+  unit.re=-0.242
+@27
+  unit.im=0.951
+  unit.re=-0.309
+@28
+  unit.im=0.927
+  unit.re=-0.375
+@29
+  unit.im=0.899
+  unit.re=-0.438
+@30
+  unit.im=0.866
+  unit.re=-0.500
+@31
+  unit.im=0.829
+  unit.re=-0.559
+@32
+  unit.im=0.788
+  unit.re=-0.616
+@33
+  unit.im=0.743
+  unit.re=-0.669
+@34
+  unit.im=0.695
+  unit.re=-0.719
+@35
+  unit.im=0.643
+  unit.re=-0.766
+@36
+  unit.im=0.588
+  unit.re=-0.809
+@37
+  unit.im=0.530
+  unit.re=-0.848
+@38
+  unit.im=0.469
+  unit.re=-0.883
+@39
+  unit.im=0.407
+  unit.re=-0.914
+@40
+  unit.im=0.342
+  unit.re=-0.940
+@41
+  unit.im=0.276
+  unit.re=-0.961
+@42
+  unit.im=0.208
+  unit.re=-0.978
+@43
+  unit.im=0.139
+  unit.re=-0.990
+@44
+  unit.im=0.070
+  unit.re=-0.998
+@45
+  unit.im=0.000
+  unit.re=-1.000
+@46
+  unit.im=-0.070
+  unit.re=-0.998
+@47
+  unit.im=-0.139
+  unit.re=-0.990
+@48
+  unit.im=-0.208
+  unit.re=-0.978
+@49
+  unit.im=-0.276
+  unit.re=-0.961
+@50
+  unit.im=-0.342
+  unit.re=-0.940
+@51
+  unit.im=-0.407
+  unit.re=-0.914
+@52
+  unit.im=-0.469
+  unit.re=-0.883
+@53
+  unit.im=-0.530
+  unit.re=-0.848
+@54
+  unit.im=-0.588
+  unit.re=-0.809
+@55
+  unit.im=-0.643
+  unit.re=-0.766
+@56
+  unit.im=-0.695
+  unit.re=-0.719
+@57
+  unit.im=-0.743
+  unit.re=-0.669
+@58
+  unit.im=-0.788
+  unit.re=-0.616
+@59
+  unit.im=-0.829
+  unit.re=-0.559
+@60
+  unit.im=-0.866
+  unit.re=-0.500
+@61
+  unit.im=-0.899
+  unit.re=-0.438
+@62
+  unit.im=-0.927
+  unit.re=-0.375
+@63
+  unit.im=-0.951
+  unit.re=-0.309
+@64
+  unit.im=-0.970
+  unit.re=-0.242
+@65
+  unit.im=-0.985
+  unit.re=-0.174
+@66
+  unit.im=-0.995
+  unit.re=-0.105
+@67
+  unit.im=-0.999
+  unit.re=-0.035
+@68
+  unit.re=0.035
+@69
+  unit.im=-0.995
+  unit.re=0.105
+@70
+  unit.im=-0.985
+  unit.re=0.174
+@71
+  unit.im=-0.970
+  unit.re=0.242
+@72
+  unit.im=-0.951
+  unit.re=0.309
+@73
+  unit.im=-0.927
+  unit.re=0.375
+@74
+  unit.im=-0.899
+  unit.re=0.438
+@75
+  unit.im=-0.866
+  unit.re=0.500
+@76
+  unit.im=-0.829
+  unit.re=0.559
+@77
+  unit.im=-0.788
+  unit.re=0.616
+@78
+  unit.im=-0.743
+  unit.re=0.669
+@79
+  unit.im=-0.695
+  unit.re=0.719
+@80
+  unit.im=-0.643
+  unit.re=0.766
+@81
+  unit.im=-0.588
+  unit.re=0.809
+@82
+  unit.im=-0.530
+  unit.re=0.848
+@83
+  unit.im=-0.469
+  unit.re=0.883
+@84
+  unit.im=-0.407
+  unit.re=0.914
+@85
+  unit.im=-0.342
+  unit.re=0.940
+@86
+  unit.im=-0.276
+  unit.re=0.961
+@87
+  unit.im=-0.208
+  unit.re=0.978
+@88
+  unit.im=-0.139
+  unit.re=0.990
+@89
+  unit.im=-0.070
+  unit.re=0.998
+@90
+  unit.im=0.000
+  unit.re=1.000
+end @91
+
+tolerance signal p0.im 0.010
+tolerance signal p0.re 0.010
+tolerance signal p1.im 0.010
+tolerance signal p1.re 0.010
+tolerance signal z0.im 0.010
+tolerance signal z0.re 0.010
+tolerance signal z1.im 0.010
+tolerance signal z1.re 0.010

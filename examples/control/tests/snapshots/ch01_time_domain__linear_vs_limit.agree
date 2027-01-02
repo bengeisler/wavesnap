@@ -1,0 +1,15 @@
+---
+version: 1
+source: examples/control/tests/ch01_time_domain.rs:81
+time-unit: cycle
+period: 2ms
+expected: linear
+actual: limited
+---
+signal output real prec=3
+signal setpoint real prec=2
+signal velocity real prec=1 unit=1/s
+
+end @300
+
+tolerance signal output 0.050

@@ -1,0 +1,475 @@
+---
+version: 1
+source: examples/control/tests/ch07_four_views.rs:90
+time-unit: cycle
+period: 1ms
+---
+signal load_speed real prec=2 unit=rad/s
+signal motor_speed real prec=2 unit=rad/s
+signal setpoint real prec=1 unit=rad/s
+signal torque real prec=2 unit=Nm
+
+@0
+  load_speed=0.00
+  motor_speed=0.00
+  setpoint=0.0
+  torque=0.00
+@10
+  setpoint=10.0
+@11
+  load_speed=0.01
+  motor_speed=0.52
+  torque=1.77
+@12
+  load_speed=0.07
+  motor_speed=1.33
+  torque=1.96
+@13
+  load_speed=0.24
+  motor_speed=1.91
+  torque=1.82
+@14
+  load_speed=0.56
+  motor_speed=2.17
+  torque=1.78
+@15
+  load_speed=1.00
+  motor_speed=2.22
+  torque=1.98
+@16
+  load_speed=1.54
+  motor_speed=2.23
+  torque=2.36
+@17
+  load_speed=2.12
+  motor_speed=2.34
+  torque=2.77
+@18
+  load_speed=2.72
+  motor_speed=2.60
+  torque=3.09
+@19
+  load_speed=3.30
+  motor_speed=3.01
+  torque=3.27
+@20
+  load_speed=3.86
+  motor_speed=3.50
+  torque=3.30
+@21
+  load_speed=4.38
+  motor_speed=4.04
+  torque=3.21
+@22
+  load_speed=4.88
+  motor_speed=4.57
+  torque=3.06
+@23
+  load_speed=5.35
+  motor_speed=5.06
+  torque=2.89
+@24
+  load_speed=5.79
+  motor_speed=5.52
+  torque=2.72
+@25
+  load_speed=6.21
+  motor_speed=5.94
+  torque=2.57
+@26
+  load_speed=6.60
+  motor_speed=6.32
+  torque=2.42
+@27
+  load_speed=6.97
+  motor_speed=6.69
+  torque=2.29
+@28
+  load_speed=7.32
+  motor_speed=7.04
+  torque=2.16
+@29
+  load_speed=7.64
+  motor_speed=7.37
+  torque=2.04
+@30
+  load_speed=7.94
+  motor_speed=7.68
+  torque=1.92
+@31
+  load_speed=8.21
+  motor_speed=7.97
+  torque=1.80
+@32
+  load_speed=8.47
+  motor_speed=8.24
+  torque=1.68
+@33
+  load_speed=8.70
+  motor_speed=8.49
+  torque=1.57
+@34
+  load_speed=8.92
+  motor_speed=8.73
+  torque=1.47
+@35
+  load_speed=9.12
+  motor_speed=8.94
+  torque=1.37
+@36
+  load_speed=9.31
+  motor_speed=9.14
+  torque=1.28
+@37
+  load_speed=9.48
+  motor_speed=9.32
+  torque=1.20
+@38
+  load_speed=9.63
+  motor_speed=9.48
+  torque=1.12
+@39
+  load_speed=9.78
+  motor_speed=9.64
+  torque=1.05
+@40
+  load_speed=9.91
+  motor_speed=9.78
+  torque=0.98
+@41
+  load_speed=10.03
+  motor_speed=9.91
+  torque=0.92
+@42
+  load_speed=10.14
+  motor_speed=10.03
+  torque=0.86
+@43
+  load_speed=10.24
+  motor_speed=10.14
+  torque=0.80
+@44
+  load_speed=10.33
+  motor_speed=10.24
+  torque=0.75
+@45
+  load_speed=10.42
+  motor_speed=10.33
+  torque=0.71
+@46
+  load_speed=10.49
+  motor_speed=10.41
+  torque=0.66
+@47
+  load_speed=10.56
+  motor_speed=10.49
+  torque=0.62
+@48
+  load_speed=10.63
+  motor_speed=10.56
+  torque=0.58
+@49
+  load_speed=10.68
+  motor_speed=10.62
+  torque=0.55
+@50
+  load_speed=10.73
+  motor_speed=10.67
+  torque=0.52
+@51
+  load_speed=10.78
+  motor_speed=10.72
+  torque=0.49
+@52
+  load_speed=10.82
+  motor_speed=10.77
+  torque=0.46
+@53
+  load_speed=10.86
+  motor_speed=10.81
+  torque=0.43
+@54
+  load_speed=10.89
+  motor_speed=10.85
+  torque=0.41
+@55
+  load_speed=10.92
+  motor_speed=10.88
+  torque=0.39
+@56
+  load_speed=10.94
+  motor_speed=10.91
+  torque=0.37
+@57
+  load_speed=10.97
+  motor_speed=10.93
+  torque=0.35
+@58
+  load_speed=10.99
+  motor_speed=10.96
+  torque=0.33
+@59
+  load_speed=11.00
+  motor_speed=10.97
+  torque=0.32
+@60
+  load_speed=11.02
+  motor_speed=10.99
+  torque=0.30
+@61
+  load_speed=11.03
+  motor_speed=11.00
+  torque=0.29
+@62
+  load_speed=11.04
+  motor_speed=11.01
+  torque=0.28
+@63
+  load_speed=11.05
+  motor_speed=11.02
+  torque=0.27
+@64
+  motor_speed=11.03
+  torque=0.25
+@65
+  load_speed=11.06
+  motor_speed=11.04
+@66
+  torque=0.24
+@67
+  torque=0.23
+@68
+  motor_speed=11.05
+  torque=0.22
+@69
+  torque=0.21
+@71
+  load_speed=11.05
+  motor_speed=11.04
+  torque=0.20
+@73
+  load_speed=11.04
+  torque=0.19
+@74
+  motor_speed=11.03
+@75
+  load_speed=11.03
+  motor_speed=11.02
+  torque=0.18
+@77
+  load_speed=11.02
+  motor_speed=11.01
+@78
+  load_speed=11.01
+  motor_speed=11.00
+  torque=0.17
+@79
+  load_speed=11.00
+@80
+  load_speed=10.99
+  motor_speed=10.99
+@81
+  load_speed=10.98
+  motor_speed=10.98
+@82
+  load_speed=10.97
+  motor_speed=10.97
+  torque=0.16
+@83
+  load_speed=10.96
+  motor_speed=10.96
+@84
+  load_speed=10.95
+  motor_speed=10.95
+@85
+  load_speed=10.94
+  motor_speed=10.94
+@86
+  load_speed=10.93
+  motor_speed=10.93
+@87
+  load_speed=10.92
+  motor_speed=10.92
+@88
+  load_speed=10.91
+  motor_speed=10.91
+@89
+  load_speed=10.90
+  motor_speed=10.90
+@90
+  load_speed=10.89
+  motor_speed=10.89
+  torque=0.15
+@91
+  load_speed=10.88
+  motor_speed=10.88
+@92
+  load_speed=10.87
+  motor_speed=10.87
+@93
+  load_speed=10.86
+  motor_speed=10.86
+@94
+  load_speed=10.85
+  motor_speed=10.85
+@95
+  load_speed=10.84
+  motor_speed=10.84
+@96
+  load_speed=10.83
+  motor_speed=10.83
+@97
+  load_speed=10.82
+  motor_speed=10.82
+@98
+  load_speed=10.81
+  motor_speed=10.81
+@99
+  load_speed=10.80
+  motor_speed=10.80
+@100
+  load_speed=10.79
+  motor_speed=10.79
+@101
+  load_speed=10.78
+  motor_speed=10.78
+@102
+  load_speed=10.76
+  motor_speed=10.76
+@103
+  load_speed=10.75
+  motor_speed=10.75
+@104
+  load_speed=10.74
+  motor_speed=10.74
+@105
+  load_speed=10.73
+  motor_speed=10.73
+@106
+  load_speed=10.72
+  motor_speed=10.72
+@107
+  load_speed=10.71
+  motor_speed=10.71
+@108
+  load_speed=10.70
+  motor_speed=10.70
+@109
+  load_speed=10.69
+  motor_speed=10.69
+@110
+  load_speed=10.68
+  motor_speed=10.68
+@111
+  load_speed=10.67
+  motor_speed=10.67
+  torque=0.16
+@112
+  load_speed=10.66
+  motor_speed=10.66
+@113
+  load_speed=10.65
+  motor_speed=10.65
+@115
+  load_speed=10.64
+  motor_speed=10.64
+@116
+  load_speed=10.63
+  motor_speed=10.63
+@117
+  load_speed=10.62
+  motor_speed=10.62
+@118
+  load_speed=10.61
+  motor_speed=10.61
+@119
+  load_speed=10.60
+  motor_speed=10.60
+@120
+  load_speed=10.59
+  motor_speed=10.59
+@121
+  load_speed=10.58
+  motor_speed=10.58
+@122
+  load_speed=10.57
+  motor_speed=10.57
+@123
+  load_speed=10.56
+@124
+  motor_speed=10.56
+@125
+  load_speed=10.55
+  motor_speed=10.55
+@126
+  load_speed=10.54
+  motor_speed=10.54
+@127
+  load_speed=10.53
+  motor_speed=10.53
+@128
+  load_speed=10.52
+  motor_speed=10.52
+@130
+  load_speed=10.51
+  motor_speed=10.51
+@131
+  load_speed=10.50
+  motor_speed=10.50
+@132
+  load_speed=10.49
+  motor_speed=10.49
+  torque=0.17
+@134
+  load_speed=10.48
+  motor_speed=10.48
+@135
+  load_speed=10.47
+  motor_speed=10.47
+@136
+  load_speed=10.46
+@137
+  motor_speed=10.46
+@138
+  load_speed=10.45
+  motor_speed=10.45
+@139
+  load_speed=10.44
+  motor_speed=10.44
+@141
+  load_speed=10.43
+  motor_speed=10.43
+@142
+  load_speed=10.42
+  motor_speed=10.42
+@144
+  load_speed=10.41
+  motor_speed=10.41
+@145
+  load_speed=10.40
+@146
+  motor_speed=10.40
+@147
+  load_speed=10.39
+  motor_speed=10.39
+@149
+  load_speed=10.38
+  motor_speed=10.38
+@151
+  load_speed=10.37
+  motor_speed=10.37
+@152
+  load_speed=10.36
+  motor_speed=10.36
+@154
+  load_speed=10.35
+  motor_speed=10.35
+@155
+  torque=0.18
+@156
+  load_speed=10.34
+  motor_speed=10.34
+@158
+  load_speed=10.33
+  motor_speed=10.33
+end @160
